@@ -21,11 +21,30 @@ fi
 test "$count" -eq 1 || { echo 'expected exactly one virtio GPU' >&2; exit 1; }
 driver=$(readlink -f "$gpu/driver")
 test "${driver##*/}" = virtio_gpu || { echo 'virtio GPU has no bound DRM driver' >&2; exit 1; }
-for entry in "$gpu"/drm/renderD*; do
+device_path=$(readlink -f "$gpu")
+transport=${device_path%/*}
+for entry in /sys/class/drm/renderD*; do
     [ -r "$entry/dev" ] || continue
     node=/dev/dri/${entry##*/}
     [ -c "$node" ] || continue
-    test "$(readlink -f "/sys/class/drm/${entry##*/}/device")" = "$(readlink -f "$gpu")"
+    owner=$(readlink -f "$entry/device")
+    if [ "$owner" != "$device_path" ]; then
+        # virtio_gpu_probe registers DRM on vdev->dev.parent for its DMA ops.
+        # Accept the MMIO parent only when this GPU is its sole virtio child.
+        [ "$owner" = "$transport" ] || continue
+        [ "$(readlink -f "$owner/driver")" = /sys/bus/platform/drivers/virtio-mmio ] || continue
+        children=0
+        for child in "$owner"/virtio*; do
+            [ "$(readlink -f "$child/subsystem")" = /sys/bus/virtio ] || continue
+            children=$((children + 1))
+        done
+        [ "$children" -eq 1 ] || continue
+    fi
+    major=$(stat -Lc %t "$node")
+    minor=$(stat -Lc %T "$node")
+    chars=$((0x$major)):$((0x$minor))
+    [ "$chars" = "$(cat "$entry/dev")" ] || continue
+    [ "$(readlink -f "/sys/dev/char/$chars")" = "$(readlink -f "$entry")" ] || continue
     printf 'virtio device: %s; driver: %s; render node: %s\n' "${gpu##*/}" "${driver##*/}" "$node"
     if [ "$#" = 2 ]; then exec "$2" --cross-domain-info "$node"; fi
     exit 0

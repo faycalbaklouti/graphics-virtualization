@@ -2,6 +2,18 @@
 
 The maintainer's target is a guest with Linux `virtio_gpu`, a Xen transport that shares only granted pages, and a separate Qubes device server. The server uses rutabaga and Mesa's native drivers. GPU access should be an administrator's choice **for each qube**, not a global setting. A successful shader in llvmpipe and a `qvm-features` value are not device attachment.
 
+## What worked in the private Xen lab
+
+On the R4.3.2 ISO baseline (Xen `4.19.5-2`), an opted-in, networkless PVH disposable using the patched toolstack and guest kernel enumerated **one virtio GPU (ID 16)**. `virtio_gpu` bound it. A guest user opened `/dev/dri/renderD128`, verified the driver and exact capset mask `0x20`, and fetched the CROSS_DOMAIN capability payload `00000001 00000002 00000000 00000000` using `DRM_IOCTL_VIRTGPU_GET_CAPS`. Both XenBus endpoints were in state 4; the guest had published event channel 18. [Guest and XenStore trace](../evidence/private-xen-drm.txt).
+
+**How the test was assisted.** There was no automatic backend lifecycle hook. The administrator enabled `cross-domain:<that qube's UUID>` and delayed automatic loading of `virtio_mmio_xenbus` in that guest. After checking the assigned domain ID and UUID, the administrator started the existing cross-domain-only server for that one instance and loaded the guest module. The rendering process ran under a non-root UID with no effective capabilities, a closed device policy, `/dev/xen/gntdev` allowed and no network. The separate trusted Xen frontend used per-domain sockets and userspace queue notification, not foreign-memory mode. This describes one test configuration, not a security/isolation result.
+
+**What the verifier initially got wrong.** The first check saw GPU ID 16 and a render node but looked for the DRM directory under the virtio child. The guest driver registers DRM on its MMIO parent. The corrected check required the exact parent, the bound GPU as its sole virtio child, and the character device's major/minor to match sysfs. It then ran the DRM query. The native-render probe rejected the CROSS_DOMAIN-only mask before attempting a draw. The guest was paused to reserve its ID while the services were stopped, then explicitly removed. The [seven original receipts](../evidence/private-drm-discovery-receipts.tar.xz) include the failed first check and cleanup.
+
+A [separate disposable on the same patched stack and kernel](../evidence/private-xen-drm-control.txt) had its opt-in explicitly removed before boot. Libvirt emitted no video model, XenStore had no virtio-mmio frontend, and the guest saw zero virtio GPUs.
+
+**Still missing:** a verified automatic server lifetime, safe backing-memory ownership through release, and a frame rendered through this device and independently checked. The older [cross-qube grant pixel test](../evidence/xen-grant.txt) transferred pixels but did **not** draw them through this DRM node.
+
 ## Source pins and boundaries
 
 | Component | Source examined | Contract |

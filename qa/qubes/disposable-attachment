@@ -53,12 +53,21 @@ one() (
     release=$(guest /bin/uname -r)
     printf 'Guest uname: %s\n' "$release"
     [[ $release == "$kernel" ]]
+    id=$(qvm-prefs -- "$name" xid)
+    [[ $id =~ ^[1-9][0-9]*$ ]]
     if [[ $mode == absent ]]; then
+        virsh -c xen:/// dumpxml "$name" | python3 -c '
+import sys
+from xml.etree import ElementTree
+models = [m.get("type") for m in ElementTree.parse(sys.stdin).findall("./devices/video/model")]
+print("Control libvirt video models:", models)
+sys.exit("virtio" in models)'
+        devices=$(xenstore-list "/local/domain/$id/device")
+        if grep -Fxq virtio-mmio <<<"$devices"; then echo 'Unexpected control XenBus frontend' >&2; exit 1; fi
+        echo 'Control XenBus virtio-mmio frontend: absent'
         guest /bin/sh -s -- absent <"$inventory"
         return
     fi
-    id=$(qvm-prefs -- "$name" xid)
-    [[ $id =~ ^[1-9][0-9]*$ ]]
     f=/local/domain/$id/device/virtio-mmio/0
     b=/local/domain/0/backend/virtio/$id/0
     [[ $(xenstore-read "$f/backend") == "$b" && $(xenstore-read "$b/frontend") == "$f" ]]

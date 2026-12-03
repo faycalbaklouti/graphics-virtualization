@@ -4,7 +4,7 @@ This repository exercises the Qubes project's **opt-in virtio-GPU native context
 
 | Platform | What actually worked | What that does not establish |
 |---|---|---|
-| **Qubes 4.3.2 / Xen** | [A real UUID-opted-in disposable booted and bound the `virtio-mmio` XenBus frontend](evidence/private-qvm-xenbus.txt). [An opted-out disposable on the same kernel saw no virtio GPU](evidence/private-built-kernel-control.txt). Separately, [two qubes shared shader pixels via a grant](evidence/xen-grant.txt). | The XenBus node is **not** a DRM render node. No renderer ran in this test; stock DMA-BUF export failed in the separate grant test. No end-to-end Xen GPU draw or hardware acceleration is claimed. |
+| **Qubes 4.3.2 / Xen** | [An opted-in disposable enumerated a real virtio GPU and `/dev/dri/renderD128`](evidence/private-xen-drm.txt). A guest DRM ioctl returned the CROSS_DOMAIN capability; [a separate revoked control had no GPU in XML, XenBus or guest sysfs](evidence/private-xen-drm-control.txt). | The backend was started manually for that guest; this is not automatic lifecycle management. No graphics frame was drawn through the device, no native capset was offered, and no hardware acceleration was tested. |
 | **KVM / crosvm reference only** | [Qubes' device server conveyed two real Wayland frames to host Weston](qa/kvm/README.md); both captures matched 32,768 pixels. A separate virgl run rendered with host llvmpipe. | Not a Xen transport test, hardware result, or reason to enable virgl in Qubes. |
 
 ## Run a graphics check without a GPU
