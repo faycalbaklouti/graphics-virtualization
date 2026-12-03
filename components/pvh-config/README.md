@@ -9,7 +9,7 @@
 | Neither patch | No `<video>` element. Nothing changes. |
 | core-admin patched, libvirt unpatched | libvirt ignores `<video>` for PVH: the qube starts **without a GPU and without an error**. Install the libvirt change first. |
 | Both patched; libvirt **built without** the libxl capability macro | The translation refuses the opted-in configuration: `unsupported configuration: virtio video for PVH domains requires libxl support for virtio-mmio devices in PVH domains`. |
-| Both patched; libvirt built with the capability, **paired at runtime with the patched libxenlight** | libxl receives one virtio device: type `virtio,device16`, transport `mmio`, `grant_usage` 1, backend dom0. The separate [paused-domain `xl` test](../../evidence/private-paused-layout.txt) exercised the allocator on Xen, not this libvirt translation path. |
+| Both patched; libvirt built with the capability, **paired at runtime with the patched libxenlight** | [Real `qvm-start` on the private ISO lab](../../evidence/private-qvm-xenbus.txt) produced `virtio,device16`, transport `mmio`, `grant_usage=1`, and a 4 KiB MMIO page; the running guest saw the `virtio-mmio-0` XenBus node. No GPU server ran. |
 
 The tested HVM, PV, and non-opted-in PVH examples produced unchanged libvirt XML. This is a configuration comparison, not a rendering test.
 
