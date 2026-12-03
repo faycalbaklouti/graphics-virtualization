@@ -24,7 +24,7 @@ static void fail(const char *message)
 
 /* Don't let an unrelated card, legacy capset, or Mesa's software fallback
  * turn a CPU rendering check into apparent evidence for native contexts. */
-static int native_node(const char *path)
+static int virtio_node(const char *path, uint32_t *caps)
 {
     int fd = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY);
     if (fd == -1) {
@@ -38,21 +38,50 @@ static int native_node(const char *path)
         fail("not a virtio_gpu render node");
     drmFreeVersion(version);
 
-    uint32_t caps = 0;
     struct drm_virtgpu_getparam query = {
         .param = VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs,
-        .value = (uintptr_t)&caps,
+        .value = (uintptr_t)caps,
     };
     if (drmIoctl(fd, DRM_IOCTL_VIRTGPU_GETPARAM, &query) < 0) {
         perror("VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs");
         exit(EXIT_FAILURE);
     }
-    printf("virtio capset mask: %#" PRIx32 "\n", caps);
+    printf("virtio capset mask: %#" PRIx32 "\n", *caps);
+    return fd;
+}
+
+static int native_node(const char *path)
+{
+    uint32_t caps = 0;
+    int fd = virtio_node(path, &caps);
     uint32_t drm = UINT32_C(1) << VIRTIO_GPU_CAPSET_DRM;
     uint32_t cross = UINT32_C(1) << VIRTIO_GPU_CAPSET_CROSS_DOMAIN;
     if (caps != drm && caps != (drm | cross))
         fail("expected native DRM, optionally with cross-domain, and no other capsets");
     return fd;
+}
+
+static void cross_domain_info(const char *path)
+{
+    uint32_t mask = 0;
+    int fd = virtio_node(path, &mask);
+    if (mask != (UINT32_C(1) << VIRTIO_GPU_CAPSET_CROSS_DOMAIN))
+        fail("expected CROSS_DOMAIN only, not native or legacy capsets");
+    uint32_t caps[4] = {0};
+    struct drm_virtgpu_get_caps query = {
+        .cap_set_id = VIRTIO_GPU_CAPSET_CROSS_DOMAIN,
+        .cap_set_ver = 0,
+        .addr = (uintptr_t)caps,
+        .size = sizeof(caps),
+    };
+    if (drmIoctl(fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &query) < 0) {
+        perror("DRM_IOCTL_VIRTGPU_GET_CAPS");
+        exit(EXIT_FAILURE);
+    }
+    printf("CROSS_DOMAIN caps: %08" PRIx32 " %08" PRIx32 " %08" PRIx32
+           " %08" PRIx32 "\ncapset query only; no pixels drawn\n",
+           caps[0], caps[1], caps[2], caps[3]);
+    close(fd);
 }
 
 static GLuint shader(GLenum type, const char *text)
@@ -118,6 +147,10 @@ static void draw_and_read(const char *output)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--cross-domain-info") == 0) {
+        cross_domain_info(argv[2]);
+        return EXIT_SUCCESS;
+    }
     const char *output = NULL;
     if (argc >= 4 && strcmp(argv[argc - 2], "--write-rgba") == 0) {
         output = argv[argc - 1];
@@ -126,7 +159,8 @@ int main(int argc, char **argv)
     bool software = argc == 2 && strcmp(argv[1], "--llvmpipe") == 0;
     bool vtest = argc == 2 && strcmp(argv[1], "--vtest") == 0;
     if (!software && !vtest && !(argc == 3 && strcmp(argv[1], "--native") == 0))
-        fail("usage: render-check {--llvmpipe|--vtest|--native NODE} [--write-rgba FILE]");
+        fail("usage: render-check {--llvmpipe|--vtest|--native NODE} [--write-rgba FILE]\n"
+             "       render-check --cross-domain-info NODE");
 
     int fd = -1;
     struct gbm_device *gbm = NULL;

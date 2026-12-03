@@ -35,6 +35,8 @@ qa/render/render-check --native /dev/dri/renderD128
 
 This requires the development headers for EGL, GLES, GBM, libdrm, and the Linux virtio GPU UAPI; recent Mesa is the intended guest stack. The native check opens the named DRM render node, checks the kernel driver and guest-advertised capsets, and creates an EGL display from that GBM device. It refuses the wrong node, missing DRM capset, extra legacy capsets, or a reported Mesa software fallback. It is a **guest observation**, not attestation about the physical device on the other side. Do not run the software-control container, which forces software rendering, for the native test.
 
+For a qube deliberately configured with the **cross-domain-only** server, use `qa/render/render-check --cross-domain-info /dev/dri/renderD128`. It requires the `virtio_gpu` render node to offer exactly CROSS_DOMAIN and fetches its capability data through DRM. It does not require a host-visible blob window, create a rendering context or draw pixels; this is a discovery check.
+
 ## Upstream owns the implementation
 
 - [Qubes roadmap #8552](https://github.com/QubesOS/qubes-issues/issues/8552): native contexts, Wayland buffer sharing, per-qube control, hardening, testing and recovery are separate pieces.
