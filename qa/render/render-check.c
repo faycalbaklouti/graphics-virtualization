@@ -110,13 +110,14 @@ static void draw_and_read(void)
 int main(int argc, char **argv)
 {
     bool software = argc == 2 && strcmp(argv[1], "--llvmpipe") == 0;
-    if (!software && !(argc == 3 && strcmp(argv[1], "--native") == 0))
-        fail("usage: render-check --llvmpipe | --native /dev/dri/renderDNNN");
+    bool vtest = argc == 2 && strcmp(argv[1], "--vtest") == 0;
+    if (!software && !vtest && !(argc == 3 && strcmp(argv[1], "--native") == 0))
+        fail("usage: render-check --llvmpipe | --vtest | --native /dev/dri/renderDNNN");
 
     int fd = -1;
     struct gbm_device *gbm = NULL;
     EGLDisplay display;
-    if (software) {
+    if (software || vtest) {
         display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
     } else {
         fd = native_node(argv[2]);
@@ -144,8 +145,11 @@ int main(int argc, char **argv)
     if (!driver || !renderer)
         fail("no driver/renderer identity");
     printf("Mesa driver: %s\nGL renderer: %s\n", driver, renderer);
-    if (software) {
-        if (!strstr(renderer, "llvmpipe"))
+    if (vtest) {
+        if (!strcasestr(renderer, "virgl") || !strcasestr(renderer, "llvmpipe"))
+            fail("expected a virtual renderer backed by llvmpipe");
+    } else if (software) {
+        if (strcmp(driver, "swrast") || strncmp(renderer, "llvmpipe", 8))
             fail("this is not the llvmpipe software control");
     } else if (!strcmp(driver, "swrast") || !strcmp(driver, "kms_swrast") ||
                strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe")) {

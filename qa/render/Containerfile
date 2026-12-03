@@ -1,9 +1,10 @@
 FROM registry.fedoraproject.org/fedora:44
 RUN dnf -y install --setopt=install_weak_deps=False \
       gcc make pkgconf-pkg-config kernel-headers libdrm-devel libglvnd-devel \
-      mesa-libgbm-devel mesa-libEGL libglvnd-gles mesa-dri-drivers && dnf clean all
+      mesa-libgbm-devel mesa-libEGL libglvnd-gles mesa-dri-drivers \
+      virglrenderer-test-server && dnf clean all
 WORKDIR /test
-COPY Makefile render-check.c ./
+COPY Makefile render-check.c vtest.sh ./
 RUN make
 ENV LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 CMD ["./render-check", "--llvmpipe"]

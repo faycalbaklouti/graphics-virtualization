@@ -11,7 +11,15 @@ podman build -t qubes-render-check qa/render
 podman run --rm --network=none qubes-render-check
 ```
 
-The program compiles and draws a GLES triangle to an offscreen texture-sized framebuffer. Its fragment shader writes red and green to different pixels. It reads both pixels back, compares **all eight RGBA bytes**, and reports the Mesa driver and GL renderer. `--llvmpipe` fails if Mesa chose another renderer. This checks the workload, not a virtual device or a host-side mock native GPU.
+The program draws a GLES triangle to a two-pixel offscreen framebuffer. Its fragment shader writes red and green to different pixels. It reads both pixels back, compares **all eight RGBA bytes**, and reports the Mesa driver and GL renderer. `--llvmpipe` requires the local software driver. This checks the workload, not a virtual device or a host-side mock native GPU.
+
+To move the rendering into **another process**, run the same image with:
+
+```sh
+podman run --rm --network=none qubes-render-check sh ./vtest.sh
+```
+
+This uses upstream Mesa's `virpipe` client, virglrenderer's `virgl_test_server` and a server-side llvmpipe context. The renderer must report **both** virgl and llvmpipe before the pixel comparison runs. The private Unix socket and server last only for the test. This is a **non-native CI comparison**: it exercises a virtual graphics command stream, but not a kernel virtqueue, Qubes’ own server, native vendor commands, or Xen. Do not expose vtest to a VM or run it in dom0.
 
 Inside a test guest that **already has a native-context virtio GPU**, build and select its actual render node instead:
 
