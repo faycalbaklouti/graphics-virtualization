@@ -4,7 +4,7 @@ This repository exercises the Qubes project's **opt-in virtio-GPU native context
 
 | Platform | What actually worked | What that does not establish |
 |---|---|---|
-| **Qubes 4.3.2 / Xen** | [Two PVH qubes shared a shader's output via a Xen grant](evidence/xen-grant.txt). [UUID-bound admin selection](evidence/qubes-uuid-selection.txt) rejected permission copied from a disposable template or sibling. | The stock DMA-BUF export failed. No guest native-context GPU render is claimed. |
+| **Qubes 4.3.2 / Xen** | [Patched libxl published GPU device metadata for a paused PVH domain](evidence/private-paused-layout.txt). Separately, [two qubes shared shader pixels through a grant](evidence/xen-grant.txt), [UUID-bound selection rejected a copied opt-in](evidence/qubes-uuid-selection.txt), and [a stock control saw no GPU](evidence/private-guest-inventory.txt). | The paused domain never ran its driver. Stock DMA-BUF export failed. No end-to-end Xen GPU draw or hardware acceleration has been demonstrated. |
 | **KVM / crosvm reference only** | [Qubes' device server conveyed two real Wayland frames to host Weston](qa/kvm/README.md); both captures matched 32,768 pixels. A separate virgl run rendered with host llvmpipe. | Not a Xen transport test, hardware result, or reason to enable virgl in Qubes. |
 
 ## Run a graphics check without a GPU

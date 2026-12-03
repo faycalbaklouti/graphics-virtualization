@@ -1,0 +1,94 @@
+#!/bin/bash
+# Isolated test dom0 only. This tests libxl, not the Qubes opt-in or guest DRM.
+set -euo pipefail
+if [[ $# != 2 || $1 != --private-lab || $2 != /run/* ]]; then
+    echo 'usage: bash paused-layout --private-lab /run/<root-owned directory containing xl and libxenlight.so.4.19>' >&2
+    exit 2
+fi
+tools=$2
+[[ $(stat -c '%u:%a' "$tools") == 0:700 && -x $tools/xl && -f $tools/libxenlight.so.4.19 ]]
+if pgrep -f '(^|/)xen-vhost-frontend([[:space:]]|$)' >/dev/null; then
+    echo 'Stop: this metadata test requires a lab with no frontend listening.' >&2
+    exit 1
+fi
+xl() { env LD_LIBRARY_PATH="$tools" "$tools/xl" "$@"; }
+resolved=$(LD_LIBRARY_PATH="$tools" ldd "$tools/xl" | awk '$1=="libxenlight.so.4.19" {print $3}')
+[[ $resolved == "$tools/libxenlight.so.4.19" ]]
+printf 'libxenlight: %s\n' "$resolved"
+rpm -q xen-hypervisor
+xl info >/dev/null
+uuid=$(uuidgen)
+name=vg-layout-${uuid:0:12}
+kernel=/var/lib/qubes/vm-kernels/$(qubes-prefs default-kernel)/vmlinuz
+[[ -r $kernel ]]
+cfg=$(mktemp "$tools/config.XXXXXXXX")
+cleanup() {
+    local rc=$? id
+    trap - EXIT
+    if id=$(xl domid "$name" 2>/dev/null) && [[ $id =~ ^[1-9][0-9]*$ ]]; then
+        if [[ $(xenstore-read "/local/domain/$id/vm") != "/vm/$uuid" ]]; then
+            echo "Unexpected UUID for $name; refusing to destroy it." >&2
+            exit 1
+        fi
+        xl destroy "$name" || exit 1
+        if xl domid "$name" >/dev/null 2>&1; then
+            echo "Test domain $name still exists" >&2
+            exit 1
+        fi
+        # Without a listening daemon libxl can report a backend timeout and
+        # then force removal. Check the store rather than trusting destroy's RC.
+        local parent entries
+        for parent in /local/domain /libxl /local/domain/0/backend; do
+            entries=$(xenstore-list "$parent") || exit 1
+            if [[ $parent == /local/domain/0/backend ]]; then
+                if grep -Fxq virtio <<<"$entries"; then
+                    entries=$(xenstore-list "$parent/virtio") || exit 1
+                else
+                    continue
+                fi
+            fi
+            if grep -Fxq "$id" <<<"$entries"; then
+                echo "Residual entry for $id under $parent" >&2
+                exit 1
+            fi
+        done
+        echo "Removed $name (domid $id); frontend, backend and libxl records absent"
+    fi
+    rm -- "$cfg"
+    exit "$rc"
+}
+trap cleanup EXIT
+cat >"$cfg" <<EOF
+name = "$name"
+uuid = "$uuid"
+type = "pvh"
+memory = 256
+vcpus = 1
+kernel = "$kernel"
+virtio = [ "backend=0,transport=mmio,grant_usage=1,type=virtio,device16" ]
+EOF
+xl create -p -e "$cfg"
+id=$(xl domid "$name")
+[[ $id =~ ^[1-9][0-9]*$ ]]
+xl list "$name" | awk -v n="$name" '$1==n {print; paused=($5 ~ /p/)} END {exit !paused}'
+f=/local/domain/$id/device/virtio-mmio/0
+b=/local/domain/0/backend/virtio/$id/0
+expect() {
+    local got
+    got=$(xenstore-read "$1")
+    printf '%s = %s\n' "$1" "$got"
+    [[ $got == "$2" ]]
+}
+expect "$f/backend" "$b"
+expect "$b/frontend" "$f"
+expect "$f/backend-id" 0
+expect "$b/type" virtio,device16
+expect "$b/transport" mmio
+expect "$b/grant_usage" 1
+base=$(xenstore-read "$b/base")
+size=$(xenstore-read "$b/size")
+[[ $base =~ ^0x[0-9a-fA-F]+$ && $size =~ ^0x[0-9a-fA-F]+$ ]]
+printf 'MMIO base=%s size=%s\n' "$base" "$size"
+((size == 4096 && base >= 0xfc000000 && base + size <= 0x100000000 && (base % size) == 0))
+# The domain has never run. Neither an event channel nor a render node is expected.
+echo 'Paused-domain metadata verified; guest discovery and rendering not tested.'
