@@ -1,0 +1,26 @@
+# Build and exercise the upstream server without installing build tools in dom0.
+ARG FEDORA=44
+FROM registry.fedoraproject.org/fedora:${FEDORA} AS build
+RUN dnf -y install --setopt=install_weak_deps=False \
+      cargo gcc git-core pkgconf-pkg-config virglrenderer-devel && dnf clean all
+ARG UPSTREAM=b81683f9b12d2e6aa3713da060af6aea92660d7b
+ARG TRANSPORT=xen
+WORKDIR /src
+RUN git init --quiet && git remote add origin https://github.com/QubesOS/qubes-virtgpu-host \
+    && git fetch --depth=1 origin "$UPSTREAM" && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$UPSTREAM"
+RUN set -eu; case "$TRANSPORT" in \
+      xen) set -- --features xen ;; \
+      kvm) set -- ;; \
+      *) echo 'TRANSPORT must be xen or kvm' >&2; exit 2 ;; \
+    esac; \
+    export CARGO_BUILD_JOBS=3; \
+    cargo test --locked "$@"; \
+    cargo build --release --locked "$@"; \
+    install -m 0755 target/release/qubes-virtgpu-host /usr/local/bin/
+
+FROM registry.fedoraproject.org/fedora:${FEDORA}
+RUN dnf -y install --setopt=install_weak_deps=False virglrenderer && dnf clean all
+COPY --from=build /usr/local/bin/qubes-virtgpu-host /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/qubes-virtgpu-host"]
+CMD ["--help"]

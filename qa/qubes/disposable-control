@@ -1,0 +1,31 @@
+#!/bin/sh
+# Run in test dom0, with an administrator-built target-compatible binary on
+# stdin. The binary is transferred to the disposable; never execute it in dom0.
+set -eu
+if [ "$#" != 1 ] || [ -t 0 ]; then
+    echo 'usage: disposable-control DISPOSABLE_TEMPLATE < render-check' >&2
+    exit 2
+fi
+exec qvm-run --dispvm="$1" --no-gui --pass-io --no-color-output --no-color-stderr \
+    --no-shell -- /bin/sh -c '
+    set -eu
+    umask 077
+    work=$(mktemp -d)
+    trap '\''rm -f "$work/render-check"; rmdir "$work"'\'' EXIT
+    cat > "$work/render-check"
+    chmod 700 "$work/render-check"
+    printf "qube: "; qubesdb-read /name
+    printf "kernel: "; uname -r
+    # Device 16 is the virtio GPU, even if its kernel driver is not bound.
+    test -d /sys/bus/virtio/devices
+    for file in /sys/bus/virtio/devices/*/device; do
+        [ -f "$file" ] || continue
+        device=$(cat "$file")
+        if [ "$((device))" -eq 16 ]; then
+            echo "Unexpected virtio GPU in software-only control" >&2
+            exit 1
+        fi
+    done
+    echo "virtio GPU devices: 0"
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$work/render-check" --llvmpipe
+'

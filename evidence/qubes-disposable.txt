@@ -1,0 +1,20 @@
+Qubes R4.3.2 AWS nested lab, December 3, 2026:
+  xen-hypervisor-4.19.6-6.fc41.x86_64
+  qubes-core-dom0-4.3.53-1.fc41.noarch
+  xen-vhost-frontend and qubes-virtgpu-host not installed in dom0.
+
+qa/qubes/disposable-control default-dvm with the Fedora 44 render-check
+executable on stdin. VMExec ran the guest check; dom0 did not execute the
+graphics binary.
+
+VGPU_CONTROL_BEGIN
+qube: disp5849
+kernel: 6.18.64-1.qubes.fc41.x86_64
+virtio GPU devices: 0
+Mesa driver: swrast
+GL renderer: llvmpipe (LLVM 22.1.8, 256 bits)
+RGBA8: ff0000ff 00ff00ff
+VGPU_CONTROL_EXIT=0
+
+Post-run dom0 inventory: disp5849 absent.
+This is the default/no-device control, not proof of per-qube native acceleration.

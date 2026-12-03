@@ -1,0 +1,13 @@
+Source: QubesOS/qubes-virtgpu-host b81683f9b12d2e6aa3713da060af6aea92660d7b
+Host: remote AWS Linux machine; build and executable tests in Fedora 44 containers.
+
+cargo test --locked --features xen
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+The components/virtgpu-host/Containerfile also built the release executable.
+Running it with --capset virgl2 --socket-path /tmp/ci.sock:
+error: invalid value 'virgl2' for '--capset <CAPSET>'
+  [possible values: cross-domain, drm]
+Exit: 2
+
+This tests the build and CLI, not data-path isolation or a live Xen GPU.

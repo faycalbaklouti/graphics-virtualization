@@ -38,3 +38,20 @@ This requires the development headers for EGL, GLES, GBM, libdrm, and the Linux 
 - [Qubes Xen vhost frontend](https://github.com/QubesOS/xen-vhost-frontend/tree/xenbus) and the Linux virtio GPU driver own the transport. Do not replace grant mappings with unrestricted access to guest RAM.
 
 Measured results and the exact scope of each run are in [`evidence/`](evidence/). Nothing here changes a qube's devices by default.
+
+## Reproduce the backend build and the Qubes control
+
+```sh
+podman build -t qubes-virtgpu-xen components/virtgpu-host
+podman run --rm --network=none qubes-virtgpu-xen --help
+```
+
+This builds the pinned, unmodified upstream binary with `--features xen`, using its own `Cargo.lock` and tests. Pass `--build-arg TRANSPORT=kvm` for a non-Xen build. The image is a build/test artifact, not a recommendation to give a container broad Xen privileges. No virtual device is attached by these commands.
+
+In a **test dom0**, to repeat the no-device control with a trusted binary built for the disposable template:
+
+```sh
+sh qa/qubes/disposable-control default-dvm < render-check
+```
+
+The script uses Qubes' existing `qvm-run --dispvm` lifecycle. It inventories virtio device IDs, then runs the shader in the disposable. A GPU on the bus is a failure even if Mesa chose to ignore it. The reference run and teardown are recorded in `evidence/qubes-disposable.txt`.
