@@ -41,7 +41,8 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 0' TERM
+trap 'exit 1' HUP INT
 qubes-virtgpu-host --capset "$caps" --socket-path "$socket" &
 pid=$!
 wait "$pid"
