@@ -9,11 +9,14 @@ query=$2
 suffix=$(cut -c1-8 /proc/sys/kernel/random/uuid)
 allow="vga-$suffix"
 deny="vgn-$suffix"
+base="vgt-$suffix"
 owned=()
 cleanup() {
     local rc=$?
     trap - EXIT
-    for vm in "${owned[@]}"; do
+    local i vm
+    for ((i=${#owned[@]}-1; i>=0; --i)); do
+        vm=${owned[i]}
         if qvm-check --running "$vm" >/dev/null; then qvm-kill "$vm" || rc=1; fi
         if qvm-check "$vm" >/dev/null; then qvm-remove -f "$vm" || rc=1; fi
         if qvm-check "$vm" >/dev/null; then rc=1; fi
@@ -22,8 +25,15 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+template=$(qvm-prefs -- "$1" template)
+qvm-create --class AppVM --template "$template" --label red "$base"
+owned+=("$base")
+qvm-prefs "$base" netvm ''
+qvm-prefs "$base" template_for_dispvms True
+parent_value="native:$(qvm-prefs "$base" uuid)"
+qvm-features "$base" lab.virtgpu "$parent_value"
 for vm in "$allow" "$deny"; do
-    qvm-create --class DispVM --template "$1" --label red "$vm"
+    qvm-create --class DispVM --template "$base" --label red "$vm"
     owned+=("$vm")
     qvm-prefs "$vm" netvm ''
     qvm-prefs "$vm" maxmem 768
@@ -35,14 +45,25 @@ must_deny() {
     [[ -z $selection ]]
 }
 must_deny "$allow"
+must_deny "$deny"
+[[ $(qvm-features "$allow" lab.virtgpu) == "$parent_value" ]]
+[[ $(qvm-features "$deny" lab.virtgpu) == "$parent_value" ]]
+echo 'both disposables copied the test template value; neither was selected'
+qvm-features --unset "$deny" lab.virtgpu
 xid=$(qvm-prefs "$allow" xid)
+uuid=$(qvm-prefs "$allow" uuid)
 for mode in cross-domain native; do
-    qvm-features "$allow" lab.virtgpu "$mode"
+    qvm-features "$allow" lab.virtgpu "$mode:$uuid"
     selection=$(sh "$query" "$allow")
     [[ $selection == "$xid $mode" ]]
     echo "$allow selected: $selection"
     must_deny "$deny"
+    qvm-features "$deny" lab.virtgpu "$(qvm-features "$allow" lab.virtgpu)"
+    must_deny "$deny"
+    qvm-features --unset "$deny" lab.virtgpu
 done
+qvm-features "$allow" lab.virtgpu native
+must_deny "$allow"
 qvm-features "$allow" lab.virtgpu 0
 must_deny "$allow"
 qvm-features --unset "$allow" lab.virtgpu

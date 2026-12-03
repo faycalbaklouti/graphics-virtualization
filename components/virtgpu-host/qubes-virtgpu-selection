@@ -8,13 +8,18 @@ if [ "$#" != 1 ]; then
 fi
 qube=$1
 case $qube in ''|dom0|*[!A-Za-z0-9_-]*|-*) exit 2 ;; esac
-# Use this qube's own feature, not an inherited template setting. An absent
-# feature or Admin API denial must never launch a server.
-if ! mode=$(qvm-features -- "$qube" lab.virtgpu); then
+# A new disposable copies the template's features, but has a different UUID.
+if ! selection=$(qvm-features -- "$qube" lab.virtgpu); then
     echo "No explicit lab.virtgpu permission for $qube" >&2
     exit 1
 fi
-case $mode in cross-domain|native) ;; *) echo "Graphics disabled for $qube" >&2; exit 1 ;; esac
+uuid=$(qvm-prefs -- "$qube" uuid)
+[ -n "$uuid" ] || exit 1
+case $selection in
+    "cross-domain:$uuid") mode=cross-domain ;;
+    "native:$uuid") mode=native ;;
+    *) echo "No matching graphics opt-in for $qube" >&2; exit 1 ;;
+esac
 xid=$(qvm-prefs -- "$qube" xid)
 case $xid in ''|0*|*[!0-9]*) echo "$qube has no running guest domain ID" >&2; exit 1 ;; esac
 if [ "${#xid}" -gt 5 ] || [ "$xid" -ge 32752 ]; then

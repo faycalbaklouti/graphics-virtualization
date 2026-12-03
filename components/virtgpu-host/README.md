@@ -1,6 +1,6 @@
 # Test backend for one qube
 
-`qubes-virtgpu-selection` reads a qube's own `lab.virtgpu` feature through the existing Qubes Admin API. It prints `DOMAIN_ID cross-domain` or `DOMAIN_ID native` only for an opted-in, running guest. It returns a nonzero status for a missing, disabled or unsupported value. This is a lab feature, not an upstream Qubes property. Checking it does not attach hardware.
+`qubes-virtgpu-selection` reads a qube's `lab.virtgpu` feature through the existing Qubes Admin API. Its value must be `MODE:UUID` for **this** qube. Qubes copies feature values when creating a disposable; a copied value names the original qube, not the new one. Bare modes from earlier revisions are rejected. The query prints `DOMAIN_ID cross-domain` or `DOMAIN_ID native` only for an opted-in, running guest. It returns a nonzero status for missing, copied, disabled or unsupported settings. This is a lab feature, not an upstream Qubes property. Checking it does not attach hardware.
 
 `qubes-virtgpu-lab` starts the existing `qubes-virtgpu-host` executable with a socket layout compatible with the optional `--per-domain-sockets` Xen frontend patch. The launcher accepts one GPU per active domain. It rejects dom0, requires an administrator-supplied private runtime directory, and refuses to replace an existing domain's directory or socket. It runs in the foreground; termination of the launcher stops its server and removes its socket.
 
@@ -12,7 +12,7 @@
 Example of **selection only** in a test admin domain:
 
 ```sh
-qvm-features my-test-qube lab.virtgpu cross-domain
+qvm-features my-test-qube lab.virtgpu "cross-domain:$(qvm-prefs my-test-qube uuid)"
 sh components/virtgpu-host/qubes-virtgpu-selection my-test-qube
 qvm-features --unset my-test-qube lab.virtgpu
 ```
