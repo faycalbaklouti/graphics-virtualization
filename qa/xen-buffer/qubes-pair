@@ -1,41 +1,79 @@
 #!/bin/bash
 # Lab only. Run in test dom0 with two trusted guest binaries passed as files.
 set -euo pipefail
-if [[ $# != 4 || ! -f $2 || ! -f $3 || ! $4 =~ ^(grant|dmabuf)$ ]]; then
-    echo 'usage: qubes-pair DISP_TEMPLATE RENDER_CHECK_BINARY GRANT_FRAME_BINARY {grant|dmabuf}' >&2
+usage() {
+    echo 'usage: qubes-pair [--private-lab-receiver-kernel RELEASE] DISP_TEMPLATE RENDER_CHECK_BINARY GRANT_FRAME_BINARY {grant|dmabuf}' >&2
     exit 2
+}
+receiver_kernel=
+if [[ ${1:-} == --private-lab-receiver-kernel ]]; then
+    [[ $# == 6 && $2 =~ ^[a-zA-Z0-9_.+-]+-virtgpu-guest$ ]] || usage
+    receiver_kernel=$2
+    shift 2
+fi
+if [[ $# != 4 || ! -f $2 || ! -f $3 || ! $4 =~ ^(grant|dmabuf)$ ]]; then
+    usage
+fi
+if [[ -n $receiver_kernel ]]; then
+    default=$(qubes-prefs default-kernel)
+    if [[ -z $default || $default == "$receiver_kernel" || ! -r /var/lib/qubes/vm-kernels/$receiver_kernel/modules.img ]]; then
+        echo 'the receiver kernel must be staged and must not be the default guest kernel' >&2
+        exit 2
+    fi
 fi
 suffix=$(cut -c1-8 /proc/sys/kernel/random/uuid)
 producer="vgp-$suffix"
 consumer="vgc-$suffix"
 owned=()
+declare -A uuids=()
 cleanup() {
-    local rc=$?
+    local rc=$? i name current
     trap - EXIT
-    for name in "${owned[@]}"; do
+    for ((i=${#owned[@]}-1; i>=0; i--)); do
+        name=${owned[i]}
+        # A name without a recorded UUID was created moments ago and never started.
+        if [[ -n ${uuids[$name]-} ]] && { ! current=$(qvm-prefs -- "$name" uuid) || [[ $current != "${uuids[$name]}" ]]; }; then
+            printf 'Identity of %s not confirmed; leaving it untouched\n' "$name" >&2
+            rc=1
+            continue
+        fi
         if qvm-check --running "$name" >/dev/null; then
             qvm-kill "$name" || rc=1
         fi
         if qvm-check "$name" >/dev/null; then
             qvm-remove --force "$name" || rc=1
         fi
-        if qvm-check "$name" >/dev/null; then rc=1; fi
+        if qvm-check "$name" >/dev/null; then rc=1; else printf 'Removed %s\n' "$name"; fi
     done
     exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 guest() {
-    qvm-run -p --no-gui --no-color-output --no-color-stderr --no-shell -- "$@"
+    qvm-run -p --no-autostart --no-gui --no-color-output --no-color-stderr --no-shell -- "$@"
 }
 for name in "$producer" "$consumer"; do
     qvm-create --class DispVM --template "$1" --label red "$name"
     owned+=("$name")
+    uuids[$name]=$(qvm-prefs -- "$name" uuid)
     qvm-prefs "$name" netvm ''
+    qvm-prefs "$name" guivm ''
     qvm-prefs "$name" virt_mode pvh
     qvm-prefs "$name" vcpus 1
     qvm-prefs "$name" maxmem 768
+    if [[ -n $receiver_kernel && $name == "$consumer" ]]; then
+        qvm-prefs -- "$name" kernel "$receiver_kernel"
+    fi
     qvm-start "$name"
+    release=$(guest "$name" /bin/uname -r)
+    printf '%s uname: %s\n' "$name" "$release"
+    if [[ -n $receiver_kernel ]]; then
+        if [[ $name == "$consumer" && $release != "$receiver_kernel" ]] ||
+            [[ $name == "$producer" && $release == "$receiver_kernel" ]]; then
+            echo 'only the consumer may run the receiver kernel' >&2
+            exit 1
+        fi
+    fi
     guest "$name" /bin/sh -c 'set -eu; umask 077; mkdir /tmp/graphics-check; cat > /tmp/graphics-check/grant-frame; chmod 700 /tmp/graphics-check/grant-frame' < "$3"
 done
 guest "$producer" /bin/sh -c 'set -eu; umask 077; cd /tmp/graphics-check; cat > render-check; chmod 700 render-check; LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ./render-check --llvmpipe --write-rgba pixels' < "$2"
@@ -46,6 +84,12 @@ coproc PUBLISHER { guest "$producer" timeout 45 /tmp/graphics-check/grant-frame 
 pid=$PUBLISHER_PID
 read -rt 25 -u "${PUBLISHER[0]}" ref
 [[ $ref =~ ^[0-9]{1,10}$ ]]
-guest "$consumer" timeout 25 /tmp/graphics-check/grant-frame "$4" "$source_id" "$ref" </dev/null
-printf K >&"${PUBLISHER[1]}"
-wait "$pid"
+consumer_rc=0 publisher_rc=0
+guest "$consumer" timeout 25 /tmp/graphics-check/grant-frame "$4" "$source_id" "$ref" </dev/null || consumer_rc=$?
+# Let the publisher release its page on both the pass and the export-error path.
+if ((consumer_rc == 0)); then ack=K; else ack=F; fi
+printf %s "$ack" >&"${PUBLISHER[1]}"
+wait "$pid" || publisher_rc=$?
+printf 'Consumer exit: %d; publisher exit: %d\n' "$consumer_rc" "$publisher_rc"
+if ((consumer_rc != 0)); then exit "$consumer_rc"; fi
+exit "$publisher_rc"

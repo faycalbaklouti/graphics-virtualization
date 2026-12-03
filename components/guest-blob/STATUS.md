@@ -5,6 +5,7 @@ No guest-buffer export patch is shipped here. A [scratch build](evidence/compile
 | Observation | What it establishes |
 |---|---|
 | [Two disposable PVH guests shared eight expected pixel bytes through a grant](../../evidence/xen-grant.txt). The separate stock DMA-BUF export returned `EINVAL`. | The grant was usable by that guest peer; export was not successful on that setup. |
+| With the experimental guest kernel on the **receiving** disposable only, [the same export returned a 4096-byte DMA-BUF](../../evidence/private-dmabuf-guest-kernel-receiver.txt) in three runs. The [stock receiver on that lab](../../evidence/private-dmabuf-stock-receiver.txt) again returned `EINVAL`. | A PVH domain running that kernel can export a page granted to it. The GPU server runs in dom0, a PV domain on that lab, and no consumer imported the buffer. |
 | [A selected guest opened a real virtio DRM node](../../evidence/private-xen-drm.txt) and fetched the CROSS_DOMAIN capability. | Control traffic worked. No graphics buffers were presented or compared through that node. |
 | The maintained [rutabaga guest-blob change](https://github.com/magma-gpu/rutabaga_gfx/pull/81) and the proposed [vm-memory export interface](https://github.com/rust-vmm/rust-vmm/pull/181) address parts of the path. | Build compatibility is not runtime interoperability. Guest-owned exports and host-owned native-buffer imports require different evidence. |
 
