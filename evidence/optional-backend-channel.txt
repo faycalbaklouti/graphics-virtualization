@@ -1,0 +1,17 @@
+Pinned Qubes server b81683f9. Test input: valid GET_CAPSET_INFO for index 0,
+using rust-vmm's split descriptor ring, real device handler and Rutabaga.
+No backend-request socket is supplied; the Xen frontend pin does not request one.
+The test checks the used ring, response type, and returned cross-domain capset ID.
+
+Before (new test only, no production change):
+test query_cross_domain_without_a_backend_request_channel ... FAILED
+called `Result::unwrap()` on an `Err` value: Custom { kind: Other, error: "backend comm channel missing" }
+
+After (patch commit 1228a41c816b05e7b7fae0df4ee7403eae297276):
+cargo test --locked                          9 upstream + 1 integration passed
+cargo test --locked --features xen           9 upstream + 1 integration passed
+cargo build --locked --features xen          passed
+
+Known baseline Cargo manifest warning: workspace lints not explicitly inherited.
+No warnings were disabled. This is a device control-queue test, not a live
+Xen MMIO/interrupt test or a GPU buffer-mapping test.

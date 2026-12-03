@@ -9,6 +9,8 @@ WORKDIR /src
 RUN git init --quiet && git remote add origin https://github.com/QubesOS/qubes-virtgpu-host \
     && git fetch --depth=1 origin "$UPSTREAM" && git checkout --detach FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "$UPSTREAM"
+COPY 0001-optional-backend-channel.patch /tmp/qubes-capset.patch
+RUN git apply --check /tmp/qubes-capset.patch && git apply /tmp/qubes-capset.patch
 RUN set -eu; case "$TRANSPORT" in \
       xen) set -- --features xen ;; \
       kvm) set -- ;; \
