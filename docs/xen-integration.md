@@ -23,4 +23,6 @@ On the **private Xen 4.19.5-2 lab**, a side-by-side `xl`/libxenlight build (libx
 
 The [no-device inventory on private Xen](../evidence/private-guest-inventory.txt) and the [software rendering baseline](../evidence/qubes-disposable.txt) are separate from this source analysis. No stock-Qubes installation procedure follows from the source table.
 
+The experimental guest kernel was subsequently booted in a [networkless PVH control with its opt-in removed](../evidence/private-built-kernel-control.txt). Unlike the stock control, it had the same grant and driver configuration intended for the opted-in guest. `qa/qubes/disposable-attachment --private-lab-control` checks that negative case only. The full fixture additionally requires an initialized Xen event channel, matching render node and a CROSS_DOMAIN-only DRM query; passing the control alone does not satisfy those checks.
+
 For native hardware, [`--gpu-device` is not a strict device selector](../components/gpu-selection/README.md) at the source pins examined. The proposed selector patch was withdrawn, and no GPU was provisioned for this lab. A capset listing is not evidence that a particular vendor's hardware rendered a frame.

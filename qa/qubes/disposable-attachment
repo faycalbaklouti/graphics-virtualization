@@ -1,0 +1,83 @@
+#!/bin/bash
+# Run only on the private attachment test hypervisor, after lab setup.
+# Compares the same guest kernel on both sides; does not draw a frame.
+set -euo pipefail
+if [[ $# != 5 || ( $1 != --private-lab && $1 != --private-lab-control ) ]]; then
+    echo 'usage: bash disposable-attachment {--private-lab|--private-lab-control} DVM_TEMPLATE GUEST_KERNEL GUEST_INVENTORY RENDER_CHECK' >&2
+    exit 2
+fi
+template=$2 kernel=$3 inventory=$4 probe=$5
+[[ $template =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ && $kernel =~ ^[a-zA-Z0-9_.+-]+-virtgpu-guest$ ]]
+[[ -s $inventory && -s $probe && -r /var/lib/qubes/vm-kernels/$kernel/modules.img ]]
+[[ $(qubes-prefs default-kernel) != "$kernel" ]]
+tag=$(uuidgen)
+name= uuid=
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [[ -n $uuid ]]; then
+        if [[ $(qvm-prefs -- "$name" uuid) != "$uuid" ]]; then
+            echo "Ownership of $name not confirmed; not removing it" >&2
+            exit 1
+        fi
+        if qvm-check -q --running "$name"; then
+            qvm-shutdown --wait --timeout 45 -- "$name" || exit 1
+        fi
+        if qvm-check -q "$name"; then qvm-remove --force -- "$name" || exit 1; fi
+        if qvm-check -q "$name"; then echo "$name still exists" >&2; exit 1; fi
+        echo "Removed $name"
+    fi
+    exit "$rc"
+}
+guest() {
+    qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr --no-shell -- "$name" "$@"
+}
+one() (
+    trap cleanup EXIT
+    mode=$1
+    name="vg-${mode}-${tag:0:8}"
+    qvm-create --class DispVM --template "$template" --label red "$name"
+    uuid=$(qvm-prefs -- "$name" uuid)
+    [[ -n $uuid ]]
+    qvm-prefs "$name" netvm ''
+    qvm-prefs "$name" virt_mode pvh
+    qvm-prefs "$name" memory 768
+    qvm-prefs "$name" maxmem 768
+    qvm-prefs "$name" vcpus 1
+    qvm-prefs "$name" kernel "$kernel"
+    qvm-features -- "$name" no-nomodeset 1
+    qvm-features -- "$name" lab.virtgpu "cross-domain:$uuid"
+    if [[ $mode == absent ]]; then qvm-features --unset -- "$name" lab.virtgpu; fi
+    printf 'Expected %s: %s UUID=%s guest-kernel=%s\n' "$mode" "$name" "$uuid" "$kernel"
+    qvm-start -- "$name"
+    release=$(guest /bin/uname -r)
+    printf 'Guest uname: %s\n' "$release"
+    [[ $release == "$kernel" ]]
+    if [[ $mode == absent ]]; then
+        guest /bin/sh -s -- absent <"$inventory"
+        return
+    fi
+    id=$(qvm-prefs -- "$name" xid)
+    [[ $id =~ ^[1-9][0-9]*$ ]]
+    f=/local/domain/$id/device/virtio-mmio/0
+    b=/local/domain/0/backend/virtio/$id/0
+    [[ $(xenstore-read "$f/backend") == "$b" && $(xenstore-read "$b/frontend") == "$f" ]]
+    for key in "$b/type" "$b/grant_usage" "$b/state" "$f/state" "$f/event-channel"; do
+        value=$(xenstore-read "$key")
+        printf '%s = %s\n' "$key" "$value"
+        case $key in
+            */type) [[ $value == virtio,device16 ]] ;;
+            */grant_usage) [[ $value == 1 ]] ;;
+            */state) [[ $value == 4 ]] ;;
+            */event-channel) [[ $value =~ ^[1-9][0-9]*$ ]] ;;
+        esac
+    done
+    guest /bin/sh -ec 'umask 077; mkdir "$HOME/.virtgpu-check"; cat >"$HOME/.virtgpu-check/probe"; chmod 700 "$HOME/.virtgpu-check/probe"' <"$probe"
+    guest /bin/sh -ec 'exec /bin/sh -s -- present "$HOME/.virtgpu-check/probe"' <"$inventory"
+)
+one absent
+if [[ $1 == --private-lab-control ]]; then
+    echo 'Control only: guest boot and GPU absence checked; no attachment or rendering tested.'
+    exit 0
+fi
+one present

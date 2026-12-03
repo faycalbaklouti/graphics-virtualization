@@ -1,0 +1,33 @@
+#!/bin/bash
+# Stage a checked, guest-only bundle in private test dom0; never select it.
+set -euo pipefail
+if [[ $# != 3 || $1 != --private-lab || ! $3 =~ ^[a-zA-Z0-9_.+-]+-virtgpu-guest$ ]]; then
+    echo 'usage: bash stage-guest-kernel --private-lab BUNDLE_PARENT GUEST_RELEASE' >&2
+    exit 2
+fi
+src=$(realpath "$2")
+k=$3
+base=/var/lib/qubes/vm-kernels
+default=$(qubes-prefs default-kernel)
+[[ -n $default && $default != "$k" && ! -e $base/$k && ! -L $base/$k ]]
+manifest=$src/$k.SHA256SUMS
+files=(vmlinuz initramfs modules.img default-kernelopts-common.txt memory-hotplug-supported)
+for f in "${files[@]}"; do
+    [[ -f $src/$k/$f && ! -L $src/$k/$f ]]
+done
+[[ -f $manifest && ! -L $manifest && -d $src/$k && ! -L $src/$k ]]
+# Accept exactly the five guest files, each hashed once, from the trusted share.
+diff -u <(printf '%s\n' "${files[@]/#/$k/}" | sort) \
+    <(awk 'length($1)==64 && $1~/^[0-9a-f]+$/ && NF==2 {print $2; next} {exit 1}' "$manifest" | sort)
+[[ $(wc -l <"$manifest") == 5 ]]
+work=$(mktemp -d "$base/.virtgpu-stage.XXXXXXXX")
+trap 'rm -r --one-file-system -- "$work"' EXIT
+mkdir -m 0755 "$work/$k"
+for f in "${files[@]}"; do
+    install -m 0644 "$src/$k/$f" "$work/$k/$f"
+done
+(cd "$work" && sha256sum -c "$manifest")
+[[ $(qubes-prefs default-kernel) == "$default" ]]
+mv -Tn -- "$work/$k" "$base/$k"
+[[ ! -e $work/$k ]]
+printf 'Staged %s; default guest kernel unchanged: %s\n' "$k" "$default"
