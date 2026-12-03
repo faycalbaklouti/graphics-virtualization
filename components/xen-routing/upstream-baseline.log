@@ -1,5 +1,5 @@
 # Upstream QubesOS/xen-vhost-frontend, branch xenbus, commit 3c14c57b16212d9c722d40b24cc9ad788ed2be03, unmodified.
-# Scope: AWS build host without Xen; rootless podman; Fedora 44 rustc/cargo 1.100.0, clippy 0.1.100, rustfmt 1.11.0.
+# Scope: AWS build host without Xen; rootless podman; rustc 1.100.0 (0ef1bc386 2026-11-09) (Fedora 1.100.0-1.fc44), clippy 0.1.100, rustfmt 1.11.0.
 # Every line below is copied verbatim from the raw logs in receipt.tar.xz; sections marked 'excerpt' omit lines.
 
 ### RUSTFLAGS="-D warnings" cargo build --locked   -> exit 101: upstream does not build with warnings denied (cargo progress lines omitted)
@@ -68,11 +68,11 @@ warning: `xen-vhost-frontend` (bin "xen-vhost-frontend") generated 13 warnings
 error: could not compile `xen-vhost-frontend` (bin "xen-vhost-frontend") due to 1 previous error; 13 warnings emitted
 
 ### cargo fmt -- --check   -> exit 1 (excerpt: files rustfmt would change)
-Diff in /work/src/src/supported_devices.rs:8:
-Diff in /work/src/src/xec.rs:26:
-Diff in /work/src/src/xfm.rs:29:
+Diff in /work/scratch/upstream/src/supported_devices.rs:8:
+Diff in /work/scratch/upstream/src/xec.rs:26:
+Diff in /work/scratch/upstream/src/xfm.rs:29:
 
 ### cargo build --locked; cargo test --locked   -> exit 0, exit 0 (excerpt: without -D warnings upstream builds; it has no tests)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.90s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.27s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

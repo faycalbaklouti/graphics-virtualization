@@ -1,4 +1,4 @@
-From acceae7546b5ba4f98d725cdf7a5e55180f4de8e Mon Sep 17 00:00:00 2001
+From 3c6641d3be7ecd2ae9ef2924db54873dbd011042 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 15:15:15 +0000
 Subject: [PATCH] device: Add opt-in per-domain vhost-user socket names
@@ -15,13 +15,14 @@ directory and each device connects to
 "<socket-path>/<domid>/<device-name>.sock<devid>", built only from the
 frontend domain ID and device ID in the "backend/virtio/<domid>/<devid>"
 Xenstore path and the device type. The shared counter is not used and
-there is no fallback to the old name. Without the flag, nothing changes.
+there is no fallback to the old name. Without the flag, behavior is
+unchanged; only --help lists the new option.
 
 Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 ---
  README.md     | 14 ++++++++--
- src/device.rs | 71 ++++++++++++++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 82 insertions(+), 3 deletions(-)
+ src/device.rs | 74 ++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 85 insertions(+), 3 deletions(-)
 
 diff --git a/README.md b/README.md
 index 2babca7..3c8b0c7 100644
@@ -56,7 +57,7 @@ index 2babca7..3c8b0c7 100644
    by xen-vhost-frontend will be of type xen-foreign memory, which maps the
    entire guest space in advance. With this, the guest configurations should
 diff --git a/src/device.rs b/src/device.rs
-index 8eba5cc..87de30e 100644
+index 8eba5cc..0b5f404 100644
 --- a/src/device.rs
 +++ b/src/device.rs
 @@ -7,6 +7,7 @@ use clap::Parser;
@@ -106,7 +107,7 @@ index 8eba5cc..87de30e 100644
              num_queues: num,
              queue_size: size as u16,
          };
-@@ -186,3 +203,55 @@ impl XenDevice {
+@@ -186,3 +203,58 @@ impl XenDevice {
          self.destroy_ioreq().ok();
      }
  }
@@ -129,6 +130,9 @@ index 8eba5cc..87de30e 100644
 +        assert_eq!(gpu.socket(&args, 5, 0), "/run/vhost/gpu.sock0");
 +        assert_eq!(gpu.socket(&args, 3, 7), "/run/vhost/gpu.sock1");
 +        assert_eq!(gpu.socket(&args, 5, 0), "/run/vhost/gpu.sock2");
++
++        let prefix = parse(&["--socket-path", "/run/vhost-"]);
++        assert_eq!(gpu.socket(&prefix, 5, 0), "/run/vhost-gpu.sock3");
 +    }
 +
 +    #[test]
