@@ -1,0 +1,18 @@
+Environment: isolated Fedora 44 container on the AWS Linux build machine.
+No /dev/dri device was passed to the container. No Qubes guest in this test.
+
+Software run: LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ./render-check --llvmpipe
+Mesa driver: swrast
+GL renderer: llvmpipe (LLVM 22.1.8, 256 bits)
+RGBA8: ff0000ff 00ff00ff
+Exit: 0
+
+Wrong-node control: ./render-check --native /dev/null
+render-check: not a DRM render node
+Exit: 1
+
+Wrong-software-driver control: GALLIUM_DRIVER=softpipe ./render-check --llvmpipe
+MESA-EGL: warning: egl: failed to create dri2 screen
+MESA-EGL: warning: DRI2: failed to create screen
+render-check: could not initialize EGL display
+Exit: 1 (no softpipe display on this Mesa build; not a renderer-mismatch test).

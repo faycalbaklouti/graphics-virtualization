@@ -1,0 +1,32 @@
+# Qubes graphics virtualization integration lab
+
+This repository exercises the Qubes project's **opt-in virtio-GPU native context** design. It is not a GPU driver, a dom0 installer, or evidence that stock Qubes R4.3.2 can accelerate a guest. Keep software rendering, a working virtual device, and hardware acceleration as separate results.
+
+## Run a graphics check without a GPU
+
+From this checkout on a Linux build machine:
+
+```sh
+podman build -t qubes-render-check qa/render
+podman run --rm --network=none qubes-render-check
+```
+
+The program compiles and draws a GLES triangle to an offscreen texture-sized framebuffer. Its fragment shader writes red and green to different pixels. It reads both pixels back, compares **all eight RGBA bytes**, and reports the Mesa driver and GL renderer. `--llvmpipe` fails if Mesa chose another renderer. This checks the workload, not a virtual device or a host-side mock native GPU.
+
+Inside a test guest that **already has a native-context virtio GPU**, build and select its actual render node instead:
+
+```sh
+make -C qa/render
+qa/render/render-check --native /dev/dri/renderD128
+```
+
+This requires the development headers for EGL, GLES, GBM, libdrm, and the Linux virtio GPU UAPI; recent Mesa is the intended guest stack. The native check opens the named DRM render node, checks the kernel driver and guest-advertised capsets, and creates an EGL display from that GBM device. It refuses the wrong node, missing DRM capset, extra legacy capsets, or a reported Mesa software fallback. It is a **guest observation**, not attestation about the physical device on the other side. Do not run the software-control container, which forces software rendering, for the native test.
+
+## Upstream owns the implementation
+
+- [Qubes roadmap #8552](https://github.com/QubesOS/qubes-issues/issues/8552): native contexts, Wayland buffer sharing, per-qube control, hardening, testing and recovery are separate pieces.
+- [Qubes CI issue #8554](https://github.com/QubesOS/qubes-issues/issues/8554) requests a **fake backend** backed by llvmpipe. Running Mesa in a guest or container is not that backend.
+- [Qubes virtio-GPU server](https://github.com/QubesOS/qubes-virtgpu-host/tree/b81683f9b12d2e6aa3713da060af6aea92660d7b) already integrates rust-vmm, Rutabaga and virglrenderer. Use it instead of reimplementing virtqueues, GPU command parsing or vendor-specific kernel interfaces here.
+- [Qubes Xen vhost frontend](https://github.com/QubesOS/xen-vhost-frontend/tree/xenbus) and the Linux virtio GPU driver own the transport. Do not replace grant mappings with unrestricted access to guest RAM.
+
+Measured results and the exact scope of each run are in [`evidence/`](evidence/). Nothing here changes a qube's devices by default.
