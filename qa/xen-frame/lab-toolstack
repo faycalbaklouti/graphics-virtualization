@@ -1,0 +1,91 @@
+#!/bin/bash
+# Lab only. On a private R4.3.2 test hypervisor, make virtxend load the capability libvirt
+# libxl module and the patched libxenlight (apply), or the stock pair again (restore). It adds
+# a runtime drop-in and the Qubes user template and replaces no packaged file. The procedure
+# and the module's provenance are in components/pvh-config/lab/README.md.
+set -euo pipefail
+usage() {
+    echo 'usage: bash lab-toolstack --private-lab {apply|restore} SHARE_DIR' >&2
+    exit 2
+}
+[[ $# == 3 && $1 == --private-lab && $2 =~ ^(apply|restore)$ && $3 == /* ]] || usage
+mode=$2
+share=$(realpath -- "$3")
+L=/opt/virtgpu-lab-toolstack
+dropin=/run/systemd/system/virtxend.service.d/80-virtgpu-lab.conf
+tmpl=/etc/qubes/templates/libvirt/xen-user.xml
+want=$(printf '[Service]\nEnvironment=LIBVIRT_DRIVER_DIR=%s/connection-driver\nEnvironment=LD_LIBRARY_PATH=%s/lib' "$L" "$L")
+
+loaded() {
+    local pid
+    pid=$(systemctl show -p MainPID --value virtxend)
+    if [[ $pid == 0 ]]; then
+        virsh -c xen:/// list >/dev/null
+        pid=$(systemctl show -p MainPID --value virtxend)
+    fi
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    awk '{print $6}' "/proc/$pid/maps" | grep -E 'libvirt_driver_libxl\.so|libxenlight\.so' | sort -u
+}
+
+restore() {
+    local maps d
+    if [[ -e $dropin ]]; then
+        [[ $(<"$dropin") == "$want" ]] || { echo "$dropin was changed; left in place" >&2; return 1; }
+        rm -- "$dropin" || return 1
+    fi
+    if [[ -e $tmpl ]]; then
+        cmp -s -- "$share/toolstack/xen-user.xml" "$tmpl" || { echo "$tmpl was changed; left in place" >&2; return 1; }
+        rm -- "$tmpl" || return 1
+    fi
+    systemctl daemon-reload || return 1
+    systemctl restart virtxend || return 1
+    maps=$(loaded) || return 1
+    printf 'virtxend maps:\n%s\n' "$maps"
+    if grep -Fq "$L/" <<<"$maps"; then echo 'lab files are still mapped' >&2; return 1; fi
+    grep -qx /usr/lib64/libvirt/connection-driver/libvirt_driver_libxl.so <<<"$maps" || return 1
+    grep -q '^/usr/lib64/libxenlight\.so\.' <<<"$maps" || return 1
+    if [[ -f $L/created-dirs ]]; then
+        tac "$L/created-dirs" | while read -r d; do rmdir --ignore-fail-on-non-empty -- "$d"; done
+    fi
+    if [[ -e $L ]]; then
+        [[ -d $L && ! -L $L ]] || return 1
+        rm -r --one-file-system -- "$L" || return 1
+    fi
+    echo STOCK_TOOLSTACK_RESTORED
+}
+
+apply() {
+    local p d f maps
+    [[ $(findmnt -n -o SOURCE --target "$share") == attachshare ]]
+    [[ $(qvm-ls --running --raw-list) == dom0 ]]
+    [[ $(rpm -q libvirt-daemon-driver-libxl) == libvirt-daemon-driver-libxl-10.5.0-3.fc41.x86_64 ]]
+    for p in "$L" "$dropin" "$tmpl"; do
+        [[ ! -e $p && ! -L $p ]] || { echo "$p already exists" >&2; exit 1; }
+    done
+    (cd "$share" && sha256sum --quiet -c SHA256SUMS)
+    trap 'rc=$?; trap - EXIT; if ((rc)); then echo "apply failed; restoring the stock pair" >&2; restore || echo RESTORE_FAILED >&2; fi; exit $rc' EXIT
+    install -d -m 0755 "$L" "$L/connection-driver" "$L/lib"
+    : >"$L/created-dirs"
+    for d in /etc/qubes/templates /etc/qubes/templates/libvirt "${dropin%/*}"; do
+        if [[ ! -d $d ]]; then
+            mkdir -m 0755 -- "$d"
+            echo "$d" >>"$L/created-dirs"
+        fi
+    done
+    for f in /usr/lib64/libvirt/connection-driver/*.so; do
+        [[ ${f##*/} == libvirt_driver_libxl.so ]] || ln -s -- "$f" "$L/connection-driver/"
+    done
+    install -m 0755 "$share/toolstack/libvirt_driver_libxl.so" "$L/connection-driver/"
+    install -m 0755 "$share/toolstack/libxenlight.so.4.19" "$L/lib/"
+    install -m 0644 "$share/toolstack/xen-user.xml" "$tmpl"
+    printf '%s\n' "$want" >"$dropin"
+    systemctl daemon-reload
+    systemctl restart virtxend
+    maps=$(loaded)
+    printf 'virtxend maps:\n%s\n' "$maps"
+    [[ $maps == "$L/connection-driver/libvirt_driver_libxl.so"$'\n'"$L/lib/libxenlight.so.4.19" ]]
+    trap - EXIT
+    echo LAB_TOOLSTACK_APPLIED
+}
+
+if [[ $mode == apply ]]; then apply; else restore; fi

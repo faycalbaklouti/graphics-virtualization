@@ -32,7 +32,7 @@ Refs: identifier matches in other tracked files, excluding `.log` and `.txt` evi
 
 | Symbol | Type | Location | Refs | Role |
 |---|---|---|---|---|
-| `main` | C fn | `qa/render/render-check.c:148` | - | modes `--llvmpipe`, `--vtest`, `--native NODE`, `--cross-domain-info NODE`; `--write-rgba FILE` |
+| `main` | C fn | `qa/render/render-check.c:187` | - | modes `--llvmpipe`, `--vtest`, `--native NODE`, `--cross-domain-info NODE`, `--cross-domain-hold-blob NODE`; `--write-rgba FILE` |
 | `fail` | C fn | `qa/render/render-check.c:19` | 19 calls in file | the error exit: prints `render-check: <reason>`, status 1 |
 | `__wrap_xs_*`, `__wrap_xc_*` (13) | C fns, `ld --wrap` | `components/xen-pvh-layout/test/pvh_virtio_test.c:68-341` | linker | in-memory XenStore and hypercall stand-ins around the real libxl |
 | `check` | C fn | `components/xen-pvh-layout/test/pvh_virtio_test.c:42` | 36 calls in file | prints `CHECK <scope> <what> PASS\|FAIL` |

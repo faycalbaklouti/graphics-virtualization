@@ -1,0 +1,27 @@
+#!/bin/sh
+# Inside the opted-in test guest: start the pinned Wayland proxy on the virtio-GPU device,
+# then show one solid-colour surface through it. Standard input goes to the client, which
+# keeps the surface mapped until it reads ACK.
+set -eu
+[ "$#" = 1 ] || { echo 'usage: guest-frame RRGGBB' >&2; exit 2; }
+d=$(dirname "$(readlink -f "$0")")
+r=$d/run
+mkdir -m 0700 "$r"
+XDG_RUNTIME_DIR=$r RUST_LOG=info "$d/wl-cross-domain-proxy" --socket-name wayland-proxy \
+    </dev/null >"$d/proxy.log" 2>&1 &
+proxy=$!
+finish() {
+    kill "$proxy" 2>/dev/null || :
+    wait "$proxy" 2>/dev/null || :
+    rm -r -- "$r"
+    sed 's/^/proxy| /' "$d/proxy.log" | tail -n 20
+}
+trap finish EXIT
+i=0
+while [ ! -S "$r/wayland-proxy" ]; do
+    kill -0 "$proxy" 2>/dev/null || { echo 'proxy exited before listening'; exit 1; }
+    i=$((i + 1))
+    [ "$i" -le 100 ] || { echo 'proxy socket did not appear within 10 s'; exit 1; }
+    sleep 0.1
+done
+XDG_RUNTIME_DIR=$r WAYLAND_DISPLAY=wayland-proxy "$d/solid-surface-client" "$1" 60

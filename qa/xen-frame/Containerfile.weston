@@ -1,0 +1,27 @@
+# Headless Weston for a private test dom0 (Fedora 41 ABI), built from Fedora 41's signed
+# source package into its own prefix: headless backend, pixman renderer, kiosk shell and
+# the screenshot client. Nothing in it is installed through dom0's package manager.
+FROM registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf
+ARG WESTON=weston-14.0.1-2.fc41
+RUN dnf -y install --setopt=install_weak_deps=False dnf-plugins-core rpm-build \
+ && dnf clean all
+WORKDIR /build
+RUN dnf -y download --source weston \
+ && rpm -K "$WESTON.src.rpm" | grep -q 'digests signatures OK$' \
+ && dnf -y builddep --setopt=install_weak_deps=False "./$WESTON.src.rpm" \
+ && dnf clean all
+RUN rpm -i "$WESTON.src.rpm" \
+ && rpmbuild -bp /root/rpmbuild/SPECS/weston.spec \
+ && src=$(dirname "$(find /root/rpmbuild/BUILD -maxdepth 3 -name meson_options.txt | head -n 1)") \
+ && meson setup /build/obj "$src" --prefix=/opt/virtgpu-lab-weston --libdir=lib64 --buildtype=release \
+      -Dbackend-default=headless -Dbackend-headless=true -Dshell-kiosk=true -Dshell-desktop=true \
+      -Dbackend-drm=false -Dbackend-drm-screencast-vaapi=false -Dbackend-pipewire=false \
+      -Dbackend-rdp=false -Dbackend-vnc=false -Dbackend-wayland=false -Dbackend-x11=false \
+      -Dscreenshare=false -Drenderer-gl=false -Dxwayland=false -Dsystemd=false -Dremoting=false \
+      -Dpipewire=false -Dshell-fullscreen=false -Dshell-ivi=false -Dcolor-management-lcms=false \
+      -Dimage-jpeg=false -Dimage-webp=false '-Dtools=[]' -Ddemo-clients=false '-Dsimple-clients=[]' \
+      -Dresize-pool=false -Dwcap-decode=false -Dtests=false -Ddoc=false \
+ && ninja -C /build/obj \
+ && DESTDIR=/out meson install -C /build/obj --no-rebuild \
+ && test -x /out/opt/virtgpu-lab-weston/bin/weston \
+ && test -x /out/opt/virtgpu-lab-weston/bin/weston-screenshooter

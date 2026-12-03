@@ -1,0 +1,255 @@
+#!/bin/bash
+# Lab only: private R4.3.2 test hypervisor, after "lab-toolstack apply" and with the guest
+# kernel staged. Boots one networkless PVH disposable opted in through qvm-features, attaches
+# the cross-domain-only Qubes server to it, then:
+#   1. holds one guest-memory buffer and counts the server's grant mappings;
+#   2. with --frames, shows two solid-colour surfaces through the device and captures each
+#      on a headless Weston with weston-screenshooter.
+# Pixels come from the host compositor; the guest sends only Wayland requests. Captures are
+# printed as base64 so that they can be checked outside dom0 and the guest.
+set -euo pipefail
+usage() {
+    echo 'usage: bash lab-frame --private-lab SHARE_DIR SERVER DVM KERNEL {--hold-only|--frames RRGGBB RRGGBB}' >&2
+    exit 2
+}
+[[ $# -ge 6 && $1 == --private-lab && $2 == /* ]] || usage
+share=$(realpath -- "$2") server=$3 dvm=$4 kernel=$5
+shift 5
+case $1 in
+    --hold-only) [[ $# == 1 ]] || usage; colors=() ;;
+    --frames) [[ $# == 3 && $2 =~ ^[0-9a-f]{6}$ && $3 =~ ^[0-9a-f]{6}$ && $2 != "$3" ]] || usage; colors=("$2" "$3") ;;
+    *) usage ;;
+esac
+[[ $server =~ ^qubes-virtgpu-host[a-z0-9-]*$ && -f $share/server/$server ]] || usage
+[[ $dvm =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ && $kernel =~ ^[a-zA-Z0-9_.+-]+-virtgpu-guest$ ]] || usage
+exec </dev/null
+
+B=/opt/virtgpu-lab-frame W=/opt/virtgpu-lab-weston
+RW=/run/virtgpu-frame-weston RS=/run/virtgpu-frame-gpu
+units=(virtgpu-frame-weston virtgpu-frame-broker virtgpu-frame-server)
+[[ $(findmnt -n -o SOURCE --target "$share") == attachshare ]]
+[[ $(qvm-ls --running --raw-list) == dom0 ]]
+[[ $(qubes-prefs default-kernel) != "$kernel" && -r /var/lib/qubes/vm-kernels/$kernel/modules.img ]]
+pid=$(systemctl show -p MainPID --value virtxend)
+[[ $pid =~ ^[1-9][0-9]*$ ]] && grep -Fq /opt/virtgpu-lab-toolstack/lib/libxenlight.so.4.19 "/proc/$pid/maps" ||
+    { echo 'run lab-toolstack apply first' >&2; exit 1; }
+for p in "$B" "$W" "$RW" "$RS"; do [[ ! -e $p ]] || { echo "$p exists" >&2; exit 1; }; done
+for u in "${units[@]}"; do ! systemctl is-active --quiet "$u" || { echo "$u is active" >&2; exit 1; }; done
+if pgrep -f -x '.*[/]xen-vhost-frontend( .*)?' >/dev/null; then echo 'a frontend is already running' >&2; exit 1; fi
+(cd "$share" && sha256sum --quiet -c SHA256SUMS)
+printf 'Input manifest %s\n' "$(sha256sum <"$share/SHA256SUMS" | cut -c1-64)"
+printf 'Hypervisor %s, %s, dom0 kernel %s, guest kernel %s\n' \
+    "$(rpm -q xen-hypervisor)" "$(rpm -q qubes-core-dom0)" "$(uname -r)" "$kernel"
+printf 'Server under test: %s %s\n' "$server" "$(sha256sum <"$share/server/$server" | cut -c1-64)"
+
+name= uuid= id= created=()
+journal() { journalctl -b --no-pager -o cat -u "$1" | grep -v 'Invalidate Ioreq' | tail -n "$2" | sed "s/^/$1| /"; }
+cleanup() {
+    local rc=$? bad=0 u p
+    set +e
+    trap - EXIT
+    if ((rc)); then
+        for u in "${units[@]}"; do journal "$u" 25; done
+        if [[ -n $uuid ]] && qvm-check -q --running -- "$name"; then
+            timeout 30 qvm-run --no-autostart --no-gui --pass-io -u root --no-shell -- "$name" \
+                /bin/sh -c 'dmesg | grep -Ei "virtio|drm|xen|gpu" | tail -n 30' | sed 's/^/guest-kernel| /'
+        fi
+    fi
+    if [[ -n $uuid && $(qvm-prefs -- "$name" uuid 2>/dev/null) == "$uuid" ]]; then
+        # Keep the domain ID reserved until the services for it have stopped.
+        if qvm-check -q --running -- "$name"; then qvm-pause -- "$name" || bad=1; fi
+    fi
+    for u in virtgpu-frame-server virtgpu-frame-broker virtgpu-frame-weston; do
+        systemctl stop "$u" 2>/dev/null
+        if systemctl is-active --quiet "$u"; then echo "$u still active" >&2; bad=1; fi
+    done
+    if [[ -n $uuid && $(qvm-prefs -- "$name" uuid 2>/dev/null) == "$uuid" ]]; then
+        qvm-kill -- "$name"
+        if qvm-check -q -- "$name"; then qvm-remove --force -- "$name" || bad=1; fi
+    fi
+    if [[ -n $name ]] && qvm-check -q -- "$name" 2>/dev/null; then echo "$name still exists" >&2; bad=1; fi
+    if [[ -n $id ]]; then
+        for p in /local/domain /libxl /local/domain/0/backend/virtio; do
+            if xenstore-list "$p" 2>/dev/null | grep -Fxq "$id"; then echo "XenStore $p/$id left behind" >&2; bad=1; fi
+        done
+    fi
+    for u in "${created[@]}"; do if [[ -e $u || -L $u ]]; then rm -r --one-file-system -- "$u" || bad=1; fi; done
+    for u in "$B" "$W" "$RW" "$RS"; do if [[ -e $u ]]; then echo "$u left behind" >&2; bad=1; fi; done
+    printf 'Running qubes after cleanup: %s\n' "$(qvm-ls --running --raw-list | tr '\n' ' ')"
+    if ((bad)); then rc=1; else echo VERIFIED_FRAME_CLEANUP; fi
+    exit "$rc"
+}
+trap cleanup EXIT
+
+created+=("$B")
+install -d -m 0755 "$B"
+install -m 0755 "$share/server/$server" "$B/qubes-virtgpu-host"
+install -m 0755 "$share/server/qubes-virtgpu-lab" "$share/server/xen-vhost-frontend" "$B/"
+created+=("$W")
+tar -C / --no-overwrite-dir -xf "$share/weston-prefix.tar" opt/virtgpu-lab-weston
+tar -xOf "$share/weston-prefix.tar" FILES.sha256 | sed 's#  \./#  /opt/virtgpu-lab-weston/#' | sha256sum --quiet -c -
+
+sandbox=(--property=DynamicUser=yes --property=SupplementaryGroups=qubes --property=NoNewPrivileges=yes
+    --property=CapabilityBoundingSet= --property=PrivateNetwork=yes --property=ProtectHome=yes
+    --property=ProtectSystem=strict --property=RestrictAddressFamilies=AF_UNIX --property=Restart=no
+    --property=RuntimeMaxSec=900 --collect --quiet)
+lib=$W/lib64:$W/lib64/weston:$W/lib64/libweston-14
+# The server runs as a different dynamic user and reaches Weston's socket through the qubes
+# group, so the two never share a user ID. systemd refuses the setgid bit for a dynamic
+# user, so the group is set on the directory and on the socket once Weston has made it.
+systemd-run --unit=virtgpu-frame-weston "${sandbox[@]}" --property=PrivateDevices=yes \
+    --property=RuntimeDirectory=virtgpu-frame-weston --property=RuntimeDirectoryMode=0750 --property=UMask=0007 \
+    --setenv=XDG_RUNTIME_DIR=$RW --setenv=LD_LIBRARY_PATH=$lib -- /bin/sh -ec \
+    'chgrp qubes "$XDG_RUNTIME_DIR"
+     "$0" --backend=headless --renderer=pixman --shell=kiosk --socket=wayland-frame --width=640 --height=480 --idle-time=0 --debug &
+     w=$!
+     i=0
+     until [ -S "$XDG_RUNTIME_DIR/wayland-frame" ]; do
+         kill -0 "$w"; i=$((i + 1)); [ "$i" -le 100 ]; sleep 0.1
+     done
+     chgrp qubes "$XDG_RUNTIME_DIR/wayland-frame"
+     wait "$w"' \
+    "$W/bin/weston"
+for ((i = 0; i < 150; i++)); do
+    [[ -S $RW/wayland-frame && $(stat -c %G "$RW/wayland-frame") == qubes ]] && break
+    systemctl is-active --quiet virtgpu-frame-weston || { echo 'weston exited' >&2; exit 1; }
+    sleep 0.1
+done
+[[ -S $RW/wayland-frame && $(stat -c %G "$RW/wayland-frame") == qubes ]]
+echo "Weston listening: $(stat -c '%A %G' "$RW/wayland-frame")"
+
+systemd-run --quiet --collect --unit=virtgpu-frame-broker --property=RuntimeMaxSec=900 --property=Restart=no -- \
+    "$B/xen-vhost-frontend" --per-domain-sockets --userspace-queue-notify --socket-path "$RS"
+
+name=vg-frame-$(cut -c1-8 /proc/sys/kernel/random/uuid)
+qvm-create --class DispVM --template "$dvm" --label red "$name"
+uuid=$(qvm-prefs -- "$name" uuid)
+[[ $uuid =~ ^[0-9a-f-]{36}$ ]]
+qvm-prefs -- "$name" netvm ''
+qvm-prefs -- "$name" guivm ''
+qvm-prefs -- "$name" memory 768
+qvm-prefs -- "$name" maxmem 768
+qvm-prefs -- "$name" vcpus 1
+qvm-prefs -- "$name" virt_mode pvh
+qvm-prefs -- "$name" kernel "$kernel"
+qvm-features -- "$name" no-nomodeset 1
+qvm-features -- "$name" lab.virtgpu "cross-domain:$uuid"
+qvm-prefs -- "$name" kernelopts "$(qvm-prefs -- "$name" kernelopts) modprobe.blacklist=virtio_mmio_xenbus"
+echo "Opted in: $name lab.virtgpu=$(qvm-features -- "$name" lab.virtgpu)"
+qvm-start -- "$name"
+id=$(qvm-prefs -- "$name" xid)
+[[ $id =~ ^[1-9][0-9]*$ && $(xenstore-read "/local/domain/$id/vm") == "/vm/$uuid" ]]
+guest() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr --no-shell -- "$name" "$@"; }
+groot() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr -u root --no-shell -- "$name" "$@"; }
+printf 'Guest %s domid %s kernel %s\n' "$name" "$id" "$(guest /bin/uname -r)"
+
+systemd-run --unit=virtgpu-frame-server "${sandbox[@]}" --property=DevicePolicy=closed \
+    '--property=DeviceAllow=/dev/xen/gntdev rw' --property=RuntimeDirectory=virtgpu-frame-gpu \
+    --property=RuntimeDirectoryMode=0700 --setenv=PATH=$B:/usr/bin:/bin --setenv=XDG_RUNTIME_DIR=$RW \
+    --setenv=WAYLAND_DISPLAY=wayland-frame --setenv=RUST_LOG=debug -- "$B/qubes-virtgpu-lab" "$RS" "$id" 0 cross-domain
+for ((i = 0; i < 100; i++)); do
+    [[ -S $RS/$id/gpu.sock0 ]] && break
+    systemctl is-active --quiet virtgpu-frame-server || { echo 'server exited' >&2; exit 1; }
+    sleep 0.1
+done
+[[ -S $RS/$id/gpu.sock0 ]]
+launcher=$(systemctl show -p MainPID --value virtgpu-frame-server)
+spid=$(pgrep -P "$launcher")
+[[ $spid =~ ^[0-9]+$ && $(readlink "/proc/$spid/exe") == "$B/qubes-virtgpu-host" ]]
+awk '/^Uid:|^CapEff:/' "/proc/$spid/status" | tr '\t' ' '
+[[ $(awk '/^Uid:/{print $2}' "/proc/$spid/status") != 0 ]]
+
+groot /usr/sbin/modprobe virtio_mmio_xenbus
+guest /bin/sh -ec 'for i in $(seq 1 40); do for n in /dev/dri/renderD*; do [ -c "$n" ] && exit 0; done; sleep 0.25; done; exit 1'
+for k in "/local/domain/0/backend/virtio/$id/0/state" "/local/domain/$id/device/virtio-mmio/0/state"; do
+    [[ $(xenstore-read "$k") == 4 ]] || { echo "$k is not connected" >&2; exit 1; }
+done
+gdir=/home/user/.virtgpu-frame
+guest /bin/sh -ec "umask 077; mkdir $gdir"
+for f in render-check guest-inventory wl-cross-domain-proxy solid-surface-client guest-frame; do
+    guest /bin/sh -ec "cat > $gdir/$f; chmod 700 $gdir/$f" <"$share/guest/$f"
+done
+guest /bin/sh -s -- present "$gdir/render-check" <"$share/guest/guest-inventory"
+
+# Echoes the guest's lines until one starts with PREFIX and leaves it in $line.
+read_until() {
+    local fd=$1 prefix=$2 l
+    while read -r -t 60 -u "$fd" l; do
+        echo "guest| $l"
+        if [[ $l == "$prefix"* ]]; then line=$l; return 0; fi
+    done
+    echo "guest did not print '$prefix' within 60 s" >&2
+    return 1
+}
+maps() { grep -c '/dev/xen/gntdev' "/proc/$spid/maps" || :; }
+commands() { journalctl -b --no-pager -o cat -u virtgpu-frame-server | grep -c "process_gpu_command: $1\$" || :; }
+# Waits until the server has logged at least TARGET commands of one type, then for a stable
+# mapping count: the server logs each command before it processes it.
+settle() {
+    local kind=$1 target=$2 a b i
+    for ((i = 0; i < 100; i++)); do (($(commands "$kind") >= target)) && break; sleep 0.1; done
+    (($(commands "$kind") >= target)) || { echo "server did not process $kind" >&2; return 1; }
+    for ((i = 0; i < 50; i++)); do
+        a=$(maps); sleep 0.2; b=$(maps)
+        [[ $a == "$b" ]] && { echo "$a"; return 0; }
+    done
+    echo 'mapping count did not settle' >&2
+    return 1
+}
+idle=$(settle GetCapset 0)
+attaches=$(commands CtxAttachResource) unrefs=$(commands ResourceUnref)
+coproc HOLD { guest "$gdir/render-check" --cross-domain-hold-blob /dev/dri/renderD128; }
+exec {hold_out}<&"${HOLD[0]}"
+read_until "$hold_out" 'guest blob held:'
+held=$(settle CtxAttachResource $((attaches + 1)))
+hold_pid=$HOLD_PID
+exec {hold_in}>&"${HOLD[1]}"
+exec {hold_in}>&- {HOLD[1]}>&-
+while read -r -t 60 -u "$hold_out" line; do echo "guest| $line"; done
+exec {hold_out}<&-
+wait "$hold_pid" || { echo 'guest buffer probe failed' >&2; exit 1; }
+after=$(settle ResourceUnref $((unrefs + 1)))
+printf 'Server grant mappings: idle %s, while the guest buffer exists %s, after release %s\n' "$idle" "$held" "$after"
+if ((held == idle + 1 && after == idle)); then
+    echo 'HOLD_RESULT kept: the server keeps the buffer mapped while it exists'
+else
+    echo 'HOLD_RESULT dropped: the server does not keep the buffer mapped'
+    ((${#colors[@]} == 0)) || exit 1
+    exit 3
+fi
+
+shot=0
+for color in "${colors[@]}"; do
+    shot=$((shot + 1))
+    coproc FRAME { guest "$gdir/guest-frame" "$color"; }
+    frame_pid=$FRAME_PID
+    exec {fo}<&"${FRAME[0]}" {fi}>&"${FRAME[1]}"
+    read_until "$fo" SMOKE_SURFACE_PRESENTED
+    [[ $line == "SMOKE_SURFACE_PRESENTED mode=solid size=256x128 color=$color" ]] ||
+        { echo "unexpected frame report for $color" >&2; exit 1; }
+    during=$(settle CmdSubmit3d 0)
+    sdir=/run/virtgpu-frame-shot$shot
+    created+=("$sdir" "/run/private/virtgpu-frame-shot$shot")
+    systemd-run --unit="virtgpu-frame-shot$shot" "${sandbox[@]}" --property=PrivateDevices=yes --wait --pipe \
+        --property=RuntimeDirectory="virtgpu-frame-shot$shot" --property=RuntimeDirectoryPreserve=yes \
+        --property=WorkingDirectory="$sdir" --setenv=LD_LIBRARY_PATH=$lib --setenv=XDG_RUNTIME_DIR="$sdir" \
+        --setenv=WAYLAND_DISPLAY=$RW/wayland-frame --setenv=XDG_PICTURES_DIR="$sdir" -- \
+        "$W/bin/weston-screenshooter"
+    png=$(find "$sdir/" -maxdepth 1 -name '*.png' -type f)
+    [[ -n $png && $(wc -l <<<"$png") == 1 && $(stat -c %s "$png") -lt 262144 ]]
+    printf 'CAPTURE color=%s bytes=%s sha256=%s\n' "$color" "$(stat -c %s "$png")" "$(sha256sum <"$png" | cut -c1-64)"
+    echo "BEGIN_PNG_BASE64 $color"
+    base64 -w 76 "$png"
+    echo "END_PNG_BASE64 $color"
+    echo ACK >&"$fi"
+    exec {fi}>&- {FRAME[1]}>&-
+    while read -r -t 60 -u "$fo" line; do echo "guest| $line"; done
+    exec {fo}<&-
+    wait "$frame_pid" || { echo "guest frame $color exited nonzero" >&2; exit 1; }
+    printf 'Server grant mappings while frame %s was shown: %s (idle %s)\n' "$color" "$during" "$idle"
+    # The proxy's context holds its query and channel rings, one guest page each.
+    ((during == idle + 2)) || { echo "expected two ring mappings during frame $color" >&2; exit 1; }
+done
+if ((${#colors[@]})); then echo "FRAMES_PRESENTED ${colors[0]} ${colors[1]}"; fi
+journalctl -b --no-pager -o cat -u virtgpu-frame-server | sed -n 's/.*process_gpu_command: //p' | sort | uniq -c |
+    sed 's/^/server commands: /'

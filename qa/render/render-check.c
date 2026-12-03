@@ -61,12 +61,18 @@ static int native_node(const char *path)
     return fd;
 }
 
-static void cross_domain_info(const char *path)
+static int cross_domain_node(const char *path)
 {
     uint32_t mask = 0;
     int fd = virtio_node(path, &mask);
     if (mask != (UINT32_C(1) << VIRTIO_GPU_CAPSET_CROSS_DOMAIN))
         fail("expected CROSS_DOMAIN only, not native or legacy capsets");
+    return fd;
+}
+
+static void cross_domain_info(const char *path)
+{
+    int fd = cross_domain_node(path);
     uint32_t caps[4] = {0};
     struct drm_virtgpu_get_caps query = {
         .cap_set_id = VIRTIO_GPU_CAPSET_CROSS_DOMAIN,
@@ -82,6 +88,39 @@ static void cross_domain_info(const char *path)
            " %08" PRIx32 "\ncapset query only; no pixels drawn\n",
            caps[0], caps[1], caps[2], caps[3]);
     close(fd);
+}
+
+/* Creates one guest-memory buffer in a CROSS_DOMAIN context and keeps it until stdin
+ * reaches end of file, so that the device server can be inspected while the buffer
+ * exists. It sends no cross-domain command and draws nothing. */
+static void cross_domain_hold_blob(const char *path)
+{
+    int fd = cross_domain_node(path);
+    struct drm_virtgpu_context_set_param param = {
+        .param = VIRTGPU_CONTEXT_PARAM_CAPSET_ID,
+        .value = VIRTIO_GPU_CAPSET_CROSS_DOMAIN,
+    };
+    struct drm_virtgpu_context_init init = {
+        .num_params = 1,
+        .ctx_set_params = (uintptr_t)&param,
+    };
+    struct drm_virtgpu_resource_create_blob blob = {
+        .blob_mem = VIRTGPU_BLOB_MEM_GUEST,
+        .blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE,
+        .size = 4096,
+    };
+    if (drmIoctl(fd, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init) < 0 ||
+        drmIoctl(fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &blob) < 0) {
+        perror("guest blob in a CROSS_DOMAIN context");
+        exit(EXIT_FAILURE);
+    }
+    printf("guest blob held: resource %" PRIu32 ", 4096 bytes; no pixels drawn\n",
+           blob.res_handle);
+    fflush(stdout);
+    while (getchar() != EOF)
+        ;
+    close(fd);
+    puts("guest blob released");
 }
 
 static GLuint shader(GLenum type, const char *text)
@@ -151,6 +190,10 @@ int main(int argc, char **argv)
         cross_domain_info(argv[2]);
         return EXIT_SUCCESS;
     }
+    if (argc == 3 && strcmp(argv[1], "--cross-domain-hold-blob") == 0) {
+        cross_domain_hold_blob(argv[2]);
+        return EXIT_SUCCESS;
+    }
     const char *output = NULL;
     if (argc >= 4 && strcmp(argv[argc - 2], "--write-rgba") == 0) {
         output = argv[argc - 1];
@@ -160,7 +203,7 @@ int main(int argc, char **argv)
     bool vtest = argc == 2 && strcmp(argv[1], "--vtest") == 0;
     if (!software && !vtest && !(argc == 3 && strcmp(argv[1], "--native") == 0))
         fail("usage: render-check {--llvmpipe|--vtest|--native NODE} [--write-rgba FILE]\n"
-             "       render-check --cross-domain-info NODE");
+             "       render-check {--cross-domain-info|--cross-domain-hold-blob} NODE");
 
     int fd = -1;
     struct gbm_device *gbm = NULL;

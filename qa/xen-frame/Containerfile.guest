@@ -1,0 +1,24 @@
+# Guest side of the Xen frame test for a Fedora 44 template: the pinned Wayland proxy,
+# built unmodified with its own lock file, and the solid-colour client.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False \
+      cargo gcc git-core wayland-devel wayland-protocols-devel \
+ && dnf clean all
+ARG PROXY=c6ce1ca89fb4d6f4f18d3aaf88324d40d4589177
+RUN git clone --quiet https://codeberg.org/drakulix/wl-cross-domain-proxy.git /src/proxy \
+ && cd /src/proxy && git checkout --quiet --detach "$PROXY" \
+ && test "$(git rev-parse HEAD)" = "$PROXY" \
+ && CARGO_BUILD_JOBS=4 cargo build --locked --release \
+ && install -D -m 0755 target/release/wl-cross-domain-proxy /out/wl-cross-domain-proxy
+WORKDIR /src/client
+COPY solid-surface-client.c ./
+RUN p=/usr/share/wayland-protocols \
+ && for x in stable/xdg-shell/xdg-shell stable/viewporter/viewporter \
+        staging/single-pixel-buffer/single-pixel-buffer-v1; do \
+      n=$(basename "$x"); \
+      wayland-scanner client-header "$p/$x.xml" "$n-client-protocol.h"; \
+      wayland-scanner private-code "$p/$x.xml" "$n-protocol.c"; \
+    done \
+ && gcc -O2 -Wall -Wextra -Werror -I. -o /out/solid-surface-client solid-surface-client.c \
+      xdg-shell-protocol.c viewporter-protocol.c single-pixel-buffer-v1-protocol.c \
+      -lwayland-client
