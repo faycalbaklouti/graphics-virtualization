@@ -1,0 +1,14 @@
+Post-run recheck (2026-12-03) of this run's two captures with the Pillow-based
+remote/verify_capture.py that replaced the built-in PNG decoder. The verify-*.json files
+next to this one are the original outputs of the run (built-in decoder).
+Ran on the aws build host in a throwaway registry.fedoraproject.org/fedora:44 container.
+
+checker: remote/verify_capture.py with python3-pillow-12.3.0-8.fc44.x86_64, DeprecationWarning treated as error
+--marker 123456 /ev/capture-shm.png -> exit 0 "mismatches":0,"verdict":"PASS"
+--marker c0ffee /ev/capture-egl.png -> exit 0 "mismatches":0,"verdict":"PASS"
+--marker c0ffee /ev/capture-shm.png -> exit 1 "mismatches":32768,"verdict":"FAIL"
+--marker 123456 /ev/capture-egl.png -> exit 1 "mismatches":32768,"verdict":"FAIL"
+--marker 123456 /tmp/one-pixel-off.png -> exit 1 "mismatches":1,"verdict":"FAIL"
+
+/tmp/one-pixel-off.png is capture-shm.png with pixel (292,216), i.e. pattern (100,40) in the
+green band, set to black.

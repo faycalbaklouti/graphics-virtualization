@@ -1,0 +1,17 @@
+== /sys/kernel/debug/dri/0/virtio-gpu-features
+virgl            : yes
+blob resources   : yes
+context init     : yes
+cap sets         : 1
+host visible region : 0x200000000 +0x200000000
+PROBE node=/dev/dri/renderD128 driver=virtio_gpu 0.1.0 capset=cross-domain(5)
+PROBE param 3D_FEATURES=1 (required)
+PROBE param CAPSET_QUERY_FIX=1
+PROBE param RESOURCE_BLOB=1 (required)
+PROBE param HOST_VISIBLE=1 (required)
+PROBE param CROSS_DEVICE=0
+PROBE param CONTEXT_INIT=1 (required)
+PROBE param SUPPORTED_CAPSET_IDs=0x20: cross-domain(5)
+PROBE get_caps(cross-domain): version=1 supported_channels=0x2 supports_dmabuf=0 supports_external_gpu_memory=0
+PROBE context_init(cross-domain, num_rings=2): ok
+PROBE_RESULT PASS failures=0

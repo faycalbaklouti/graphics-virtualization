@@ -1,0 +1,85 @@
+[    0.601505] virt/tdx: TDX not supported by the host platform
+SMOKE_BOOT mode=crossdomain kernel=7.3.6-200.fc44.x86_64
+total 0
+crw------- 1 root root 226,   0 Dec  3 15:23 card0
+crw------- 1 root root 226, 128 Dec  3 15:23 renderD128
+== /sys/kernel/debug/dri/0/virtio-gpu-features
+virgl            : yes
+edid             : no
+indirect         : no
+resource uuid    : no
+blob resources   : yes
+context init     : yes
+cap sets         : 1
+scanouts         : 0
+host visible region : 0x200000000 +0x200000000
+PROBE node=/dev/dri/renderD128 driver=virtio_gpu 0.1.0 capset=cross-domain(5)
+PROBE param 3D_FEATURES=1 (required)
+PROBE param CAPSET_QUERY_FIX=1
+PROBE param RESOURCE_BLOB=1 (required)
+PROBE param HOST_VISIBLE=1 (required)
+PROBE param CROSS_DEVICE=0
+PROBE param CONTEXT_INIT=1 (required)
+PROBE param SUPPORTED_CAPSET_IDs=0x20: cross-domain(5)
+PROBE get_caps(cross-domain): version=1 supported_channels=0x2 supports_dmabuf=0 supports_external_gpu_memory=0
+PROBE context_init(cross-domain, num_rings=2): ok
+PROBE_RESULT PASS failures=0
+SMOKE_RESULT capset_probe=PASS
+CLIENT globals: wl_compositor wl_subcompositor wp_viewporter zxdg_output_manager_v1 wp_presentation wp_single_pixel_buffer_manager_v1 wp_fifo_manager_v1 wp_commit_timing_manager_v1 zwp_relative_pointer_manager_v1 zwp_pointer_constraints_v1 zwp_input_timestamps_manager_v1 wl_data_device_manager wl_shm wl_output xdg_wm_base
+SMOKE_SURFACE_PRESENTED mode=shm size=256x128 pattern_fnv1a64=828a0a72358dae25 marker=123456
+ACK
+CLIENT shm done host_ack=yes
+SMOKE_RESULT wl_shm_client=PASS
+wl-trace[shm]| [15:23:03.156445] {Default Queue}  -> wl_surface#3.commit()
+wl-trace[shm]| [15:23:03.164098] {Default Queue}  -> wl_shm#5.create_pool(new id wl_shm_pool#9, fd 5, 131072)
+wl-trace[shm]| [15:23:03.164103] {Default Queue}  -> wl_shm_pool#9.create_buffer(new id wl_buffer#10, 0, 256, 128, 1024, 1)
+wl-trace[shm]| [15:23:03.164108] {Default Queue}  -> wl_surface#3.attach(wl_buffer#10, 0, 0)
+wl-trace[shm]| [15:23:03.164110] {Default Queue}  -> wl_surface#3.damage_buffer(0, 0, 256, 128)
+wl-trace[shm]| [15:23:03.164112] {Default Queue}  -> wl_surface#3.frame(new id wl_callback#11)
+wl-trace[shm]| [15:23:03.164113] {Default Queue}  -> wl_surface#3.commit()
+CLIENT globals: wl_compositor wl_subcompositor wp_viewporter zxdg_output_manager_v1 wp_presentation wp_single_pixel_buffer_manager_v1 wp_fifo_manager_v1 wp_commit_timing_manager_v1 zwp_relative_pointer_manager_v1 zwp_pointer_constraints_v1 zwp_input_timestamps_manager_v1 wl_data_device_manager wl_shm wl_output xdg_wm_base
+CLIENT egl 1.5 vendor='Mesa' renderer='llvmpipe (LLVM 22.1.8, 256 bits)' version='OpenGL ES 3.2 Mesa 26.2.8'
+SMOKE_SURFACE_PRESENTED mode=egl size=256x128 pattern_fnv1a64=b0935e754b808525 marker=c0ffee
+ACK
+CLIENT egl done host_ack=yes
+SMOKE_RESULT egl_llvmpipe_client=PASS
+wl-trace[egl]| [15:23:03.732864] {Default Queue}  -> wl_surface#3.commit()
+wl-trace[egl]| [15:23:03.987883] {mesa egl swrast display queue}  -> wl_shm#12.create_pool(new id wl_shm_pool#10, fd 10, 131072)
+wl-trace[egl]| [15:23:03.987893] {mesa egl surface queue}  -> wl_shm_pool#10.create_buffer(new id wl_buffer#13, 0, 256, 128, 1024, 808669784)
+wl-trace[egl]| [15:23:04.091372] {Default Queue}  -> wl_surface#3.frame(new id wl_callback#14)
+wl-trace[egl]| [15:23:04.091405] {mesa egl surface queue}  -> wl_surface#3.frame(new id wl_callback#15)
+wl-trace[egl]| [15:23:04.091409] {mesa egl surface queue}  -> wl_surface#3.attach(wl_buffer#13, 0, 0)
+wl-trace[egl]| [15:23:04.091411] {mesa egl surface queue}  -> wl_surface#3.damage_buffer(0, 0, 2147483647, 2147483647)
+wl-trace[egl]| [15:23:04.093229] {mesa egl surface queue}  -> wl_surface#3.commit()
+proxy| [2026-12-03T15:23:03Z INFO  wl_cross_domain_proxy::source::listen] Created new socket: Some("wayland-proxy")
+proxy| [2026-12-03T15:23:03Z INFO  wl_cross_domain_proxy::source::listen] New client connected: UnixStream { fd: FileDesc(OwnedFd { fd: 9 }), local: "/run/user/0/wayland-proxy" (pathname), peer: (unnamed) }
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: wp_tearing_control_manager_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "wp_tearing_control_manager_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: weston_capture_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "weston_capture_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: weston_debug_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "weston_debug_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: zwp_linux_explicit_synchronization_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "zwp_linux_explicit_synchronization_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Wayland connection died: Os { code: 32, kind: BrokenPipe, message: "Broken pipe" }
+proxy| [2026-12-03T15:23:03Z INFO  wl_cross_domain_proxy::source::listen] New client connected: UnixStream { fd: FileDesc(OwnedFd { fd: 9 }), local: "/run/user/0/wayland-proxy" (pathname), peer: (unnamed) }
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: wp_tearing_control_manager_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "wp_tearing_control_manager_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: weston_capture_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "weston_capture_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: weston_debug_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "weston_debug_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: zwp_linux_explicit_synchronization_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "zwp_linux_explicit_synchronization_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: wp_tearing_control_manager_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "wp_tearing_control_manager_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: weston_capture_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "weston_capture_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: weston_debug_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "weston_debug_v1". Hiding global.
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Filtering out unknown global interface: zwp_linux_explicit_synchronization_v1
+proxy| [2026-12-03T15:23:03Z WARN  wl_cross_domain_proxy::wl_proto] Unknown interface "zwp_linux_explicit_synchronization_v1". Hiding global.
+proxy| [2026-12-03T15:23:04Z WARN  wl_cross_domain_proxy::wl_proto] Wayland connection died: Os { code: 32, kind: BrokenPipe, message: "Broken pipe" }
+SMOKE_DONE mode=crossdomain
+[    7.032235] sysrq: Power Off
+[    7.054601] reboot: Power down

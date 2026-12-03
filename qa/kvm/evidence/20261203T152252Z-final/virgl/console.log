@@ -1,0 +1,34 @@
+[    0.550437] virt/tdx: TDX not supported by the host platform
+SMOKE_BOOT mode=virgl kernel=7.3.6-200.fc44.x86_64
+total 0
+crw------- 1 root root 226,   0 Dec  3 15:23 card0
+crw------- 1 root root 226, 128 Dec  3 15:23 renderD128
+== /sys/kernel/debug/dri/0/virtio-gpu-features
+virgl            : yes
+edid             : yes
+indirect         : no
+resource uuid    : yes
+blob resources   : yes
+context init     : yes
+cap sets         : 2
+scanouts         : 16
+host visible region : 0x200000000 +0x200000000
+PROBE node=/dev/dri/renderD128 driver=virtio_gpu 0.1.0 capset=virgl2(2)
+PROBE param 3D_FEATURES=1 (required)
+PROBE param CAPSET_QUERY_FIX=1
+PROBE param RESOURCE_BLOB=1
+PROBE param HOST_VISIBLE=1
+PROBE param CROSS_DEVICE=1
+PROBE param CONTEXT_INIT=1 (required)
+PROBE param SUPPORTED_CAPSET_IDs=0x6: virgl(1) virgl2(2)
+PROBE get_caps(virgl2): first words 00000002 f0372786 0b0b0000 d8002c0b
+PROBE context_init(virgl2, num_rings=2): ok
+PROBE_RESULT PASS failures=0
+SMOKE_RESULT capset_probe=PASS
+GLPROBE egl 1.5 vendor='Mesa' renderer='virgl (LLVMPIPE (LLVM 22.1.8, 256 bits))' version='OpenGL ES 3.2 Mesa 26.2.8'
+GLPROBE readback 256x128 mismatches=0 gl_error=0x0 pattern_fnv1a64=828a0a72358dae25
+GLPROBE_RESULT PASS
+SMOKE_RESULT virgl_gl_readback=PASS
+SMOKE_DONE mode=virgl
+[    5.717617] sysrq: Power Off
+[    5.824320] reboot: Power down

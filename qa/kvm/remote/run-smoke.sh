@@ -1,0 +1,138 @@
+#!/bin/bash
+# Runs inside the host image (with /dev/kvm, without /dev/dri) for one mode and leaves
+# all evidence in RUN_DIR:   run-smoke.sh crossdomain|virgl|venus RUN_DIR
+set -euo pipefail
+mode=$1
+run=$2
+out=/work/out
+bin=/work/out/bin
+mkdir -p "$run"
+export XDG_RUNTIME_DIR=$run/xdg
+mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+cmdline="console=ttyS0 panic=-1 loglevel=4 rdinit=/init smoke.mode=$mode"
+pids=()
+
+# Evidence is written on every exit path, so a failing step never drops the
+# captures or the guest/host capset traces gathered before it.
+finish() {
+    local pid status=0
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    wait 2>/dev/null || true
+    touch "$run/console.log"
+    grep -E '^PROBE|virtio-gpu-features|^(virgl|blob resources|context init|cap sets|host visible region) +:' \
+        "$run/console.log" > "$run/guest-capset-trace.txt" || true
+    if [ -s "$run/backend.log" ]; then
+        grep -E 'GpuBackend using capsets|Get shmem config|process_gpu_command: (GetCapset|Ctx|Resource)' \
+            "$run/backend.log" > "$run/host-capset-trace.txt" || true
+        grep -oE 'process_gpu_command: [A-Za-z0-9]+' "$run/backend.log" | sort | uniq -c | sort -rn \
+            > "$run/backend-commands.txt" || true
+    elif [ -s "$run/crosvm.log" ]; then
+        grep -iE 'capset|context|virgl|venus|render_server|gl_version|GLSL' "$run/crosvm.log" \
+            > "$run/host-capset-trace.txt" || true
+    fi
+    {
+        grep -hE '^(SMOKE_RESULT|PROBE_RESULT|GLPROBE_RESULT|SMOKE_DONE)' "$run/console.log" || true
+        for f in "$run"/verify-*.json; do
+            if [ -e "$f" ]; then
+                echo "CAPTURE $(basename "$f" .json) $(grep -o '"verdict": "[A-Z]*"' "$f")"
+            fi
+        done
+    } > "$run/summary.txt"
+    if ! grep -q '^SMOKE_DONE' "$run/summary.txt" || grep -qE '=FAIL|"FAIL"' "$run/summary.txt"; then
+        status=1
+    fi
+    echo "RUNNER mode=$mode status=$status" >> "$run/summary.txt"
+    cat "$run/summary.txt"
+    exit "$status"
+}
+trap finish EXIT
+
+wait_for() {
+    local deadline=$((SECONDS + $1))
+    shift
+    until "$@"; do
+        ((SECONDS < deadline)) || return 1
+        sleep 0.2
+    done
+}
+
+console_has() { grep -qE "$1" "$run/console.log"; }
+
+record_versions() {
+    {
+        echo "date_utc=$(date -u +%FT%TZ) mode=$mode host_kernel=$(uname -r)"
+        echo "backend=qubes-virtgpu-host $(git -C /work/src/qubes-virtgpu-host rev-parse HEAD) (default features, no xen)"
+        echo "crosvm=$(git -C /work/src/crosvm rev-parse HEAD)"
+        echo "wl-cross-domain-proxy=$(git -C /work/src/wl-cross-domain-proxy rev-parse HEAD)"
+        echo "guest_kernel=$(cat "$out/kernel-version")"
+        echo "host_dri_nodes=$(ls /dev/dri 2>/dev/null || echo none)"
+        rpm -q weston virglrenderer mesa-dri-drivers mesa-vulkan-drivers
+    } > "$run/versions.txt"
+}
+
+capture() {
+    local shot marker
+    marker=$(grep -oE "SMOKE_SURFACE_PRESENTED mode=$1 .*marker=[0-9a-f]+" "$run/console.log" |
+        grep -oE '[0-9a-f]+$')
+    (cd "$run" && WAYLAND_DISPLAY=wayland-host weston-screenshooter) >> "$run/screenshooter.log" 2>&1
+    shot=$(ls -t "$run"/wayland-screenshot-*.png | head -n 1)
+    mv "$shot" "$run/capture-$1.png"
+    python3 /work/harness/remote/verify_capture.py --marker "$marker" "$run/capture-$1.png" \
+        > "$run/verify-$1.json" || true
+}
+
+run_crossdomain() {
+    weston --backend=headless --renderer=pixman --shell=kiosk --socket=wayland-host \
+        --width=640 --height=480 --idle-time=0 --debug > "$run/weston.log" 2>&1 &
+    pids+=($!)
+    wait_for 30 test -S "$XDG_RUNTIME_DIR/wayland-host"
+    WAYLAND_DISPLAY=wayland-host RUST_LOG=debug "$bin/qubes-virtgpu-host" \
+        --socket-path "$XDG_RUNTIME_DIR/gpu.sock" --capset cross-domain > "$run/backend.log" 2>&1 &
+    pids+=($!)
+    wait_for 30 test -S "$XDG_RUNTIME_DIR/gpu.sock"
+    mkfifo "$run/console.in"
+    timeout 900 "$bin/crosvm" run --disable-sandbox --cpus 2 --mem 4096 \
+        --serial type=stdout,hardware=serial,num=1,console=true,stdin=true \
+        --vhost-user "gpu,max-queue-size=1024,socket=$XDG_RUNTIME_DIR/gpu.sock" \
+        --initrd "$out/guest-root.cpio.zst" -p "$cmdline" "$out/vmlinuz" \
+        < "$run/console.in" > "$run/console.log" 2> "$run/crosvm.log" &
+    local vm=$!
+    exec 3> "$run/console.in"
+    local client
+    for client in shm egl; do
+        wait_for 300 console_has "SMOKE_SURFACE_PRESENTED mode=$client|SMOKE_DONE" || break
+        if console_has "SMOKE_SURFACE_PRESENTED mode=$client"; then
+            capture "$client"
+            echo ACK >&3
+        fi
+    done
+    local rc=0
+    wait "$vm" || rc=$?
+    echo "crosvm exit status $rc" >> "$run/crosvm.log"
+}
+
+run_gpu() {
+    local gpu=$1
+    shift
+    local rc=0
+    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+        VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+        timeout 900 "$bin/crosvm-gpu" --log-level=info,rutabaga_gfx=debug,devices::virtio::gpu=debug \
+        run --disable-sandbox --cpus 2 --mem 4096 \
+        --serial type=stdout,hardware=serial,num=1,console=true \
+        --gpu "$gpu" "$@" \
+        --initrd "$out/guest-root.cpio.zst" -p "$cmdline" "$out/vmlinuz" \
+        < /dev/null > "$run/console.log" 2> "$run/crosvm.log" || rc=$?
+    echo "crosvm exit status $rc" >> "$run/crosvm.log"
+}
+
+record_versions
+case "$mode" in
+    crossdomain) run_crossdomain ;;
+    virgl) run_gpu "backend=virglrenderer,context-types=virgl:virgl2,egl=true,surfaceless=true,gles=true" ;;
+    venus)
+        run_gpu "backend=virglrenderer,context-types=venus,vulkan=true,egl=true,surfaceless=true" \
+            --gpu-render-server "path=/usr/libexec/virgl_render_server"
+        ;;
+    *) echo "unknown mode $mode" >&2; exit 2 ;;
+esac

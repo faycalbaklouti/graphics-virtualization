@@ -1,0 +1,13 @@
+# Throwaway guest root that mkinitramfs.sh turns into the initramfs: Fedora 44 kernel,
+# Mesa (llvmpipe for the Wayland EGL client, virgl/Venus guest drivers for the
+# non-native track) and the tools built by build.sh guest-tools.
+FROM registry.fedoraproject.org/fedora:44
+ARG HARNESS_LABEL
+LABEL qa.kvm.harness=${HARNESS_LABEL}
+RUN dnf -y install --setopt=install_weak_deps=False \
+      kernel-core kernel-modules-core kmod \
+      mesa-dri-drivers mesa-libEGL libglvnd-gles mesa-vulkan-drivers vulkan-loader vulkan-tools \
+      libwayland-client libwayland-egl procps-ng util-linux \
+ && dnf clean all
+COPY guest-bin/ /usr/local/bin/
+COPY init /init

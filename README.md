@@ -2,6 +2,11 @@
 
 This repository exercises the Qubes project's **opt-in virtio-GPU native context** design. It is not a GPU driver, a dom0 installer, or evidence that stock Qubes R4.3.2 can accelerate a guest. Keep software rendering, a working virtual device, and hardware acceleration as separate results.
 
+| Platform | What actually worked | What that does not establish |
+|---|---|---|
+| **Qubes 4.3.2 / Xen** | [Two PVH qubes shared a shader's output via a Xen grant](evidence/xen-grant.txt). [Admin selection](evidence/selection-and-sockets.txt) distinguished an opted-in qube from its sibling. | The stock DMA-BUF export failed. No guest native-context GPU render is claimed. |
+| **KVM / crosvm reference only** | [Qubes' device server conveyed two real Wayland frames to host Weston](qa/kvm/README.md); both captures matched 32,768 pixels. A separate virgl run rendered with host llvmpipe. | Not a Xen transport test, hardware result, or reason to enable virgl in Qubes. |
+
 ## Run a graphics check without a GPU
 
 From this checkout on a Linux build machine:
