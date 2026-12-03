@@ -17,6 +17,8 @@ COPY 0001-optional-backend-channel.patch /tmp/qubes-capset.patch
 RUN git apply --check /tmp/qubes-capset.patch && git apply /tmp/qubes-capset.patch
 COPY 0002-cross-domain-only-build.patch /tmp/qubes-cross-domain.patch
 RUN git apply --check /tmp/qubes-cross-domain.patch && git apply /tmp/qubes-cross-domain.patch
+COPY 0003-keep-guest-memory-mapped.patch /tmp/qubes-guest-memory.patch
+RUN git apply --check /tmp/qubes-guest-memory.patch && git apply /tmp/qubes-guest-memory.patch
 RUN set -eu; case "$TRANSPORT" in \
       xen) set -- --features xen ;; \
       kvm) set -- ;; \
