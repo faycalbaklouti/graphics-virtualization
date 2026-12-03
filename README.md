@@ -48,6 +48,8 @@ Measured results and the exact scope of each run are in [`evidence/`](evidence/)
 
 The [roadmap comparison](docs/roadmap-status.md) separates the requirements covered by live Xen tests from the unimplemented rendering, buffer-sharing and lifecycle requirements.
 
+**Open blockers**, each tracked where it is documented: a client that renders its own buffer and shares it through the device ([guest-blob](components/guest-blob/STATUS.md)); an automatic per-qube backend lifecycle ([virtgpu-host](components/virtgpu-host/README.md)); native contexts on real GPU hardware (no GPU instance was available); a completed independent review of [patch 0003](components/virtgpu-host/0003-keep-guest-memory-mapped.patch); and the six strict libvirt gates upstream already fails ([pvh-config](components/pvh-config/README.md)).
+
 ## Reproduce the backend build and the Qubes control
 
 ```sh
