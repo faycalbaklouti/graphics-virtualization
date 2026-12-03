@@ -46,6 +46,8 @@ For a qube deliberately configured with the **cross-domain-only** server, use `q
 
 Measured results and the exact scope of each run are in [`evidence/`](evidence/). Nothing here changes a qube's devices by default.
 
+The [roadmap comparison](docs/roadmap-status.md) separates the requirements covered by live Xen tests from the unimplemented rendering, buffer-sharing and lifecycle requirements.
+
 ## Reproduce the backend build and the Qubes control
 
 ```sh

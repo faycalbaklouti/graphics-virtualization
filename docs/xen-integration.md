@@ -12,7 +12,15 @@ On the R4.3.2 ISO baseline (Xen `4.19.5-2`), an opted-in, networkless PVH dispos
 
 A [separate disposable on the same patched stack and kernel](../evidence/private-xen-drm-control.txt) had its opt-in explicitly removed before boot. Libvirt emitted no video model, XenStore had no virtio-mmio frontend, and the guest saw zero virtio GPUs.
 
+**Additional CPU-control attempt, not a render result:** a fresh opted-in disposable (`vg-frame-9xi0`) again returned a real `renderD128` and mask `0x20`. The next step was to draw with llvmpipe in a service without `/dev/dri` and compare the raw RGBA bytes outside the guest. The service did not start: the guest journal recorded SELinux denying the D-Bus broker write access to the qrexec pipe, and the caller saw `Connection reset by peer`. No pixels were produced or compared. The policy was not changed and the operation was not retried by a different route. The [original fixture and receipts](../evidence/cpu-frame-blocked-receipts.tar.xz) are retained as failed evidence, not an installation procedure.
+
 **Still missing:** a verified automatic server lifetime, safe backing-memory ownership through release, and a frame rendered through this device and independently checked. The older [cross-qube grant pixel test](../evidence/xen-grant.txt) transferred pixels but did **not** draw them through this DRM node.
+
+### Why switching to the upstream test renderer is not enough
+
+[Qubes issue 8554](https://github.com/QubesOS/qubes-issues/issues/8554) asks for a **non-native** llvmpipe-backed CI device. It does not say that running llvmpipe in the guest implements that device. The [pinned Qubes server](https://github.com/QubesOS/qubes-virtgpu-host/tree/b81683f9b12d2e6aa3713da060af6aea92660d7b) deliberately has no legacy virgl context or virtual scanout.
+
+I also checked the separate rust-vmm [`vhost-device-gpu` at `ff9c6797`](https://github.com/rust-vmm/vhost-device/tree/ff9c67975d2b87d4e4ba7132a1ae36c4bb09b769/vhost-device-gpu). Its build supports Xen, and its virgl adapter retains the guest memory object and the iovec array. That is not proof that it retains each **on-demand grant mapping** for the full time virgl uses its address. The [adapter's backing code](https://github.com/rust-vmm/vhost-device/blob/ff9c67975d2b87d4e4ba7132a1ae36c4bb09b769/vhost-device-gpu/src/backend/virgl.rs) constructs iovecs from temporary pointer guards. In its locked vm-memory 0.18.0, the individual guard owns the Xen slice for such mappings. I did not run this backend on Xen or test a failure. It is not a verified shortcut to host-rendered llvmpipe frames, and enabling legacy capsets in the Qubes server is not an acceptable substitute.
 
 ## Source pins and boundaries
 
