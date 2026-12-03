@@ -1,0 +1,457 @@
+From 27172d30b12ffef4236784c213d0d9f7de9acbbd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:39:07 +0000
+Subject: [PATCH] libxl: add a virtio GPU to PVH domains
+
+A PVH domain has no emulated display adapter, and libxlMakeVideo()
+returned early for every domain that is not HVM, so a <video> element
+of a PVH domain was dropped without an error.
+
+Translate one <video><model type='virtio'/></video> of a PVH domain
+into a libxl virtio device on the virtio-mmio transport: device type
+"virtio,device16" (the virtio GPU, in the decimal form that
+xen-vhost-frontend matches), grant_usage enabled so that the guest
+shares memory with the backend only through grants, also when the
+backend runs in dom0, and the device ID left to libxl. No device model,
+emulated VGA adapter, framebuffer or scanout is configured.
+
+Only libxl can place the device in the guest physical address space.
+Unless libxl defines LIBXL_HAVE_PVH_VIRTIO_MMIO, the device is refused
+with VIR_ERR_CONFIG_UNSUPPORTED instead of being dropped or published
+without a usable address. A second virtio video device and display,
+memory, acceleration, driver or address settings are refused as well.
+Other video types of PVH domains are still ignored, as before.
+
+The libxl XML-to-JSON test gains an expected-unsupported mode. Its
+virtio-gpu-pvh input is the XML that the Qubes core-admin template
+renders for an opted-in PVH qube.
+
+Backport to libvirt 10.5.0 (Qubes 10.5.0-3) of the change for 12.8.0:
+10.5.0 has no virtio VGA selection and no EDID setting, so those checks
+and the virtio-gpu-pvh-vga test are not part of it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/libxl/libxl_conf.c                        |  63 +++++++++++
+ .../virtio-gpu-pvh-heads.xml                  |  21 ++++
+ .../virtio-gpu-pvh-two.xml                    |  24 +++++
+ .../virtio-gpu-pvh.json                       | 102 ++++++++++++++++++
+ .../libxlxml2domconfigdata/virtio-gpu-pvh.xml |  69 ++++++++++++
+ tests/libxlxml2domconfigtest.c                |  34 +++++-
+ 6 files changed, 308 insertions(+), 5 deletions(-)
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-heads.xml
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-two.xml
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh.json
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh.xml
+
+diff --git a/src/libxl/libxl_conf.c b/src/libxl/libxl_conf.c
+index c368dc4f..0d92ab15 100644
+--- a/src/libxl/libxl_conf.c
++++ b/src/libxl/libxl_conf.c
+@@ -2389,6 +2389,66 @@ libxlMakePCIList(virDomainDef *def, libxl_domain_config *d_config)
+     return -1;
+ }
+ 
++/*
++ * A PVH domain has no emulated display adapter. A virtio video device becomes
++ * a virtio GPU on the virtio-mmio transport, served by a vhost-user backend
++ * through the toolstack domain. Only libxl can place the device in the guest
++ * physical address space, so without that support the device is refused
++ * instead of being dropped.
++ */
++static int
++libxlMakeVideoPVH(virDomainDef *def,
++                  libxl_domain_config *d_config G_GNUC_UNUSED)
++{
++    virDomainVideoDef *video = NULL;
++#ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
++    libxl_device_virtio *virtio;
++#endif
++    size_t i;
++
++    for (i = 0; i < def->nvideos; i++) {
++        if (def->videos[i]->type != VIR_DOMAIN_VIDEO_TYPE_VIRTIO)
++            continue;
++
++        if (video) {
++            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                           _("only one virtio video device is supported for PVH domains"));
++            return -1;
++        }
++        video = def->videos[i];
++    }
++
++    if (!video)
++        return 0;
++
++#ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
++    if (video->heads != 1 || video->vram || video->accel || video->res ||
++        video->blob != VIR_TRISTATE_SWITCH_ABSENT ||
++        video->driver ||
++        video->info.type != VIR_DOMAIN_DEVICE_ADDRESS_TYPE_NONE) {
++        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                       _("virtio video for PVH domains supports no display, memory, acceleration, driver or address settings"));
++        return -1;
++    }
++
++    d_config->virtios = g_renew(libxl_device_virtio, d_config->virtios,
++                                d_config->num_virtios + 1);
++    virtio = &d_config->virtios[d_config->num_virtios++];
++    libxl_device_virtio_init(virtio);
++    /* virtio device ID 16 (GPU), in the decimal form xen-vhost-frontend uses */
++    virtio->type = g_strdup("virtio,device16");
++    virtio->transport = LIBXL_VIRTIO_TRANSPORT_MMIO;
++    /* Share guest memory only through grants, also with a dom0 backend */
++    libxl_defbool_set(&virtio->grant_usage, true);
++
++    return 0;
++#else
++    virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                   _("virtio video for PVH domains requires libxl support for virtio-mmio devices in PVH domains"));
++    return -1;
++#endif
++}
++
+ static int
+ libxlMakeVideo(virDomainDef *def, libxl_domain_config *d_config)
+ 
+@@ -2396,6 +2456,9 @@ libxlMakeVideo(virDomainDef *def, libxl_domain_config *d_config)
+     libxl_domain_build_info *b_info = &d_config->b_info;
+     int dm_type = libxlDomainGetEmulatorType(def);
+ 
++    if (d_config->c_info.type == LIBXL_DOMAIN_TYPE_PVH)
++        return libxlMakeVideoPVH(def, d_config);
++
+     if (d_config->c_info.type != LIBXL_DOMAIN_TYPE_HVM)
+         return 0;
+ 
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-heads.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-heads.xml
+new file mode 100644
+index 00000000..7929732a
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-heads.xml
+@@ -0,0 +1,21 @@
++<domain type='xen'>
++  <name>test-pvh</name>
++  <uuid>039e9ee6-4a84-3055-4c81-8ba426ae2656</uuid>
++  <memory>524288</memory>
++  <currentMemory>524288</currentMemory>
++  <vcpu>4</vcpu>
++  <os>
++    <type arch='x86_64' machine='xenpvh'>xenpvh</type>
++    <kernel>/boot/vmlinuz</kernel>
++    <initrd>/boot/initrd.img</initrd>
++  </os>
++  <clock offset='utc'/>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <video>
++      <model type='virtio' heads='2'/>
++    </video>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-two.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-two.xml
+new file mode 100644
+index 00000000..73d5c700
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-two.xml
+@@ -0,0 +1,24 @@
++<domain type='xen'>
++  <name>test-pvh</name>
++  <uuid>039e9ee6-4a84-3055-4c81-8ba426ae2656</uuid>
++  <memory>524288</memory>
++  <currentMemory>524288</currentMemory>
++  <vcpu>4</vcpu>
++  <os>
++    <type arch='x86_64' machine='xenpvh'>xenpvh</type>
++    <kernel>/boot/vmlinuz</kernel>
++    <initrd>/boot/initrd.img</initrd>
++  </os>
++  <clock offset='utc'/>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <video>
++      <model type='virtio'/>
++    </video>
++    <video>
++      <model type='virtio'/>
++    </video>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh.json b/tests/libxlxml2domconfigdata/virtio-gpu-pvh.json
+new file mode 100644
+index 00000000..38dedef1
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh.json
+@@ -0,0 +1,102 @@
++{
++    "c_info": {
++        "type": "pvh",
++        "name": "gpu-work",
++        "uuid": "1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21"
++    },
++    "b_info": {
++        "max_vcpus": 2,
++        "avail_vcpus": [
++            0,
++            1
++        ],
++        "tsc_mode": "native",
++        "max_memkb": 4096000,
++        "target_memkb": 409600,
++        "shadow_memkb": 1234,
++        "disable_migrate": "True",
++        "cpuid": {
++            "cpuid": [
++                {
++                    "leaf": 2147483649,
++                    "ecx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx0xx"
++                },
++                {
++                    "leaf": 2147483655,
++                    "edx": "xxxxxxxxxxxxxxxxxxxxxxx1xxxxxxxx"
++                }
++            ],
++            "msr": [
++
++            ]
++        },
++        "sched_params": {
++
++        },
++        "kernel": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz",
++        "cmdline": "systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048",
++        "ramdisk": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs",
++        "nested_hvm": "False",
++        "type.pvh": {
++
++        },
++        "arch_arm": {
++
++        },
++        "arch_x86": {
++
++        }
++    },
++    "disks": [
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-root-snap",
++            "vdev": "xvda",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-private-snap",
++            "vdev": "xvdb",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-volatile",
++            "vdev": "xvdc",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img",
++            "vdev": "xvdd",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "trusted": "False"
++        }
++    ],
++    "virtios": [
++        {
++            "type": "virtio,device16",
++            "transport": "mmio",
++            "grant_usage": "True"
++        }
++    ]
++}
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh.xml
+new file mode 100644
+index 00000000..e140ea83
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh.xml
+@@ -0,0 +1,69 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigtest.c b/tests/libxlxml2domconfigtest.c
+index 21c4e7d1..02fa2071 100644
+--- a/tests/libxlxml2domconfigtest.c
++++ b/tests/libxlxml2domconfigtest.c
+@@ -40,7 +40,8 @@ static libxlDriverPrivate *driver;
+ 
+ static int
+ testCompareXMLToDomConfig(const char *xmlfile,
+-                          const char *jsonfile)
++                          const char *jsonfile,
++                          bool unsupported)
+ {
+     int ret = -1;
+     libxl_domain_config actualconfig;
+@@ -75,8 +76,20 @@ testCompareXMLToDomConfig(const char *xmlfile,
+                                         NULL, VIR_DOMAIN_XML_INACTIVE)))
+         goto cleanup;
+ 
+-    if (libxlBuildDomainConfig(gports, vmdef, cfg, &actualconfig) < 0)
++    if (libxlBuildDomainConfig(gports, vmdef, cfg, &actualconfig) < 0) {
++        if (unsupported &&
++            virGetLastErrorCode() == VIR_ERR_CONFIG_UNSUPPORTED) {
++            VIR_TEST_DEBUG("Got expected error: %s", virGetLastErrorMessage());
++            virResetLastError();
++            ret = 0;
++        }
+         goto cleanup;
++    }
++
++    if (unsupported) {
++        VIR_TEST_DEBUG("The configuration was not rejected");
++        goto cleanup;
++    }
+ 
+     if (!(actualjson = libxl_domain_config_to_json(cfg->ctx, &actualconfig))) {
+         virReportError(VIR_ERR_INTERNAL_ERROR, "%s",
+@@ -133,6 +146,7 @@ testCompareXMLToDomConfig(const char *xmlfile,
+ 
+ struct testInfo {
+     const char *name;
++    bool unsupported;
+ };
+ 
+ 
+@@ -147,7 +161,7 @@ testCompareXMLToDomConfigHelper(const void *data)
+     xmlfile = g_strdup_printf("%s/libxlxml2domconfigdata/%s.xml", abs_srcdir, info->name);
+     jsonfile = g_strdup_printf("%s/libxlxml2domconfigdata/%s.json", abs_srcdir, info->name);
+ 
+-    ret = testCompareXMLToDomConfig(xmlfile, jsonfile);
++    ret = testCompareXMLToDomConfig(xmlfile, jsonfile, info->unsupported);
+ 
+     return ret;
+ }
+@@ -171,21 +185,31 @@ mymain(void)
+     if ((driver = testXLInitDriver()) == NULL)
+         return EXIT_FAILURE;
+ 
+-# define DO_TEST(name) \
++# define DO_TEST_FULL(name, unsupported) \
+     do { \
+         static struct testInfo info = { \
+-            name, \
++            name, unsupported, \
+         }; \
+         if (virTestRun("LibXL XML-2-JSON " name, \
+                         testCompareXMLToDomConfigHelper, &info) < 0) \
+             ret = -1; \
+     } while (0)
+ 
++# define DO_TEST(name) DO_TEST_FULL(name, false)
++# define DO_TEST_UNSUPPORTED(name) DO_TEST_FULL(name, true)
++
+     DO_TEST("basic-pv");
+     DO_TEST("basic-hvm");
+     DO_TEST("efi-hvm");
+ # ifdef WITH_XEN_PVH
+     DO_TEST("basic-pvh");
++#  ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
++    DO_TEST("virtio-gpu-pvh");
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-heads");
++#  else
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh");
++#  endif
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-two");
+ # endif
+     DO_TEST("cpu-shares-hvm");
+     DO_TEST("variable-clock-hvm");
+-- 
+2.43.0
+

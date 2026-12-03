@@ -1,0 +1,21 @@
+# Fedora 41 is the dom0 build root of Qubes R4.3 (same digest as components/guest-kernel/pins.env).
+FROM registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf
+RUN dnf -y --setopt=install_weak_deps=False install \
+        gcc meson ninja-build git-core perl-interpreter python3 python3-docutils \
+        glib2-devel libxml2 libxml2-devel gnutls-devel libtirpc-devel json-c-devel \
+        libasan libubsan diffutils \
+        python3-lxml python3-jinja2 python3-pyyaml python3-coverage python3-inotify python3-setuptools \
+    && dnf clean all
+# Qubes R4.3 security-testing Xen 4.19.6-6 (the lab's Xen). The build fails unless every RPM
+# carries a valid signature from the Qubes OS Release 4.3 Signing Key.
+COPY xen-devel-4.19.6-6.fc41.x86_64.rpm xen-libs-4.19.6-6.fc41.x86_64.rpm xen-licenses-4.19.6-6.fc41.x86_64.rpm qubes-release-4.3-signing-key.asc /tmp/q/
+RUN rpmkeys --import /tmp/q/qubes-release-4.3-signing-key.asc \
+    && rpmkeys -K /tmp/q/*.rpm | tee /qubes-xen-rpm-signatures.txt \
+    && test "$(grep -c ': digests signatures OK$' /qubes-xen-rpm-signatures.txt)" = 3 \
+    && dnf -y --setopt=install_weak_deps=False install /tmp/q/*.rpm \
+    && rpm -q xen-devel xen-libs >> /qubes-xen-rpm-signatures.txt \
+    && rm -rf /tmp/q && dnf clean all
+# Tools that qubes-core-admin's run-tests installs itself (install_rpm_deps); its test loader needs lvm.
+RUN dnf -y --setopt=install_weak_deps=False install lvm2 btrfs-progs vim-common cryptsetup && dnf clean all
+# Formatter and linter used by Qubes CI (common.yml .lint: black -l80; checks:pylint).
+RUN dnf -y --setopt=install_weak_deps=False install python3-black python3-pylint && dnf clean all

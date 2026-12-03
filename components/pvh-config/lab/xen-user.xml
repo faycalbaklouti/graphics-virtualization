@@ -1,0 +1,17 @@
+{#
+  Lab-only override (/etc/qubes/templates/libvirt/xen-user.xml) with the same
+  rule as the core-admin patch: a virtio GPU only for a PVH qube whose own
+  lab.virtgpu names its own UUID. A disposable copies its template's features
+  when it is created, so a copied value does not match.
+#}
+{% extends 'libvirt/xen.xml' %}
+{% block devices %}
+    {{ super() }}
+    {% if vm.virt_mode == 'pvh' and vm.features.get('lab.virtgpu') in
+            ['cross-domain:' + (vm.uuid | string),
+             'native:' + (vm.uuid | string)] %}
+        <video>
+            <model type="virtio"/>
+        </video>
+    {% endif %}
+{% endblock %}
