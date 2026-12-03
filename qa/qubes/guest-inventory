@@ -1,0 +1,33 @@
+#!/bin/sh
+# Read-only check inside a throwaway PVH guest; not a rendering test.
+set -eu
+case ${1:-} in present|absent) mode=$1 ;; *) echo 'usage: sh guest-inventory {present|absent}' >&2; exit 2 ;; esac
+test -d /sys/bus/virtio/devices || { echo 'sysfs virtio bus unavailable' >&2; exit 1; }
+gpu=
+count=0
+for device in /sys/bus/virtio/devices/*; do
+    [ -r "$device/device" ] || continue
+    id=$(cat "$device/device")
+    if [ "$((id))" -eq 16 ]; then
+        count=$((count + 1))
+        gpu=$device
+    fi
+done
+printf 'virtio GPU devices: %d\n' "$count"
+if [ "$mode" = absent ]; then
+    test "$count" -eq 0
+    exit
+fi
+test "$count" -eq 1 || { echo 'expected exactly one virtio GPU' >&2; exit 1; }
+driver=$(readlink -f "$gpu/driver")
+test "${driver##*/}" = virtio_gpu || { echo 'virtio GPU has no bound DRM driver' >&2; exit 1; }
+for entry in "$gpu"/drm/renderD*; do
+    [ -r "$entry/dev" ] || continue
+    node=/dev/dri/${entry##*/}
+    [ -c "$node" ] || continue
+    test "$(readlink -f "/sys/class/drm/${entry##*/}/device")" = "$(readlink -f "$gpu")"
+    printf 'virtio device: %s; driver: %s; render node: %s\n' "${gpu##*/}" "${driver##*/}" "$node"
+    exit 0
+done
+echo 'virtio_gpu bound but no matching render node found' >&2
+exit 1

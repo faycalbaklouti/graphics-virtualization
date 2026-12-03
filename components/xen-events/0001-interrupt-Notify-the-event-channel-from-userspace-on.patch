@@ -1,0 +1,312 @@
+From 0a3db7efb7020e29060ee783926a1654a3631c13 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 15:48:39 +0000
+Subject: [PATCH 1/2] interrupt: Notify the event channel from userspace on
+ x86_64
+
+On x86_64, the irqfd set up by XenInterrupt makes the kernel issue
+XEN_DMOP_evtchn_send for every interrupt. rust-vmm-xen adds that DMOP
+with the note "this DMOP is not upstreamed yet": upstream Xen ends at
+XEN_DMOP_nr_vcpus (20) and fails any later op with -EOPNOTSUPP, and
+privcmd's irqfd only logs the failure, so without a patched hypervisor
+the guest is never interrupted.
+
+A PV or PVH guest can only be interrupted through the event channel
+that it allocates for the device, which XenDevice::new already binds.
+Notify that port directly: a thread per device waits for the backend's
+call eventfd, reads it, and sends IOCTL_EVTCHN_NOTIFY on the
+/dev/xen/evtchn handle that bound the port. As with an irqfd, one
+notification covers every signal since the last read, including any
+sent before the thread started. XenInterrupt::exit() stops and joins
+the thread, and the thread holds the XenDevice, so the port cannot be
+unbound while it may still be notified.
+
+This does in userspace, at the cost of a context switch, what
+IOCTL_EVTCHN_EVENTFD from linux-qclaptops 79357df6f8a7 does in the
+kernel, using only interfaces that upstream Linux and Xen already have.
+Other architectures keep the irqfd.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ README.md        |   6 ++
+ src/device.rs    |   2 +-
+ src/interrupt.rs | 164 +++++++++++++++++++++++++++++++++++++++++++++++
+ src/main.rs      |   2 +
+ src/xdm.rs       |   3 +
+ 5 files changed, 176 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index 2babca7..b155979 100644
+--- a/README.md
++++ b/README.md
+@@ -54,6 +54,12 @@ This is only tested for `AARCH64` currently.
+   backend is running in Dom0, else this can be skipped if the backend is running
+   in any of the domUs.
+ 
++  On x86_64, the guest is interrupted through the event channel that it
++  allocates for the device and writes to "event-channel" in its Xenstore
++  directory. xen-vhost-frontend notifies that channel through /dev/xen/evtchn
++  (IOCTL_EVTCHN_NOTIFY) whenever the backend raises an interrupt, so this needs
++  neither an irqfd nor any change to Xen.
++
+   xen-vhost-frontend currently supports I2C, FS, and GPIO backends. You can add
+   support for more devices by adding a relevant entry in
+   `src/supported_devices.rs` file. You would also need to update the following
+diff --git a/src/device.rs b/src/device.rs
+index 8eba5cc..c03e35d 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -80,7 +80,7 @@ pub struct XenDevice {
+     pub irq: u32,
+     pub guest: Arc<XenGuest>,
+     interrupt: Mutex<Option<Arc<XenInterrupt>>>,
+-    xec: XenEventChannel,
++    pub xec: XenEventChannel,
+     be: String,
+ }
+ 
+diff --git a/src/interrupt.rs b/src/interrupt.rs
+index dd23e4e..4de0bf0 100644
+--- a/src/interrupt.rs
++++ b/src/interrupt.rs
+@@ -4,17 +4,83 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use std::{io::Result as IoResult, sync::Arc};
++#[cfg(target_arch = "x86_64")]
++use std::{
++    os::unix::io::AsRawFd,
++    sync::Mutex,
++    thread::{Builder, JoinHandle},
++};
+ 
+ use vhost_user_frontend::{VirtioInterrupt, VirtioInterruptType};
+ use vmm_sys_util::eventfd::EventFd;
++#[cfg(target_arch = "x86_64")]
++use vmm_sys_util::eventfd::EFD_NONBLOCK;
+ 
+ use super::device::XenDevice;
++#[cfg(target_arch = "x86_64")]
++use super::{epoll::XenEpoll, Error, Result};
++
++/// Calls `notify` from a thread of its own whenever `call` has been signalled, as an irqfd does
++/// in the kernel. Dropping it stops and joins the thread.
++#[cfg(target_arch = "x86_64")]
++struct EventFdForwarder {
++    exit: EventFd,
++    thread: Option<JoinHandle<()>>,
++}
++
++#[cfg(target_arch = "x86_64")]
++impl EventFdForwarder {
++    fn new<F>(name: String, call: EventFd, notify: F) -> Result<Self>
++    where
++        F: Fn() -> Result<()> + Send + 'static,
++    {
++        let exit = EventFd::new(EFD_NONBLOCK).unwrap();
++        let efd = exit.as_raw_fd();
++        let epoll = XenEpoll::new(vec![efd, call.as_raw_fd()])?;
++
++        let forward = move || -> Result<()> {
++            while epoll.wait()? != efd {
++                // Consume the counter first, so that one notification covers every signal
++                // before it.
++                call.read().map_err(Error::EventFdReadFailed)?;
++                notify()?;
++            }
++            Ok(())
++        };
++
++        let thread = Builder::new()
++            .name(name.clone())
++            .spawn(move || {
++                if let Err(e) = forward() {
++                    println!("{}: stopped forwarding interrupts: {}", name, e);
++                }
++            })
++            .unwrap();
++
++        Ok(Self {
++            exit,
++            thread: Some(thread),
++        })
++    }
++}
++
++#[cfg(target_arch = "x86_64")]
++impl Drop for EventFdForwarder {
++    fn drop(&mut self) {
++        self.exit.write(1).unwrap();
++        if let Some(thread) = self.thread.take() {
++            thread.join().unwrap();
++        }
++    }
++}
+ 
+ pub struct XenInterrupt {
+     dev: Arc<XenDevice>,
+     // Single EventFd is enough for any number of queues as there is a single underlying interrupt
+     // to guest anyway.
+     call: EventFd,
++    #[cfg(target_arch = "x86_64")]
++    forwarder: Mutex<Option<EventFdForwarder>>,
+ }
+ 
+ impl XenInterrupt {
+@@ -24,8 +90,23 @@ impl XenInterrupt {
+         let xen_int = Arc::new(XenInterrupt {
+             dev,
+             call: call.try_clone().unwrap(),
++            #[cfg(target_arch = "x86_64")]
++            forwarder: Mutex::new(None),
+         });
+ 
++        // PV and PVH guests on x86_64 have no emulated interrupt controller, only the event
++        // channel bound for this device. Notify it with IOCTL_EVTCHN_NOTIFY instead of an irqfd,
++        // which on x86_64 fires a DMOP that upstream Xen does not have.
++        #[cfg(target_arch = "x86_64")]
++        {
++            let dev = xen_int.dev.clone();
++            let name = format!("irq {} - {}", dev.guest.fe_domid, dev.dev_id);
++
++            *xen_int.forwarder.lock().unwrap() =
++                Some(EventFdForwarder::new(name, call, move || dev.xec.notify(dev.irq)).unwrap());
++        }
++
++        #[cfg(not(target_arch = "x86_64"))]
+         xen_int
+             .dev
+             .guest
+@@ -39,6 +120,11 @@ impl XenInterrupt {
+     }
+ 
+     pub fn exit(&self) {
++        // Stops and joins the thread, so the port is not notified any more once this returns.
++        #[cfg(target_arch = "x86_64")]
++        drop(self.forwarder.lock().unwrap().take());
++
++        #[cfg(not(target_arch = "x86_64"))]
+         self.dev
+             .guest
+             .xdm
+@@ -58,3 +144,81 @@ impl VirtioInterrupt for XenInterrupt {
+         Some(self.call.try_clone().unwrap())
+     }
+ }
++
++#[cfg(all(test, target_arch = "x86_64"))]
++mod tests {
++    use super::*;
++    use std::{sync::mpsc, thread, time::Duration};
++
++    // Waits up to `ms` milliseconds for `fd` to become readable, without reading it.
++    fn readable(fd: &EventFd, ms: i32) -> bool {
++        let mut pfd = libc::pollfd {
++            fd: fd.as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        // SAFETY: `pfd` is a valid pollfd for the duration of the call.
++        unsafe { libc::poll(&mut pfd, 1, ms) == 1 }
++    }
++
++    // `guest` stands in for the event channel: every notification adds one to its counter.
++    fn forwarder(call: &EventFd, guest: &Arc<EventFd>) -> EventFdForwarder {
++        let guest = guest.clone();
++        EventFdForwarder::new(
++            "irq test".to_string(),
++            call.try_clone().unwrap(),
++            move || guest.write(1).map_err(Error::EventFdWriteFailed),
++        )
++        .unwrap()
++    }
++
++    #[test]
++    fn notifies_once_per_signal() {
++        let call = EventFd::new(0).unwrap();
++        let guest = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
++        let _forwarder = forwarder(&call, &guest);
++
++        for _ in 0..1000 {
++            call.write(1).unwrap();
++            assert!(readable(&guest, 5000));
++            assert_eq!(guest.read().unwrap(), 1);
++            // The signal was consumed before the notification was sent.
++            assert!(!readable(&call, 0));
++        }
++    }
++
++    #[test]
++    fn signals_before_start_are_one_notification() {
++        let call = EventFd::new(0).unwrap();
++        let guest = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
++        call.write(3).unwrap();
++
++        let forwarder = forwarder(&call, &guest);
++        assert!(readable(&guest, 5000));
++        drop(forwarder);
++
++        assert_eq!(guest.read().unwrap(), 1);
++        assert!(!readable(&call, 0));
++    }
++
++    #[test]
++    fn drop_stops_forwarding_and_releases_notify() {
++        let call = EventFd::new(0).unwrap();
++        let guest = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
++        let forwarder = forwarder(&call, &guest);
++        assert_eq!(Arc::strong_count(&guest), 2);
++
++        let (done, stopped) = mpsc::channel();
++        thread::spawn(move || {
++            drop(forwarder);
++            done.send(()).unwrap();
++        });
++        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
++
++        // The thread has returned and dropped `notify`: nothing is forwarded any more.
++        assert_eq!(Arc::strong_count(&guest), 1);
++        call.write(1).unwrap();
++        assert!(readable(&call, 0));
++        assert!(!readable(&guest, 0));
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index b1200a1..da0f639 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -64,6 +64,8 @@ pub enum Error {
+     XBInvalidState,
+     #[error("Failed to kick backend: {0:?}")]
+     EventFdWriteFailed(io::Error),
++    #[error("Failed to read eventfd: {0:?}")]
++    EventFdReadFailed(io::Error),
+ }
+ 
+ fn main() -> Result<()> {
+diff --git a/src/xdm.rs b/src/xdm.rs
+index 5beeacd..7264977 100644
+--- a/src/xdm.rs
++++ b/src/xdm.rs
+@@ -9,6 +9,8 @@ use super::{Error, Result};
+ use xen_bindings::bindings::ioreq;
+ use xen_ioctls::{XenDeviceModelHandle, HVM_IOREQSRV_BUFIOREQ_OFF};
+ 
++// x86_64 notifies the guest's event channel instead of using an irqfd, see interrupt.rs.
++#[cfg(not(target_arch = "x86_64"))]
+ pub const VIRTIO_IRQ_HIGH: u32 = 1;
+ 
+ pub struct XenDeviceModel {
+@@ -85,6 +87,7 @@ impl XenDeviceModel {
+             .map_err(Error::XenIoctlError)
+     }
+ 
++    #[cfg(not(target_arch = "x86_64"))]
+     pub fn set_irqfd(&self, fd: EventFd, irq: u32, set: bool) -> Result<()> {
+         if set {
+             self.xdmh
+
+base-commit: 3c14c57b16212d9c722d40b24cc9ad788ed2be03
+-- 
+2.43.0
+

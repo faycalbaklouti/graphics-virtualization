@@ -1,0 +1,16 @@
+Private Qubes R4.3.2 lab at its ISO baseline (Xen 4.19.5-2).
+Control: a newly created 768 MiB, 1-vCPU, networkless PVH DispVM based on
+default-dvm. No graphics opt-in. The shipped qa/qubes/guest-inventory was
+run as the guest user with argument "absent".
+
+virtio GPU devices: 0
+Exit: 0
+
+Private dom0, after teardown:
+vg-inv-9xi0 absent
+disp954 absent
+
+The first attempt, with qvm-run --dispvm=default-dvm, tried to start sys-net
+and failed in the private lab's test provisioning extension before the device
+inventory ran. Its leftover halted DispVM (disp954) was removed. No sys-net or
+shared-lab configuration was changed. This checks absence only.

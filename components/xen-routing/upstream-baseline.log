@@ -1,0 +1,78 @@
+# Upstream QubesOS/xen-vhost-frontend, branch xenbus, commit 3c14c57b16212d9c722d40b24cc9ad788ed2be03, unmodified.
+# Scope: AWS build host without Xen; rootless podman; Fedora 44 rustc/cargo 1.100.0, clippy 0.1.100, rustfmt 1.11.0.
+# Every line below is copied verbatim from the raw logs in receipt.tar.xz; sections marked 'excerpt' omit lines.
+
+### RUSTFLAGS="-D warnings" cargo build --locked   -> exit 101: upstream does not build with warnings denied (cargo progress lines omitted)
+error: unused import: `desc::Descriptor`
+  --> src/mmio.rs:27:20
+   |
+27 | use virtio_queue::{desc::Descriptor, Queue, QueueT};
+   |                    ^^^^^^^^^^^^^^^^
+   |
+   = note: `-D unused-imports` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(unused_imports)]`
+
+error: unused import: `xenbus_state_XenbusStateConnected`
+ --> src/xs.rs:9:5
+  |
+9 |     xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor
+  --> src/mmio.rs:27:26
+   |
+27 | use virtio_queue::{desc::Descriptor, Queue, QueueT};
+   |                          ^^^^^^^^^^
+   |
+   = note: `-D deprecated` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(deprecated)]`
+
+error: field `xec` is never read
+  --> src/device.rs:83:5
+   |
+74 | pub struct XenDevice {
+   |            --------- field in this struct
+...
+83 |     xec: XenEventChannel,
+   |     ^^^
+   |
+   = note: `-D dead-code` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: could not compile `xen-vhost-frontend` (bin "xen-vhost-frontend") due to 4 previous errors
+warning: unused dependency `env_logger`
+  --> Cargo.toml:33:1
+   |
+33 | env_logger = "0.11.8"
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `env_logger`
+warning: `xen-vhost-frontend` (manifest) generated 1 warning
+
+### cargo clippy --locked --bin xen-vhost-frontend   -> exit 101 (excerpt: the deny-by-default error and the summary)
+error: mutable borrow from immutable input(s)
+  --> src/xfm.rs:67:46
+   |
+67 |     pub fn ioreq(&self, vcpu: u32) -> Result<&mut ioreq> {
+   |                                              ^^^^^^^^^^
+   |
+note: immutable borrow here
+  --> src/xfm.rs:67:18
+   |
+67 |     pub fn ioreq(&self, vcpu: u32) -> Result<&mut ioreq> {
+   |                  ^^^^^
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#mut_from_ref
+   = note: `#[deny(clippy::mut_from_ref)]` on by default
+warning: `xen-vhost-frontend` (bin "xen-vhost-frontend") generated 13 warnings
+error: could not compile `xen-vhost-frontend` (bin "xen-vhost-frontend") due to 1 previous error; 13 warnings emitted
+
+### cargo fmt -- --check   -> exit 1 (excerpt: files rustfmt would change)
+Diff in /work/src/src/supported_devices.rs:8:
+Diff in /work/src/src/xec.rs:26:
+Diff in /work/src/src/xfm.rs:29:
+
+### cargo build --locked; cargo test --locked   -> exit 0, exit 0 (excerpt: without -D warnings upstream builds; it has no tests)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.90s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

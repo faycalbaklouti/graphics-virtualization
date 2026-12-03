@@ -1,0 +1,167 @@
+From acceae7546b5ba4f98d725cdf7a5e55180f4de8e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 15:15:15 +0000
+Subject: [PATCH] device: Add opt-in per-domain vhost-user socket names
+
+By default each device connects to "<socket-path><device-name>.sock<N>",
+where N counts the devices of that type in the order they are set up,
+across all guests, and is never reused. Which guest gets which N depends
+on the order in which devices finish setting up, and a device that is
+removed and added again gets a new N, so a backend cannot be started for
+one particular guest and device.
+
+Add a --per-domain-sockets flag. With it, socket-path is used as a
+directory and each device connects to
+"<socket-path>/<domid>/<device-name>.sock<devid>", built only from the
+frontend domain ID and device ID in the "backend/virtio/<domid>/<devid>"
+Xenstore path and the device type. The shared counter is not used and
+there is no fallback to the old name. Without the flag, nothing changes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ README.md     | 14 ++++++++--
+ src/device.rs | 71 ++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 82 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index 2babca7..3c8b0c7 100644
+--- a/README.md
++++ b/README.md
+@@ -30,8 +30,8 @@ This is only tested for `AARCH64` currently.
+ 
+   ```
+ 
+-  xen-vhost-frontend accepts two arguments as of now, "socket-path" and
+-  "foreign-mapping".
++  xen-vhost-frontend accepts three arguments as of now, "socket-path",
++  "foreign-mapping" and "per-domain-sockets".
+ 
+   "socket-path" is the path where the socket will be present. xen-vhost-frontend
+   looks for a socket named in following format at this path:
+@@ -40,6 +40,16 @@ This is only tested for `AARCH64` currently.
+   device created, as you can create multiple instances of the same device for a
+   guest.
+ 
++  "per-domain-sockets" is of boolean type. If present, "socket-path" is used as
++  a directory and xen-vhost-frontend looks for
++  "<socket-path>/<domid>/<device-name>.sock<devid>" instead, where domid and
++  devid are the frontend domain ID and device ID from the Xenstore path
++  "backend/virtio/<domid>/<devid>". Unlike N above, which counts the devices of
++  that type in the order they are set up, across all guests, and is never
++  reused, this name depends only on the device itself, so a backend can be
++  started for one particular guest and device. There is no fallback to the
++  "<device-name>.sock<N>" name.
++
+   "foreign-mapping" is of boolean type. If present, the memory regions created
+   by xen-vhost-frontend will be of type xen-foreign memory, which maps the
+   entire guest space in advance. With this, the guest configurations should
+diff --git a/src/device.rs b/src/device.rs
+index 8eba5cc..87de30e 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -7,6 +7,7 @@ use clap::Parser;
+ use seccompiler::SeccompAction;
+ use std::{
+     collections::HashMap,
++    path::Path,
+     sync::{Arc, Mutex},
+ };
+ 
+@@ -35,6 +36,10 @@ struct DeviceArgs {
+     /// Memory mapping, foreign or grant.
+     #[clap(short, long)]
+     foreign_mapping: bool,
++    /// Look for sockets at <socket-path>/<domid>/<device-name>.sock<devid>,
++    /// using the frontend domain and device IDs instead of discovery order.
++    #[clap(long)]
++    per_domain_sockets: bool,
+ }
+ 
+ struct DeviceInfo {
+@@ -56,6 +61,18 @@ impl DeviceInfo {
+         self.index += 1;
+         (self.index - 1).to_string()
+     }
++
++    fn socket(&mut self, args: &DeviceArgs, fe_domid: u16, dev_id: u32) -> String {
++        if args.per_domain_sockets {
++            Path::new(&args.socket_path)
++                .join(fe_domid.to_string())
++                .join(format!("{}.sock{}", self.name, dev_id))
++                .display()
++                .to_string()
++        } else {
++            args.socket_path.to_owned() + self.name + ".sock" + &self.index()
++        }
++    }
+ }
+ 
+ lazy_static! {
+@@ -106,7 +123,7 @@ impl XenDevice {
+         let (num, size) = device_type.queue_num_and_size();
+ 
+         let vu_cfg = VhostUserConfig {
+-            socket: DEVICE_ARGS.socket_path.to_owned() + dev.name + ".sock" + &dev.index(),
++            socket: dev.socket(&DEVICE_ARGS, guest.fe_domid, dev_id),
+             num_queues: num,
+             queue_size: size as u16,
+         };
+@@ -186,3 +203,55 @@ impl XenDevice {
+         self.destroy_ioreq().ok();
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{iter, thread};
++
++    fn parse(args: &[&str]) -> DeviceArgs {
++        DeviceArgs::try_parse_from(iter::once("xen-vhost-frontend").chain(args.iter().copied()))
++            .unwrap()
++    }
++
++    #[test]
++    fn legacy_sockets_follow_discovery_order() {
++        let args = parse(&["--socket-path", "/run/vhost/"]);
++        let mut gpu = DeviceInfo::new("gpu", 16);
++
++        assert_eq!(gpu.socket(&args, 5, 0), "/run/vhost/gpu.sock0");
++        assert_eq!(gpu.socket(&args, 3, 7), "/run/vhost/gpu.sock1");
++        assert_eq!(gpu.socket(&args, 5, 0), "/run/vhost/gpu.sock2");
++    }
++
++    #[test]
++    fn per_domain_sockets_survive_re_adding() {
++        let args = parse(&["--socket-path", "/run/vhost", "--per-domain-sockets"]);
++        let mut gpu = DeviceInfo::new("gpu", 16);
++
++        assert_eq!(gpu.socket(&args, 5, 0), "/run/vhost/5/gpu.sock0");
++        assert_eq!(gpu.socket(&args, 3, 7), "/run/vhost/3/gpu.sock7");
++        assert_eq!(gpu.socket(&args, 5, 0), "/run/vhost/5/gpu.sock0");
++        assert_eq!(gpu.index, 0);
++    }
++
++    #[test]
++    fn per_domain_sockets_ignore_concurrent_discovery_order() {
++        let args = &parse(&["--socket-path", "/run/vhost", "--per-domain-sockets"]);
++        let gpu = &Mutex::new(DeviceInfo::new("gpu", 16));
++
++        thread::scope(|s| {
++            let handles: Vec<_> = (1..=8)
++                .map(|fe_domid| {
++                    s.spawn(move || (fe_domid, gpu.lock().unwrap().socket(args, fe_domid, 0)))
++                })
++                .collect();
++
++            for handle in handles {
++                let (fe_domid, socket) = handle.join().unwrap();
++                assert_eq!(socket, format!("/run/vhost/{}/gpu.sock0", fe_domid));
++            }
++        });
++        assert_eq!(gpu.lock().unwrap().index, 0);
++    }
++}
+-- 
+2.43.0
+

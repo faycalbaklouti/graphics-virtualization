@@ -1,5 +1,7 @@
 # git-format-patch uses a single space for blank context and "-- " signatures.
 # The changed source itself is checked in its upstream checkout before export.
-*.patch whitespace=-blank-at-eol,-space-before-tab
+*.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
+# These are immutable exports and verbatim logs of an upstream checkout.
+components/xen-routing/patched-results.log whitespace=-blank-at-eol
 # Keep the guest's original serial line endings in reference captures.
 qa/kvm/evidence/** -text whitespace=cr-at-eol

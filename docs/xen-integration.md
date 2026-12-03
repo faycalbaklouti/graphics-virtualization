@@ -17,4 +17,6 @@ The Xen frontend and current guest development tree are from different stages of
 
 To attach a device, the x86 toolstack must own a nonoverlapping MMIO reservation, both ends must agree on the XenStore device and event transport, and the guest must use grants for virtio DMA. To draw and present native GPU buffers, the two domains must also implement a compatible buffer lifetime and mapping contract. Upstream's [November 2026 protocol proposal](https://lore.kernel.org/all/20261124211931.809982-1-val@invisiblethingslab.com/) changed the naming and negotiation of shareable guest blobs. Treat dated feature drafts as versioned ABIs, not interchangeable numeric flags.
 
-The live lab inventory and software-only baseline are separate from this source analysis. See `evidence/qubes-disposable.txt`. No stock-Qubes installation procedure follows from the source table.
+This lab includes an [opt-in socket routing patch](../components/xen-routing/README.md) keyed by domain and device, plus [userspace event and queue forwarding patches](../components/xen-events/README.md). The combined Fedora 41 build passed seven tests using ordinary eventfds; this is not proof that a live guest received interrupts.
+
+The [no-device inventory on private Xen](../evidence/private-guest-inventory.txt) and the [software rendering baseline](../evidence/qubes-disposable.txt) are separate from this source analysis. No stock-Qubes installation procedure follows from the source table.

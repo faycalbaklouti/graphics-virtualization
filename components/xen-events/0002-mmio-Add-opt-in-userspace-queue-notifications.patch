@@ -1,0 +1,205 @@
+From 0e3d712af908796214c9422518551cab296f4c8b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 15:48:39 +0000
+Subject: [PATCH 2/2] mmio: Add opt-in userspace queue notifications
+
+Since commit 82b1e8c ("Use Linux's ioeventfd support to send an event
+to the backend"), queue notifications only reach the backend through
+ioeventfds registered with IOCTL_PRIVCMD_IOEVENTFD, which the dom0
+kernel must support.
+
+Add --userspace-queue-notify, which registers no ioeventfds and kicks
+the backend when the guest writes QueueNotify, as before that commit.
+Like the kernel, use only the queue index in the low 16 bits of the
+written value, and ignore notifications for queues that do not exist
+instead of indexing past the end of the queue list. Without the flag,
+nothing changes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ README.md     |  6 +++++
+ src/device.rs | 12 ++++++++-
+ src/mmio.rs   | 74 ++++++++++++++++++++++++++++++++++++++++++++++-----
+ 3 files changed, 84 insertions(+), 8 deletions(-)
+
+diff --git a/README.md b/README.md
+index b155979..7b4ac32 100644
+--- a/README.md
++++ b/README.md
+@@ -54,6 +54,12 @@ This is only tested for `AARCH64` currently.
+   backend is running in Dom0, else this can be skipped if the backend is running
+   in any of the domUs.
+ 
++  "userspace-queue-notify" is of boolean type. If present, xen-vhost-frontend
++  passes the guest's queue notifications on to the backend itself, instead of
++  having the kernel do it with an ioeventfd per virtqueue
++  (IOCTL_PRIVCMD_IOEVENTFD). This costs a context switch per notification, but
++  does not depend on that kernel support.
++
+   On x86_64, the guest is interrupted through the event channel that it
+   allocates for the device and writes to "event-channel" in its Xenstore
+   directory. xen-vhost-frontend notifies that channel through /dev/xen/evtchn
+diff --git a/src/device.rs b/src/device.rs
+index c03e35d..04041ff 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -32,6 +32,10 @@ struct DeviceArgs {
+     /// Location of vhost-user Unix domain socket.
+     #[clap(short, long)]
+     socket_path: String,
++    /// Handle queue notifications here instead of with the kernel's ioeventfd support
++    /// (IOCTL_PRIVCMD_IOEVENTFD).
++    #[clap(long)]
++    userspace_queue_notify: bool,
+     /// Memory mapping, foreign or grant.
+     #[clap(short, long)]
+     foreign_mapping: bool,
+@@ -124,7 +128,13 @@ impl XenDevice {
+         )
+         .map_err(Error::VhostFrontendError)?;
+ 
+-        let mmio = XenMmio::new(&gdev, guest.clone(), addr, DEVICE_ARGS.foreign_mapping)?;
++        let mmio = XenMmio::new(
++            &gdev,
++            guest.clone(),
++            addr,
++            DEVICE_ARGS.foreign_mapping,
++            DEVICE_ARGS.userspace_queue_notify,
++        )?;
+ 
+         let dev = Arc::new(Self {
+             gdev: Mutex::new(gdev),
+diff --git a/src/mmio.rs b/src/mmio.rs
+index beccc23..3a1a3f5 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -71,6 +71,16 @@ struct VirtQueue {
+     kick: EventFd,
+ }
+ 
++// Used instead of ioeventfds with --userspace-queue-notify. The kernel matches only the queue
++// index in the low 16 bits of the written value, and notifications that match no queue end up
++// ignored here, so do the same.
++fn kick_queue(vq: &[VirtQueue], data: u64) -> Result<()> {
++    match vq.get((data & 0xffff) as usize) {
++        Some(vq) => vq.kick.write(1).map_err(Error::EventFdWriteFailed),
++        None => Ok(()),
++    }
++}
++
+ pub struct XenMmio {
+     addr: u64,
+     magic: [u8; 4],
+@@ -87,6 +97,7 @@ pub struct XenMmio {
+     vq: Vec<VirtQueue>,
+     regions: Vec<GuestRegionMmap>,
+     foreign_mapping: bool,
++    userspace_queue_notify: bool,
+     guest_size: usize,
+     guest: Arc<XenGuest>,
+ }
+@@ -97,6 +108,7 @@ impl XenMmio {
+         guest: Arc<XenGuest>,
+         addr: u64,
+         foreign_mapping: bool,
++        userspace_queue_notify: bool,
+     ) -> Result<Self> {
+         let sizes = gdev.queue_max_sizes();
+         let guest_size = get_dom_size(guest.fe_domid)?;
+@@ -117,6 +129,7 @@ impl XenMmio {
+             vq: Vec::new(),
+             regions: Vec::new(),
+             foreign_mapping,
++            userspace_queue_notify,
+             guest_size,
+             guest: guest.clone(),
+         };
+@@ -128,12 +141,14 @@ impl XenMmio {
+         for (index, size) in sizes.iter().enumerate() {
+             let kick = EventFd::new(EFD_NONBLOCK).unwrap();
+ 
+-            guest
+-                .xdm
+-                .lock()
+-                .unwrap()
+-                .set_ioeventfd(&kick, ioreq, xec.ports(), addr, index as u32, true)
+-                .unwrap();
++            if !userspace_queue_notify {
++                guest
++                    .xdm
++                    .lock()
++                    .unwrap()
++                    .set_ioeventfd(&kick, ioreq, xec.ports(), addr, index as u32, true)
++                    .unwrap();
++            }
+ 
+             mmio.vq.push(VirtQueue {
+                 ready: 0,
+@@ -267,7 +282,10 @@ impl XenMmio {
+                 }
+             }
+             VIRTIO_MMIO_QUEUE_NOTIFY => {
+-                // This is handled in the Linux kernel now. Nothing to do here.
++                // With ioeventfds, this is handled in the Linux kernel. Nothing to do here.
++                if self.userspace_queue_notify {
++                    kick_queue(&self.vq, ioreq.data)?;
++                }
+             }
+             VIRTIO_MMIO_SHM_SEL => {}
+ 
+@@ -466,6 +484,10 @@ impl XenMmio {
+ 
+ impl Drop for XenMmio {
+     fn drop(&mut self) {
++        if self.userspace_queue_notify {
++            return;
++        }
++
+         let xfm = self.guest.xfm.lock().unwrap();
+         let ioreq = xfm.ioreq(0).unwrap();
+         let xec = self.guest.xec.lock().unwrap();
+@@ -482,3 +504,41 @@ impl Drop for XenMmio {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn queues(n: usize) -> Vec<VirtQueue> {
++        (0..n)
++            .map(|_| VirtQueue {
++                ready: 0,
++                size: 0,
++                size_max: 0,
++                desc_lo: 0,
++                desc_hi: 0,
++                avail_lo: 0,
++                avail_hi: 0,
++                used_lo: 0,
++                used_hi: 0,
++                kick: EventFd::new(EFD_NONBLOCK).unwrap(),
++            })
++            .collect()
++    }
++
++    #[test]
++    fn userspace_queue_notify_kicks_only_the_named_queue() {
++        let vq = queues(2);
++
++        kick_queue(&vq, 1).unwrap();
++        assert_eq!(vq[1].kick.read().unwrap(), 1);
++        assert!(vq[0].kick.read().is_err());
++
++        // With VIRTIO_F_NOTIFICATION_DATA, the bits above the queue index carry more data.
++        kick_queue(&vq, 0x8001_0000).unwrap();
++        assert_eq!(vq[0].kick.read().unwrap(), 1);
++
++        kick_queue(&vq, 2).unwrap();
++        assert!(vq.iter().all(|q| q.kick.read().is_err()));
++    }
++}
+-- 
+2.43.0
+
