@@ -1,0 +1,24 @@
+#!/bin/sh
+# Read-only administrative query. Print a selection only; a lifecycle manager
+# must keep the domain alive and stop its backend before that ID can be reused.
+set -eu
+if [ "$#" != 1 ]; then
+    echo 'usage: qubes-virtgpu-selection QUBE' >&2
+    exit 2
+fi
+qube=$1
+case $qube in ''|dom0|*[!A-Za-z0-9_-]*|-*) exit 2 ;; esac
+# Use this qube's own feature, not an inherited template setting. An absent
+# feature or Admin API denial must never launch a server.
+if ! mode=$(qvm-features -- "$qube" lab.virtgpu); then
+    echo "No explicit lab.virtgpu permission for $qube" >&2
+    exit 1
+fi
+case $mode in cross-domain|native) ;; *) echo "Graphics disabled for $qube" >&2; exit 1 ;; esac
+xid=$(qvm-prefs -- "$qube" xid)
+case $xid in ''|0*|*[!0-9]*) echo "$qube has no running guest domain ID" >&2; exit 1 ;; esac
+if [ "${#xid}" -gt 5 ] || [ "$xid" -ge 32752 ]; then
+    echo "$qube is not running" >&2
+    exit 1
+fi
+printf '%s %s\n' "$xid" "$mode"

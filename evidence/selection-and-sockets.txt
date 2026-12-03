@@ -1,0 +1,21 @@
+Two separate tests. Neither connected a Xen guest to the server.
+
+1. Real Qubes Admin API, networkless PVH disposable pair, selection-control:
+No explicit lab.virtgpu permission for vga-b1c5e39a
+vga-b1c5e39a selected: 72 cross-domain
+No explicit lab.virtgpu permission for vgn-b1c5e39a
+vga-b1c5e39a selected: 72 native
+No explicit lab.virtgpu permission for vgn-b1c5e39a
+Graphics disabled for vga-b1c5e39a
+No explicit lab.virtgpu permission for vga-b1c5e39a
+qvm-check: vga-b1c5e39a: non-existent!
+qvm-check: vgn-b1c5e39a: non-existent!
+Exit: 0. "native" here is an administrative selection, not a rendering result.
+
+2. Isolated read-only, network-disabled Fedora container, uid/gid 65534.
+Two upstream servers started concurrently in cross-domain mode:
+socket 700 /tmp/tmp.29i2saXplW/17/gpu.sock0
+socket 700 /tmp/tmp.29i2saXplW/18/gpu.sock0
+mkdir: cannot create directory '/tmp/tmp.29i2saXplW/17': File exists
+two endpoints removed; private root empty
+Exit: 0. Domain IDs in this second test are fixture inputs, not Qubes guests.

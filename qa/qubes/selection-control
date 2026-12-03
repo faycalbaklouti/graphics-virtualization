@@ -1,0 +1,49 @@
+#!/bin/bash
+# Run in test dom0; checks real Admin API values but never attaches a device.
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    echo 'usage: selection-control DISP_TEMPLATE PATH_TO_SELECTION_SCRIPT' >&2
+    exit 2
+fi
+query=$2
+suffix=$(cut -c1-8 /proc/sys/kernel/random/uuid)
+allow="vga-$suffix"
+deny="vgn-$suffix"
+owned=()
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    for vm in "${owned[@]}"; do
+        if qvm-check --running "$vm" >/dev/null; then qvm-kill "$vm" || rc=1; fi
+        if qvm-check "$vm" >/dev/null; then qvm-remove -f "$vm" || rc=1; fi
+        if qvm-check "$vm" >/dev/null; then rc=1; fi
+    done
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+for vm in "$allow" "$deny"; do
+    qvm-create --class DispVM --template "$1" --label red "$vm"
+    owned+=("$vm")
+    qvm-prefs "$vm" netvm ''
+    qvm-prefs "$vm" maxmem 768
+    qvm-start "$vm"
+done
+must_deny() {
+    local selection
+    if selection=$(sh "$query" "$1"); then echo "unexpected opt-in: $selection" >&2; return 1; fi
+    [[ -z $selection ]]
+}
+must_deny "$allow"
+xid=$(qvm-prefs "$allow" xid)
+for mode in cross-domain native; do
+    qvm-features "$allow" lab.virtgpu "$mode"
+    selection=$(sh "$query" "$allow")
+    [[ $selection == "$xid $mode" ]]
+    echo "$allow selected: $selection"
+    must_deny "$deny"
+done
+qvm-features "$allow" lab.virtgpu 0
+must_deny "$allow"
+qvm-features --unset "$allow" lab.virtgpu
+must_deny "$allow"

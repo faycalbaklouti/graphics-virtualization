@@ -1,0 +1,47 @@
+#!/bin/sh
+# Administrator-run lab launcher. Does not publish a Xen device, run a Xen
+# frontend, or claim to sandbox the server. Run it in a separate test domain.
+set -eu
+usage() {
+    echo 'usage: qubes-virtgpu-lab RUNTIME_DIR DOMID DEVID {cross-domain|native}' >&2
+    exit 2
+}
+[ "$#" = 4 ] || usage
+root=$1 domid=$2 devid=$3 mode=$4
+case $root in /*) ;; *) usage ;; esac
+case $domid in ''|0*|*[!0-9]*) usage ;; esac
+case $devid in ''|0[0-9]*|*[!0-9]*) usage ;; esac
+[ "${#domid}" -le 5 ] && [ "$domid" -lt 32752 ] || usage
+[ "${#devid}" -le 10 ] && [ "$devid" -le 4294967295 ] || usage
+case $mode in
+    cross-domain) caps=cross-domain ;;
+    native) caps=cross-domain,drm ;;
+    *) usage ;;
+esac
+# The root is supplied by the test administrator, not by XenStore. Require
+# private ownership; do not remove stale sockets or adopt another instance.
+[ -d "$root" ] && [ ! -L "$root" ] &&
+    [ "$(stat -c %a -- "$root")" = 700 ] &&
+    [ "$(stat -c %u -- "$root")" = "$(id -u)" ] ||
+    { echo 'expected an owned mode-0700 runtime directory' >&2; exit 1; }
+umask 077
+dir=$root/$domid
+mkdir -- "$dir" || exit 1
+socket=$dir/gpu.sock$devid
+pid=
+cleanup() {
+    status=$?
+    trap - EXIT
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    rm -f -- "$socket"
+    rmdir -- "$dir" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+qubes-virtgpu-host --capset "$caps" --socket-path "$socket" &
+pid=$!
+wait "$pid"
