@@ -1,0 +1,10 @@
+# Toolchain for the guest kernel build, so that nothing is installed on the build host.
+# BASE is the digest-pinned Fedora image from pins.env; the packages follow the
+# BuildRequires of Qubes' kernel.spec.in that a kernel and module build uses.
+ARG BASE
+FROM ${BASE}
+RUN dnf -y install --setopt=install_weak_deps=False \
+      bc bindgen-cli binutils bison cpio diffutils dwarves elfutils-libelf-devel findutils \
+      flex gawk gcc gcc-c++ gcc-plugin-devel git-core hostname kmod make openssl \
+      openssl-devel perl-interpreter python3 rust rust-src rustfmt tar xz zstd \
+    && dnf clean all
