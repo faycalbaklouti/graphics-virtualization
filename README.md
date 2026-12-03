@@ -51,7 +51,7 @@ podman build -t qubes-virtgpu-xen components/virtgpu-host
 podman run --rm --network=none qubes-virtgpu-xen --help
 ```
 
-This builds the pinned upstream server with one [control-queue compatibility patch](components/virtgpu-host/0001-optional-backend-channel.patch), `--features xen`, its own `Cargo.lock`, and its tests. The patch lets a frontend discover the GPU's capsets without negotiating a host-memory mapping channel. It does **not** make host-visible memory available on Xen. Pass `--build-arg TRANSPORT=kvm` for a non-Xen build. The image is a build/test artifact, not a recommendation to give a container broad Xen privileges. No virtual device is attached by these commands.
+This builds the pinned upstream server with its own `Cargo.lock`, tests, and `--features xen`. A [control-queue compatibility patch](components/virtgpu-host/0001-optional-backend-channel.patch) lets a frontend discover capsets without negotiating a host-memory mapping channel; it does **not** add host-visible memory to Xen. For a cross-domain-only binary, build with `--build-arg PROFILE=cross-domain`: native contexts are compiled out and the runtime needs no virglrenderer library. The default `native` profile retains upstream's DRM support. Pass `--build-arg TRANSPORT=kvm` only for a non-Xen build. These are build/test artifacts; neither mode attaches a virtual device on its own.
 
 In a **test dom0**, to repeat the no-device control with a trusted binary built for the disposable template:
 

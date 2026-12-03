@@ -1,8 +1,12 @@
 # Build and exercise the upstream server without installing build tools in dom0.
 ARG FEDORA=44
 FROM registry.fedoraproject.org/fedora:${FEDORA} AS build
-RUN dnf -y install --setopt=install_weak_deps=False \
-      cargo gcc git-core pkgconf-pkg-config virglrenderer-devel && dnf clean all
+ARG PROFILE=native
+RUN set -eu; case "$PROFILE" in \
+      native) set -- virglrenderer-devel ;; cross-domain) set -- ;; \
+      *) echo 'PROFILE must be native or cross-domain' >&2; exit 2 ;; esac; \
+    dnf -y install --setopt=install_weak_deps=False cargo gcc git-core pkgconf-pkg-config "$@"; \
+    dnf clean all
 ARG UPSTREAM=b81683f9b12d2e6aa3713da060af6aea92660d7b
 ARG TRANSPORT=xen
 WORKDIR /src
@@ -11,18 +15,23 @@ RUN git init --quiet && git remote add origin https://github.com/QubesOS/qubes-v
     && test "$(git rev-parse HEAD)" = "$UPSTREAM"
 COPY 0001-optional-backend-channel.patch /tmp/qubes-capset.patch
 RUN git apply --check /tmp/qubes-capset.patch && git apply /tmp/qubes-capset.patch
+COPY 0002-cross-domain-only-build.patch /tmp/qubes-cross-domain.patch
+RUN git apply --check /tmp/qubes-cross-domain.patch && git apply /tmp/qubes-cross-domain.patch
 RUN set -eu; case "$TRANSPORT" in \
       xen) set -- --features xen ;; \
       kvm) set -- ;; \
       *) echo 'TRANSPORT must be xen or kvm' >&2; exit 2 ;; \
     esac; \
+    if test "$PROFILE" = cross-domain; then set -- --no-default-features "$@"; fi; \
     export CARGO_BUILD_JOBS=3; \
     cargo test --locked "$@"; \
     cargo build --release --locked "$@"; \
     install -m 0755 target/release/qubes-virtgpu-host /usr/local/bin/
 
 FROM registry.fedoraproject.org/fedora:${FEDORA}
-RUN dnf -y install --setopt=install_weak_deps=False virglrenderer && dnf clean all
+ARG PROFILE=native
+RUN if test "$PROFILE" = native; then \
+      dnf -y install --setopt=install_weak_deps=False virglrenderer && dnf clean all; fi
 COPY --from=build /usr/local/bin/qubes-virtgpu-host /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/qubes-virtgpu-host"]
 CMD ["--help"]

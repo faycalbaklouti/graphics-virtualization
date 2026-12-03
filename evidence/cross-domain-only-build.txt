@@ -1,0 +1,17 @@
+QubesOS/qubes-virtgpu-host b81683f9, optional-channel patch 1228a41c and
+cross-domain-only build patch e90b447. Runtime release built in a Fedora 41
+container on AWS for the Qubes lab's glibc 2.40 ABI.
+
+cargo build --release --locked --offline --no-default-features --features xen
+qubes-virtgpu-host 0.2.0
+SHA256 eecc7b277506ac551b56633d5b31c1db9db25a07310cadc1d643e166918cad6d
+DT_NEEDED: libgcc_s.so.1, libc.so.6, ld-linux-x86-64.so.2
+
+In separate Fedora 44 build checks:
+- Without default features, with xen: 9 protocol tests + the control-queue
+  capset test passed. --capset drm rejected by CLI, exit 2. Explicit
+  --gpu-device with cross-domain rejected at config construction, exit 1.
+- With defaults and xen: same 10 tests passed; native-context support retained.
+
+This verifies compilation, linkage, capset discovery and option handling.
+It does not show guest graphics, grant-backed presentation or GPU acceleration.
