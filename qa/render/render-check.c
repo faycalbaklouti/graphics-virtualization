@@ -38,7 +38,7 @@ static int native_node(const char *path)
         fail("not a virtio_gpu render node");
     drmFreeVersion(version);
 
-    uint64_t caps = 0;
+    uint32_t caps = 0;
     struct drm_virtgpu_getparam query = {
         .param = VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs,
         .value = (uintptr_t)&caps,
@@ -47,9 +47,9 @@ static int native_node(const char *path)
         perror("VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs");
         exit(EXIT_FAILURE);
     }
-    printf("virtio capset mask: %#" PRIx64 "\n", caps);
-    uint64_t drm = UINT64_C(1) << VIRTIO_GPU_CAPSET_DRM;
-    uint64_t cross = UINT64_C(1) << VIRTIO_GPU_CAPSET_CROSS_DOMAIN;
+    printf("virtio capset mask: %#" PRIx32 "\n", caps);
+    uint32_t drm = UINT32_C(1) << VIRTIO_GPU_CAPSET_DRM;
+    uint32_t cross = UINT32_C(1) << VIRTIO_GPU_CAPSET_CROSS_DOMAIN;
     if (caps != drm && caps != (drm | cross))
         fail("expected native DRM, optionally with cross-domain, and no other capsets");
     return fd;
@@ -166,7 +166,7 @@ int main(int argc, char **argv)
         if (strcmp(driver, "swrast") || strncmp(renderer, "llvmpipe", 8))
             fail("this is not the llvmpipe software control");
     } else if (!strcmp(driver, "swrast") || !strcmp(driver, "kms_swrast") ||
-               strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe")) {
+               strcasestr(renderer, "llvmpipe") || strcasestr(renderer, "softpipe")) {
         fail("Mesa fell back to software on the selected render node");
     }
     draw_and_read(output);
