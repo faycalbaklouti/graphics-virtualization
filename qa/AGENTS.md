@@ -1,0 +1,40 @@
+# qa/ - test harnesses, one platform each
+
+## OVERVIEW
+Harnesses that each prove one narrow fact on one platform; the README next to each states its scope.
+Own file: score 8 (53 files, 123 ctags symbols, 27 path references from outside `qa/`); distinct domain: where each test may run and what its pass means.
+
+## WHERE TO LOOK
+| Harness | Runs in | A pass means | It does not show |
+|---|---|---|---|
+| `render/` image (`render-check --llvmpipe`) | Fedora 44 container, `--network=none` | GLES readback matches all 8 RGBA bytes of 2 pixels | any virtual device |
+| `render/vtest.sh` | same image | renderer reports virgl and llvmpipe, then the same pixel check | a virtqueue, the Qubes server, Xen |
+| `render-check --native NODE` | guest that already has a native-context virtio GPU | right kernel driver, DRM capset without legacy capsets, EGL on that GBM device, no software fallback | the physical GPU |
+| `render-check --cross-domain-info NODE` | qube on the cross-domain-only server | node offers exactly CROSS_DOMAIN; caps fetched through DRM | drawing |
+| `qubes/disposable-control DVM < render-check` | test dom0 | stock disposable lists no virtio GPU; the shader still renders in software | - |
+| `qubes/selection-control DVM SELECTION_SCRIPT` | test dom0 | UUID-bound opt-in rejects copied values | attachment |
+| `qubes/guest-inventory present [PROBE] \| absent` | inside a throwaway PVH guest | `present`: exactly one virtio GPU (ID 16) bound to `virtio_gpu` with its render node; with PROBE, `--cross-domain-info` on that node. `absent`: zero virtio GPUs | rendering |
+| `qubes/paused-layout --private-lab /run/<dir>` | isolated test dom0 | patched libxl XenStore layout of a paused PVH domain, then full cleanup | guest driver, Qubes opt-in |
+| `qubes/stage-guest-kernel --private-lab PARENT RELEASE` | private test dom0 | a checked guest-only bundle is staged, never selected | a boot |
+| `qubes/disposable-attachment {--private-lab\|--private-lab-control} ...` | private attachment hypervisor | full: the opted-out control first, then XenStore `virtio,device16`, `grant_usage=1`, both states 4, an event channel, and `guest-inventory present` with the probe; `-control`: only the opted-out guest (no libvirt virtio video model, no XenBus frontend, no virtio GPU) | a frame |
+| `xen-buffer/qubes-pair DVM RENDER GRANT {grant\|dmabuf}` | test dom0, two new networkless PVH disposables | peer reads the shader pixels through a grant; `dmabuf` also exports a 1-page DMA-BUF | a GPU import |
+| `kvm/run-kvm-smoke.sh [STAGE...]` | local driver; work on `ssh aws` with podman and `/dev/kvm` | Track 1: the Qubes server carried guest frames to Weston pixel-exact | Xen, the DRM capset, dmabuf |
+| `kvm/tests/harness-negative.sh` | local, fake `ssh` and `podman` | harness control flow (30 checks) | - |
+
+## CONVENTIONS
+- Private-lab scripts refuse to run without `--private-lab` (or `--private-lab-control`) and validate arguments first (`/run/*` tool directory, `*-virtgpu-guest` release names).
+- Guest binaries arrive as files or on stdin, built by an administrator for the template's ABI; they run only in disposables the harness creates and removes.
+- KVM work dirs carry `.qa-kvm-owner` (`qa-kvm-` plus 8 hex digits); image, container and label names derive from it. Both KVM scripts refuse unowned dirs, reused `RUN_ID`s, relative paths, `..` and characters outside `A-Za-z0-9._/-`.
+- Verdicts are machine lines: `SMOKE_RESULT key=value` from the guest, `RUNNER mode=... status=0` closing `kvm/evidence/<RUN_ID>/<mode>/summary.txt`. Evidence is written on every exit path.
+- Each KVM client draws a different marker colour (`123456`, `c0ffee`) and the host checks the one the guest reported, so a stale frame cannot pass. `kvm/remote/guest/pattern.h` and `kvm/remote/verify_capture.py` define the same image: change both.
+- `virtio_gpu` registers its DRM device on the virtio-mmio parent, not on the virtio child: `guest-inventory` accepts that parent only when the GPU is its sole virtio child and the character device numbers match sysfs.
+- `kvm/remote/` runs only on the build host or in its containers; `kvm/run-kvm-smoke.sh` is the only local entry point. `kvm/remote/guest/init` is the guest's PID 1 and has no `set -e`.
+
+## ANTI-PATTERNS
+- Never run `vtest.sh` or `virgl_test_server` in dom0 or expose it to a VM.
+- Never use the software-control image for `--native`. `--native` refuses a software fallback and `dmabuf` mode has none: keep both strict.
+- Never point `qubes-pair` at an existing AppVM; it grants a freshly allocated writable page.
+- Never execute a guest binary in dom0.
+- Never run two `run-kvm-smoke.sh` invocations in one work dir at once.
+- KVM Track 2 (crosvm `--gpu`, virgl and Venus on llvmpipe) is not the Qubes backend; never cite it for Qubes or native contexts.
+- `kvm/evidence/20261203T152252Z-final/` predates the harness review fixes; `crossdomain/reverify-pillow.txt` rechecks its captures. Keep it as captured; a new run gets a new `RUN_ID`.
