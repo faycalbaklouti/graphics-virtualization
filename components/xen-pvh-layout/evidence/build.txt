@@ -1,0 +1,61 @@
+# Builds (logs in receipt.tar.xz)
+## base
+tree 1e04cd7ccb8bca71a2567819dd846018e61970b5 base: Xen 4.19.6 with Qubes R4.3 patches
+BUILD_OK base
+compiler warnings: 0
+## patched
+tree 1e04cd7ccb8bca71a2567819dd846018e61970b5 base: Xen 4.19.6 with Qubes R4.3 patches
+BUILD_OK patched
+compiler warnings: 0
+
+# Private artifact on AWS (kept temporarily for the private lab)
+/srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/artifact
+1a0c77c4cfcf00ae922d3111b6db9d433885640b98ae99d0ef13a16345cb1c39  xen-4.19.6-qubes-r4.3-pvh-virtio-mmio-tools.x86_64.tar.gz
+404ee99b2115a3c39d98ae165f0c9a9b7df72decf019996598b254a07a0c4970  BUILD-INFO.txt
+65b4b9740fd3d9fb8317c02f7b398031c707314413952e8cd57066444ebbf9b5  0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch
+a376ea561d05126eb661a2155f0986d86d705ecfeccf7c7eaecc8a39e4b56d0d  patched/root/usr/lib64/libxenlight.so.4.19.0
+a986b1549b1bfad44db6e76bc4160cd7250a4dd4843821045d2a549f8ed68f7d  patched/root/usr/sbin/xl
+
+Private lab artifact: Xen 4.19 tool libraries and xl with the x86 PVH
+virtio-mmio libxl patch.  Not published; nothing was installed anywhere.
+
+Source
+  base    1e04cd7ccb8bca71a2567819dd846018e61970b5 qubes-r4.3-base
+          "Xen 4.19.6 with Qubes R4.3 patches" (qubes-vmm-xen version 4.19.6-6)
+  commit  efbf600eb6b425d2b1b3842ef4af94f80dd1c989
+          tools/libxl: Set up virtio-mmio devices for x86 PVH guests
+  tree    /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/src (branch fix/security-hardening, not pushed)
+
+What changed
+  Only libxenlight's source.  tools/include/libxl.h gains
+  LIBXL_HAVE_PVH_VIRTIO_MMIO.  The exported libxenlight symbols are the same
+  1193 as the unpatched build, and the SONAME is still libxenlight.so.4.19,
+  so libvirt and xl built against stock 4.19 keep working with it.
+
+Build
+  Container localhost/virtgpu9xi0-pvh-layout-fc41
+    (image 48529d4bf1ed, Fedora 41 digest 893f7eeffce8, the Qubes R4.3 build root)
+    gcc-14.3.1-4.fc41 glibc-2.40-28.fc41 binutils-2.43.1-14.fc41
+  Limits  podman --cpus=2 --memory=3g --memory-swap=3g --network=none
+  configure as in qubes-vmm-xen xen.spec.in:
+    --prefix=/usr --libdir=/usr/lib64 --libexecdir=/usr/libexec
+    --with-system-qemu=/usr/bin/qemu-system-x86_64 --enable-systemd
+    --disable-pygrub --disable-seabios --disable-ipxe --disable-rombios
+    --disable-pvshim --disable-stubdom --disable-docs
+    --disable-qemu-traditional --disable-ocamltools --disable-golang
+  EXTRA_CFLAGS_XEN_TOOLS = rpm %optflags + %build_ldflags
+                           + -Wno-error=use-after-free
+  Built: make -C tools/include; make -C tools/libs; make -C tools/xl
+  Not built: hypervisor, stubdoms, QEMU, OCaml/Go bindings, docs.
+  This is a staged install tree, not an RPM.
+
+Contents
+  usr/lib64/libxen*.so*, libxlutil, static archives, usr/include, usr/sbin/xl
+
+Scope
+  The patch only lays out and announces a virtio device that a caller has
+  put in libxl_domain_config.virtios.  Qubes (qubesd -> libvirt -> libxl)
+  never fills that list today, so installing this does not attach anything.
+  xl can fill it from a config file, e.g. for an x86 PVH guest:
+    virtio = [ "type=virtio,device16,transport=mmio,backend=<domain>" ]
+  ("virtio,device16" is the GPU name in xen-vhost-frontend 3c14c57.)

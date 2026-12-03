@@ -1,0 +1,35 @@
+exit=0
+EXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-patched: 197 checks passed
+exit=1
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-base: 87 of 197 checks failed in pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-two-devices,pvh-8g-gpu,pvh-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special,pvh-two-devices
+base     checks=197 summary=(110, 87)
+patched  checks=197 summary=(197, 0)
+IDENTICAL  memmap pvh-2g-none               7 lines
+IDENTICAL  memmap pvh-8g-none               8 lines
+IDENTICAL  memmap pvh-2g-transport-unset    8 lines
+IDENTICAL  memmap hvm-2g-gpu                4 lines
+IDENTICAL  memmap hvm-8g-none               4 lines
+IDENTICAL  memmap pv-2g-gpu                 3 lines
+IDENTICAL  xenstore hvm-gpu                 40 lines
+IDENTICAL  xenstore pv-gpu                  40 lines
+IDENTICAL  xenstore pvh-transport-unset     40 lines
+IDENTICAL  check hvm-gpu                    20 lines
+IDENTICAL  check pv-gpu                     20 lines
+IDENTICAL  check pvh-transport-unset        20 lines
+COMPARE OK
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m1-devid-uses-virtio-kind: 3 of 197 checks failed in pvh-two-devices
+m1-devid-uses-virtio-kind CAUGHT
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m2-no-lapic-exclusion: 7 of 197 checks failed in pvh-hole-full,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special
+m2-no-lapic-exclusion CAUGHT
+EXPECTED sanitizer /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m3-entry-not-counted: sanitizer stop in domain_construct_memmap
+m3-entry-not-counted CAUGHT
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m4-no-dash-frontend-path: 24 of 197 checks failed in pvh-gpu,pvh-two-devices
+m4-no-dash-frontend-path CAUGHT
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m5-no-size-key: 3 of 197 checks failed in pvh-gpu,pvh-two-devices
+m5-no-size-key CAUGHT
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m6-search-from-zero: 19 of 197 checks failed in pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-two-devices,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special
+m6-search-from-zero CAUGHT
+EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m7-no-e820-overlap-check: 24 of 197 checks failed in pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-two-devices,pvh-8g-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special
+m7-no-e820-overlap-check CAUGHT
+CI PASS
+ci_rc=0

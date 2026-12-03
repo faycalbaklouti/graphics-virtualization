@@ -1,0 +1,554 @@
+memmap pvh-2g-none: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00fc006000-0x00fc006040 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+memmap pvh-8g-none: type=pvh mem=8192M vcpus=4 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0xfc000000 highmem_end=0x204000000
+  e820[0] 000000000000-0x00fc000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00fc006000-0x00fc006040 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+  e820[5] 0x0100000000-0x0204000000 RAM
+memmap pvh-2g-transport-unset: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00fc006000-0x00fc006040 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+  virtio[0] transport=unknown base=0 irq=0
+memmap hvm-2g-gpu: type=hvm mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xf0000000 lowmem_end=0x80000000 highmem_end=0
+  e820[0] 0x0000100000-0x0080000000 RAM
+  virtio[0] transport=mmio base=0 irq=0
+memmap hvm-8g-none: type=hvm mem=8192M vcpus=4 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xf0000000 lowmem_end=0xf0000000 highmem_end=0x210000000
+  e820[0] 0x0000100000-0x00f0000000 RAM
+  e820[1] 0x0100000000-0x0210000000 RAM
+memmap pv-2g-gpu: type=pv mem=2048M vcpus=2 rc=0 set_memory_map_calls=0
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  virtio[0] transport=mmio base=0 irq=0
+memmap pvh-2g-gpu: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00fc006000-0x00fc006040 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+  e820[5] 0x00fc007000-0x00fc008000 Reserved
+  virtio[0] transport=mmio base=0xfc007000 irq=0
+CHECK pvh-2g-gpu                 domain build succeeded                       PASS  rc=0
+CHECK pvh-2g-gpu                 memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-2g-gpu                 base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfc007000 hole=[0xfc000000,4G)
+CHECK pvh-2g-gpu                 base is first free page expected             PASS  device 0 base=0xfc007000 expected=0xfc007000
+CHECK pvh-2g-gpu                 page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-2g-gpu                 page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-2g-gpu                 page avoids local APIC and RAM               PASS  device 0
+CHECK pvh-gpu                    libxl__device_add succeeded                  PASS  device 0 rc=0 devid=0
+xenstore pvh-gpu: type=pvh transport=mmio devices=1
+  xs /libxl = "" (n0)
+  xs /libxl/7 = "" (n0)
+  xs /libxl/7/device = "" (n0)
+  xs /libxl/7/device/virtio_mmio = "" (n0)
+  xs /libxl/7/device/virtio_mmio/0 = "" (n0)
+  xs /libxl/7/device/virtio_mmio/0/backend = "/local/domain/0/backend/virtio/7/0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/base = "0xfc007000" (n0)
+  xs /libxl/7/device/virtio_mmio/0/frontend = "/local/domain/7/device/virtio-mmio/0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/frontend-id = "7" (n0)
+  xs /libxl/7/device/virtio_mmio/0/grant_usage = "0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/irq = "0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/online = "1" (n0)
+  xs /libxl/7/device/virtio_mmio/0/size = "0x1000" (n0)
+  xs /libxl/7/device/virtio_mmio/0/state = "1" (n0)
+  xs /libxl/7/device/virtio_mmio/0/transport = "mmio" (n0)
+  xs /libxl/7/device/virtio_mmio/0/type = "virtio,device16" (n0)
+  xs /libxl/7/type = "pvh" (n0)
+  xs /local = "" (n0)
+  xs /local/domain = "" (n0)
+  xs /local/domain/0 = "" (n0)
+  xs /local/domain/0/backend = "" (n0)
+  xs /local/domain/0/backend/virtio = "" (n0)
+  xs /local/domain/0/backend/virtio/7 = "" (n0)
+  xs /local/domain/0/backend/virtio/7/0 = "" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/base = "0xfc007000" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend = "/local/domain/7/device/virtio-mmio/0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend-id = "7" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/grant_usage = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/irq = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/online = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/size = "0x1000" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/state = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/transport = "mmio" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/type = "virtio,device16" (n0r7)
+  xs /local/domain/7 = "" (n0)
+  xs /local/domain/7/device = "" (n0)
+  xs /local/domain/7/device/virtio-mmio = "" (n0)
+  xs /local/domain/7/device/virtio-mmio/0 = "" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/0/backend = "/local/domain/0/backend/virtio/7/0" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/0/backend-id = "0" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/0/state = "1" (n7r0)
+CHECK pvh-gpu                    devid                                        PASS  device 0 devid=0
+CHECK pvh-gpu                    FRONTEND dir exists                          PASS  /local/domain/7/device/virtio-mmio/0
+CHECK pvh-gpu                    FRONTEND xenbus type = guest driver id       PASS  virtio-mmio
+CHECK pvh-gpu                    FRONTEND backend -> backend dir              PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-gpu                    FRONTEND backend-id                          PASS  0
+CHECK pvh-gpu                    FRONTEND state Initialising                  PASS  1
+CHECK pvh-gpu                    FRONTEND guest owns it, backend reads        PASS  n7r0
+CHECK pvh-gpu                    FRONTEND event-channel left to the guest     PASS  absent
+CHECK pvh-gpu                    FRONTEND no Arm-style device/virtio dir      PASS  absent
+CHECK pvh-gpu                    BACKEND dir under backend/virtio             PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-gpu                    BACKEND frontend -> frontend dir             PASS  /local/domain/7/device/virtio-mmio/0
+CHECK pvh-gpu                    BACKEND frontend-id                          PASS  7
+CHECK pvh-gpu                    BACKEND state Initialising (daemon)          PASS  1
+CHECK pvh-gpu                    BACKEND online                               PASS  1
+CHECK pvh-gpu                    BACKEND type in daemon table                 PASS  virtio,device16
+CHECK pvh-gpu                    BACKEND transport as configured              PASS  mmio
+CHECK pvh-gpu                    BACKEND irq 0 (no wired interrupt)           PASS  0
+CHECK pvh-gpu                    BACKEND toolstack owns it, guest reads       PASS  n0r7
+CHECK pvh-gpu                    BACKEND base parsed by guest (0x%llx)        PASS  "0xfc007000" -> 0xfc007000
+CHECK pvh-gpu                    BACKEND base parsed by daemon (u32)          PASS  "0xfc007000" -> 0xfc007000
+CHECK pvh-gpu                    BACKEND size page aligned (guest)            PASS  "0x1000" -> 0x1000
+CHECK pvh-gpu                    LIBXL record -> frontend dir                 PASS  /libxl/7/device/virtio_mmio/0: /local/domain/7/device/virtio-mmio/0
+CHECK pvh-gpu                    LIBXL record -> backend dir                  PASS  /local/domain/0/backend/virtio/7/0
+memmap pvh-2g-gpu-rsdp-below-1m: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00000ff000-0x0000100000 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+  e820[5] 0x00fc006000-0x00fc007000 Reserved
+  virtio[0] transport=mmio base=0xfc006000 irq=0
+CHECK pvh-2g-gpu-rsdp-below-1m   domain build succeeded                       PASS  rc=0
+CHECK pvh-2g-gpu-rsdp-below-1m   memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-2g-gpu-rsdp-below-1m   base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfc006000 hole=[0xfc000000,4G)
+CHECK pvh-2g-gpu-rsdp-below-1m   base is first free page expected             PASS  device 0 base=0xfc006000 expected=0xfc006000
+CHECK pvh-2g-gpu-rsdp-below-1m   page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-2g-gpu-rsdp-below-1m   page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-2g-gpu-rsdp-below-1m   page avoids local APIC and RAM               PASS  device 0
+memmap pvh-8g-gpu: type=pvh mem=8192M vcpus=4 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0xfc000000 highmem_end=0x204000000
+  e820[0] 000000000000-0x00fc000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00fc006000-0x00fc006040 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+  e820[5] 0x00fc007000-0x00fc008000 Reserved
+  e820[6] 0x0100000000-0x0204000000 RAM
+  virtio[0] transport=mmio base=0xfc007000 irq=0
+CHECK pvh-8g-gpu                 domain build succeeded                       PASS  rc=0
+CHECK pvh-8g-gpu                 memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-8g-gpu                 base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfc007000 hole=[0xfc000000,4G)
+CHECK pvh-8g-gpu                 base is first free page expected             PASS  device 0 base=0xfc007000 expected=0xfc007000
+CHECK pvh-8g-gpu                 page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-8g-gpu                 page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-8g-gpu                 page avoids local APIC and RAM               PASS  device 0
+memmap pvh-2g-two-devices: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00feff8000-0x00ff000000 Reserved
+  e820[2] 0x00fc006000-0x00fc006040 ACPI
+  e820[3] 0x00fc000000-0x00fc001000 ACPI
+  e820[4] 0x00fc001000-0x00fc006000 ACPI
+  e820[5] 0x00fc007000-0x00fc008000 Reserved
+  e820[6] 0x00fc008000-0x00fc009000 Reserved
+  virtio[0] transport=mmio base=0xfc007000 irq=0
+  virtio[1] transport=mmio base=0xfc008000 irq=0
+CHECK pvh-2g-two-devices         domain build succeeded                       PASS  rc=0
+CHECK pvh-2g-two-devices         memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-2g-two-devices         base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfc007000 hole=[0xfc000000,4G)
+CHECK pvh-2g-two-devices         base is first free page expected             PASS  device 0 base=0xfc007000 expected=0xfc007000
+CHECK pvh-2g-two-devices         page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-2g-two-devices         page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-2g-two-devices         page avoids local APIC and RAM               PASS  device 0
+CHECK pvh-2g-two-devices         base in MMIO hole, page aligned, below 4G    PASS  device 1 base=0xfc008000 hole=[0xfc000000,4G)
+CHECK pvh-2g-two-devices         base is first free page expected             PASS  device 1 base=0xfc008000 expected=0xfc008000
+CHECK pvh-2g-two-devices         page is one E820 Reserved entry              PASS  device 1 matching entries=1
+CHECK pvh-2g-two-devices         page overlaps no RAM/RDM/ACPI/special entry  PASS  device 1 overlapping entries=0
+CHECK pvh-2g-two-devices         page avoids local APIC and RAM               PASS  device 1
+CHECK pvh-2g-two-devices         devices get distinct pages                   PASS  device 0=0xfc007000 device 1=0xfc008000
+memmap pvh-rdm-over-first-pages: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  rdm 0xfc007000-0xfc00a000
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00fc007000-0x00fc00a000 Reserved
+  e820[2] 0x00feff8000-0x00ff000000 Reserved
+  e820[3] 0x00fc006000-0x00fc006040 ACPI
+  e820[4] 0x00fc000000-0x00fc001000 ACPI
+  e820[5] 0x00fc001000-0x00fc006000 ACPI
+  e820[6] 0x00fc00a000-0x00fc00b000 Reserved
+  virtio[0] transport=mmio base=0xfc00a000 irq=0
+CHECK pvh-rdm-over-first-pages   domain build succeeded                       PASS  rc=0
+CHECK pvh-rdm-over-first-pages   memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-rdm-over-first-pages   base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfc00a000 hole=[0xfc000000,4G)
+CHECK pvh-rdm-over-first-pages   base is first free page expected             PASS  device 0 base=0xfc00a000 expected=0xfc00a000
+CHECK pvh-rdm-over-first-pages   page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-rdm-over-first-pages   page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-rdm-over-first-pages   page avoids local APIC and RAM               PASS  device 0
+memmap pvh-rdm-unaligned: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  rdm 0xfc007800-0xfc007810
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00fc007800-0x00fc007810 Reserved
+  e820[2] 0x00feff8000-0x00ff000000 Reserved
+  e820[3] 0x00fc006000-0x00fc006040 ACPI
+  e820[4] 0x00fc000000-0x00fc001000 ACPI
+  e820[5] 0x00fc001000-0x00fc006000 ACPI
+  e820[6] 0x00fc008000-0x00fc009000 Reserved
+  virtio[0] transport=mmio base=0xfc008000 irq=0
+CHECK pvh-rdm-unaligned          domain build succeeded                       PASS  rc=0
+CHECK pvh-rdm-unaligned          memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-rdm-unaligned          base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfc008000 hole=[0xfc000000,4G)
+CHECK pvh-rdm-unaligned          base is first free page expected             PASS  device 0 base=0xfc008000 expected=0xfc008000
+CHECK pvh-rdm-unaligned          page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-rdm-unaligned          page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-rdm-unaligned          page avoids local APIC and RAM               PASS  device 0
+memmap pvh-rdm-up-to-lapic: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  rdm 0xfc007000-0xfee00000
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00fc007000-0x00fee00000 Reserved
+  e820[2] 0x00feff8000-0x00ff000000 Reserved
+  e820[3] 0x00fc006000-0x00fc006040 ACPI
+  e820[4] 0x00fc000000-0x00fc001000 ACPI
+  e820[5] 0x00fc001000-0x00fc006000 ACPI
+  e820[6] 0x00fee01000-0x00fee02000 Reserved
+  virtio[0] transport=mmio base=0xfee01000 irq=0
+CHECK pvh-rdm-up-to-lapic        domain build succeeded                       PASS  rc=0
+CHECK pvh-rdm-up-to-lapic        memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-rdm-up-to-lapic        base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xfee01000 hole=[0xfc000000,4G)
+CHECK pvh-rdm-up-to-lapic        base is first free page expected             PASS  device 0 base=0xfee01000 expected=0xfee01000
+CHECK pvh-rdm-up-to-lapic        page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-rdm-up-to-lapic        page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-rdm-up-to-lapic        page avoids local APIC and RAM               PASS  device 0
+memmap pvh-rdm-up-to-special: type=pvh mem=2048M vcpus=2 rc=0 set_memory_map_calls=1
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  rdm 0xfc007000-0xfee00000
+  rdm 0xfee01000-0xfeff8000
+  e820[0] 000000000000-0x0080000000 RAM
+  e820[1] 0x00fc007000-0x00fee00000 Reserved
+  e820[2] 0x00fee01000-0x00feff8000 Reserved
+  e820[3] 0x00feff8000-0x00ff000000 Reserved
+  e820[4] 0x00fc006000-0x00fc006040 ACPI
+  e820[5] 0x00fc000000-0x00fc001000 ACPI
+  e820[6] 0x00fc001000-0x00fc006000 ACPI
+  e820[7] 0x00ff000000-0x00ff001000 Reserved
+  virtio[0] transport=mmio base=0xff000000 irq=0
+CHECK pvh-rdm-up-to-special      domain build succeeded                       PASS  rc=0
+CHECK pvh-rdm-up-to-special      memory map set once, same map for guest      PASS  calls=1
+CHECK pvh-rdm-up-to-special      base in MMIO hole, page aligned, below 4G    PASS  device 0 base=0xff000000 hole=[0xfc000000,4G)
+CHECK pvh-rdm-up-to-special      base is first free page expected             PASS  device 0 base=0xff000000 expected=0xff000000
+CHECK pvh-rdm-up-to-special      page is one E820 Reserved entry              PASS  device 0 matching entries=1
+CHECK pvh-rdm-up-to-special      page overlaps no RAM/RDM/ACPI/special entry  PASS  device 0 overlapping entries=0
+CHECK pvh-rdm-up-to-special      page avoids local APIC and RAM               PASS  device 0
+memmap pvh-hole-full: type=pvh mem=2048M vcpus=2 rc=-3 set_memory_map_calls=0
+  layout mmio_start=0xfc000000 lowmem_end=0x80000000 highmem_end=0
+  rdm 0xfc007000-0xfee00000
+  rdm 0xfee01000-0xfeff8000
+  rdm 0xff000000-0x100000000
+  virtio[0] transport=mmio base=0 irq=0
+CHECK pvh-hole-full              build fails when the hole is full            PASS  rc=-3
+CHECK pvh-hole-full              no memory map handed to Xen                  PASS  calls=0
+CHECK pvh-hole-full              no base recorded                             PASS  base=0
+CHECK pvh-two-devices            libxl__device_add succeeded                  PASS  device 0 rc=0 devid=0
+CHECK pvh-two-devices            libxl__device_add succeeded                  PASS  device 1 rc=0 devid=1
+xenstore pvh-two-devices: type=pvh transport=mmio devices=2
+  xs /libxl = "" (n0)
+  xs /libxl/7 = "" (n0)
+  xs /libxl/7/device = "" (n0)
+  xs /libxl/7/device/virtio_mmio = "" (n0)
+  xs /libxl/7/device/virtio_mmio/0 = "" (n0)
+  xs /libxl/7/device/virtio_mmio/0/backend = "/local/domain/0/backend/virtio/7/0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/base = "0xfc007000" (n0)
+  xs /libxl/7/device/virtio_mmio/0/frontend = "/local/domain/7/device/virtio-mmio/0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/frontend-id = "7" (n0)
+  xs /libxl/7/device/virtio_mmio/0/grant_usage = "0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/irq = "0" (n0)
+  xs /libxl/7/device/virtio_mmio/0/online = "1" (n0)
+  xs /libxl/7/device/virtio_mmio/0/size = "0x1000" (n0)
+  xs /libxl/7/device/virtio_mmio/0/state = "1" (n0)
+  xs /libxl/7/device/virtio_mmio/0/transport = "mmio" (n0)
+  xs /libxl/7/device/virtio_mmio/0/type = "virtio,device16" (n0)
+  xs /libxl/7/device/virtio_mmio/1 = "" (n0)
+  xs /libxl/7/device/virtio_mmio/1/backend = "/local/domain/0/backend/virtio/7/1" (n0)
+  xs /libxl/7/device/virtio_mmio/1/base = "0xfc008000" (n0)
+  xs /libxl/7/device/virtio_mmio/1/frontend = "/local/domain/7/device/virtio-mmio/1" (n0)
+  xs /libxl/7/device/virtio_mmio/1/frontend-id = "7" (n0)
+  xs /libxl/7/device/virtio_mmio/1/grant_usage = "0" (n0)
+  xs /libxl/7/device/virtio_mmio/1/irq = "0" (n0)
+  xs /libxl/7/device/virtio_mmio/1/online = "1" (n0)
+  xs /libxl/7/device/virtio_mmio/1/size = "0x1000" (n0)
+  xs /libxl/7/device/virtio_mmio/1/state = "1" (n0)
+  xs /libxl/7/device/virtio_mmio/1/transport = "mmio" (n0)
+  xs /libxl/7/device/virtio_mmio/1/type = "virtio,device16" (n0)
+  xs /libxl/7/type = "pvh" (n0)
+  xs /local = "" (n0)
+  xs /local/domain = "" (n0)
+  xs /local/domain/0 = "" (n0)
+  xs /local/domain/0/backend = "" (n0)
+  xs /local/domain/0/backend/virtio = "" (n0)
+  xs /local/domain/0/backend/virtio/7 = "" (n0)
+  xs /local/domain/0/backend/virtio/7/0 = "" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/base = "0xfc007000" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend = "/local/domain/7/device/virtio-mmio/0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend-id = "7" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/grant_usage = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/irq = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/online = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/size = "0x1000" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/state = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/transport = "mmio" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/type = "virtio,device16" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1 = "" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/base = "0xfc008000" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/frontend = "/local/domain/7/device/virtio-mmio/1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/frontend-id = "7" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/grant_usage = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/irq = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/online = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/size = "0x1000" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/state = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/transport = "mmio" (n0r7)
+  xs /local/domain/0/backend/virtio/7/1/type = "virtio,device16" (n0r7)
+  xs /local/domain/7 = "" (n0)
+  xs /local/domain/7/device = "" (n0)
+  xs /local/domain/7/device/virtio-mmio = "" (n0)
+  xs /local/domain/7/device/virtio-mmio/0 = "" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/0/backend = "/local/domain/0/backend/virtio/7/0" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/0/backend-id = "0" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/0/state = "1" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/1 = "" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/1/backend = "/local/domain/0/backend/virtio/7/1" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/1/backend-id = "0" (n7r0)
+  xs /local/domain/7/device/virtio-mmio/1/state = "1" (n7r0)
+CHECK pvh-two-devices            devid                                        PASS  device 0 devid=0
+CHECK pvh-two-devices            FRONTEND dir exists                          PASS  /local/domain/7/device/virtio-mmio/0
+CHECK pvh-two-devices            FRONTEND xenbus type = guest driver id       PASS  virtio-mmio
+CHECK pvh-two-devices            FRONTEND backend -> backend dir              PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-two-devices            FRONTEND backend-id                          PASS  0
+CHECK pvh-two-devices            FRONTEND state Initialising                  PASS  1
+CHECK pvh-two-devices            FRONTEND guest owns it, backend reads        PASS  n7r0
+CHECK pvh-two-devices            FRONTEND event-channel left to the guest     PASS  absent
+CHECK pvh-two-devices            FRONTEND no Arm-style device/virtio dir      PASS  absent
+CHECK pvh-two-devices            BACKEND dir under backend/virtio             PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-two-devices            BACKEND frontend -> frontend dir             PASS  /local/domain/7/device/virtio-mmio/0
+CHECK pvh-two-devices            BACKEND frontend-id                          PASS  7
+CHECK pvh-two-devices            BACKEND state Initialising (daemon)          PASS  1
+CHECK pvh-two-devices            BACKEND online                               PASS  1
+CHECK pvh-two-devices            BACKEND type in daemon table                 PASS  virtio,device16
+CHECK pvh-two-devices            BACKEND transport as configured              PASS  mmio
+CHECK pvh-two-devices            BACKEND irq 0 (no wired interrupt)           PASS  0
+CHECK pvh-two-devices            BACKEND toolstack owns it, guest reads       PASS  n0r7
+CHECK pvh-two-devices            BACKEND base parsed by guest (0x%llx)        PASS  "0xfc007000" -> 0xfc007000
+CHECK pvh-two-devices            BACKEND base parsed by daemon (u32)          PASS  "0xfc007000" -> 0xfc007000
+CHECK pvh-two-devices            BACKEND size page aligned (guest)            PASS  "0x1000" -> 0x1000
+CHECK pvh-two-devices            LIBXL record -> frontend dir                 PASS  /libxl/7/device/virtio_mmio/0: /local/domain/7/device/virtio-mmio/0
+CHECK pvh-two-devices            LIBXL record -> backend dir                  PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-two-devices            devid                                        PASS  device 1 devid=1
+CHECK pvh-two-devices            FRONTEND dir exists                          PASS  /local/domain/7/device/virtio-mmio/1
+CHECK pvh-two-devices            FRONTEND xenbus type = guest driver id       PASS  virtio-mmio
+CHECK pvh-two-devices            FRONTEND backend -> backend dir              PASS  /local/domain/0/backend/virtio/7/1
+CHECK pvh-two-devices            FRONTEND backend-id                          PASS  0
+CHECK pvh-two-devices            FRONTEND state Initialising                  PASS  1
+CHECK pvh-two-devices            FRONTEND guest owns it, backend reads        PASS  n7r0
+CHECK pvh-two-devices            FRONTEND event-channel left to the guest     PASS  absent
+CHECK pvh-two-devices            FRONTEND no Arm-style device/virtio dir      PASS  absent
+CHECK pvh-two-devices            BACKEND dir under backend/virtio             PASS  /local/domain/0/backend/virtio/7/1
+CHECK pvh-two-devices            BACKEND frontend -> frontend dir             PASS  /local/domain/7/device/virtio-mmio/1
+CHECK pvh-two-devices            BACKEND frontend-id                          PASS  7
+CHECK pvh-two-devices            BACKEND state Initialising (daemon)          PASS  1
+CHECK pvh-two-devices            BACKEND online                               PASS  1
+CHECK pvh-two-devices            BACKEND type in daemon table                 PASS  virtio,device16
+CHECK pvh-two-devices            BACKEND transport as configured              PASS  mmio
+CHECK pvh-two-devices            BACKEND irq 0 (no wired interrupt)           PASS  0
+CHECK pvh-two-devices            BACKEND toolstack owns it, guest reads       PASS  n0r7
+CHECK pvh-two-devices            BACKEND base parsed by guest (0x%llx)        PASS  "0xfc008000" -> 0xfc008000
+CHECK pvh-two-devices            BACKEND base parsed by daemon (u32)          PASS  "0xfc008000" -> 0xfc008000
+CHECK pvh-two-devices            BACKEND size page aligned (guest)            PASS  "0x1000" -> 0x1000
+CHECK pvh-two-devices            LIBXL record -> frontend dir                 PASS  /libxl/7/device/virtio_mmio/1: /local/domain/7/device/virtio-mmio/1
+CHECK pvh-two-devices            LIBXL record -> backend dir                  PASS  /local/domain/0/backend/virtio/7/1
+CHECK hvm-gpu                    libxl__device_add succeeded                  PASS  device 0 rc=0 devid=0
+xenstore hvm-gpu: type=hvm transport=mmio devices=1
+  xs /libxl = "" (n0)
+  xs /libxl/7 = "" (n0)
+  xs /libxl/7/device = "" (n0)
+  xs /libxl/7/device/virtio = "" (n0)
+  xs /libxl/7/device/virtio/0 = "" (n0)
+  xs /libxl/7/device/virtio/0/backend = "/local/domain/0/backend/virtio/7/0" (n0)
+  xs /libxl/7/device/virtio/0/base = "0" (n0)
+  xs /libxl/7/device/virtio/0/frontend = "/local/domain/7/device/virtio/0" (n0)
+  xs /libxl/7/device/virtio/0/frontend-id = "7" (n0)
+  xs /libxl/7/device/virtio/0/grant_usage = "0" (n0)
+  xs /libxl/7/device/virtio/0/irq = "0" (n0)
+  xs /libxl/7/device/virtio/0/online = "1" (n0)
+  xs /libxl/7/device/virtio/0/state = "1" (n0)
+  xs /libxl/7/device/virtio/0/transport = "mmio" (n0)
+  xs /libxl/7/device/virtio/0/type = "virtio,device16" (n0)
+  xs /libxl/7/type = "hvm" (n0)
+  xs /local = "" (n0)
+  xs /local/domain = "" (n0)
+  xs /local/domain/0 = "" (n0)
+  xs /local/domain/0/backend = "" (n0)
+  xs /local/domain/0/backend/virtio = "" (n0)
+  xs /local/domain/0/backend/virtio/7 = "" (n0)
+  xs /local/domain/0/backend/virtio/7/0 = "" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/base = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend = "/local/domain/7/device/virtio/0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend-id = "7" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/grant_usage = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/irq = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/online = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/state = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/transport = "mmio" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/type = "virtio,device16" (n0r7)
+  xs /local/domain/7 = "" (n0)
+  xs /local/domain/7/device = "" (n0)
+  xs /local/domain/7/device/virtio = "" (n0)
+  xs /local/domain/7/device/virtio/0 = "" (n7r0)
+  xs /local/domain/7/device/virtio/0/backend = "/local/domain/0/backend/virtio/7/0" (n7r0)
+  xs /local/domain/7/device/virtio/0/backend-id = "0" (n7r0)
+  xs /local/domain/7/device/virtio/0/state = "1" (n7r0)
+CHECK hvm-gpu                    devid                                        PASS  device 0 devid=0
+CHECK hvm-gpu                    FRONTEND dir exists                          PASS  /local/domain/7/device/virtio/0
+CHECK hvm-gpu                    FRONTEND backend -> backend dir              PASS  /local/domain/0/backend/virtio/7/0
+CHECK hvm-gpu                    FRONTEND backend-id                          PASS  0
+CHECK hvm-gpu                    FRONTEND state Initialising                  PASS  1
+CHECK hvm-gpu                    FRONTEND guest owns it, backend reads        PASS  n7r0
+CHECK hvm-gpu                    FRONTEND event-channel left to the guest     PASS  absent
+CHECK hvm-gpu                    BACKEND dir under backend/virtio             PASS  /local/domain/0/backend/virtio/7/0
+CHECK hvm-gpu                    BACKEND frontend -> frontend dir             PASS  /local/domain/7/device/virtio/0
+CHECK hvm-gpu                    BACKEND frontend-id                          PASS  7
+CHECK hvm-gpu                    BACKEND state Initialising (daemon)          PASS  1
+CHECK hvm-gpu                    BACKEND online                               PASS  1
+CHECK hvm-gpu                    BACKEND type in daemon table                 PASS  virtio,device16
+CHECK hvm-gpu                    BACKEND transport as configured              PASS  mmio
+CHECK hvm-gpu                    BACKEND irq 0 (no wired interrupt)           PASS  0
+CHECK hvm-gpu                    BACKEND toolstack owns it, guest reads       PASS  n0r7
+CHECK hvm-gpu                    BACKEND no size key (unchanged)              PASS  absent
+CHECK hvm-gpu                    LIBXL record -> frontend dir                 PASS  /libxl/7/device/virtio/0: /local/domain/7/device/virtio/0
+CHECK hvm-gpu                    LIBXL record -> backend dir                  PASS  /local/domain/0/backend/virtio/7/0
+CHECK pv-gpu                     libxl__device_add succeeded                  PASS  device 0 rc=0 devid=0
+xenstore pv-gpu: type=pv transport=mmio devices=1
+  xs /libxl = "" (n0)
+  xs /libxl/7 = "" (n0)
+  xs /libxl/7/device = "" (n0)
+  xs /libxl/7/device/virtio = "" (n0)
+  xs /libxl/7/device/virtio/0 = "" (n0)
+  xs /libxl/7/device/virtio/0/backend = "/local/domain/0/backend/virtio/7/0" (n0)
+  xs /libxl/7/device/virtio/0/base = "0" (n0)
+  xs /libxl/7/device/virtio/0/frontend = "/local/domain/7/device/virtio/0" (n0)
+  xs /libxl/7/device/virtio/0/frontend-id = "7" (n0)
+  xs /libxl/7/device/virtio/0/grant_usage = "0" (n0)
+  xs /libxl/7/device/virtio/0/irq = "0" (n0)
+  xs /libxl/7/device/virtio/0/online = "1" (n0)
+  xs /libxl/7/device/virtio/0/state = "1" (n0)
+  xs /libxl/7/device/virtio/0/transport = "mmio" (n0)
+  xs /libxl/7/device/virtio/0/type = "virtio,device16" (n0)
+  xs /libxl/7/type = "pv" (n0)
+  xs /local = "" (n0)
+  xs /local/domain = "" (n0)
+  xs /local/domain/0 = "" (n0)
+  xs /local/domain/0/backend = "" (n0)
+  xs /local/domain/0/backend/virtio = "" (n0)
+  xs /local/domain/0/backend/virtio/7 = "" (n0)
+  xs /local/domain/0/backend/virtio/7/0 = "" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/base = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend = "/local/domain/7/device/virtio/0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend-id = "7" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/grant_usage = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/irq = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/online = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/state = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/transport = "mmio" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/type = "virtio,device16" (n0r7)
+  xs /local/domain/7 = "" (n0)
+  xs /local/domain/7/device = "" (n0)
+  xs /local/domain/7/device/virtio = "" (n0)
+  xs /local/domain/7/device/virtio/0 = "" (n7r0)
+  xs /local/domain/7/device/virtio/0/backend = "/local/domain/0/backend/virtio/7/0" (n7r0)
+  xs /local/domain/7/device/virtio/0/backend-id = "0" (n7r0)
+  xs /local/domain/7/device/virtio/0/state = "1" (n7r0)
+CHECK pv-gpu                     devid                                        PASS  device 0 devid=0
+CHECK pv-gpu                     FRONTEND dir exists                          PASS  /local/domain/7/device/virtio/0
+CHECK pv-gpu                     FRONTEND backend -> backend dir              PASS  /local/domain/0/backend/virtio/7/0
+CHECK pv-gpu                     FRONTEND backend-id                          PASS  0
+CHECK pv-gpu                     FRONTEND state Initialising                  PASS  1
+CHECK pv-gpu                     FRONTEND guest owns it, backend reads        PASS  n7r0
+CHECK pv-gpu                     FRONTEND event-channel left to the guest     PASS  absent
+CHECK pv-gpu                     BACKEND dir under backend/virtio             PASS  /local/domain/0/backend/virtio/7/0
+CHECK pv-gpu                     BACKEND frontend -> frontend dir             PASS  /local/domain/7/device/virtio/0
+CHECK pv-gpu                     BACKEND frontend-id                          PASS  7
+CHECK pv-gpu                     BACKEND state Initialising (daemon)          PASS  1
+CHECK pv-gpu                     BACKEND online                               PASS  1
+CHECK pv-gpu                     BACKEND type in daemon table                 PASS  virtio,device16
+CHECK pv-gpu                     BACKEND transport as configured              PASS  mmio
+CHECK pv-gpu                     BACKEND irq 0 (no wired interrupt)           PASS  0
+CHECK pv-gpu                     BACKEND toolstack owns it, guest reads       PASS  n0r7
+CHECK pv-gpu                     BACKEND no size key (unchanged)              PASS  absent
+CHECK pv-gpu                     LIBXL record -> frontend dir                 PASS  /libxl/7/device/virtio/0: /local/domain/7/device/virtio/0
+CHECK pv-gpu                     LIBXL record -> backend dir                  PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-transport-unset        libxl__device_add succeeded                  PASS  device 0 rc=0 devid=0
+xenstore pvh-transport-unset: type=pvh transport=unknown devices=1
+  xs /libxl = "" (n0)
+  xs /libxl/7 = "" (n0)
+  xs /libxl/7/device = "" (n0)
+  xs /libxl/7/device/virtio = "" (n0)
+  xs /libxl/7/device/virtio/0 = "" (n0)
+  xs /libxl/7/device/virtio/0/backend = "/local/domain/0/backend/virtio/7/0" (n0)
+  xs /libxl/7/device/virtio/0/base = "0" (n0)
+  xs /libxl/7/device/virtio/0/frontend = "/local/domain/7/device/virtio/0" (n0)
+  xs /libxl/7/device/virtio/0/frontend-id = "7" (n0)
+  xs /libxl/7/device/virtio/0/grant_usage = "0" (n0)
+  xs /libxl/7/device/virtio/0/irq = "0" (n0)
+  xs /libxl/7/device/virtio/0/online = "1" (n0)
+  xs /libxl/7/device/virtio/0/state = "1" (n0)
+  xs /libxl/7/device/virtio/0/transport = "unknown" (n0)
+  xs /libxl/7/device/virtio/0/type = "virtio,device16" (n0)
+  xs /libxl/7/type = "pvh" (n0)
+  xs /local = "" (n0)
+  xs /local/domain = "" (n0)
+  xs /local/domain/0 = "" (n0)
+  xs /local/domain/0/backend = "" (n0)
+  xs /local/domain/0/backend/virtio = "" (n0)
+  xs /local/domain/0/backend/virtio/7 = "" (n0)
+  xs /local/domain/0/backend/virtio/7/0 = "" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/base = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend = "/local/domain/7/device/virtio/0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/frontend-id = "7" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/grant_usage = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/irq = "0" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/online = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/state = "1" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/transport = "unknown" (n0r7)
+  xs /local/domain/0/backend/virtio/7/0/type = "virtio,device16" (n0r7)
+  xs /local/domain/7 = "" (n0)
+  xs /local/domain/7/device = "" (n0)
+  xs /local/domain/7/device/virtio = "" (n0)
+  xs /local/domain/7/device/virtio/0 = "" (n7r0)
+  xs /local/domain/7/device/virtio/0/backend = "/local/domain/0/backend/virtio/7/0" (n7r0)
+  xs /local/domain/7/device/virtio/0/backend-id = "0" (n7r0)
+  xs /local/domain/7/device/virtio/0/state = "1" (n7r0)
+CHECK pvh-transport-unset        devid                                        PASS  device 0 devid=0
+CHECK pvh-transport-unset        FRONTEND dir exists                          PASS  /local/domain/7/device/virtio/0
+CHECK pvh-transport-unset        FRONTEND backend -> backend dir              PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-transport-unset        FRONTEND backend-id                          PASS  0
+CHECK pvh-transport-unset        FRONTEND state Initialising                  PASS  1
+CHECK pvh-transport-unset        FRONTEND guest owns it, backend reads        PASS  n7r0
+CHECK pvh-transport-unset        FRONTEND event-channel left to the guest     PASS  absent
+CHECK pvh-transport-unset        BACKEND dir under backend/virtio             PASS  /local/domain/0/backend/virtio/7/0
+CHECK pvh-transport-unset        BACKEND frontend -> frontend dir             PASS  /local/domain/7/device/virtio/0
+CHECK pvh-transport-unset        BACKEND frontend-id                          PASS  7
+CHECK pvh-transport-unset        BACKEND state Initialising (daemon)          PASS  1
+CHECK pvh-transport-unset        BACKEND online                               PASS  1
+CHECK pvh-transport-unset        BACKEND type in daemon table                 PASS  virtio,device16
+CHECK pvh-transport-unset        BACKEND transport as configured              PASS  unknown
+CHECK pvh-transport-unset        BACKEND irq 0 (no wired interrupt)           PASS  0
+CHECK pvh-transport-unset        BACKEND toolstack owns it, guest reads       PASS  n0r7
+CHECK pvh-transport-unset        BACKEND no size key (unchanged)              PASS  absent
+CHECK pvh-transport-unset        LIBXL record -> frontend dir                 PASS  /libxl/7/device/virtio/0: /local/domain/7/device/virtio/0
+CHECK pvh-transport-unset        LIBXL record -> backend dir                  PASS  /local/domain/0/backend/virtio/7/0
+SUMMARY pass=197 fail=0

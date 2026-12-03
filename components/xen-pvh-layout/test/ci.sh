@@ -1,0 +1,29 @@
+#!/bin/sh
+# Run the harness against the patched and unpatched builds and the mutants.
+# Exit status 0 only if the patched build passes every check, the unpatched
+# build fails exactly the PVH virtio scenarios, compare.py accepts the pair,
+# and every mutant is caught.  Output goes to test/out-$OUT_PREFIX*.
+set -u
+W=/srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout
+P=${OUT_PREFIX:-ci-}
+BASE_FAILS=pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-two-devices,pvh-8g-gpu,pvh-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special,pvh-two-devices
+bad=0
+
+sh "$W/test/run.sh" src "${P}patched"
+python3 "$W/test/expect.py" "$W/test/out-${P}patched" $? pass || bad=1
+
+sh "$W/test/run.sh" src-base "${P}base"
+python3 "$W/test/expect.py" "$W/test/out-${P}base" $? checks "$BASE_FAILS" \
+    || bad=1
+
+python3 "$W/test/compare.py" "$W/test/out-${P}base/results.txt" \
+    "$W/test/out-${P}patched/results.txt" || bad=1
+
+OUT_PREFIX="${P}mut-" sh "$W/test/mutate.sh" || bad=1
+
+if [ "$bad" = 0 ]; then
+    echo "CI PASS"
+else
+    echo "CI FAIL"
+fi
+exit $bad
