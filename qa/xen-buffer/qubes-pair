@@ -1,0 +1,51 @@
+#!/bin/bash
+# Lab only. Run in test dom0 with two trusted guest binaries passed as files.
+set -euo pipefail
+if [[ $# != 4 || ! -f $2 || ! -f $3 || ! $4 =~ ^(grant|dmabuf)$ ]]; then
+    echo 'usage: qubes-pair DISP_TEMPLATE RENDER_CHECK_BINARY GRANT_FRAME_BINARY {grant|dmabuf}' >&2
+    exit 2
+fi
+suffix=$(cut -c1-8 /proc/sys/kernel/random/uuid)
+producer="vgp-$suffix"
+consumer="vgc-$suffix"
+owned=()
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    for name in "${owned[@]}"; do
+        if qvm-check --running "$name" >/dev/null; then
+            qvm-kill "$name" || rc=1
+        fi
+        if qvm-check "$name" >/dev/null; then
+            qvm-remove --force "$name" || rc=1
+        fi
+        if qvm-check "$name" >/dev/null; then rc=1; fi
+    done
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+guest() {
+    qvm-run -p --no-gui --no-color-output --no-color-stderr --no-shell -- "$@"
+}
+for name in "$producer" "$consumer"; do
+    qvm-create --class DispVM --template "$1" --label red "$name"
+    owned+=("$name")
+    qvm-prefs "$name" netvm ''
+    qvm-prefs "$name" virt_mode pvh
+    qvm-prefs "$name" vcpus 1
+    qvm-prefs "$name" maxmem 768
+    qvm-start "$name"
+    guest "$name" /bin/sh -c 'set -eu; umask 077; mkdir /tmp/graphics-check; cat > /tmp/graphics-check/grant-frame; chmod 700 /tmp/graphics-check/grant-frame' < "$3"
+done
+guest "$producer" /bin/sh -c 'set -eu; umask 077; cd /tmp/graphics-check; cat > render-check; chmod 700 render-check; LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ./render-check --llvmpipe --write-rgba pixels' < "$2"
+source_id=$(qvm-prefs "$producer" xid)
+target_id=$(qvm-prefs "$consumer" xid)
+printf 'producer=%s consumer=%s\n' "$producer" "$consumer"
+coproc PUBLISHER { guest "$producer" timeout 45 /tmp/graphics-check/grant-frame publish "$target_id" /tmp/graphics-check/pixels; }
+pid=$PUBLISHER_PID
+read -rt 25 -u "${PUBLISHER[0]}" ref
+[[ $ref =~ ^[0-9]{1,10}$ ]]
+guest "$consumer" timeout 25 /tmp/graphics-check/grant-frame "$4" "$source_id" "$ref" </dev/null
+printf K >&"${PUBLISHER[1]}"
+wait "$pid"

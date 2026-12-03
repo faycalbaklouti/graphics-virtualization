@@ -70,7 +70,7 @@ static GLuint shader(GLenum type, const char *text)
     return id;
 }
 
-static void draw_and_read(void)
+static void draw_and_read(const char *output)
 {
     GLuint vs = shader(GL_VERTEX_SHADER, "#version 300 es\n"
         "void main(){ vec2 p[3]=vec2[3](vec2(-1,-1),vec2(3,-1),vec2(-1,3));"
@@ -104,15 +104,29 @@ static void draw_and_read(void)
     glReadPixels(0, 0, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     if (glGetError() != GL_NO_ERROR || memcmp(pixels, expected, sizeof(pixels)) != 0)
         fail("draw/readback did not produce the expected red and green pixels");
-    puts("RGBA8: ff0000ff 00ff00ff");
+    if (output) {
+        FILE *file = fopen(output, "wb");
+        if (!file || fwrite(pixels, 1, sizeof(pixels), file) != sizeof(pixels) ||
+            fclose(file) != 0)
+            fail("could not save pixel readback");
+    }
+    printf("RGBA8: ");
+    for (size_t i = 0; i < sizeof(pixels); ++i)
+        printf("%s%02x", i == 4 ? " " : "", pixels[i]);
+    putchar('\n');
 }
 
 int main(int argc, char **argv)
 {
+    const char *output = NULL;
+    if (argc >= 4 && strcmp(argv[argc - 2], "--write-rgba") == 0) {
+        output = argv[argc - 1];
+        argc -= 2;
+    }
     bool software = argc == 2 && strcmp(argv[1], "--llvmpipe") == 0;
     bool vtest = argc == 2 && strcmp(argv[1], "--vtest") == 0;
     if (!software && !vtest && !(argc == 3 && strcmp(argv[1], "--native") == 0))
-        fail("usage: render-check --llvmpipe | --vtest | --native /dev/dri/renderDNNN");
+        fail("usage: render-check {--llvmpipe|--vtest|--native NODE} [--write-rgba FILE]");
 
     int fd = -1;
     struct gbm_device *gbm = NULL;
@@ -155,7 +169,7 @@ int main(int argc, char **argv)
                strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe")) {
         fail("Mesa fell back to software on the selected render node");
     }
-    draw_and_read();
+    draw_and_read(output);
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, ctx);
     eglTerminate(display);

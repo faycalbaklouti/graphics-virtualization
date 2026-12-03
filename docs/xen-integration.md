@@ -1,0 +1,20 @@
+# What is missing between a Qubes PVH guest and the GPU server?
+
+The maintainer's target is a guest with Linux `virtio_gpu`, a Xen transport that shares only granted pages, and a separate Qubes device server. The server uses rutabaga and Mesa's native drivers. GPU access should be an administrator's choice **for each qube**, not a global setting. A successful shader in llvmpipe and a `qvm-features` value are not device attachment.
+
+## Source pins and boundaries
+
+| Component | Source examined | Contract |
+|---|---|---|
+| Device server | [`QubesOS/qubes-virtgpu-host` `b81683f9`](https://github.com/QubesOS/qubes-virtgpu-host/tree/b81683f9b12d2e6aa3713da060af6aea92660d7b) | `CROSS_DOMAIN` for desktop communication, `DRM` for native GPU commands. No scanout, legacy 3D, or virtual display monitor. |
+| Xen vhost frontend | [`QubesOS/xen-vhost-frontend` `3c14c57b`](https://github.com/QubesOS/xen-vhost-frontend/tree/3c14c57b16212d9c722d40b24cc9ad788ed2be03) | Watches XenStore, publishes the virtio MMIO device, and connects to the backend. Its `src/mmio.rs` returns all ones for the shared-memory length registers: there is **no host-visible window**. |
+| Linux PVH guest | [Qubes maintainer development tree `d447dae5`](https://github.com/valpackett/linux-qclaptops/tree/d447dae5dbb4ef57367fc843dbd6a6ac09d78db6) | `drivers/virtio/virtio_mmio_xenbus.c` binds `virtio-mmio`, reads `base` and `size`, allocates an event channel and registers a platform device. This is not what an ordinary unmodified guest kernel does. |
+| Buffer export | [rust-vmm guest memory export proposal #181](https://github.com/rust-vmm/rust-vmm/pull/181), [rutabaga #66](https://github.com/magma-gpu/rutabaga_gfx/issues/66) and [#81](https://github.com/magma-gpu/rutabaga_gfx/pull/81) | Exporting **guest-owned** granted pages as a DMA-BUF and importing a **host-owned** GPU buffer into a guest are different operations. One does not implement the other. |
+
+## Do not start the prototype in an ordinary dom0
+
+The Xen frontend and current guest development tree are from different stages of the work. They differ in device naming and interrupt delivery. The published Xen frontend uses kernel `ioeventfd` for queue notifications; the maintainer's [privcmd fix](https://lore.kernel.org/all/20260708082934.16038-1-val@invisiblethingslab.com/) is a prerequisite in configurations affected by the PV dom0 bug. **Do not launch the daemon to test whether dom0 has the bug.** Check package provenance instead. Do not enable foreign-memory mode, hardcode an MMIO base, or give the rendering process a privileged Xen control device as a substitute.
+
+To attach a device, the x86 toolstack must own a nonoverlapping MMIO reservation, both ends must agree on the XenStore device and event transport, and the guest must use grants for virtio DMA. To draw and present native GPU buffers, the two domains must also implement a compatible buffer lifetime and mapping contract. Upstream's [November 2026 protocol proposal](https://lore.kernel.org/all/20261124211931.809982-1-val@invisiblethingslab.com/) changed the naming and negotiation of shareable guest blobs. Treat dated feature drafts as versioned ABIs, not interchangeable numeric flags.
+
+The live lab inventory and software-only baseline are separate from this source analysis. See `evidence/qubes-disposable.txt`. No stock-Qubes installation procedure follows from the source table.

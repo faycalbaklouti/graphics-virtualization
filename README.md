@@ -55,3 +55,5 @@ sh qa/qubes/disposable-control default-dvm < render-check
 ```
 
 The script uses Qubes' existing `qvm-run --dispvm` lifecycle. It inventories virtio device IDs, then runs the shader in the disposable. A GPU on the bus is a failure even if Mesa chose to ignore it. The reference run and teardown are recorded in `evidence/qubes-disposable.txt`.
+
+For a real cross-qube buffer test, see [`qa/xen-buffer`](qa/xen-buffer/README.md). On the stock lab, shared-page pixel readback passed; export of the page as a DMA-BUF did not. [The integration notes](docs/xen-integration.md) explain which upstream contracts are still needed for native acceleration.

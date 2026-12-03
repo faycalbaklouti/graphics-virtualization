@@ -1,0 +1,21 @@
+Real Qubes OS R4.3.2; two networkless PVH disposables built from default-dvm.
+Stock guest kernel 6.18.64-1.qubes.fc41.x86_64. No host GPU was involved.
+
+Grant-only run:
+Mesa driver: swrast
+GL renderer: llvmpipe (LLVM 22.1.8, 256 bits)
+RGBA8: ff0000ff 00ff00ff
+producer=vgp-984b9829 consumer=vgc-984b9829
+grant mapping: ff0000ff 00ff00ff
+qvm-check: vgp-984b9829: non-existent!
+qvm-check: vgc-984b9829: non-existent!
+Exit: 0
+
+Separate DMA-BUF run, same fixture (before splitting the mode switch):
+producer=vgp-e01e5c7e consumer=vgc-e01e5c7e
+grant mapping: ff0000ff 00ff00ff
+gnttab: error: ioctl DMABUF_EXP_FROM_REFS failed: Invalid argument
+xengnttab_dmabuf_exp_from_refs: Invalid argument
+qvm-check: vgp-e01e5c7e: non-existent!
+qvm-check: vgc-e01e5c7e: non-existent!
+Exit: 1
