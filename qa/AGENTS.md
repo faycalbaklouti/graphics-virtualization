@@ -12,8 +12,11 @@ Own file: score 8 (53 files, 123 ctags symbols, 27 path references from outside 
 | `render-check --native NODE` | guest that already has a native-context virtio GPU | right kernel driver, DRM capset without legacy capsets, EGL on that GBM device, no software fallback | the physical GPU |
 | `render-check --cross-domain-info NODE` | qube on the cross-domain-only server | node offers exactly CROSS_DOMAIN; caps fetched through DRM | drawing |
 | `render-check --cross-domain-hold-blob NODE` | same | creates one guest-memory buffer in a CROSS_DOMAIN context and holds it until stdin ends | anything about the host |
+| `render-check --virgl NODE` | guest on the CI-only virgl server (virtgpu-host patch 0004) | node offers exactly VIRGL2; Mesa's `virtio_gpu` driver; renderer names virgl and llvmpipe; same 8-byte draw and readback | a GPU: the host draws with llvmpipe |
 | `xen-frame/lab-frame --private-lab SHARE SERVER DVM KERNEL {--hold-only\|--frames C1 C2}` | private test dom0, after `xen-frame/lab-toolstack apply` | a probe with the server's sandbox (minus the vhost socket directory) reaches only Weston's socket and `/dev/xen/gntdev` of its list; server keeps a guest buffer mapped (`--hold-only` exits 3 if not); two guest Wayland surfaces reach a headless Weston through the device; captures printed as base64; full cleanup | GPU rendering or shared buffers: Weston draws the pixels; endpoints outside the probe's list |
 | `xen-frame/verify_frames.py LOG C1 C2` | outside the lab | each capture matches its hash and is one 256x128 rectangle of that colour on one other colour | how the pixels were drawn |
+| `xen-frame/lab-virgl --private-lab SHARE DVM KERNEL` | private test dom0, after `xen-frame/lab-toolstack apply` | an opted-in disposable draws the 2-pixel image with `render-check --virgl` on the CI server (dom0 llvmpipe), then with its own llvmpipe and `/dev/dri` hidden; both printed as base64; the server opened no DRM device; full cleanup | a GPU, native contexts, an opted-out control (`lab-frame` has one), automatic lifecycle |
+| `xen-frame/verify_virgl.py LOG` | outside the lab | device frame from a VIRGL2-only `virtio_gpu` node with a host llvmpipe renderer, CPU frame with `/dev/dri` hidden, both `ff0000ff00ff00ff` | how the server was sandboxed |
 | `qubes/disposable-control DVM < render-check` | test dom0 | stock disposable lists no virtio GPU; the shader still renders in software | - |
 | `qubes/selection-control DVM SELECTION_SCRIPT` | test dom0 | UUID-bound opt-in rejects copied values | attachment |
 | `qubes/guest-inventory present [PROBE] \| absent` | inside a throwaway PVH guest | `present`: exactly one virtio GPU (ID 16) bound to `virtio_gpu` with its render node; with PROBE, `--cross-domain-info` on that node. `absent`: zero virtio GPUs | rendering |
@@ -37,6 +40,7 @@ Own file: score 8 (53 files, 123 ctags symbols, 27 path references from outside 
 
 ## ANTI-PATTERNS
 - Never run `vtest.sh` or `virgl_test_server` in dom0 or expose it to a VM.
+- Run `lab-virgl`'s CI server only in a private test dom0: it hands the guest's OpenGL stream to virglrenderer's OpenGL renderer and runs without `MemoryDenyWriteExecute`.
 - Never use the software-control image for `--native`. `--native` refuses a software fallback and `dmabuf` mode has none: keep both strict.
 - Never point `qubes-pair` at an existing AppVM; it grants a freshly allocated writable page.
 - Never execute a guest binary in dom0.

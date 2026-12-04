@@ -61,6 +61,16 @@ static int native_node(const char *path)
     return fd;
 }
 
+/* CI only (Qubes issue 8554): a device whose host draws virgl contexts with llvmpipe. */
+static int virgl_node(const char *path)
+{
+    uint32_t caps = 0;
+    int fd = virtio_node(path, &caps);
+    if (caps != (UINT32_C(1) << VIRTIO_GPU_CAPSET_VIRGL2))
+        fail("expected the VIRGL2 capset only");
+    return fd;
+}
+
 static int cross_domain_node(const char *path)
 {
     uint32_t mask = 0;
@@ -201,8 +211,9 @@ int main(int argc, char **argv)
     }
     bool software = argc == 2 && strcmp(argv[1], "--llvmpipe") == 0;
     bool vtest = argc == 2 && strcmp(argv[1], "--vtest") == 0;
-    if (!software && !vtest && !(argc == 3 && strcmp(argv[1], "--native") == 0))
-        fail("usage: render-check {--llvmpipe|--vtest|--native NODE} [--write-rgba FILE]\n"
+    bool virgl = argc == 3 && strcmp(argv[1], "--virgl") == 0;
+    if (!software && !vtest && !virgl && !(argc == 3 && strcmp(argv[1], "--native") == 0))
+        fail("usage: render-check {--llvmpipe|--vtest|--native NODE|--virgl NODE} [--write-rgba FILE]\n"
              "       render-check {--cross-domain-info|--cross-domain-hold-blob} NODE");
 
     int fd = -1;
@@ -211,7 +222,7 @@ int main(int argc, char **argv)
     if (software || vtest) {
         display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
     } else {
-        fd = native_node(argv[2]);
+        fd = virgl ? virgl_node(argv[2]) : native_node(argv[2]);
         gbm = gbm_create_device(fd);
         if (!gbm)
             fail("GBM could not open this device");
@@ -236,9 +247,11 @@ int main(int argc, char **argv)
     if (!driver || !renderer)
         fail("no driver/renderer identity");
     printf("Mesa driver: %s\nGL renderer: %s\n", driver, renderer);
-    if (vtest) {
+    if (vtest || virgl) {
         if (!strcasestr(renderer, "virgl") || !strcasestr(renderer, "llvmpipe"))
             fail("expected a virtual renderer backed by llvmpipe");
+        if (virgl && strcmp(driver, "virtio_gpu"))
+            fail("Mesa did not use the virtio_gpu driver on the selected render node");
     } else if (software) {
         if (strcmp(driver, "swrast") || strncmp(renderer, "llvmpipe", 8))
             fail("this is not the llvmpipe software control");

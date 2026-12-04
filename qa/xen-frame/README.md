@@ -15,6 +15,8 @@ This harness shows a guest's Wayland surface on a host compositor **through the 
 | `lab-toolstack` | test dom0 | `apply` or `restore` the capability libvirt module and patched libxenlight ([procedure](../../components/pvh-config/lab/README.md)) |
 | `lab-frame` | test dom0 | the run: opt-in guest, server, buffer-mapping check, frames, captures, cleanup |
 | `verify_frames.py` | anywhere but the lab | checks each capture's hash and pixels; the colours are its arguments, not read from the log |
+| `lab-virgl` | test dom0 | CI profile only: opt-in guest, CI virgl server, a frame drawn through the device by host llvmpipe, a CPU control, cleanup ([below](#a-frame-drawn-by-host-llvmpipe-through-the-device)) |
+| `verify_virgl.py` | anywhere but the lab | checks both frames of a `lab-virgl` log and the lines that say how each was drawn |
 
 ## Measured on the private R4.3.2 lab
 
@@ -53,3 +55,38 @@ python3 verify_frames.py frame.log 8a2be2 ffa500    # outside dom0 and the guest
 ```
 
 `lab-frame` exits 0 only if the server's sandbox probe passes, the buffer stays mapped, both frames are presented and captured, and its cleanup removed the disposable, its XenStore entries, the units, the two run groups, the device ACL and every file it installed. `--hold-only` runs only the mapping check and exits 3 when the server drops the mapping.
+
+## A frame drawn by host llvmpipe through the device
+
+This is the CI fake backend that [Qubes issue 8554](https://github.com/QubesOS/qubes-issues/issues/8554) asks for. `lab-virgl` uses the opt-in, toolstack, frontend and guest kernel of `lab-frame`. Its server comes from the `ci-virgl` profile ([patch 0004](../../components/virtgpu-host/README.md#ci-only-virgl-profile-patch-0004)) and is started with `--capset virgl`. In the guest, Mesa's `virtio_gpu` driver turns OpenGL calls into virgl commands for the device. In dom0, virglrenderer runs them on llvmpipe inside the server's sandbox. `render-check --virgl` refuses to draw unless the node offers VIRGL2 alone, Mesa uses the `virtio_gpu` driver, and the renderer string names both virgl and llvmpipe. It then draws the two-pixel image and compares all 8 bytes it reads back. As a CPU control, the same guest then draws the image with its own llvmpipe, in a mount namespace whose `/dev/dri` is empty.
+
+One run on the private R4.3.2 lab: Xen `4.19.5-2`, dom0 Mesa `25.0.7`, input manifest SHA-256 `5f862b6a...`, an opted-in, networkless PVH disposable (domain 44).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Device in the guest | one virtio GPU; capset mask `0x4`, VIRGL2 only; kernel features `+virgl`, `+resource_blob`, `-host_visible`, `+context_init` | [run](../../evidence/private-xen-virgl-frame.txt) |
+| Frame through the device | Mesa driver `virtio_gpu`; renderer `virgl (LLVMPIPE (LLVM 19.1.7, 256 bits))`; bytes `ff0000ff 00ff00ff` | same |
+| Where it was drawn | the renderer string names LLVM 19.1.7, dom0's; the guest's own llvmpipe reports LLVM 22.1.8. The server had virglrenderer, Mesa's `libgallium` and `libLLVM` mapped, and no device file open except `/dev/xen/gntdev` (8 times) and `/dev/null` | same |
+| Commands the server received | 3 `CmdSubmit3d`, 2 `ResourceCreate3d`, 2 `ResourceAttachBacking`, and no 3D transfer: the pixels came back inside a submitted command buffer | same |
+| CPU control in the same guest, `/dev/dri` empty | driver `swrast`, llvmpipe, the same bytes | same |
+| Checked outside the lab | both frames are `ff0000ff00ff00ff`, each with the driver, renderer and capset lines it needs | [verdict](../../evidence/private-xen-virgl-frame-verify.json) |
+| Server process | a dynamic user with no capabilities, `NoNewPrivs`, and one supplementary group, the run's grant group | [run](../../evidence/private-xen-virgl-frame.txt) |
+| Cleanup | disposable, XenStore entries, units, group, device ACL and installed files removed; only dom0 running | same |
+
+**What this does not show**
+- **No GPU, native context or vendor driver.** llvmpipe drew on dom0's CPU. This tests the device path for CI, not acceleration.
+- **Never for a real qube.** The guest's OpenGL command stream reaches virglrenderer's OpenGL renderer in dom0, the code [#8969](https://github.com/QubesOS/qubes-issues/issues/8969) asks to disable. The server's sandbox also lacks `MemoryDenyWriteExecute`, because llvmpipe compiles shaders to machine code at run time.
+- **No opted-out guest in this run.** [`lab-frame`'s control](../../evidence/private-xen-frame-control.txt), with the same toolstack and kernel, got no device.
+- **No automatic lifecycle.** The frontend and server were started by hand for one domain, as in `lab-frame`.
+- **One run on the ISO baseline**, not wired into Qubes CI.
+
+As root in the test dom0, with the guest kernel staged:
+
+```sh
+bash lab-toolstack --private-lab apply  SHARE_DIR
+bash lab-virgl --private-lab SHARE_DIR default-dvm KERNEL > virgl.log
+bash lab-toolstack --private-lab restore SHARE_DIR
+python3 verify_virgl.py virgl.log    # outside dom0 and the guest
+```
+
+The share holds `server/qubes-virtgpu-host` and `server/libvirglrenderer.so.1` from the `ci-virgl` image (`FEDORA=41`, `TRANSPORT=xen`), `server/xen-vhost-frontend`, `guest/render-check` and a `SHA256SUMS` of every file. `lab-virgl` exits 0 only if render-check accepted both frames, the server opened no DRM device, and its cleanup removed everything it created.

@@ -32,8 +32,8 @@ Refs: identifier matches in other tracked files, excluding `.log` and `.txt` evi
 
 | Symbol | Type | Location | Refs | Role |
 |---|---|---|---|---|
-| `main` | C fn | `qa/render/render-check.c:187` | - | modes `--llvmpipe`, `--vtest`, `--native NODE`, `--cross-domain-info NODE`, `--cross-domain-hold-blob NODE`; `--write-rgba FILE` |
-| `fail` | C fn | `qa/render/render-check.c:19` | 19 calls in file | the error exit: prints `render-check: <reason>`, status 1 |
+| `main` | C fn | `qa/render/render-check.c:197` | - | modes `--llvmpipe`, `--vtest`, `--native NODE`, `--virgl NODE`, `--cross-domain-info NODE`, `--cross-domain-hold-blob NODE`; `--write-rgba FILE` |
+| `fail` | C fn | `qa/render/render-check.c:19` | 21 calls in file | the error exit: prints `render-check: <reason>`, status 1 |
 | `__wrap_xs_*`, `__wrap_xc_*` (13) | C fns, `ld --wrap` | `components/xen-pvh-layout/test/pvh_virtio_test.c:68-341` | linker | in-memory XenStore and hypercall stand-ins around the real libxl |
 | `check` | C fn | `components/xen-pvh-layout/test/pvh_virtio_test.c:42` | 36 calls in file | prints `CHECK <scope> <what> PASS\|FAIL` |
 | `check_results` | Py fn | `components/xen-pvh-layout/test/expect.py:33` | - | parses `CHECK` and `SUMMARY` lines; accepts only the expected outcome |
@@ -79,7 +79,7 @@ podman run --rm --network=none qubes-render-check sh ./vtest.sh  # virgl stream 
 make -C qa/render check   # native build + llvmpipe run; needs EGL, GLES, GBM and libdrm headers
 
 # Pinned Qubes GPU server (defaults PROFILE=native, TRANSPORT=xen; runs cargo test before the build)
-podman build -t qubes-virtgpu-xen components/virtgpu-host  # --build-arg PROFILE=cross-domain | TRANSPORT=kvm
+podman build -t qubes-virtgpu-xen components/virtgpu-host  # --build-arg PROFILE=cross-domain | PROFILE=ci-virgl (CI only) | TRANSPORT=kvm
 podman run --rm --network=none qubes-virtgpu-xen --help
 
 # KVM reference harness: the driver runs locally and does the work over `ssh aws`
