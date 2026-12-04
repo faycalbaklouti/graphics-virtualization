@@ -40,13 +40,13 @@ The builds and tests ran on AWS in Fedora 41 containers. The ISO release-flag te
 | Check | Before the change | After the change |
 |---|---|---|
 | core-admin: complete rendered XML for 8 `lab.virtgpu` values on a PVH qube, the same qube as HVM and PV, and a real disposable created from an opted-in disposable template | The 2 values naming the qube's own UUID and the disposable's own opt-in fail; the other cases pass | All pass. The `qubesvm` and `dispvm` test modules: 140 tests OK, 7 skipped (138 before the patch) |
-| core-admin: 4 deliberately wrong templates (template value inherited, bare mode accepted, UUID ignored, any virtualization mode) | - | Each one fails 1 to 5 cases |
-| core-admin: `black -l80`, pylint on the changed test files | No findings | No findings |
+| core-admin: 4 deliberately wrong templates (template value inherited, bare mode accepted, UUID ignored, any virtualization mode) | - | Each one fails 1 to 5 cases. Recorded on the build host only; not in `strict-summary.txt` or this repository |
+| core-admin: `black -l80`, pylint on the changed test files | No findings | No findings. Recorded on the build host only |
 | libvirt 12.8.0-2 with the capability: the XML that the patched template renders for an opted-in qube; virtio VGA; 2 heads; 2 virtio GPUs | No virtio device in the libxl JSON; the other three are accepted | The JSON equals the unpatched output plus one `virtios` entry. All three are refused. 22 of 22 cases as expected |
 | libvirt 12.8.0-2, stock header | The GPU and the 2 GPUs are accepted, and the GPU is dropped | Both refused, with distinct errors |
 | libvirt 10.5.0-3, **Qubes RPM compiler flags**, both headers | Freshly relinked XML-to-libxl tests fail (exit 1); the opt-in is ignored or an unsupported configuration is accepted | Freshly relinked tests pass (exit 0), including the three Xen test programs. No sanitizers were enabled by this RPM configuration. |
 | libvirt 12.8.0, strict sanitizer build | The three test programs exit unsuccessfully with XML parser leak reports | The leak reports remain. Individual functional case results are not a passing sanitizer run. |
-| libvirt `syntax-check` | 12 rules fail on the unmodified Qubes tree | The same 12; none mentions a changed file |
+| libvirt `syntax-check` | 12 rules fail on the unmodified Qubes tree | The same 12 by count. Only the unmodified run kept the rule names; none of them is about a changed file. Recorded on the build host only |
 | core-admin 4.3.51 with `lab/xen-user.xml` | Without the override, the 3 opt-in cases fail | All pass |
 | libxl module rebuilt for the ISO's libvirt 10.5.0-3, loaded by the official `libvirtd` 10.5.0-3 | The 12.8.0 module does not load: it needs `LIBVIRT_PRIVATE_12.8.0` | Both variants load and register, exactly like Qubes' own module |
 
@@ -65,7 +65,7 @@ The [final strict workflow summary](strict-summary.txt) reports 45 passing compa
 | Step | Contract |
 |---|---|
 | core-admin to libvirt | Standard libvirt XML, `<video><model type="virtio"/></video>`. No new XML. |
-| libvirt to libxl | One `libxl_device_virtio` appended to `d_config->virtios`: `type` `virtio,device16`, `transport` MMIO, `grant_usage` true, backend dom0, device ID left to libxl. Compiled only `#ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO`, otherwise refused. Refused in every case: a second virtio GPU, more than one head, and any memory, acceleration, resolution, blob, EDID, virtio VGA, `<driver>` or address setting. No device model, VGA adapter, framebuffer or scanout is configured. |
+| libvirt to libxl | One `libxl_device_virtio` appended to `d_config->virtios`: `type` `virtio,device16`, `transport` MMIO, `grant_usage` true, backend dom0, device ID left to libxl. Compiled only `#ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO`, otherwise refused. Refused in every case: a second virtio GPU, more than one head, and any memory, acceleration, resolution, blob, EDID, virtio VGA, `<driver>` or address setting. Exception: the 10.5.0-3 variant does not refuse Qubes' GVT-g attributes (`low_gm_sz`, `high_gm_sz`, `fence_sz`) on this element. libxl uses them only for HVM guests, so a PVH qube ignores them, but they are accepted silently. No device model, VGA adapter, framebuffer or scanout is configured. |
 | libxl to XenStore and the guest | xen-pvh-layout: one page below 4 GiB, reserved in the guest's memory map, published as `base` and `size`; the guest's frontend directory is `device/virtio-mmio/<devid>`. The domain build fails if no page is free. |
 | XenStore to the backend | xen-vhost-frontend `3c14c57` matches `type` against `virtio,device<decimal ID>`, so the GPU (ID 16) is `virtio,device16`. |
 

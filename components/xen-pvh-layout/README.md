@@ -12,13 +12,13 @@
    | Directory | Written by libxl | Read by |
    |---|---|---|
    | `/local/domain/<guest>/device/virtio-mmio/<devid>` (new) | `backend`, `backend-id`, `state` = 1. The guest owns it; the backend domain may read it. | The guest's xenbus driver `virtio_mmio_xenbus.c` binds the name `virtio-mmio`, then writes `event-channel` and its state here. The daemon reads both. |
-   | `/local/domain/<backend>/backend/virtio/<guest>/<devid>` (as before) | `frontend`, `frontend-id`, `online`, `state` = 1, `type`, `transport`, `base`, **`size`** (new, `0x1000`), `irq` = 0, `grant_usage` | xen-vhost-frontend watches `backend/virtio` and reads `state`, `frontend`, `type` and `base`. The guest reads `base` and `size`. |
+   | `/local/domain/<backend>/backend/virtio/<guest>/<devid>` (as before) | `frontend`, `frontend-id`, `online`, `state` = 1, `type`, `transport`, `base`, **`size`** (new, `0x1000`), `irq` (as the caller set it; libvirt leaves it 0), `grant_usage` | xen-vhost-frontend watches `backend/virtio` and reads `state`, `frontend`, `type` and `base`. The guest reads `base` and `size`. |
    | `/libxl/<guest>/device/virtio_mmio/<devid>` | libxl's own record | libxl, for device IDs and removal |
 
-3. **Interrupts.** None is allocated. For a PVH guest Xen emulates only the local APIC, with no IO-APIC or PIC to route a device interrupt, and `XEN_DMOP_set_irq_level` exists only on Arm. The guest allocates an event channel for the backend domain and publishes it in its frontend directory, and the daemon binds it. `irq` stays 0.
+3. **Interrupts.** None is allocated. For a PVH guest Xen emulates only the local APIC, with no IO-APIC or PIC to route a device interrupt, and `XEN_DMOP_set_irq_level` exists only on Arm. The guest allocates an event channel for the backend domain and publishes it in its frontend directory, and the daemon binds it. libxl writes the caller's `irq` unchanged, and nothing reads it.
 4. **Capability.** `LIBXL_HAVE_PVH_VIRTIO_MMIO` in `libxl.h` tells callers such as libvirt that this exists. The generic `libxl_device_virtio` type is already in 4.19 for Arm and says nothing about x86.
 
-Nothing changes for HVM, PV or Arm guests, for PVH guests without such a device, or for entries without `transport=mmio`. The libxenlight ABI is unchanged.
+Nothing changes for HVM, PV or Arm guests, for PVH guests without such a device, or for entries without `transport=mmio`. A PVH guest with both a `transport=mmio` entry and another virtio entry would get device IDs from two separate counters, so both could be 0 under `backend/virtio/<guest>/`. libxl 4.19 has only the `mmio` transport, and libvirt adds only the GPU, so this needs a hand-written configuration. The libxenlight ABI is unchanged.
 
 **Limits.** x86 PVH and `transport=mmio` only. One page per device, always below 4 GiB, because the daemon reads `base` as a 32-bit number. The address depends on the size of the guest's ACPI tables, so read it from XenStore instead of assuming one: in the tests it was `0xfc007000`, or `0xfc006000` when the kernel needs its ACPI root pointer below 1 MiB. Several devices work (two were tested); the limits are the 128-entry E820 map and the free space in the hole. Saving, restoring or migrating such a guest is not handled, and libxl has no virtio hotplug.
 
