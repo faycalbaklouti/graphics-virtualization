@@ -4,7 +4,9 @@
 # that the server of a qube runs only for an opted-in qube, and only while its domain exists:
 #   1. an opted-out disposable: no server unit, no socket directory, no virtio GPU;
 #   2. an opted-in disposable started with qvm-start alone: its server listens before the domain
-#      is unpaused, and the guest's render node answers the CROSS_DOMAIN capability query;
+#      is unpaused, and the guest's render node answers the CROSS_DOMAIN capability query; then
+#      llvmpipe draws the two-pixel test image with /dev/dri hidden, and the raw bytes are printed
+#      for a check outside the lab;
 #   3. that qube shut down, started again, then killed after its opt-in was removed: each time
 #      its server unit and socket directory are gone;
 #   4. a native opt-in that the installed cross-domain-only server cannot provide: no start;
@@ -195,6 +197,15 @@ probe_gpu() {
     sed 's/^/guest| /' <<<"$out"
     grep -qx 'virtio capset mask: 0x20' <<<"$out" || { echo "$name: unexpected capsets" >&2; exit 1; }
 }
+# Draws the test image with llvmpipe in a mount namespace whose /dev/dri is empty: the GPU stays
+# attached to the guest, but this process cannot open it. Prints the RGBA bytes as base64.
+software_frame() {
+    local name=$1 dir=/home/user/.virtgpu-life out
+    out=$(qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr -u root --no-shell -- "$name" \
+        /usr/bin/unshare --mount /bin/sh -ec "mount -t tmpfs -o mode=0755 none /dev/dri; test -z \"\$(ls -A /dev/dri)\"; echo '/dev/dri in this namespace: empty'; rm -f $dir/frame.rgba; LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe $dir/render-check --llvmpipe --write-rgba $dir/frame.rgba; printf 'Software frame RGBA (base64): '; base64 -w0 $dir/frame.rgba; echo") ||
+        { sed 's/^/guest| /' <<<"$out"; echo "$name: the software frame failed" >&2; exit 1; }
+    sed 's/^/guest| /' <<<"$out"
+}
 # Waits until the domain's server unit, socket directory and XenStore entries are gone.
 check_gone() {
     local id=$1 i p
@@ -259,6 +270,7 @@ check_server "$unit" "$id"
 check_order "$unit" "$gpu"
 wait_connected "$id"
 probe_gpu "$gpu"
+software_frame "$gpu"
 
 echo '== 3. shutdown, second start, kill after the opt-in was removed'
 qvm-shutdown --wait --timeout 90 -- "$gpu"
