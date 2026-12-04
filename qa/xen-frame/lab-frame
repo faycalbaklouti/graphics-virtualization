@@ -26,7 +26,10 @@ exec </dev/null
 
 B=/opt/virtgpu-lab-frame W=/opt/virtgpu-lab-weston
 RW=/run/virtgpu-frame-weston RS=/run/virtgpu-frame-gpu
-units=(virtgpu-frame-weston virtgpu-frame-broker virtgpu-frame-server)
+# Groups used only by this run. Membership in Qubes' own group would let a unit reach qubesd
+# and the other Xen control devices, so no unit gets it.
+GGRANT=virtgpu-frame-gntdev GWAYLAND=virtgpu-frame-wayland
+units=(virtgpu-frame-weston virtgpu-frame-broker virtgpu-frame-server virtgpu-frame-probe virtgpu-frame-probe-published)
 [[ $(findmnt -n -o SOURCE --target "$share") == attachshare ]]
 [[ $(qvm-ls --running --raw-list) == dom0 ]]
 [[ $(qubes-prefs default-kernel) != "$kernel" && -r /var/lib/qubes/vm-kernels/$kernel/modules.img ]]
@@ -34,6 +37,7 @@ pid=$(systemctl show -p MainPID --value virtxend)
 [[ $pid =~ ^[1-9][0-9]*$ ]] && grep -Fq /opt/virtgpu-lab-toolstack/lib/libxenlight.so.4.19 "/proc/$pid/maps" ||
     { echo 'run lab-toolstack apply first' >&2; exit 1; }
 for p in "$B" "$W" "$RW" "$RS"; do [[ ! -e $p ]] || { echo "$p exists" >&2; exit 1; }; done
+for g in "$GGRANT" "$GWAYLAND"; do ! getent group "$g" >/dev/null || { echo "group $g exists" >&2; exit 1; }; done
 for u in "${units[@]}"; do ! systemctl is-active --quiet "$u" || { echo "$u is active" >&2; exit 1; }; done
 if pgrep -f -x '.*[/]xen-vhost-frontend( .*)?' >/dev/null; then echo 'a frontend is already running' >&2; exit 1; fi
 (cd "$share" && sha256sum --quiet -c SHA256SUMS)
@@ -42,8 +46,10 @@ printf 'Hypervisor %s, %s, dom0 kernel %s, guest kernel %s\n' \
     "$(rpm -q xen-hypervisor)" "$(rpm -q qubes-core-dom0)" "$(uname -r)" "$kernel"
 printf 'Server under test: %s %s\n' "$server" "$(sha256sum <"$share/server/$server" | cut -c1-64)"
 
-name= uuid= id= created=()
-journal() { journalctl -b --no-pager -o cat -u "$1" | grep -v 'Invalidate Ioreq' | tail -n "$2" | sed "s/^/$1| /"; }
+name= uuid= id= created=() groups=()
+# Journal reads cover only this run: the unit names are reused by every run.
+since=$(date +%s)
+journal() { journalctl --since "@$since" --no-pager -o cat -u "$1" | grep -v 'Invalidate Ioreq' | tail -n "$2" | sed "s/^/$1| /"; }
 cleanup() {
     local rc=$? bad=0 u p
     set +e
@@ -74,6 +80,9 @@ cleanup() {
         done
     fi
     for u in "${created[@]}"; do if [[ -e $u || -L $u ]]; then rm -r --one-file-system -- "$u" || bad=1; fi; done
+    if getfacl -p /dev/xen/gntdev 2>/dev/null | grep -q "group:$GGRANT:"; then setfacl -x "g:$GGRANT" /dev/xen/gntdev || bad=1; fi
+    for u in "${groups[@]}"; do groupdel "$u" || bad=1; done
+    for u in "$GGRANT" "$GWAYLAND"; do if getent group "$u" >/dev/null; then echo "group $u left behind" >&2; bad=1; fi; done
     for u in "$B" "$W" "$RW" "$RS"; do if [[ -e $u ]]; then echo "$u left behind" >&2; bad=1; fi; done
     printf 'Running qubes after cleanup: %s\n' "$(qvm-ls --running --raw-list | tr '\n' ' ')"
     if ((bad)); then rc=1; else echo VERIFIED_FRAME_CLEANUP; fi
@@ -89,33 +98,42 @@ created+=("$W")
 tar -C / --no-overwrite-dir -xf "$share/weston-prefix.tar" opt/virtgpu-lab-weston
 tar -xOf "$share/weston-prefix.tar" FILES.sha256 | sed 's#  \./#  /opt/virtgpu-lab-weston/#' | sha256sum --quiet -c -
 
-sandbox=(--property=DynamicUser=yes --property=SupplementaryGroups=qubes --property=NoNewPrivileges=yes
-    --property=CapabilityBoundingSet= --property=PrivateNetwork=yes --property=ProtectHome=yes
-    --property=ProtectSystem=strict --property=RestrictAddressFamilies=AF_UNIX --property=Restart=no
-    --property=RuntimeMaxSec=900 --collect --quiet)
+groupadd --system "$GGRANT"
+groups+=("$GGRANT")
+groupadd --system "$GWAYLAND"
+groups+=("$GWAYLAND")
+setfacl -m "g:$GGRANT:rw" /dev/xen/gntdev
+sandbox=(--property=DynamicUser=yes --property=NoNewPrivileges=yes --property=CapabilityBoundingSet=
+    --property=PrivateNetwork=yes --property=PrivateIPC=yes --property=ProtectHome=yes --property=ProtectSystem=strict
+    --property=RestrictAddressFamilies=AF_UNIX --property=RestrictNamespaces=yes --property=LockPersonality=yes
+    --property=MemoryDenyWriteExecute=yes --property=SystemCallArchitectures=native --property=ProtectKernelTunables=yes
+    --property=ProtectKernelModules=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes
+    --property=ProtectHostname=yes --property=RestrictRealtime=yes --property=Restart=no --property=RuntimeMaxSec=900
+    --collect --quiet)
 lib=$W/lib64:$W/lib64/weston:$W/lib64/libweston-14
-# The server runs as a different dynamic user and reaches Weston's socket through the qubes
-# group, so the two never share a user ID. systemd refuses the setgid bit for a dynamic
-# user, so the group is set on the directory and on the socket once Weston has made it.
+# Each unit is its own dynamic user. A per-run group shares only Weston's socket, and every
+# unit sees an empty /run apart from the one path it needs, so none can reach another daemon.
 systemd-run --unit=virtgpu-frame-weston "${sandbox[@]}" --property=PrivateDevices=yes \
-    --property=RuntimeDirectory=virtgpu-frame-weston --property=RuntimeDirectoryMode=0750 --property=UMask=0007 \
-    --setenv=XDG_RUNTIME_DIR=$RW --setenv=LD_LIBRARY_PATH=$lib -- /bin/sh -ec \
-    'chgrp qubes "$XDG_RUNTIME_DIR"
+    --property=SupplementaryGroups="$GWAYLAND" --property=RuntimeDirectory=virtgpu-frame-weston \
+    --property=RuntimeDirectoryMode=0750 --property=UMask=0007 --property=TemporaryFileSystem=/run \
+    --property=BindPaths=$RW --setenv=XDG_RUNTIME_DIR=$RW --setenv=LD_LIBRARY_PATH=$lib --setenv=G="$GWAYLAND" \
+    -- /bin/sh -ec \
+    'chgrp "$G" "$XDG_RUNTIME_DIR"
      "$0" --backend=headless --renderer=pixman --shell=kiosk --socket=wayland-frame --width=640 --height=480 --idle-time=0 --debug &
      w=$!
      i=0
      until [ -S "$XDG_RUNTIME_DIR/wayland-frame" ]; do
          kill -0 "$w"; i=$((i + 1)); [ "$i" -le 100 ]; sleep 0.1
      done
-     chgrp qubes "$XDG_RUNTIME_DIR/wayland-frame"
+     chgrp "$G" "$XDG_RUNTIME_DIR/wayland-frame"
      wait "$w"' \
     "$W/bin/weston"
 for ((i = 0; i < 150; i++)); do
-    [[ -S $RW/wayland-frame && $(stat -c %G "$RW/wayland-frame") == qubes ]] && break
+    [[ -S $RW/wayland-frame && $(stat -c %G "$RW/wayland-frame") == "$GWAYLAND" ]] && break
     systemctl is-active --quiet virtgpu-frame-weston || { echo 'weston exited' >&2; exit 1; }
     sleep 0.1
 done
-[[ -S $RW/wayland-frame && $(stat -c %G "$RW/wayland-frame") == qubes ]]
+[[ -S $RW/wayland-frame && $(stat -c %G "$RW/wayland-frame") == "$GWAYLAND" ]]
 echo "Weston listening: $(stat -c '%A %G' "$RW/wayland-frame")"
 
 systemd-run --quiet --collect --unit=virtgpu-frame-broker --property=RuntimeMaxSec=900 --property=Restart=no -- \
@@ -143,10 +161,38 @@ guest() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color
 groot() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr -u root --no-shell -- "$name" "$@"; }
 printf 'Guest %s domid %s kernel %s\n' "$name" "$id" "$(guest /bin/uname -r)"
 
-systemd-run --unit=virtgpu-frame-server "${sandbox[@]}" --property=DevicePolicy=closed \
-    '--property=DeviceAllow=/dev/xen/gntdev rw' --property=RuntimeDirectory=virtgpu-frame-gpu \
-    --property=RuntimeDirectoryMode=0700 --setenv=PATH=$B:/usr/bin:/bin --setenv=XDG_RUNTIME_DIR=$RW \
-    --setenv=WAYLAND_DISPLAY=wayland-frame --setenv=RUST_LOG=debug -- "$B/qubes-virtgpu-lab" "$RS" "$id" 0 cross-domain
+server_props=(--property=DevicePolicy=closed '--property=DeviceAllow=/dev/xen/gntdev rw'
+    --property=SupplementaryGroups="$GGRANT $GWAYLAND" --property=TemporaryFileSystem=/run --property=BindReadOnlyPaths=$RW
+    --setenv=PATH=$B:/usr/bin:/bin --setenv=XDG_RUNTIME_DIR=$RW --setenv=WAYLAND_DISPLAY=wayland-frame)
+# Negative check: a unit with exactly the server's sandbox must reach Weston's socket and the
+# grant device, and nothing else this dom0 offers (Qubes and Xen daemons, other Xen devices).
+probe='for p in /run/qubesd.sock /run/qubesd.internal.sock /run/qubesd.misc.sock /run/xenstored/socket /run/qubes/qubesdb.dom0.sock /run/qubes/qmemman.sock /run/qubes/policy.sock /run/libvirt/virtxend-sock /run/dbus/system_bus_socket "$XDG_RUNTIME_DIR/wayland-frame"; do
+  if python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])" "$p" 2>/dev/null; then echo "reachable $p"; else echo "blocked   $p"; fi; done
+for d in /dev/xen/gntdev /dev/xen/privcmd /dev/xen/evtchn /dev/xen/xenbus /dev/xen/gntalloc; do if (exec 3<>"$d") 2>/dev/null; then echo "opens     $d"; else echo "denied    $d"; fi; done
+echo "groups $(id -G)"'
+reach=$(systemd-run "${sandbox[@]}" "${server_props[@]}" --wait --pipe --unit=virtgpu-frame-probe -- /bin/sh -c "$probe" 2>&1 || :)
+sed 's/^/server sandbox| /' <<<"$reach"
+# Controls for that check. As root, the probe shows which of these endpoints exist and accept
+# connections. With the sandbox of the earlier published runs (the qubes group and the host's
+# /run, lab-frame at commit e377ce4), it shows what those units could reach.
+root_reach=$(XDG_RUNTIME_DIR=$RW /bin/sh -c "$probe" 2>&1 || :)
+sed 's/^/dom0 root| /' <<<"$root_reach"
+grep -qx 'reachable /run/qubesd.sock' <<<"$root_reach" || { echo 'the probe cannot reach qubesd even as root' >&2; exit 1; }
+published=(--property=DynamicUser=yes --property=SupplementaryGroups=qubes --property=NoNewPrivileges=yes
+    --property=CapabilityBoundingSet= --property=PrivateNetwork=yes --property=ProtectHome=yes
+    --property=ProtectSystem=strict --property=RestrictAddressFamilies=AF_UNIX --property=Restart=no
+    --property=RuntimeMaxSec=900 --collect --quiet --property=DevicePolicy=closed '--property=DeviceAllow=/dev/xen/gntdev rw')
+published_reach=$(systemd-run "${published[@]}" --setenv=XDG_RUNTIME_DIR=$RW --wait --pipe \
+    --unit=virtgpu-frame-probe-published -- /bin/sh -c "$probe" 2>&1 || :)
+sed 's/^/earlier server sandbox| /' <<<"$published_reach"
+grep -qx "reachable $RW/wayland-frame" <<<"$reach" || { echo 'the server sandbox cannot reach Weston' >&2; exit 1; }
+grep -qx 'opens     /dev/xen/gntdev' <<<"$reach" || { echo 'the server sandbox cannot open the grant device' >&2; exit 1; }
+[[ $(grep -c '^reachable\|^opens' <<<"$reach") == 2 ]] ||
+    { echo 'the server sandbox reaches more than Weston and the grant device' >&2; exit 1; }
+
+systemd-run --unit=virtgpu-frame-server "${sandbox[@]}" "${server_props[@]}" \
+    --property=RuntimeDirectory=virtgpu-frame-gpu --property=RuntimeDirectoryMode=0700 --property=BindPaths=$RS \
+    --setenv=RUST_LOG=debug -- "$B/qubes-virtgpu-lab" "$RS" "$id" 0 cross-domain
 for ((i = 0; i < 100; i++)); do
     [[ -S $RS/$id/gpu.sock0 ]] && break
     systemctl is-active --quiet virtgpu-frame-server || { echo 'server exited' >&2; exit 1; }
@@ -156,8 +202,13 @@ done
 launcher=$(systemctl show -p MainPID --value virtgpu-frame-server)
 spid=$(pgrep -P "$launcher")
 [[ $spid =~ ^[0-9]+$ && $(readlink "/proc/$spid/exe") == "$B/qubes-virtgpu-host" ]]
-awk '/^Uid:|^CapEff:/' "/proc/$spid/status" | tr '\t' ' '
+awk '/^Uid:|^Groups:|^CapEff:|^NoNewPrivs:/' "/proc/$spid/status" | tr '\t' ' '
 [[ $(awk '/^Uid:/{print $2}' "/proc/$spid/status") != 0 ]]
+# The running server's own credentials: none of Qubes' groups.
+qgid=$(getent group qubes | cut -d: -f3)
+if awk '/^Groups:/{for (i = 2; i <= NF; i++) print $i}' "/proc/$spid/status" | grep -Fxq "$qgid"; then
+    echo 'the server is in the qubes group' >&2; exit 1
+fi
 
 groot /usr/sbin/modprobe virtio_mmio_xenbus
 guest /bin/sh -ec 'for i in $(seq 1 40); do for n in /dev/dri/renderD*; do [ -c "$n" ] && exit 0; done; sleep 0.25; done; exit 1'
@@ -182,7 +233,7 @@ read_until() {
     return 1
 }
 maps() { grep -c '/dev/xen/gntdev' "/proc/$spid/maps" || :; }
-commands() { journalctl -b --no-pager -o cat -u virtgpu-frame-server | grep -c "process_gpu_command: $1\$" || :; }
+commands() { journalctl --since "@$since" --no-pager -o cat -u virtgpu-frame-server | grep -c "process_gpu_command: $1\$" || :; }
 # Waits until the server has logged at least TARGET commands of one type, then for a stable
 # mapping count: the server logs each command before it processes it.
 settle() {
@@ -229,9 +280,14 @@ for color in "${colors[@]}"; do
         { echo "unexpected frame report for $color" >&2; exit 1; }
     during=$(settle CmdSubmit3d 0)
     sdir=/run/virtgpu-frame-shot$shot
-    created+=("$sdir" "/run/private/virtgpu-frame-shot$shot")
+    [[ ! -e $sdir ]] || { echo "$sdir exists" >&2; exit 1; }
+    created+=("$sdir")
+    # The capture must outlive the unit. systemd 256 cannot set up a preserved dynamic-user
+    # runtime directory under the empty /run (status 226), so the directory is made here.
+    install -d -m 0770 -o root -g "$GWAYLAND" "$sdir"
     systemd-run --unit="virtgpu-frame-shot$shot" "${sandbox[@]}" --property=PrivateDevices=yes --wait --pipe \
-        --property=RuntimeDirectory="virtgpu-frame-shot$shot" --property=RuntimeDirectoryPreserve=yes \
+        --property=SupplementaryGroups="$GWAYLAND" --property=TemporaryFileSystem=/run \
+        "--property=BindPaths=$sdir" --property=BindReadOnlyPaths=$RW \
         --property=WorkingDirectory="$sdir" --setenv=LD_LIBRARY_PATH=$lib --setenv=XDG_RUNTIME_DIR="$sdir" \
         --setenv=WAYLAND_DISPLAY=$RW/wayland-frame --setenv=XDG_PICTURES_DIR="$sdir" -- \
         "$W/bin/weston-screenshooter"
@@ -251,5 +307,5 @@ for color in "${colors[@]}"; do
     ((during == idle + 2)) || { echo "expected two ring mappings during frame $color" >&2; exit 1; }
 done
 if ((${#colors[@]})); then echo "FRAMES_PRESENTED ${colors[0]} ${colors[1]}"; fi
-journalctl -b --no-pager -o cat -u virtgpu-frame-server | sed -n 's/.*process_gpu_command: //p' | sort | uniq -c |
+journalctl --since "@$since" --no-pager -o cat -u virtgpu-frame-server | sed -n 's/.*process_gpu_command: //p' | sort | uniq -c |
     sed 's/^/server commands: /'

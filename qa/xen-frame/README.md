@@ -18,7 +18,7 @@ This harness shows a guest's Wayland surface on a host compositor **through the 
 
 ## Measured on the private R4.3.2 lab
 
-One input directory (manifest SHA-256 `9491986857...`, every file hashed), Xen `4.19.5-2`, guest kernel `7.4.0-rc4-next-20261127-virtgpu-guest`, an opted-in, networkless PVH disposable. The only difference between the two runs is the server binary, built from the same [recipe](../../components/virtgpu-host/Containerfile) with and without [patch 0003](../../components/virtgpu-host/0003-keep-guest-memory-mapped.patch).
+One input directory (manifest SHA-256 `9491986857...`, every file hashed), Xen `4.19.5-2`, guest kernel `7.4.0-rc4-next-20261127-virtgpu-guest`, an opted-in, networkless PVH disposable. The only difference between the first two runs is the server binary, built from the same [recipe](../../components/virtgpu-host/Containerfile) with and without the first version of [patch 0003](../../components/virtgpu-host/0003-keep-guest-memory-mapped.patch). A later run used the final patch and the least-privilege sandbox described below.
 
 | Check | Without 0003 | With 0003 | Evidence |
 |---|---|---|---|
@@ -27,6 +27,7 @@ One input directory (manifest SHA-256 `9491986857...`, every file hashed), Xen `
 | Frame `2e8b57`, checked outside the lab | not run | 32768 of 32768 pixels in one 256x128 rectangle, rest `000000` | [verdict](../../evidence/private-xen-frame-verify.json) |
 | Frame `6a5acd`, a second client | not run | same | [verdict](../../evidence/private-xen-frame-verify.json) |
 | Opted-out disposable, same toolstack and kernel | | no libvirt video model, no XenBus device, zero virtio GPUs | [control](../../evidence/private-xen-frame-control.txt) |
+| Final patch, least-privilege sandbox: mappings, and frames `8a2be2` and `ffa500` checked outside the lab | | 6, 7, 6; 8 while each frame is shown; 32768 of 32768 pixels for each frame | [run](../../evidence/private-xen-frame-least-privilege.txt), [verdict](../../evidence/private-xen-frame-least-privilege-verify.json) |
 
 Without the patch, the guest buffer exists but the server holds no mapping for it: the pointer rutabaga keeps is already unmapped, so a ring message from the host would be written through it. The harness stops there and does not run frames on that server. The checker rejects a colour one step off and the pre-fix log, which has no capture.
 
@@ -35,7 +36,8 @@ Without the patch, the guest buffer exists but the server holds no mapping for i
 - **No GPU rendering, native context or vendor driver.** The capset is CROSS_DOMAIN only; Weston drew with pixman on the CPU.
 - **No buffer sharing.** No wl_shm pool, DMA-BUF or host-visible memory crossed the device. Clients that draw their own buffers, including guest llvmpipe, still need the buffer path in [guest-blob](../../components/guest-blob/STATUS.md).
 - **No automatic lifecycle.** The harness starts the frontend and server for one domain ID by hand and stops them before the guest is destroyed.
-- **No isolation claim.** The units are sandboxed (dynamic users, no capabilities, only `/dev/xen/gntdev`), but nothing here tests that boundary.
+- **The sandbox was weaker than this README first said.** The first published runs gave every unit, the server included, the `qubes` supplementary group and the host's `/run`. With exactly those settings, a probe unit [could connect to qubesd, its internal and misc sockets, xenstored, qubesdb, qmemman, the qrexec policy socket, libvirt's virtxend and the system D-Bus](../../evidence/private-xen-frame-least-privilege.txt) (lines starting `earlier server sandbox|`). No captured frame depends on this, but those runs did not have the separation the earlier wording implied. They are kept as captured.
+- **What the least-privilege run shows.** Each unit is its own dynamic user with no capabilities, an empty `/run` apart from the one path it needs, and a group made for this run instead of `qubes`. Before starting the server, a probe unit with exactly the server's settings reached Weston's socket and opened `/dev/xen/gntdev`, and nothing else in the probe's list; the run stops otherwise. As root, the same probe reached all of them, so the endpoints existed. The probe lists 10 sockets and 5 Xen devices; it is not a proof that nothing else is reachable, and it does not test the kernel boundary.
 - **One private lab on the ISO baseline**, not an updated Qubes installation.
 
 ## Run it
@@ -44,9 +46,9 @@ On the build host: build the two images, extract the guest tools and the Weston 
 
 ```sh
 bash lab-toolstack --private-lab apply  SHARE_DIR
-bash lab-frame --private-lab SHARE_DIR qubes-virtgpu-host default-dvm KERNEL --frames 2e8b57 6a5acd > frame.log
+bash lab-frame --private-lab SHARE_DIR qubes-virtgpu-host default-dvm KERNEL --frames 8a2be2 ffa500 > frame.log
 bash lab-toolstack --private-lab restore SHARE_DIR
-python3 verify_frames.py frame.log 2e8b57 6a5acd    # outside dom0 and the guest
+python3 verify_frames.py frame.log 8a2be2 ffa500    # outside dom0 and the guest
 ```
 
-`lab-frame` exits 0 only if the buffer stays mapped, both frames are presented and captured, and its cleanup removed the disposable, its XenStore entries, the units and every file it installed. `--hold-only` runs only the mapping check and exits 3 when the server drops the mapping.
+`lab-frame` exits 0 only if the server's sandbox probe passes, the buffer stays mapped, both frames are presented and captured, and its cleanup removed the disposable, its XenStore entries, the units, the two run groups, the device ACL and every file it installed. `--hold-only` runs only the mapping check and exits 3 when the server drops the mapping.
