@@ -1,0 +1,60 @@
+# Native-context-only virglrenderer for the Qubes GPU server (issue 8969), built on the build host
+# Recipe: stage virglrenderer-native of components/virtgpu-host/Containerfile, Fedora 44, --network=none for the checks
+virglrenderer commit: 7b0f9d6ad3a8aca067f086fd9999a37a167d3a6e
+meson options: {'vrend': False, 'venus': False, 'video': False, 'drm-renderers': ['amdgpu-experimental', 'i915-experimental']}
+compiled sources:
+  src/drm/amdgpu/amdgpu_renderer.c
+  src/drm/drm_context.c
+  src/drm/drm_fence.c
+  src/drm/drm_renderer.c
+  src/drm/drm_util.c
+  src/drm/i915/i915_ccmd.c
+  src/drm/i915/i915_object.c
+  src/drm/i915/i915_renderer.c
+  src/drm/i915/i915_resource.c
+  src/mesa/util/anon_file.c
+  src/mesa/util/bitscan.c
+  src/mesa/util/hash_table.c
+  src/mesa/util/os_file.c
+  src/mesa/util/os_misc.c
+  src/mesa/util/ralloc.c
+  src/mesa/util/u_cpu_detect.c
+  src/mesa/util/u_debug.c
+  src/mesa/util/u_hash_table.c
+  src/mesa/util/u_math.c
+  src/virgl_context.c
+  src/virgl_fence.c
+  src/virgl_iov.c
+  src/virgl_resource.c
+  src/virgl_util.c
+  src/virglrenderer.c
+  vtest/threadpool.c
+  vtest/util.c
+  vtest/vtest_main.c
+  vtest/vtest_renderer.c
+  vtest/vtest_server.c
+  vtest/vtest_shm.c
+installed:
+  /usr/include/virgl/virgl-version.h
+  /usr/include/virgl/virglrenderer.h
+  /usr/lib64/libvirglrenderer.so.1.11.0
+  /usr/lib64/pkgconfig/virglrenderer.pc
+library: /usr/lib64/libvirglrenderer.so.1.11.0 132112 bytes, sha256 83ef820a55a8ec66dee93f78c5f6df13c2603c1d243385e260d1af05859d9add
+== the build guard on this library: the last build step prints this line only after every check passed (logs/recipe-native.log, line 174)
+native-only build: /out/usr/lib64/libvirglrenderer.so.1.11.0
+== a string check like the guard, on this library and on Fedora 44 virglrenderer (negative control)
+ACCEPTED
+package: virglrenderer-1.3.0-1.fc44.x86_64
+library: /usr/lib64/libvirglrenderer.so.1.11.0 625384 bytes
+REJECTED: 51 legacy renderer strings
+== the server, PROFILE=native (default), linked against that library (logs/recipe-native.log)
+      2 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+      1 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+      1 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+	libvirglrenderer.so.1 => /lib64/libvirglrenderer.so.1
+	libdrm.so.2 => /lib64/libdrm.so.2
+	libdrm_amdgpu.so.1 => /lib64/libdrm_amdgpu.so.1
+library in the image: sha256 83ef820a55a8ec66dee93f78c5f6df13c2603c1d243385e260d1af05859d9add
+package virglrenderer is not installed
+Not run against a GPU: no GPU hardware was available.
