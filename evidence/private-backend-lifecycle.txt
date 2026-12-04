@@ -1,0 +1,75 @@
+Input manifest 66062f861009e25c090d601ae1a9d2cc22cfd81515c8209984ce328b749a3401
+Hypervisor xen-hypervisor-4.19.5-2.fc41.x86_64, qubes-core-dom0-4.3.51-1.fc41.noarch, dom0 kernel 6.18.51-1.qubes.fc41.x86_64, guest kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+Under test: ext/virtgpu.py 4054da1857641cc11708683b5f48077d33244d53e1163c0b5672b0b4cd5a10b9
+Under test: server/qubes-virtgpu-host be688bcf836bdbeb89e281552bddb1fe06496c95cdcc71d2e7da3e57a332b788
+Under test: server/xen-vhost-frontend 24c886f341b65829c416687cc711b2c85a3c2d1e4f2e6b7721f09eb0faf7d1ed
+Extension entry point: qubes_virtgpu_lab:VirtGPU -> VirtGPU
+qubesd restarted with the extension
+== 1. opted-out disposable
+Control vg-life-ctl-1f77f47e domid 32, lab.virtgpu unset
+Control: no server unit, no socket directory
+Control libvirt video models: []
+guest| virtio GPU devices: 0
+Domain 32 gone: no server unit, no /run/qubes-virtgpu/32, no XenStore entries; frontend active
+== 2. opted-in disposable, qvm-start only
+Opted in: vg-life-gpu-1f77f47e lab.virtgpu=cross-domain:b8114fa1-c61b-461e-bc61-27ce78c79510; kernel options: swiotlb=2048 xen_scrub_pages=0 systemd.journald.forward_to_console=1 systemd.journald.max_level_console=debug sysctl.vm.mem_profiling=1
+Guest vg-life-gpu-1f77f47e domid 33 kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+server Uid: 64735 64735 64735 64735
+server Groups: 986 64735 
+server CapEff: 0000000000000000
+server NoNewPrivs: 1
+server command: /usr/bin/qubes-virtgpu-host --capset cross-domain --socket-path /run/qubes-virtgpu/33/gpu.sock0 
+Server unit qubes-virtgpu-cross-domain-33-b8114fa1-c61b-461e-bc61-27ce78c79510.service: active; socket /run/qubes-virtgpu/33/gpu.sock0 (directory mode 700, owner uid 64735)
+Server listening 27.2 ms before qubesd unpaused the domain
+/local/domain/0/backend/virtio/33/0/state = 4
+/local/domain/33/device/virtio-mmio/0/state = 4
+guest| virtio GPU devices: 1
+guest| virtio device: virtio0; driver: virtio_gpu; render node: /dev/dri/renderD128
+guest| virtio capset mask: 0x20
+guest| CROSS_DOMAIN caps: 00000001 00000002 00000000 00000000
+guest| capset query only; no pixels drawn
+== 3. shutdown, second start, kill after the opt-in was removed
+Domain 33 gone: no server unit, no /run/qubes-virtgpu/33, no XenStore entries; frontend active
+Server qubes-virtgpu-cross-domain-33-b8114fa1-c61b-461e-bc61-27ce78c79510.service: 2 capability queries answered; Started qubes-virtgpu-cross-domain-33-b8114fa1-c61b-461e-bc61-27ce78c79510.service - virtio-GPU server of vg-life-gpu-1f77f47e.;qubes-virtgpu-cross-domain-33-b8114fa1-c61b-461e-bc61-27ce78c79510.service: Deactivated successfully.;
+Second start: domid 34
+server Uid: 62839 62839 62839 62839
+server Groups: 986 62839 
+server CapEff: 0000000000000000
+server NoNewPrivs: 1
+server command: /usr/bin/qubes-virtgpu-host --capset cross-domain --socket-path /run/qubes-virtgpu/34/gpu.sock0 
+Server unit qubes-virtgpu-cross-domain-34-b8114fa1-c61b-461e-bc61-27ce78c79510.service: active; socket /run/qubes-virtgpu/34/gpu.sock0 (directory mode 700, owner uid 62839)
+/local/domain/0/backend/virtio/34/0/state = 4
+/local/domain/34/device/virtio-mmio/0/state = 4
+guest| virtio GPU devices: 1
+guest| virtio device: virtio0; driver: virtio_gpu; render node: /dev/dri/renderD128
+guest| virtio capset mask: 0x20
+guest| CROSS_DOMAIN caps: 00000001 00000002 00000000 00000000
+guest| capset query only; no pixels drawn
+Opt-in removed while the qube runs; the server keeps running until the domain stops
+Domain 34 gone: no server unit, no /run/qubes-virtgpu/34, no XenStore entries; frontend active
+Server qubes-virtgpu-cross-domain-34-b8114fa1-c61b-461e-bc61-27ce78c79510.service: 2 capability queries answered; Started qubes-virtgpu-cross-domain-34-b8114fa1-c61b-461e-bc61-27ce78c79510.service - virtio-GPU server of vg-life-gpu-1f77f47e.;qubes-virtgpu-cross-domain-34-b8114fa1-c61b-461e-bc61-27ce78c79510.service: Deactivated successfully.;
+== 4. native opt-in, cross-domain-only server
+qvm-start refused: Error: Failed to start the virtio-GPU server: 
+qubesd| ERROR: vm.vg-life-gpu-1f77f47e: Start failed: Failed to start the virtio-GPU server:
+Not started: no domain, no server unit, /run/qubes-virtgpu empty
+== 5. the same qube, cross-domain opt-in, after the failed start
+Third start: domid 36
+server Uid: 62743 62743 62743 62743
+server Groups: 986 62743 
+server CapEff: 0000000000000000
+server NoNewPrivs: 1
+server command: /usr/bin/qubes-virtgpu-host --capset cross-domain --socket-path /run/qubes-virtgpu/36/gpu.sock0 
+Server unit qubes-virtgpu-cross-domain-36-b8114fa1-c61b-461e-bc61-27ce78c79510.service: active; socket /run/qubes-virtgpu/36/gpu.sock0 (directory mode 700, owner uid 62743)
+/local/domain/0/backend/virtio/36/0/state = 4
+/local/domain/36/device/virtio-mmio/0/state = 4
+guest| virtio GPU devices: 1
+guest| virtio device: virtio0; driver: virtio_gpu; render node: /dev/dri/renderD128
+guest| virtio capset mask: 0x20
+guest| CROSS_DOMAIN caps: 00000001 00000002 00000000 00000000
+guest| capset query only; no pixels drawn
+Domain 36 gone: no server unit, no /run/qubes-virtgpu/36, no XenStore entries; frontend active
+Server qubes-virtgpu-cross-domain-36-b8114fa1-c61b-461e-bc61-27ce78c79510.service: 2 capability queries answered; Started qubes-virtgpu-cross-domain-36-b8114fa1-c61b-461e-bc61-27ce78c79510.service - virtio-GPU server of vg-life-gpu-1f77f47e.;qubes-virtgpu-cross-domain-36-b8114fa1-c61b-461e-bc61-27ce78c79510.service: Deactivated successfully.;
+virtgpu-life-frontend| Removed device 36 / 0
+LIFECYCLE_RESULT control=no-server opted-in=33,34,36 native-on-cross-domain-server=refused
+Running qubes after cleanup: dom0 
+VERIFIED_LIFECYCLE_CLEANUP

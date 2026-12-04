@@ -1,0 +1,33 @@
+== frontend journal of run 2 (lines 'Invalidate Ioreq type is Not implemented' left out)
+Dec 04 15:17:04.139635 dom0 systemd[1]: Started virtgpu-life-frontend.service - /opt/virtgpu-lab-lifecycle/xen-vhost-frontend --per-domain-sockets --userspace-queue-notify --socket-path /run/qubes-virtgpu.
+Dec 04 15:18:14.286547 dom0 xen-vhost-frontend[45604]: Connecting to gpu device backend over /run/qubes-virtgpu/33/gpu.sock0 socket..
+Dec 04 15:18:14.287063 dom0 xen-vhost-frontend[45604]: Created device 33 / 0
+Dec 04 15:18:42.929936 dom0 xen-vhost-frontend[45604]: Removed device 33 / 0
+Dec 04 15:19:10.035067 dom0 xen-vhost-frontend[45604]: Connecting to gpu device backend over /run/qubes-virtgpu/34/gpu.sock0 socket..
+Dec 04 15:19:10.035763 dom0 xen-vhost-frontend[45604]: Created device 34 / 0
+Dec 04 15:19:29.790114 dom0 xen-vhost-frontend[45604]: Removed device 34 / 0
+Dec 04 15:19:32.463922 dom0 xen-vhost-frontend[45604]: thread 'frontend 35 - 0' (48192) panicked at src/main.rs:87:56:
+Dec 04 15:19:32.463922 dom0 xen-vhost-frontend[45604]: called `Result::unwrap()` on an `Err` value: XBInvalidState
+Dec 04 15:19:32.463922 dom0 xen-vhost-frontend[45604]: note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Dec 04 15:20:09.803505 dom0 xen-vhost-frontend[45604]: Connecting to gpu device backend over /run/qubes-virtgpu/36/gpu.sock0 socket..
+Dec 04 15:20:09.804426 dom0 xen-vhost-frontend[45604]: Created device 36 / 0
+Dec 04 15:20:29.678639 dom0 xen-vhost-frontend[45604]: Removed device 36 / 0
+Dec 04 15:20:31.246215 dom0 systemd[1]: Stopping virtgpu-life-frontend.service - /opt/virtgpu-lab-lifecycle/xen-vhost-frontend --per-domain-sockets --userspace-queue-notify --socket-path /run/qubes-virtgpu...
+Dec 04 15:20:31.248096 dom0 systemd[1]: virtgpu-life-frontend.service: Deactivated successfully.
+Dec 04 15:20:31.248301 dom0 systemd[1]: Stopped virtgpu-life-frontend.service - /opt/virtgpu-lab-lifecycle/xen-vhost-frontend --per-domain-sockets --userspace-queue-notify --socket-path /run/qubes-virtgpu.
+== libxl device-removal errors, run 1 (domain 31) and run 2 (domains 32 to 36)
+2026-12-04 13:24:14.440+0000: libxl: libxl_device.c:1228:device_backend_callback: Domain 31:unable to remove device with path /local/domain/0/backend/virtio/31/0 - rc -9
+2026-12-04 13:24:14.443+0000: libxl: libxl_domain.c:1585:devices_destroy_cb: Domain 31:libxl__devices_destroy failed
+2026-12-04 15:18:42.926+0000: libxl: libxl_device.c:1228:device_backend_callback: Domain 33:unable to remove device with path /local/domain/0/backend/virtio/33/0 - rc -9
+2026-12-04 15:18:42.929+0000: libxl: libxl_domain.c:1585:devices_destroy_cb: Domain 33:libxl__devices_destroy failed
+2026-12-04 15:19:29.786+0000: libxl: libxl_device.c:1228:device_backend_callback: Domain 34:unable to remove device with path /local/domain/0/backend/virtio/34/0 - rc -9
+2026-12-04 15:19:29.789+0000: libxl: libxl_domain.c:1585:devices_destroy_cb: Domain 34:libxl__devices_destroy failed
+2026-12-04 15:19:42.209+0000: libxl: libxl_device.c:1228:device_backend_callback: Domain 35:unable to remove device with path /local/domain/0/backend/virtio/35/0 - rc -9
+2026-12-04 15:19:42.212+0000: libxl: libxl_domain.c:1585:devices_destroy_cb: Domain 35:libxl__devices_destroy failed
+2026-12-04 15:20:29.675+0000: libxl: libxl_device.c:1228:device_backend_callback: Domain 36:unable to remove device with path /local/domain/0/backend/virtio/36/0 - rc -9
+2026-12-04 15:20:29.678+0000: libxl: libxl_domain.c:1585:devices_destroy_cb: Domain 36:libxl__devices_destroy failed
+== guest console, shutdown of the opted-in qube
+[2026-12-04 13:23:58] [   37.170710] systemd-shutdown[1]: Powering off.
+[2026-12-04 13:24:04] [   42.603377] xenbus_probe_frontend: xenbus_frontend_dev_shutdown: device/virtio-mmio/0 timeout closing device
+[2026-12-04 15:18:27] [   37.139990] systemd-shutdown[1]: Powering off.
+[2026-12-04 15:18:32] [   42.548003] xenbus_probe_frontend: xenbus_frontend_dev_shutdown: device/virtio-mmio/0 timeout closing device

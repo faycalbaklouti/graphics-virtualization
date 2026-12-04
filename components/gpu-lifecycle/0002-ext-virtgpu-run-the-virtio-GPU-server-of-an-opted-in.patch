@@ -1,0 +1,519 @@
+From 43a049ad429399a11b76580da8b8c02067817bc3 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:54:39 +0000
+Subject: [PATCH] ext/virtgpu: run the virtio-GPU server of an opted-in qube
+
+Start qubes-virtgpu-host in a transient systemd unit while the domain
+of a qube that the template gives a virtio GPU is still paused, and
+stop the unit when the domain stops or fails to start. The server
+listens on /run/qubes-virtgpu/<xid>/gpu.sock0, the socket that
+"xen-vhost-frontend --per-domain-sockets --socket-path
+/run/qubes-virtgpu" uses for the GPU of that domain, so the guest
+finds its server as soon as it runs. If the server does not start, the
+qube does not start. Before a server starts, any server left for the
+same qube or for the same domain ID, which Xen reuses, is stopped.
+
+The selection is the template's: a PVH qube whose own lab.virtgpu
+feature is "cross-domain:<uuid>" or "native:<uuid>" with its own UUID.
+A test renders the libvirt XML and fires domain-spawn for nine
+combinations of value and virtualization mode, and checks that a
+server starts exactly where the template adds the GPU. For a qube
+without a lab.virtgpu feature, the handlers run no command.
+
+Each server is its own dynamic user without capabilities or network,
+may open no device but /dev/xen/gntdev, and sees an empty /run apart
+from its socket directory. Host settings, such as a group that may
+open the grant device and the compositor's socket, go into drop-ins
+for the unit name prefix: qubes-virtgpu-.service.d for every server,
+qubes-virtgpu-native-.service.d for servers that may use a render
+node.
+
+lab.virtgpu is a lab feature, not a supported Qubes interface.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/ext/virtgpu.py       | 176 +++++++++++++++++++++++++++
+ qubes/tests/__init__.py    |   1 +
+ qubes/tests/ext_virtgpu.py | 241 +++++++++++++++++++++++++++++++++++++
+ rpm_spec/core-dom0.spec.in |   2 +
+ setup.py                   |   1 +
+ 5 files changed, 421 insertions(+)
+ create mode 100644 qubes/ext/virtgpu.py
+ create mode 100644 qubes/tests/ext_virtgpu.py
+
+diff --git a/qubes/ext/virtgpu.py b/qubes/ext/virtgpu.py
+new file mode 100644
+index 00000000..4167e558
+--- /dev/null
++++ b/qubes/ext/virtgpu.py
+@@ -0,0 +1,176 @@
++#
++# The Qubes OS Project, https://www.qubes-os.org/
++#
++# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, see <https://www.gnu.org/licenses/>.
++#
++
++"""Run the virtio-GPU server of an opted-in qube while its domain exists.
++
++A qube is opted in when it is PVH and its own ``lab.virtgpu`` feature is
++``cross-domain:<uuid>`` or ``native:<uuid>`` with its own UUID: the rule
++that ``templates/libvirt/xen.xml`` uses to add the GPU. While the new
++domain is still paused, a transient systemd unit starts qubes-virtgpu-host
++on the socket that ``xen-vhost-frontend --per-domain-sockets
++--socket-path /run/qubes-virtgpu`` uses for that domain. The unit stops
++when the domain stops or fails to start, and the qube does not start if
++its server does not.
++
++Host settings, such as a group that may open ``/dev/xen/gntdev`` and the
++compositor's socket, belong in drop-ins for a unit name prefix:
++``qubes-virtgpu-.service.d`` for every server, and
++``qubes-virtgpu-native-.service.d`` for the servers that may use a render
++node.
++
++``lab.virtgpu`` is a lab feature, not a supported Qubes interface.
++"""
++
++import asyncio
++
++import qubes.exc
++import qubes.ext
++
++SERVER = "/usr/bin/qubes-virtgpu-host"
++RUNTIME_DIRECTORY = "qubes-virtgpu"
++CAPSETS = {"cross-domain": "cross-domain", "native": "cross-domain,drm"}
++# Each server is its own dynamic user without capabilities or network, can
++# open no device but the grant device, and sees an empty /run apart from
++# its own socket directory.
++SANDBOX = (
++    "DynamicUser=yes",
++    "NoNewPrivileges=yes",
++    "CapabilityBoundingSet=",
++    "PrivateNetwork=yes",
++    "PrivateIPC=yes",
++    "ProtectHome=yes",
++    "ProtectSystem=strict",
++    "RestrictAddressFamilies=AF_UNIX",
++    "RestrictNamespaces=yes",
++    "LockPersonality=yes",
++    "MemoryDenyWriteExecute=yes",
++    "SystemCallArchitectures=native",
++    "ProtectKernelTunables=yes",
++    "ProtectKernelModules=yes",
++    "ProtectControlGroups=yes",
++    "ProtectClock=yes",
++    "ProtectHostname=yes",
++    "RestrictRealtime=yes",
++    "DevicePolicy=closed",
++    "DeviceAllow=/dev/xen/gntdev rw",
++    "TemporaryFileSystem=/run",
++    "RuntimeDirectoryMode=0700",
++    "UMask=0077",
++    "TimeoutStartSec=10",
++    "TimeoutStopSec=10",
++)
++
++
++def selected_mode(vm):
++    if vm.virt_mode != "pvh":
++        return None
++    value = vm.features.get("lab.virtgpu", None)
++    for mode in CAPSETS:
++        if value == "{}:{}".format(mode, vm.uuid):
++            return mode
++    return None
++
++
++async def _run(*command):
++    proc = await asyncio.create_subprocess_exec(
++        *command,
++        stdin=asyncio.subprocess.DEVNULL,
++        stdout=asyncio.subprocess.PIPE,
++        stderr=asyncio.subprocess.STDOUT,
++    )
++    output, _ = await proc.communicate()
++    return proc.returncode, output.decode("ascii", "replace").strip()
++
++
++class VirtGPU(qubes.ext.Extension):
++    # pylint: disable=unused-argument
++    def __init__(self):
++        super().__init__()
++        self.started_uuids = set()
++
++    @qubes.ext.handler("domain-spawn")
++    async def on_domain_spawn(self, vm, event, **kwargs):
++        mode = selected_mode(vm)
++        if mode is None:
++            return
++        xid = vm.xid
++        # A server left from an earlier start of this qube, or from an earlier
++        # domain with this ID (Xen reuses IDs), must not serve the new domain.
++        returncode, output = await _run(
++            "systemctl",
++            "stop",
++            "--",
++            "qubes-virtgpu-*-{}.service".format(vm.uuid),
++            *("qubes-virtgpu-{}-{}-*.service".format(m, xid) for m in CAPSETS),
++        )
++        if returncode:
++            raise qubes.exc.QubesVMError(
++                vm, "Failed to stop an earlier virtio-GPU server: " + output
++            )
++        directory = "/run/{}/{}".format(RUNTIME_DIRECTORY, xid)
++        socket = directory + "/gpu.sock0"
++        unit = "qubes-virtgpu-{}-{}-{}.service".format(mode, xid, vm.uuid)
++        self.started_uuids.add(vm.uuid)
++        returncode, output = await _run(
++            "systemd-run",
++            "--quiet",
++            "--collect",
++            "--service-type=exec",
++            "--unit=" + unit,
++            "--description=virtio-GPU server of " + vm.name,
++            *("--property=" + setting for setting in SANDBOX),
++            "--property=RuntimeDirectory={}/{}".format(RUNTIME_DIRECTORY, xid),
++            "--property=BindPaths=" + directory,
++            # The start job ends once the server listens, and fails if the
++            # server exits first.
++            "--property=ExecStartPost=/bin/sh -c 'until test -S {}; do"
++            " test -d /proc/$$MAINPID || exit 1; sleep 0.05; done'".format(
++                socket
++            ),
++            "--",
++            SERVER,
++            "--capset",
++            CAPSETS[mode],
++            "--socket-path",
++            socket,
++        )
++        if returncode:
++            raise qubes.exc.QubesVMError(
++                vm, "Failed to start the virtio-GPU server: " + output
++            )
++        vm.log.info("Started %s", unit)
++
++    @qubes.ext.handler("domain-stopped", "domain-start-failed")
++    async def on_domain_stopped(self, vm, event, **kwargs):
++        # The record covers a qube whose feature was removed while it ran;
++        # the feature covers a server started before qubesd restarted.
++        if (
++            vm.uuid not in self.started_uuids
++            and "lab.virtgpu" not in vm.features
++        ):
++            return
++        self.started_uuids.discard(vm.uuid)
++        returncode, output = await _run(
++            "systemctl",
++            "stop",
++            "--",
++            "qubes-virtgpu-*-{}.service".format(vm.uuid),
++        )
++        if returncode:
++            vm.log.error("Failed to stop the virtio-GPU server: %s", output)
+diff --git a/qubes/tests/__init__.py b/qubes/tests/__init__.py
+index d0132b86..ec55c727 100644
+--- a/qubes/tests/__init__.py
++++ b/qubes/tests/__init__.py
+@@ -1899,6 +1899,7 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
+         "qubes.tests.ext_gui",
+         "qubes.tests.ext_services",
+         "qubes.tests.ext_supported_features",
++        "qubes.tests.ext_virtgpu",
+         "qubes.tests.ext_vm_config",
+         "qubes.tests.ext_windows",
+         "qubes.tests.vm.qubesvm",
+diff --git a/qubes/tests/ext_virtgpu.py b/qubes/tests/ext_virtgpu.py
+new file mode 100644
+index 00000000..f9327c77
+--- /dev/null
++++ b/qubes/tests/ext_virtgpu.py
+@@ -0,0 +1,241 @@
++#
++# The Qubes OS Project, https://www.qubes-os.org/
++#
++# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, see <https://www.gnu.org/licenses/>.
++#
++
++import os
++import shutil
++import unittest.mock
++
++import lxml.etree
++
++import qubes.exc
++import qubes.tests
++import qubes.tests.vm.qubesvm
++import qubes.vm.qubesvm
++
++UUID = "7db78950-c467-4863-94d1-af59806384ea"
++OTHER_UUID = "f2c3d7b4-5d9e-4c8f-8a61-0c2f8e9b7a13"
++STOP = ("systemctl", "stop", "--", "qubes-virtgpu-*-" + UUID + ".service")
++STOP_STALE = STOP + (
++    "qubes-virtgpu-cross-domain-42-*.service",
++    "qubes-virtgpu-native-42-*.service",
++)
++
++
++class TC_00_VirtGPU(
++    qubes.tests.vm.qubesvm.QubesVMTestsMixin, qubes.tests.QubesTestCase
++):
++    def setUp(self):
++        super().setUp()
++        self.vm = self.get_vm(uuid=UUID)
++        self.addCleanup(delattr, self, "vm")
++        self.vm.netvm = None
++        self.vm.virt_mode = "pvh"
++        self.commands = []
++        self.results = []
++        for patch in (
++            unittest.mock.patch(
++                "asyncio.create_subprocess_exec", side_effect=self.fake_exec
++            ),
++            unittest.mock.patch.object(
++                self.vm.storage, "stop", unittest.mock.AsyncMock()
++            ),
++            unittest.mock.patch.object(
++                qubes.vm.qubesvm.QubesVM,
++                "xid",
++                new_callable=unittest.mock.PropertyMock,
++                return_value=42,
++            ),
++        ):
++            patch.start()
++            self.addCleanup(patch.stop)
++
++    def fake_exec(self, *command, **kwargs):
++        self.commands.append(command)
++        returncode, output = self.results.pop(0) if self.results else (0, b"")
++        return unittest.mock.Mock(
++            returncode=returncode,
++            communicate=unittest.mock.AsyncMock(return_value=(output, None)),
++        )
++
++    def fire(self, event, **kwargs):
++        self.loop.run_until_complete(self.vm.fire_event_async(event, **kwargs))
++
++    def opt_in(self, mode="cross-domain"):
++        self.vm.features["lab.virtgpu"] = mode + ":" + UUID
++
++    def started(self):
++        return [c for c in self.commands if c[0] == "systemd-run"]
++
++    def test_000_server_only_where_template_adds_gpu(self):
++        kernel_dir = "/tmp/qubes-test/vm-kernels/dummy"
++        os.makedirs(kernel_dir, exist_ok=True)
++        open(os.path.join(kernel_dir, "vmlinuz"), "w").close()
++        open(os.path.join(kernel_dir, "initramfs"), "w").close()
++        self.addCleanup(shutil.rmtree, "/tmp/qubes-test")
++        with unittest.mock.patch(
++            "qubes.config.qubes_base_dir", "/tmp/qubes-test"
++        ):
++            self.vm.kernel = "dummy"
++            self.vm.volumes["kernel"] = unittest.mock.Mock(
++                **{
++                    "kernels_dir": kernel_dir,
++                    "block_device.return_value.domain": "dom0",
++                    "block_device.return_value.path": kernel_dir
++                    + "/modules.img",
++                    "block_device.return_value.devtype": "disk",
++                    "block_device.return_value.name": "kernel",
++                    "ephemeral": False,
++                }
++            )
++            for virt_mode, value, mode in (
++                ("pvh", None, None),
++                ("pvh", "cross-domain:" + UUID, "cross-domain"),
++                ("pvh", "native:" + UUID, "native"),
++                ("pvh", "cross-domain", None),
++                ("pvh", "virgl:" + UUID, None),
++                ("pvh", "native:" + UUID.upper(), None),
++                # like the value a disposable copies from its template
++                ("pvh", "native:" + OTHER_UUID, None),
++                ("hvm", "native:" + UUID, None),
++                ("pv", "cross-domain:" + UUID, None),
++            ):
++                with self.subTest(virt_mode=virt_mode, value=value):
++                    self.vm.virt_mode = virt_mode
++                    if "lab.virtgpu" in self.vm.features:
++                        del self.vm.features["lab.virtgpu"]
++                    if value is not None:
++                        self.vm.features["lab.virtgpu"] = value
++                    xml = lxml.etree.XML(self.vm.create_config_file())
++                    models = [
++                        model.get("type")
++                        for model in xml.findall("devices/video/model")
++                    ]
++                    self.assertEqual("virtio" in models, mode is not None)
++                    self.commands.clear()
++                    self.fire("domain-spawn", start_guid=False)
++                    units = [
++                        "--unit=qubes-virtgpu-{}-42-{}.service".format(
++                            mode, UUID
++                        )
++                    ]
++                    self.assertEqual(
++                        [[a for a in c if a in units] for c in self.started()],
++                        [units] if mode else [],
++                    )
++
++    def test_010_spawn_starts_server(self):
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(len(self.commands), 2)
++        self.assertEqual(self.commands[0], STOP_STALE)
++        start = self.commands[1]
++        self.assertEqual(start[0], "systemd-run")
++        self.assertIn(
++            "--unit=qubes-virtgpu-cross-domain-42-" + UUID + ".service", start
++        )
++        self.assertIn("--property=RuntimeDirectory=qubes-virtgpu/42", start)
++        (ready,) = [
++            a for a in start if a.startswith("--property=ExecStartPost=")
++        ]
++        self.assertIn("until test -S /run/qubes-virtgpu/42/gpu.sock0;", ready)
++        self.assertIn("test -d /proc/$$MAINPID || exit 1;", ready)
++        self.assertEqual(
++            start[start.index("--") + 1 :],
++            (
++                "/usr/bin/qubes-virtgpu-host",
++                "--capset",
++                "cross-domain",
++                "--socket-path",
++                "/run/qubes-virtgpu/42/gpu.sock0",
++            ),
++        )
++
++    def test_011_spawn_native(self):
++        self.opt_in("native")
++        self.fire("domain-spawn", start_guid=False)
++        (start,) = self.started()
++        self.assertIn(
++            "--unit=qubes-virtgpu-native-42-" + UUID + ".service", start
++        )
++        self.assertEqual(start[start.index("--capset") + 1], "cross-domain,drm")
++
++    def test_012_not_opted_in(self):
++        self.fire("domain-spawn", start_guid=False)
++        self.fire("domain-stopped")
++        self.vm.features["lab.virtgpu"] = "cross-domain:" + OTHER_UUID
++        self.fire("domain-spawn", start_guid=False)
++        self.opt_in()
++        self.vm.virt_mode = "hvm"
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.commands, [])
++
++    def test_013_spawn_fails_without_server(self):
++        self.opt_in()
++        self.results = [(0, b""), (1, b"Job failed")]
++        with self.assertRaises(qubes.exc.QubesVMError):
++            self.fire("domain-spawn", start_guid=False)
++        self.fire("domain-start-failed", reason="no server")
++        self.assertEqual(self.commands[2:], [STOP])
++
++    def test_014_spawn_fails_with_stale_server(self):
++        self.opt_in()
++        self.results = [(1, b"Failed to stop")]
++        with self.assertRaises(qubes.exc.QubesVMError):
++            self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.commands, [STOP_STALE])
++
++    def test_015_server_sandbox(self):
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        (start,) = self.started()
++        properties = [a for a in start if a.startswith("--property=")]
++        for setting in (
++            "DynamicUser=yes",
++            "CapabilityBoundingSet=",
++            "PrivateNetwork=yes",
++            "DevicePolicy=closed",
++            "DeviceAllow=/dev/xen/gntdev rw",
++            "TemporaryFileSystem=/run",
++        ):
++            self.assertIn("--property=" + setting, properties)
++        self.assertEqual(
++            [p for p in properties if p.startswith("--property=Bind")],
++            ["--property=BindPaths=/run/qubes-virtgpu/42"],
++        )
++
++    def test_020_stopped_after_opt_out(self):
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        del self.vm.features["lab.virtgpu"]
++        self.fire("domain-stopped")
++        self.assertEqual(self.commands[2:], [STOP])
++        self.fire("domain-stopped")
++        self.assertEqual(self.commands[2:], [STOP])
++
++    def test_021_stopped_after_qubesd_restart(self):
++        self.opt_in()
++        self.fire("domain-stopped")
++        self.assertEqual(self.commands, [STOP])
++
++    def test_022_stop_failure_is_logged(self):
++        self.opt_in()
++        self.results = [(1, b"Failed to stop")]
++        with unittest.mock.patch.object(self.vm, "log") as log:
++            self.fire("domain-stopped")
++        log.error.assert_called_once()
+diff --git a/rpm_spec/core-dom0.spec.in b/rpm_spec/core-dom0.spec.in
+index 53b888ac..1bcceb74 100644
+--- a/rpm_spec/core-dom0.spec.in
++++ b/rpm_spec/core-dom0.spec.in
+@@ -433,6 +433,7 @@ done
+ %{python3_sitelib}/qubes/ext/services.py
+ %{python3_sitelib}/qubes/ext/supported_features.py
+ %{python3_sitelib}/qubes/ext/utils.py
++%{python3_sitelib}/qubes/ext/virtgpu.py
+ %{python3_sitelib}/qubes/ext/windows.py
+ %{python3_sitelib}/qubes/ext/vm_config.py
+ 
+@@ -460,6 +461,7 @@ done
+ %{python3_sitelib}/qubes/tests/ext_gui.py
+ %{python3_sitelib}/qubes/tests/ext_services.py
+ %{python3_sitelib}/qubes/tests/ext_supported_features.py
++%{python3_sitelib}/qubes/tests/ext_virtgpu.py
+ %{python3_sitelib}/qubes/tests/ext_vm_config.py
+ %{python3_sitelib}/qubes/tests/ext_windows.py
+ %{python3_sitelib}/qubes/tests/firewall.py
+diff --git a/setup.py b/setup.py
+index 40f9839b..40983561 100644
+--- a/setup.py
++++ b/setup.py
+@@ -75,6 +75,7 @@ if __name__ == "__main__":
+                 "qubes.ext.relay = qubes.ext.relay:Relay",
+                 "qubes.ext.services = qubes.ext.services:ServicesExtension",
+                 "qubes.ext.supported_features = qubes.ext.supported_features:SupportedFeaturesExtension",
++                "qubes.ext.virtgpu = qubes.ext.virtgpu:VirtGPU",
+                 "qubes.ext.vm_config = qubes.ext.vm_config:VMConfig",
+                 "qubes.ext.windows = qubes.ext.windows:WindowsFeatures",
+             ],
+-- 
+2.43.0
+

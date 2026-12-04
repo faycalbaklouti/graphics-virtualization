@@ -16,7 +16,9 @@ A [separate disposable on the same patched stack and kernel](../evidence/private
 
 **Frames through the device (later run).** On the same lab, the guest proxy opened this device, set up its cross-domain rings, and carried a client's Wayland session to a headless Weston in the test dom0. Two clients showed two different colours, and a checker outside the lab matched every pixel of both captures. This needed the server to keep guest buffers mapped while rutabaga uses them ([patch 0003](../components/virtgpu-host/0003-keep-guest-memory-mapped.patch)); without it, the server's grant mappings did not change while the guest held a buffer. The pixels were drawn by Weston on the CPU, and no buffer crossed the device. Details, limits and the paired control: [qa/xen-frame](../qa/xen-frame/README.md).
 
-**Still missing:** a verified automatic server lifetime, a client that draws its own buffer and shares it through the device, native contexts on a real GPU, and a limit on how much guest memory one server keeps mapped. The older [cross-qube grant pixel test](../evidence/xen-grant.txt) transferred pixels but did **not** use this DRM node.
+**Server lifetime (later run).** A qubesd extension [started and stopped the server](../components/gpu-lifecycle/README.md) for each start of an opted-in qube, with no manual step for the server. The frontend was still started by hand.
+
+**Still missing:** a client that draws its own buffer and shares it through the device, native contexts on a real GPU, and a limit on how much guest memory one server keeps mapped. The older [cross-qube grant pixel test](../evidence/xen-grant.txt) transferred pixels but did **not** use this DRM node.
 
 ### Why switching to the upstream test renderer is not enough
 

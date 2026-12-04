@@ -1,0 +1,37 @@
+INFO base 19d66b3ac0082278d570f7cb266816ceb3bd85a7 head 43a049ad429399a11b76580da8b8c02067817bc3 image 3fddc8f8f02f21e3d19
+INFO prepared 17 mutants; baseline has False
+BASELINE Ran 10 tests in 0.646s FAILED (failures=8, errors=2) 
+BASELINE ERROR: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_011_spawn_native
+BASELINE ERROR: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_015_server_sandbox
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_000_server_only_where_template_adds_gpu (virt_mode='pvh', value='cross-domain:7db78950-c467-4863-94d1-af59806384ea')
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_000_server_only_where_template_adds_gpu (virt_mode='pvh', value='native:7db78950-c467-4863-94d1-af59806384ea')
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_010_spawn_starts_server
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_013_spawn_fails_without_server
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_014_spawn_fails_with_stale_server
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_020_stopped_after_opt_out
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_021_stopped_after_qubesd_restart
+BASELINE FAIL: qubes.tests.ext_virtgpu/TC_00_VirtGPU/test_022_stop_failure_is_logged
+POST Ran 10 tests in 0.617s OK 
+MUTANT any-mode             Ran 10 tests in 0.635s FAILED (failures=4)  | test_000_server_only_where_template_adds_gpu (virt_mode='pvh', value='cross-domain') test_000_server_only_where_template_adds_gpu (virt_mode='pvh', value='native:7DB78950-C467-4863-94D1-AF59806384EA') test_000_server_only_where_template_adds_gpu (virt_mode='pvh', value='native:f2c3d7b4-5d9e-4c8f-8a61-0c2f8e9b7a13') test_012_not_opted_in 
+MUTANT feature-only         Ran 10 tests in 0.652s FAILED (failures=1)  | test_020_stopped_after_opt_out 
+MUTANT host-run             Ran 10 tests in 0.635s FAILED (failures=1)  | test_015_server_sandbox 
+MUTANT native-no-drm        Ran 10 tests in 0.659s FAILED (failures=1)  | test_011_spawn_native 
+MUTANT no-own-stale-stop    Ran 10 tests in 0.605s FAILED (failures=2)  | test_010_spawn_starts_server test_014_spawn_fails_with_stale_server 
+MUTANT no-pvh-check         Ran 10 tests in 0.639s FAILED (failures=3)  | test_000_server_only_where_template_adds_gpu (virt_mode='hvm', value='native:7db78950-c467-4863-94d1-af59806384ea') test_000_server_only_where_template_adds_gpu (virt_mode='pv', value='cross-domain:7db78950-c467-4863-94d1-af59806384ea') test_012_not_opted_in 
+MUTANT no-ready-wait        Ran 10 tests in 0.632s FAILED (errors=1)  | test_010_spawn_starts_server 
+MUTANT no-record            Ran 10 tests in 0.617s FAILED (failures=1)  | test_020_stopped_after_opt_out 
+MUTANT no-stale-stop        Ran 10 tests in 0.624s FAILED (failures=2)  | test_010_spawn_starts_server test_014_spawn_fails_with_stale_server 
+MUTANT no-start-failed      Ran 10 tests in 0.640s FAILED (failures=1)  | test_013_spawn_fails_without_server 
+MUTANT open-devices         Ran 10 tests in 0.653s FAILED (failures=1)  | test_015_server_sandbox 
+MUTANT ready-ignores-exit   Ran 10 tests in 0.638s FAILED (failures=1)  | test_010_spawn_starts_server 
+MUTANT root-server          Ran 10 tests in 0.637s FAILED (failures=1)  | test_015_server_sandbox 
+MUTANT start-error-ignored  Ran 10 tests in 0.631s FAILED (failures=1)  | test_013_spawn_fails_without_server 
+MUTANT stop-error-silent    Ran 10 tests in 0.609s FAILED (failures=1)  | test_022_stop_failure_is_logged 
+MUTANT wide-bind            Ran 10 tests in 0.625s FAILED (failures=1)  | test_015_server_sandbox 
+MUTANT wrong-socket         Ran 10 tests in 0.654s FAILED (failures=1)  | test_010_spawn_starts_server 
+FULL before Ran 1177 tests in 78.717s FAILED (failures=5, errors=17, skipped=126, expected failures=3) 
+FULL after  Ran 1187 tests in 78.486s FAILED (failures=5, errors=17, skipped=126, expected failures=3) 
+FULL non-passing before 22, after 22
+FULL new tests ok in full run: 10
+OFFLINE_DONE
+MUTANT record-only          Ran 10 tests in 0.662s FAILED (failures=2)  | test_021_stopped_after_qubesd_restart test_022_stop_failure_is_logged 

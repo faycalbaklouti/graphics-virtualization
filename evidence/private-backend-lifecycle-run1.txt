@@ -1,0 +1,104 @@
+Input manifest b8972ee67e23e727b6578e63bc8f08a80f2454e10f557fcff342ea5edf01ba2c
+Hypervisor xen-hypervisor-4.19.5-2.fc41.x86_64, qubes-core-dom0-4.3.51-1.fc41.noarch, dom0 kernel 6.18.51-1.qubes.fc41.x86_64, guest kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+Under test: ext/virtgpu.py 4054da1857641cc11708683b5f48077d33244d53e1163c0b5672b0b4cd5a10b9
+Under test: server/qubes-virtgpu-host be688bcf836bdbeb89e281552bddb1fe06496c95cdcc71d2e7da3e57a332b788
+Under test: server/xen-vhost-frontend 7044842f2286860d39a89087591c93827f8ba789fc553f966f556783fee34a86
+Extension entry point: qubes_virtgpu_lab:VirtGPU -> VirtGPU
+qubesd restarted with the extension
+== 1. opted-out disposable
+Control vg-life-ctl-11ae29d6 domid 30, lab.virtgpu unset
+Control: no server unit, no socket directory
+Control libvirt video models: []
+guest| virtio GPU devices: 0
+Domain 30 gone: no server unit, no /run/qubes-virtgpu/30, no XenStore entries; frontend active
+== 2. opted-in disposable, qvm-start only
+Opted in: vg-life-gpu-11ae29d6 lab.virtgpu=cross-domain:3e70cc74-6f7f-4572-beeb-75d94fa25e43; kernel options: swiotlb=2048 xen_scrub_pages=0 systemd.journald.forward_to_console=1 systemd.journald.max_level_console=debug sysctl.vm.mem_profiling=1
+Guest vg-life-gpu-11ae29d6 domid 31 kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+server Uid: 61736 61736 61736 61736
+server Groups: 986 61736 
+server CapEff: 0000000000000000
+server NoNewPrivs: 1
+server command: /usr/bin/qubes-virtgpu-host --capset cross-domain --socket-path /run/qubes-virtgpu/31/gpu.sock0 
+Server unit qubes-virtgpu-cross-domain-31-3e70cc74-6f7f-4572-beeb-75d94fa25e43.service: active; socket /run/qubes-virtgpu/31/gpu.sock0 (directory mode 700, owner uid 61736)
+Server listening 26.7 ms before qubesd unpaused the domain
+/local/domain/0/backend/virtio/31/0/state = 4
+/local/domain/31/device/virtio-mmio/0/state = 4
+guest| virtio GPU devices: 1
+guest| virtio device: virtio0; driver: virtio_gpu; render node: /dev/dri/renderD128
+guest| virtio capset mask: 0x20
+guest| CROSS_DOMAIN caps: 00000001 00000002 00000000 00000000
+guest| capset query only; no pixels drawn
+== 3. shutdown, second start, kill after the opt-in was removed
+XenStore /local/domain/0/backend/virtio/31 left behind
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Invalidate Ioreq type is Not implemented
+virtgpu-life-frontend| Removed device 31 / 0
+qubesd| INFO: vm.vg-life-ctl-11ae29d6: Activating qube
+qubesd| pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+qubesd| pam_unix(runuser:session): session closed for user user
+qubesd| WARNING: protocol error for call b'admin.vm.device.webcam.Attached'+b'' (b'dom0' → b'vg-life-ctl-11ae29d6') with payload of 0 bytes
+qubesd| WARNING: VM for 'vg-life-ctl-11ae29d6' does not have GUI VM, not removing menu
+qubesd| INFO: vm.vg-life-ctl-11ae29d6: Removing volume root: qubes_dom0/vm-vg-life-ctl-11ae29d6-root
+qubesd| INFO: vm.vg-life-ctl-11ae29d6: Removing volume private: qubes_dom0/vm-vg-life-ctl-11ae29d6-private
+qubesd| INFO: vm.vg-life-ctl-11ae29d6: Removing volume volatile: qubes_dom0/vm-vg-life-ctl-11ae29d6-volatile
+qubesd| INFO: vm.vg-life-ctl-11ae29d6: Removing volume kernel: 7.4.0-rc4-next-20261127-virtgpu-guest
+qubesd| INFO: vm.vg-life-gpu-11ae29d6: Creating directory: /var/lib/qubes/appvms/vg-life-gpu-11ae29d6
+qubesd| INFO: Updating appmenus for 'vg-life-gpu-11ae29d6' in 'dom0'
+qubesd| INFO: Updating appmenus for 'vg-life-gpu-11ae29d6' in 'dom0'
+qubesd| pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+qubesd| pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+qubesd| pam_unix(runuser:session): session closed for user user
+qubesd| pam_unix(runuser:session): session closed for user user
+qubesd| INFO: Removing appmenus for 'vg-life-gpu-11ae29d6' in 'dom0'
+qubesd| WARNING: VM for 'vg-life-gpu-11ae29d6' does not have GUI VM, not updating menu
+qubesd| pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+qubesd| pam_unix(runuser:session): session closed for user user
+qubesd| INFO: vm.vg-life-gpu-11ae29d6: Starting qube vg-life-gpu-11ae29d6
+qubesd| INFO: vm.vg-life-gpu-11ae29d6: Started qubes-virtgpu-cross-domain-31-3e70cc74-6f7f-4572-beeb-75d94fa25e43.service
+qubesd| INFO: vm.vg-life-gpu-11ae29d6: Setting Qubes DB info for the qube
+qubesd| INFO: vm.vg-life-gpu-11ae29d6: Starting Qubes DB
+qubesd| pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+qubesd| pam_unix(runuser:session): session closed for user user
+qubesd| INFO: vm.vg-life-gpu-11ae29d6: Activating qube
+qubesd| pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+qubesd| pam_unix(runuser:session): session closed for user user
+qubesd| WARNING: protocol error for call b'admin.vm.device.webcam.Attached'+b'' (b'dom0' → b'vg-life-gpu-11ae29d6') with payload of 0 bytes
+Running qubes after cleanup: dom0 
+VERIFIED_LIFECYCLE_CLEANUP
