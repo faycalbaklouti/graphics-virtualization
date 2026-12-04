@@ -57,7 +57,7 @@ The comment lists everything the virtio-GPU device process may have: `/dev/xen/g
 
 ## The native profile on an unsupported GPU
 
-virglrenderer has native contexts only for msm, amdgpu, asahi, panfrost and i915 (this build: amdgpu and i915). It has none for NVIDIA's kernel driver, so this is what a qube would get on an NVIDIA GPU. No NVIDIA hardware was available, so the [test](../evidence/native-capsets-unsupported-driver.txt) used the kernel's vgem driver, which has a render node and no GPU, and also no render node at all. It built the server's real device with capsets `cross-domain,drm` and `--gpu-device` naming the vgem node, then asked for capsets 0 to 2 through the device's queue handler, in process.
+virglrenderer has native contexts only for the DRM drivers msm, amdgpu, asahi, panfrost and i915 (this build: amdgpu and i915); its main branch on 2026-12-04 was still the pinned `7b0f9d6a`. It has none for NVIDIA: NVIDIA's kernel driver registers as `nvidia-drm`, and so does the clean-room [nvdriver](https://github.com/QuixiAI/nvdriver) by default (`compat_drm_name=1`, read at `9f70f560`), so changing the kernel driver changes nothing here. This is what a qube would get on an NVIDIA GPU. No NVIDIA hardware was available, so the [test](../evidence/native-capsets-unsupported-driver.txt) used the kernel's vgem driver, which has a render node and no GPU, and also no render node at all. It built the server's real device with capsets `cross-domain,drm` and `--gpu-device` naming the vgem node, then asked for capsets 0 to 2 through the device's queue handler, in process.
 
 | Check | Result | Evidence |
 |---|---|---|
