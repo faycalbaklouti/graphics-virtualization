@@ -1,0 +1,178 @@
+#!/bin/bash
+# Lab only: private R4.3.2 test hypervisor, after "qa/xen-frame/lab-toolstack apply" and with the
+# guest kernel staged. CI profile (Qubes issue 8554), never for a qube with a GPU: the server is
+# built with the ci-virgl feature and draws legacy virgl contexts with dom0's llvmpipe. One
+# networkless PVH disposable is opted in through qvm-features, then:
+#   1. the guest sees one virtio GPU whose only capset is VIRGL2;
+#   2. render-check --virgl draws the two-pixel image with Mesa's virtio_gpu driver in the guest,
+#      the server renders it on llvmpipe, and the bytes are read back into guest memory;
+#   3. the same program with the device hidden draws the same bytes with the guest's own
+#      llvmpipe, a CPU control.
+# The bytes of both are printed as base64 for a check outside the lab.
+set -euo pipefail
+usage() {
+    echo 'usage: bash lab-virgl --private-lab SHARE_DIR DVM KERNEL' >&2
+    exit 2
+}
+[[ $# == 4 && $1 == --private-lab && $2 == /* ]] || usage
+share=$(realpath -- "$2") dvm=$3 kernel=$4
+[[ $dvm =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ && $kernel =~ ^[a-zA-Z0-9_.+-]+-virtgpu-guest$ ]] || usage
+exec </dev/null
+
+B=/opt/virtgpu-lab-virgl RS=/run/virtgpu-virgl-gpu
+GGRANT=virtgpu-virgl-gntdev
+units=(virtgpu-virgl-broker virtgpu-virgl-server)
+[[ $(findmnt -n -o SOURCE --target "$share") == attachshare ]]
+[[ $(qvm-ls --running --raw-list) == dom0 ]]
+[[ $(qubes-prefs default-kernel) != "$kernel" && -r /var/lib/qubes/vm-kernels/$kernel/modules.img ]]
+pid=$(systemctl show -p MainPID --value virtxend)
+[[ $pid =~ ^[1-9][0-9]*$ ]] && grep -Fq /opt/virtgpu-lab-toolstack/lib/libxenlight.so.4.19 "/proc/$pid/maps" ||
+    { echo 'run lab-toolstack apply first' >&2; exit 1; }
+for p in "$B" "$RS"; do [[ ! -e $p ]] || { echo "$p exists" >&2; exit 1; }; done
+! getent group "$GGRANT" >/dev/null || { echo "group $GGRANT exists" >&2; exit 1; }
+for u in "${units[@]}"; do ! systemctl is-active --quiet "$u" || { echo "$u is active" >&2; exit 1; }; done
+if pgrep -f -x '.*[/]xen-vhost-frontend( .*)?' >/dev/null; then echo 'a frontend is already running' >&2; exit 1; fi
+(cd "$share" && sha256sum --quiet -c SHA256SUMS)
+printf 'Input manifest %s\n' "$(sha256sum <"$share/SHA256SUMS" | cut -c1-64)"
+printf 'Hypervisor %s, %s, dom0 kernel %s, guest kernel %s\n' \
+    "$(rpm -q xen-hypervisor)" "$(rpm -q qubes-core-dom0)" "$(uname -r)" "$kernel"
+printf 'dom0 OpenGL: %s, %s\n' "$(rpm -q mesa-dri-drivers)" "$(rpm -q mesa-libEGL)"
+for f in server/qubes-virtgpu-host server/xen-vhost-frontend server/libvirglrenderer.so.1 guest/render-check; do
+    printf 'Under test: %s %s\n' "$f" "$(sha256sum <"$share/$f" | cut -c1-64)"
+done
+
+name='' uuid='' id='' created=() groups=()
+since=$(date +%s)
+journal() { journalctl --since "@$since" --no-pager -o cat -u "$1" | grep -v 'Invalidate Ioreq' | tail -n "$2" | sed "s/^/$1| /"; }
+cleanup() {
+    local rc=$? bad=0 u p
+    set +e
+    trap - EXIT
+    if ((rc)); then
+        for u in "${units[@]}"; do journal "$u" 30; done
+        if [[ -n $uuid ]] && qvm-check -q --running -- "$name"; then
+            timeout 30 qvm-run --no-autostart --no-gui --pass-io -u root --no-shell -- "$name" \
+                /bin/sh -c 'dmesg | grep -Ei "virtio|drm|xen|gpu" | tail -n 30' | sed 's/^/guest-kernel| /'
+        fi
+    fi
+    if [[ -n $uuid && $(qvm-prefs -- "$name" uuid 2>/dev/null) == "$uuid" ]]; then
+        # Keep the domain ID reserved until the services for it have stopped.
+        if qvm-check -q --running -- "$name"; then qvm-pause -- "$name" || bad=1; fi
+    fi
+    for u in virtgpu-virgl-server virtgpu-virgl-broker; do
+        systemctl stop "$u" 2>/dev/null
+        if systemctl is-active --quiet "$u"; then echo "$u still active" >&2; bad=1; fi
+    done
+    if [[ -n $uuid && $(qvm-prefs -- "$name" uuid 2>/dev/null) == "$uuid" ]]; then
+        qvm-kill -- "$name"
+        if qvm-check -q -- "$name"; then qvm-remove --force -- "$name" || bad=1; fi
+    fi
+    if [[ -n $name ]] && qvm-check -q -- "$name" 2>/dev/null; then echo "$name still exists" >&2; bad=1; fi
+    if [[ -n $id ]]; then
+        for p in /local/domain /libxl /local/domain/0/backend/virtio; do
+            if xenstore-list "$p" 2>/dev/null | grep -Fxq "$id"; then echo "XenStore $p/$id left behind" >&2; bad=1; fi
+        done
+    fi
+    for u in "${created[@]}"; do if [[ -e $u || -L $u ]]; then rm -r --one-file-system -- "$u" || bad=1; fi; done
+    if getfacl -p /dev/xen/gntdev 2>/dev/null | grep -q "group:$GGRANT:"; then setfacl -x "g:$GGRANT" /dev/xen/gntdev || bad=1; fi
+    for u in "${groups[@]}"; do groupdel "$u" || bad=1; done
+    if getent group "$GGRANT" >/dev/null; then echo "group $GGRANT left behind" >&2; bad=1; fi
+    for u in "$B" "$RS"; do if [[ -e $u ]]; then echo "$u left behind" >&2; bad=1; fi; done
+    printf 'Running qubes after cleanup: %s\n' "$(qvm-ls --running --raw-list | tr '\n' ' ')"
+    if ((bad)); then rc=1; else echo VERIFIED_VIRGL_CLEANUP; fi
+    exit "$rc"
+}
+trap cleanup EXIT
+
+created+=("$B")
+install -d -m 0755 "$B" "$B/lib"
+install -m 0755 "$share/server/qubes-virtgpu-host" "$share/server/xen-vhost-frontend" "$B/"
+install -m 0755 "$share/server/libvirglrenderer.so.1" "$B/lib/"
+if LD_LIBRARY_PATH=$B/lib ldd "$B/qubes-virtgpu-host" | grep 'not found'; then echo 'dom0 lacks a library of the server' >&2; exit 1; fi
+groupadd --system "$GGRANT"
+groups+=("$GGRANT")
+setfacl -m "g:$GGRANT:rw" /dev/xen/gntdev
+sandbox=(--property=DynamicUser=yes --property=NoNewPrivileges=yes --property=CapabilityBoundingSet=
+    --property=PrivateNetwork=yes --property=PrivateIPC=yes --property=ProtectHome=yes --property=ProtectSystem=strict
+    --property=RestrictAddressFamilies=AF_UNIX --property=RestrictNamespaces=yes --property=LockPersonality=yes
+    --property=SystemCallArchitectures=native --property=ProtectKernelTunables=yes
+    --property=ProtectKernelModules=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes
+    --property=ProtectHostname=yes --property=RestrictRealtime=yes --property=Restart=no --property=RuntimeMaxSec=900
+    --collect --quiet)
+
+systemd-run --quiet --collect --unit=virtgpu-virgl-broker --property=RuntimeMaxSec=900 --property=Restart=no -- \
+    "$B/xen-vhost-frontend" --per-domain-sockets --userspace-queue-notify --socket-path "$RS"
+
+name=vg-virgl-$(cut -c1-8 /proc/sys/kernel/random/uuid)
+qvm-create --class DispVM --template "$dvm" --label red "$name"
+uuid=$(qvm-prefs -- "$name" uuid)
+[[ $uuid =~ ^[0-9a-f-]{36}$ ]]
+qvm-prefs -- "$name" netvm ''
+qvm-prefs -- "$name" guivm ''
+qvm-prefs -- "$name" memory 1024
+qvm-prefs -- "$name" maxmem 1024
+qvm-prefs -- "$name" vcpus 1
+qvm-prefs -- "$name" virt_mode pvh
+qvm-prefs -- "$name" kernel "$kernel"
+qvm-features -- "$name" no-nomodeset 1
+qvm-features -- "$name" lab.virtgpu "cross-domain:$uuid"
+qvm-prefs -- "$name" kernelopts "$(qvm-prefs -- "$name" kernelopts) modprobe.blacklist=virtio_mmio_xenbus"
+echo "Opted in: $name lab.virtgpu=$(qvm-features -- "$name" lab.virtgpu); the server below offers only VIRGL2"
+qvm-start -- "$name"
+id=$(qvm-prefs -- "$name" xid)
+[[ $id =~ ^[1-9][0-9]*$ && $(xenstore-read "/local/domain/$id/vm") == "/vm/$uuid" ]]
+guest() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr --no-shell -- "$name" "$@"; }
+groot() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr -u root --no-shell -- "$name" "$@"; }
+printf 'Guest %s domid %s kernel %s\n' "$name" "$id" "$(guest /bin/uname -r)"
+
+# MemoryDenyWriteExecute is left out: llvmpipe compiles shaders to machine code at run time.
+systemd-run --unit=virtgpu-virgl-server "${sandbox[@]}" --property=DevicePolicy=closed \
+    '--property=DeviceAllow=/dev/xen/gntdev rw' --property=SupplementaryGroups="$GGRANT" \
+    --property=TemporaryFileSystem=/run --property=RuntimeDirectory=virtgpu-virgl-gpu \
+    --property=RuntimeDirectoryMode=0700 --property=BindPaths=$RS --property=UMask=0077 \
+    --setenv=LD_LIBRARY_PATH=$B/lib --setenv=LIBGL_ALWAYS_SOFTWARE=1 --setenv=GALLIUM_DRIVER=llvmpipe \
+    --setenv=EGL_PLATFORM=surfaceless --setenv=MESA_SHADER_CACHE_DISABLE=true --setenv=RUST_LOG=debug -- \
+    /bin/sh -ec 'mkdir -m 0700 "$0/$1"; exec "$2" --capset virgl --socket-path "$0/$1/gpu.sock0"' "$RS" "$id" "$B/qubes-virtgpu-host"
+for ((i = 0; i < 100; i++)); do
+    [[ -S $RS/$id/gpu.sock0 ]] && break
+    systemctl is-active --quiet virtgpu-virgl-server || { echo 'server exited' >&2; exit 1; }
+    sleep 0.1
+done
+[[ -S $RS/$id/gpu.sock0 ]]
+spid=$(systemctl show -p MainPID --value virtgpu-virgl-server)
+[[ $spid =~ ^[0-9]+$ && $(readlink "/proc/$spid/exe") == "$B/qubes-virtgpu-host" ]]
+awk '/^Uid:|^Groups:|^CapEff:|^NoNewPrivs:/' "/proc/$spid/status" | tr '\t' ' ' | sed 's/^/server /'
+[[ $(awk '/^Uid:/{print $2}' "/proc/$spid/status") != 0 && $(awk '/^CapEff:/{print $2}' "/proc/$spid/status") == 0000000000000000 ]]
+tr '\0' ' ' <"/proc/$spid/cmdline" | sed 's/^/server command: /'
+echo
+
+groot /usr/sbin/modprobe virtio_mmio_xenbus
+guest /bin/sh -ec 'for i in $(seq 1 40); do for n in /dev/dri/renderD*; do [ -c "$n" ] && exit 0; done; sleep 0.25; done; exit 1'
+for k in "/local/domain/0/backend/virtio/$id/0/state" "/local/domain/$id/device/virtio-mmio/0/state"; do
+    printf '%s = %s\n' "$k" "$(xenstore-read "$k")"
+    [[ $(xenstore-read "$k") == 4 ]] || { echo "$k is not connected" >&2; exit 1; }
+done
+groot /bin/sh -c 'dmesg | grep -E "\[drm\] (features|number of cap sets)|Initialized virtio_gpu"' | sed 's/^/guest-kernel| /'
+gdir=/home/user/.virtgpu-virgl
+guest /bin/sh -ec "umask 077; rm -rf $gdir; mkdir $gdir"
+guest /bin/sh -ec "cat > $gdir/render-check; chmod 700 $gdir/render-check" <"$share/guest/render-check"
+
+echo '== virgl through the device'
+out=$(guest /bin/sh -ec "rm -f $gdir/device.rgba; timeout 120 $gdir/render-check --virgl /dev/dri/renderD128 --write-rgba $gdir/device.rgba; printf 'Device frame RGBA (base64): '; base64 -w0 $gdir/device.rgba; echo") ||
+    { sed 's/^/guest| /' <<<"$out"; echo 'the virgl draw through the device failed' >&2; exit 1; }
+sed 's/^/guest| /' <<<"$out"
+# What the server process used for that frame: its device files and OpenGL libraries.
+printf 'server device files: %s\n' "$(find "/proc/$spid/fd" -lname '/dev/*' -printf '%l\n' | sort | uniq -c | xargs)"
+if find "/proc/$spid/fd" -lname '/dev/dri/*' | grep -q .; then echo 'the server opened a DRM device' >&2; exit 1; fi
+printf 'server maps: %s\n' "$(grep -oE '/[^ ]*(libvirglrenderer|libgallium|libLLVM)[^ ]*' "/proc/$spid/maps" | sort -u | xargs)"
+
+echo '== CPU control in the same guest, device hidden'
+out=$(groot /usr/bin/unshare --mount /bin/sh -ec "mount -t tmpfs -o mode=0755 none /dev/dri; test -z \"\$(ls -A /dev/dri)\"; echo '/dev/dri in this namespace: empty'; rm -f $gdir/cpu.rgba; LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe timeout 120 $gdir/render-check --llvmpipe --write-rgba $gdir/cpu.rgba; printf 'CPU frame RGBA (base64): '; base64 -w0 $gdir/cpu.rgba; echo") ||
+    { sed 's/^/guest| /' <<<"$out"; echo 'the CPU control failed' >&2; exit 1; }
+sed 's/^/guest| /' <<<"$out"
+
+echo '== server commands'
+journalctl --since "@$since" --no-pager -o cat -u virtgpu-virgl-server | sed -n 's/.*process_gpu_command: \([A-Za-z0-9]*\).*/\1/p' | sort | uniq -c |
+    sed 's/^/server commands: /'
+journalctl --since "@$since" --no-pager -o cat -u virtgpu-virgl-server | grep -iE 'virgl|egl|llvmpipe|error|warn' | grep -v 'process_gpu_command' | head -n 12 | sed 's/^/server| /' || :
+echo "VIRGL_RESULT domid=$id device_frame=printed cpu_frame=printed"
