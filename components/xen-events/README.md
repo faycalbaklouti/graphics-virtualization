@@ -54,7 +54,7 @@ Ordinary eventfds stood in for the event channel. No Xen device was opened and n
 | Routing patch plus 0001 to 0006, in either order, Fedora 41 | one tree, `eba5769d`; 10 of 10 tests pass |
 | clippy and rustfmt, 0004 compared with 0006 | the same finding kinds, the same count per file, and the same 3 files for rustfmt |
 | 0005 live, private lab: [run 1](../../evidence/private-backend-lifecycle-run1.txt) with routing plus 0001 to 0004, [run 2](../../evidence/private-backend-lifecycle.txt) with 0001 to 0006, every other input the same | run 1 left `backend/virtio/31` behind after the qube stopped; run 2 left no entry for any of its five domains. 0005 has no unit test |
-| 0006 live, run 2 | the setup thread of the refused domain 35 still panicked; the same daemon process then set up the next qube's GPU ([journal](../../evidence/private-backend-lifecycle-journal.txt)). No live run before 0006 reached this case |
+| 0006 live, run 2 | the setup thread of the refused domain 35 still panicked; the same daemon process then set up the next qube's GPU ([journal](../../evidence/private-backend-lifecycle-journal.txt)). The daemon logs nothing when it ignores a removal, so the run does not show that this removal reached it. No live run before 0006 reached this case |
 
 ## What this does not show
 
