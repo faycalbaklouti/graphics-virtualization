@@ -14,3 +14,7 @@ The target in [Qubes #8552](https://github.com/QubesOS/qubes-issues/issues/8552)
 **Transport shown, rendering not.** Two distinguishable frames from a guest client now reach a host compositor through the Xen device and are checked outside the lab ([qa/xen-frame](../qa/xen-frame/README.md)), but the compositor drew them. A frame the guest renders itself, with llvmpipe or a GPU, still needs its buffer to cross the device: the [buffer path](../components/guest-blob/STATUS.md) and its dom0 side are not in place. A guest CPU readback, a copy over qrexec, a KVM capture or advertising `DRM` is not enough to close that gap.
 
 The [guest-buffer status and compile receipt](../components/guest-blob/STATUS.md) identify which upstream combinations were built and which operations were never run.
+
+## Security requirements from the Qubes issues
+
+[docs/security-compliance.md](security-compliance.md) lists each security requirement from the maintainers' issues, what this lab enforces and tested for it, and what is still open.
