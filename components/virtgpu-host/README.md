@@ -37,7 +37,7 @@ The build fails if any source file under `src/vrend/` or `src/venus/` was compil
 
 **On a host with no supported render node** (tested in process with the kernel's vgem driver, and with no render node): the device offers no legacy capset and no DRM capset, only CROSS_DOMAIN. Device setup does not fail, and the device still announces 2 capsets, then answers `ERR_UNSPEC` for the second one. [Record](../../evidence/native-capsets-unsupported-driver.txt); the [security requirements](../../docs/security-compliance.md#the-native-profile-on-an-unsupported-gpu) explain what a guest kernel does with that.
 
-**Not tested:** the native profile was built and its unit tests passed; it was not run against a GPU, because none was available. The `cross-domain` profile is unchanged and links no virglrenderer; rebuilt from this recipe, it gives the same binary as the lab run, byte for byte.
+**Not tested:** the native profile was built and its unit tests passed; it was not run against a GPU, because none was available. A qube would also need a Mesa built with `amdgpu-virtio` (AMD) or `intel-virtio-experimental` (Intel); the Mesa packages of Fedora 44 and Debian 13 are built without both ([record](../../evidence/guest-mesa-native-context-options.txt)). The `cross-domain` profile is unchanged and links no virglrenderer; rebuilt from this recipe, it gives the same binary as the lab run, byte for byte.
 
 ## Keeping guest memory mapped (patch 0003)
 

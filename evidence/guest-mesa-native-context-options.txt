@@ -1,0 +1,96 @@
+# Guest Mesa build options for virtio-GPU native contexts, read from the source packages of two
+# Qubes template families
+# Recorded 2026-12-04 on the build host, in throwaway rootless Podman containers with network:
+#   registry.fedoraproject.org/fedora:44 and docker.io/library/debian:trixie
+# Scope: package build rules and Mesa's own option definitions. Nothing was built or run.
+#
+# Mesa's guest drivers reach an AMD or Intel native context only through a virtio backend, which
+# one build option per vendor compiles in: amdgpu-virtio (radeonsi, RADV) and
+# intel-virtio-experimental (Intel's drivers, added in Mesa 26.1:
+# https://docs.mesa3d.org/relnotes/26.1.0.html). Both default to false, and Mesa describes both
+# as experimental.
+#
+# Result
+#   Fedora 44, mesa-26.2.8-1.fc44: the spec sets neither option. Its virtio lines are the virgl
+#     driver, the virgl video driver and Venus (the Vulkan driver named "virtio").
+#   Debian 13, mesa 25.0.7-2+deb13u1: debian/rules sets neither option. Its only virtio line is
+#     Venus. This Mesa predates the Intel option.
+#   So a qube built from either template has no guest driver for an AMD or Intel native context,
+#   even on a host with such a GPU and the native server profile. Venus and virgl are the
+#   non-native contexts that Qubes issue 8969 asks to disable.
+#
+# Output of the check, verbatim:
+== Fedora 44
+source package: mesa-26.2.8-1.fc44.src.rpm
+sha256: e9e1232c61a1ffd2e1d20f3742eb8878f7e6e28ba8c4e428f222eb3390164b86
+files in the source package: Mesa-MLAA-License-Clarification-Email.txt mesa-26.2.8.tar.xz mesa.spec paste-1.0.15.tar.gz proc-macro2-1.0.106.tar.gz quote-1.0.44.tar.gz rustc-hash-2.1.1.tar.gz syn-2.0.115.tar.gz unicode-ident-1.0.23.tar.gz 
+spec lines naming virtio:
+71:%global with_virtio    1
+80:%global vulkan_drivers swrast%{?base_vulkan}%{?intel_platform_vulkan}%{?asahi_platform_vulkan}%{?extra_platform_vulkan}%{?with_nvk:,nouveau}%{?with_virtio:,virtio}%{?with_d3d12:,microsoft-experimental}
+563:%{_libdir}/dri/virtio_gpu_dri.so
+564:%{_datadir}/drirc.d/00-virtio_gpu-defaults.conf
+684:%{_libdir}/dri/virtio_gpu_drv_video.so
+708:%if 0%{?with_virtio}
+709:%{_libdir}/libvulkan_virtio.so
+710:%{_datadir}/vulkan/icd.d/virtio_icd.*.json
+upstream tarball: mesa-26.2.8.tar.xz sha256 58878dbad3a4bf7ec29639f5db8e2905631a52169729282a2f2614adf3cecbcf
+meson.options entry for amdgpu-virtio:
+231:  'amdgpu-virtio',
+232-  type : 'boolean',
+233-  value : false,
+234-  description : 'use experimental virtio backend for radeonsi/radv',
+235-)
+meson.options entry for intel-virtio-experimental:
+906:  'intel-virtio-experimental',
+907-  type : 'boolean',
+908-  value : false,
+909-  description : 'use experimental virtio backend for intel driver',
+910-)
+== Debian 13
+source package: mesa_25.0.7-2+deb13u1.dsc
+sha256: c3605bc68cd140db19523c1b80ecd4aa1d77d5b528f15902995ef9ddbbc8f07e
+debian/rules lines naming virtio:
+118:	# drop virtio from armel, it doesn't build
+122:		VULKAN_DRIVERS += amd swrast virtio
+GUEST_MESA_DONE
+#
+# The check (bash, run on the build host):
+#!/bin/bash
+# Read the guest-side Mesa build options for virtio-GPU native contexts from the source packages
+# of two Qubes template families. Nothing is built or run.
+set -euo pipefail
+echo "== Fedora 44"
+podman run --rm registry.fedoraproject.org/fedora:44 bash -ec '
+dnf -y -q install cpio xz tar >/dev/null 2>&1
+cd /tmp
+dnf -q download --source --enablerepo=fedora-source --enablerepo=updates-source mesa >/dev/null 2>&1
+srpm=$(ls mesa-*.src.rpm)
+echo "source package: $srpm"
+echo "sha256: $(sha256sum "$srpm" | cut -c1-64)"
+echo "files in the source package: $(rpm -qpl "$srpm" | tr "\n" " ")"
+rpm2cpio "$srpm" | cpio -i --quiet "*.spec" "*.tar.*"
+echo "spec lines naming virtio:"
+grep -n -i virtio mesa.spec
+tarball=$(ls mesa*.tar.* | head -n 1)
+echo "upstream tarball: $tarball sha256 $(sha256sum "$tarball" | cut -c1-64)"
+tar -xf "$tarball" --wildcards "*/meson.options"
+for o in amdgpu-virtio intel-virtio-experimental; do
+  echo "meson.options entry for $o:"
+  grep -n -A4 "^ *'"'"'$o'"'"'," mesa-*/meson.options
+done
+'
+echo "== Debian 13"
+podman run --rm -e DEBIAN_FRONTEND=noninteractive docker.io/library/debian:trixie bash -ec '
+printf "Types: deb-src\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n" > /etc/apt/sources.list.d/src.sources
+apt-get -qq update >/dev/null
+apt-get -qq install -y --no-install-recommends xz-utils >/dev/null
+cd /tmp
+apt-get -qq source --download-only mesa >/dev/null 2>&1
+dsc=$(ls mesa_*.dsc)
+echo "source package: $dsc"
+echo "sha256: $(sha256sum "$dsc" | cut -c1-64)"
+tar -xJf mesa_*.debian.tar.xz debian/rules
+echo "debian/rules lines naming virtio:"
+grep -n -i virtio debian/rules || echo "(none)"
+'
+echo GUEST_MESA_DONE
