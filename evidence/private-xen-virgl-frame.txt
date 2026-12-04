@@ -1,0 +1,54 @@
+Input manifest 5f862b6a3f7398786d8bf31d005724e00e6852f12008b9c09af31021faa87751
+Hypervisor xen-hypervisor-4.19.5-2.fc41.x86_64, qubes-core-dom0-4.3.51-1.fc41.noarch, dom0 kernel 6.18.51-1.qubes.fc41.x86_64, guest kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+dom0 OpenGL: mesa-dri-drivers-25.0.7-3.fc41.x86_64, mesa-libEGL-25.0.7-3.fc41.x86_64
+Under test: server/qubes-virtgpu-host 93d885bd1a3dad0577723b0ef890ad342a31618e32c732a666f6228860b1678e
+Under test: server/xen-vhost-frontend 24c886f341b65829c416687cc711b2c85a3c2d1e4f2e6b7721f09eb0faf7d1ed
+Under test: server/libvirglrenderer.so.1 484106d414f324bd6085283c27b1629095f955059612a5f1f39936a942810130
+Under test: guest/render-check 71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e
+Opted in: vg-virgl-b20209cd lab.virtgpu=cross-domain:8dc9809e-0173-43aa-bc80-4bcd907ad8c3; the server below offers only VIRGL2
+Guest vg-virgl-b20209cd domid 44 kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+server Uid: 64431 64431 64431 64431
+server Groups: 986 64431 
+server CapEff: 0000000000000000
+server NoNewPrivs: 1
+server command: /opt/virtgpu-lab-virgl/qubes-virtgpu-host --capset virgl --socket-path /run/virtgpu-virgl-gpu/44/gpu.sock0 
+/local/domain/0/backend/virtio/44/0/state = 4
+/local/domain/44/device/virtio-mmio/0/state = 4
+guest-kernel| [   32.303089] [drm] features: +virgl -edid +resource_blob -host_visible
+guest-kernel| [   32.303114] [drm] features: +context_init -blob_alignment
+guest-kernel| [   32.321651] [drm] features: -blob_ctx_id_fix -blob_guest_shareable
+guest-kernel| [   32.385849] [drm] number of cap sets: 1
+guest-kernel| [   32.806080] [drm] Initialized virtio_gpu 0.1.0 for virtio-mmio.0.auto on minor 0
+== virgl through the device
+guest| virtio capset mask: 0x4
+guest| Mesa driver: virtio_gpu
+guest| GL renderer: virgl (LLVMPIPE (LLVM 19.1.7, 256 bits))
+guest| RGBA8: ff0000ff 00ff00ff
+guest| Device frame RGBA (base64): /wAA/wD/AP8=
+server device files: 1 /dev/null 8 /dev/xen/gntdev
+server maps: /opt/virtgpu-lab-virgl/lib/libvirglrenderer.so.1 /usr/lib64/libgallium-25.0.7.so /usr/lib64/libLLVM.so.19.1
+== CPU control in the same guest, device hidden
+guest| /dev/dri in this namespace: empty
+guest| Mesa driver: swrast
+guest| GL renderer: llvmpipe (LLVM 22.1.8, 256 bits)
+guest| RGBA8: ff0000ff 00ff00ff
+guest| CPU frame RGBA (base64): /wAA/wD/AP8=
+== server commands
+server commands:       3 CmdSubmit3d
+server commands:       2 CtxAttachResource
+server commands:       1 CtxCreate
+server commands:       1 CtxDestroy
+server commands:       2 CtxDetachResource
+server commands:       1 GetCapset
+server commands:       1 GetCapsetInfo
+server commands:       2 ResourceAttachBacking
+server commands:       2 ResourceCreate3d
+server commands:       2 ResourceUnref
+server| Started virtgpu-virgl-server.service - /bin/sh -ec "mkdir -m 0700 \"\$0/\$1\"; exec \"\$2\" --capset virgl --socket-path \"\$0/\$1/gpu.sock0\"" /run/virtgpu-virgl-gpu 44 /opt/virtgpu-lab-virgl/qubes-virtgpu-host.
+server| [2026-12-04T18:53:15Z INFO  qubes_virtgpu_host::device] GpuBackend using capsets: virgl
+server| [2026-12-04T18:53:16Z INFO  rutabaga_gfx::virgl_renderer] no valid GPU path provided
+server| [2026-12-04T18:53:16Z INFO  rutabaga_gfx::virgl_renderer] gl_version 45 - core profile enabled
+server| [2026-12-04T18:53:19Z INFO  rutabaga_gfx::virgl_renderer] GLSL feature level 450
+VIRGL_RESULT domid=44 device_frame=printed cpu_frame=printed
+Running qubes after cleanup: dom0 
+VERIFIED_VIRGL_CLEANUP
