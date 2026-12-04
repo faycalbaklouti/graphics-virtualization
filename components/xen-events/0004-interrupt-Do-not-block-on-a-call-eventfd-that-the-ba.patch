@@ -1,0 +1,90 @@
+From b62b555d3bc3d00ca1d5c90a97e19c748b12565c Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 03:01:49 +0000
+Subject: [PATCH 4/4] interrupt: Do not block on a call eventfd that the
+ backend drained
+
+The forwarder reads the call eventfd after epoll reports it readable.
+The eventfd is blocking, and the vhost-user backend holds the same open
+file. If the backend reads it first, the forwarder blocks in read(), and
+removing the device then waits for that thread while holding the lock
+on all guests. The backend could also clear O_NONBLOCK on the shared
+file, so setting that flag would not be enough.
+
+Read with preadv2() and RWF_NOWAIT, which eventfd supports, and skip the
+notification when nothing was pending.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/interrupt.rs | 41 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/src/interrupt.rs b/src/interrupt.rs
+index 4de0bf0..9fa44ee 100644
+--- a/src/interrupt.rs
++++ b/src/interrupt.rs
+@@ -20,6 +20,28 @@ use super::device::XenDevice;
+ #[cfg(target_arch = "x86_64")]
+ use super::{epoll::XenEpoll, Error, Result};
+ 
++// Takes the pending signals from the call eventfd. The backend holds the same eventfd and may
++// read it first, or clear O_NONBLOCK on it, so ask for a non-blocking read on each call:
++// returns false instead of blocking when nothing is pending.
++#[cfg(target_arch = "x86_64")]
++fn take_signal(call: &EventFd) -> Result<bool> {
++    let mut count = 0u64;
++    let iov = libc::iovec {
++        iov_base: (&mut count as *mut u64).cast(),
++        iov_len: std::mem::size_of::<u64>(),
++    };
++    // SAFETY: iov points to 8 writable bytes that outlive the call.
++    let ret = unsafe { libc::preadv2(call.as_raw_fd(), &iov, 1, -1, libc::RWF_NOWAIT) };
++    if ret == std::mem::size_of::<u64>() as isize {
++        return Ok(true);
++    }
++    let err = std::io::Error::last_os_error();
++    if ret < 0 && err.kind() == std::io::ErrorKind::WouldBlock {
++        return Ok(false);
++    }
++    Err(Error::EventFdReadFailed(err))
++}
++
+ /// Calls `notify` from a thread of its own whenever `call` has been signalled, as an irqfd does
+ /// in the kernel. Dropping it stops and joins the thread.
+ #[cfg(target_arch = "x86_64")]
+@@ -42,8 +64,9 @@ impl EventFdForwarder {
+             while epoll.wait()? != efd {
+                 // Consume the counter first, so that one notification covers every signal
+                 // before it.
+-                call.read().map_err(Error::EventFdReadFailed)?;
+-                notify()?;
++                if take_signal(&call)? {
++                    notify()?;
++                }
+             }
+             Ok(())
+         };
+@@ -172,6 +195,20 @@ mod tests {
+         .unwrap()
+     }
+ 
++    #[test]
++    fn a_drained_call_eventfd_does_not_block() {
++        // Blocking, as XenInterrupt::new() creates it; the backend may already have read it.
++        let call = EventFd::new(0).unwrap();
++        let reader = call.try_clone().unwrap();
++        let (done, finished) = mpsc::channel();
++        thread::spawn(move || done.send(take_signal(&reader).unwrap()).unwrap());
++        assert!(!finished.recv_timeout(Duration::from_secs(5)).unwrap());
++
++        call.write(2).unwrap();
++        assert!(take_signal(&call).unwrap());
++        assert!(!readable(&call, 0));
++    }
++
+     #[test]
+     fn notifies_once_per_signal() {
+         let call = EventFd::new(0).unwrap();
+-- 
+2.43.0
+

@@ -1,0 +1,170 @@
+From 61e17031389401d7f934302d6e55125f6443f3a2 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:51:58 +0000
+Subject: [PATCH 3/4] mmio: Ignore queue registers of a queue that does not
+ exist
+
+QueueSel is chosen by the guest, and io_read() and io_write() index the
+queue list with it before looking at the register offset. A guest that
+selects a queue the device does not have, then reads or writes any
+register, makes the daemon panic in the thread that serves that guest.
+
+Read the queue registers of a missing queue as 0, as QueueNumMax already
+reads for a queue the device does not offer, and ignore writes to them,
+including QueueReady.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 87 ++++++++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 69 insertions(+), 18 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 3a1a3f5..114ceb7 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -81,6 +81,36 @@ fn kick_queue(vq: &[VirtQueue], data: u64) -> Result<()> {
+     }
+ }
+ 
++// The guest chooses QueueSel. A queue register of a queue that does not exist reads 0, as
++// QueueNumMax does for a queue the device does not offer, and writes to it are ignored.
++fn queue_field(vq: &[VirtQueue], sel: u32, field: fn(&VirtQueue) -> u32) -> u32 {
++    vq.get(sel as usize).map_or(0, field)
++}
++
++// size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi of the selected queue, or of
++// the ignored array when there is no such queue.
++fn queue_registers<'a>(
++    vq: &'a mut [VirtQueue],
++    sel: u32,
++    ignored: &'a mut [u32; 7],
++) -> [&'a mut u32; 7] {
++    match vq.get_mut(sel as usize) {
++        Some(vq) => [
++            &mut vq.size,
++            &mut vq.desc_lo,
++            &mut vq.desc_hi,
++            &mut vq.used_lo,
++            &mut vq.used_hi,
++            &mut vq.avail_lo,
++            &mut vq.avail_hi,
++        ],
++        None => {
++            let [a, b, c, d, e, f, g] = ignored;
++            [a, b, c, d, e, f, g]
++        }
++    }
++}
++
+ pub struct XenMmio {
+     addr: u64,
+     magic: [u8; 4],
+@@ -187,8 +217,8 @@ impl XenMmio {
+     }
+ 
+     fn io_read(&self, ioreq: &mut ioreq, dev: &XenDevice, offset: u64) -> Result<()> {
+-        let vq = &self.vq[self.queue_sel as usize];
+         let gdev = dev.gdev.lock().unwrap();
++        let queue = |field: fn(&VirtQueue) -> u32| queue_field(&self.vq, self.queue_sel, field);
+ 
+         ioreq.data = match offset as u32 {
+             VIRTIO_MMIO_MAGIC_VALUE => u32::from_le_bytes(self.magic),
+@@ -197,7 +227,7 @@ impl XenMmio {
+             VIRTIO_MMIO_VENDOR_ID => self.vendor_id,
+             VIRTIO_MMIO_STATUS => self.status,
+             VIRTIO_MMIO_INTERRUPT_STATUS => self.interrupt_state | VIRTIO_MMIO_INT_VRING,
+-            VIRTIO_MMIO_QUEUE_NUM_MAX => vq.size_max,
++            VIRTIO_MMIO_QUEUE_NUM_MAX => queue(|vq| vq.size_max),
+             VIRTIO_MMIO_DEVICE_FEATURES => {
+                 if self.device_features_sel > 1 {
+                     return Err(Error::InvalidFeatureSel(self.device_features_sel));
+@@ -208,13 +238,13 @@ impl XenMmio {
+                 features |= 1 << VIRTIO_F_IOMMU_PLATFORM;
+                 (features >> (32 * self.device_features_sel)) as u32
+             }
+-            VIRTIO_MMIO_QUEUE_READY => vq.ready,
+-            VIRTIO_MMIO_QUEUE_DESC_LOW => vq.desc_lo,
+-            VIRTIO_MMIO_QUEUE_DESC_HIGH => vq.desc_hi,
+-            VIRTIO_MMIO_QUEUE_USED_LOW => vq.used_lo,
+-            VIRTIO_MMIO_QUEUE_USED_HIGH => vq.used_hi,
+-            VIRTIO_MMIO_QUEUE_AVAIL_LOW => vq.avail_lo,
+-            VIRTIO_MMIO_QUEUE_AVAIL_HIGH => vq.avail_hi,
++            VIRTIO_MMIO_QUEUE_READY => queue(|vq| vq.ready),
++            VIRTIO_MMIO_QUEUE_DESC_LOW => queue(|vq| vq.desc_lo),
++            VIRTIO_MMIO_QUEUE_DESC_HIGH => queue(|vq| vq.desc_hi),
++            VIRTIO_MMIO_QUEUE_USED_LOW => queue(|vq| vq.used_lo),
++            VIRTIO_MMIO_QUEUE_USED_HIGH => queue(|vq| vq.used_hi),
++            VIRTIO_MMIO_QUEUE_AVAIL_LOW => queue(|vq| vq.avail_lo),
++            VIRTIO_MMIO_QUEUE_AVAIL_HIGH => queue(|vq| vq.avail_hi),
+             VIRTIO_MMIO_CONFIG_GENERATION => {
+                 // TODO
+                 0
+@@ -231,20 +261,22 @@ impl XenMmio {
+     }
+ 
+     fn io_write(&mut self, ioreq: &ioreq, dev: &XenDevice, offset: u64) -> Result<()> {
+-        let vq = &mut self.vq[self.queue_sel as usize];
++        let mut ignored = [0u32; 7];
++        let [size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi] =
++            queue_registers(&mut self.vq, self.queue_sel, &mut ignored);
+ 
+         match offset as u32 {
+             VIRTIO_MMIO_DEVICE_FEATURES_SEL => self.device_features_sel = ioreq.data as u32,
+             VIRTIO_MMIO_DRIVER_FEATURES_SEL => self.driver_features_sel = ioreq.data as u32,
+             VIRTIO_MMIO_QUEUE_SEL => self.queue_sel = ioreq.data as u32,
+             VIRTIO_MMIO_STATUS => self.status = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_NUM => vq.size = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_DESC_LOW => vq.desc_lo = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_DESC_HIGH => vq.desc_hi = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_USED_LOW => vq.used_lo = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_USED_HIGH => vq.used_hi = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_AVAIL_LOW => vq.avail_lo = ioreq.data as u32,
+-            VIRTIO_MMIO_QUEUE_AVAIL_HIGH => vq.avail_hi = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_NUM => *size = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_DESC_LOW => *desc_lo = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_DESC_HIGH => *desc_hi = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_USED_LOW => *used_lo = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_USED_HIGH => *used_hi = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_AVAIL_LOW => *avail_lo = ioreq.data as u32,
++            VIRTIO_MMIO_QUEUE_AVAIL_HIGH => *avail_hi = ioreq.data as u32,
+             VIRTIO_MMIO_INTERRUPT_ACK => {
+                 self.interrupt_state &= !(ioreq.data as u32);
+             }
+@@ -270,7 +302,9 @@ impl XenMmio {
+                 }
+             }
+             VIRTIO_MMIO_QUEUE_READY => {
+-                if ioreq.data == 1 {
++                if self.vq.get(self.queue_sel as usize).is_none() {
++                    // No such queue: nothing to set up or tear down.
++                } else if ioreq.data == 1 {
+                     self.init_vq(dev.guest.fe_domid)?;
+ 
+                     // Wait for all virtqueues to get initialized.
+@@ -526,6 +560,23 @@ mod tests {
+             .collect()
+     }
+ 
++    #[test]
++    fn registers_of_a_missing_queue_read_zero_and_ignore_writes() {
++        let mut vq = queues(2);
++        vq[1].size_max = 256;
++
++        assert_eq!(queue_field(&vq, 1, |vq| vq.size_max), 256);
++        assert_eq!(queue_field(&vq, 2, |vq| vq.size_max), 0);
++        assert_eq!(queue_field(&vq, u32::MAX, |vq| vq.size_max), 0);
++
++        let mut ignored = [0u32; 7];
++        *queue_registers(&mut vq, 0, &mut ignored)[0] = 64;
++        *queue_registers(&mut vq, 7, &mut ignored)[0] = 128;
++        assert_eq!(vq[0].size, 64);
++        assert_eq!(vq[1].size, 0);
++        assert_eq!(ignored[0], 128);
++    }
++
+     #[test]
+     fn userspace_queue_notify_kicks_only_the_named_queue() {
+         let vq = queues(2);
+-- 
+2.43.0
+

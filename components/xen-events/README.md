@@ -1,9 +1,11 @@
 # xen-vhost-frontend: interrupt x86_64 guests through their event channel
 
-Two small patches for [QubesOS/xen-vhost-frontend](https://github.com/QubesOS/xen-vhost-frontend/tree/xenbus) at `3c14c57`:
+Four small patches for [QubesOS/xen-vhost-frontend](https://github.com/QubesOS/xen-vhost-frontend/tree/xenbus) at `3c14c57`:
 
 - [`0001-interrupt-Notify-the-event-channel-from-userspace-on.patch`](0001-interrupt-Notify-the-event-channel-from-userspace-on.patch): on x86_64, the daemon interrupts the guest by notifying the event channel that the guest's driver set up for the device, using a call that upstream Linux has had for years. Before, it relied on a Xen operation that only exists in a patched hypervisor.
 - [`0002-mmio-Add-opt-in-userspace-queue-notifications.patch`](0002-mmio-Add-opt-in-userspace-queue-notifications.patch): a new flag, `--userspace-queue-notify`, makes the daemon pass the guest's queue notifications to the backend itself instead of relying on the kernel's ioeventfd support. Without the flag nothing changes.
+- [`0003-mmio-Ignore-queue-registers-of-a-queue-that-does-not.patch`](0003-mmio-Ignore-queue-registers-of-a-queue-that-does-not.patch): the guest chooses which queue its register accesses refer to. Upstream indexes the queue list with that choice before it looks at the register, so a guest that selected a queue the device does not have, then read or wrote any register, made the daemon panic in the thread that serves that guest. Now the queue registers of a missing queue read 0, as `QueueNumMax` already does for a queue the device does not offer, and writes to them are ignored. [Results](fixes-results.txt): the new test panics with `index out of bounds` on the code before the fix and passes after; clippy and rustfmt report the same findings as before; the aarch64 build checks.
+- [`0004-interrupt-Do-not-block-on-a-call-eventfd-that-the-ba.patch`](0004-interrupt-Do-not-block-on-a-call-eventfd-that-the-ba.patch): the forwarder of 0001 reads the call eventfd after epoll reports it readable. That eventfd is blocking, and the backend process holds the same open file, so a backend that read it first left the forwarder blocked in `read()`, and removing the device then waited for it while holding the lock on all guests. The forwarder now reads with `preadv2(..., RWF_NOWAIT)`, which eventfd honours in Linux 5.15 and 6.18, and skips the notification when nothing was pending. [Results](fixes-results.txt): the new test times out after 5 s with the old read and passes with the new one, 50 of 50 repeated runs pass, and clippy and rustfmt report the same findings as before.
 
 **Why:** at `3c14c57`, every interrupt for an x86_64 guest goes through a kernel irqfd that asks Xen to run device-model operation 21, `XEN_DMOP_evtchn_send`. The pinned rust-vmm-xen commit `008c3b6` adds that operation with the note "this DMOP is not upstreamed yet". Upstream Xen defines operations only up to 20, and x86 `dm_op()` rejects higher numbers with `-EOPNOTSUPP`, while Linux privcmd's irqfd only logs the failure. So, reading the sources, a guest on an unpatched Xen would never be interrupted. This was not observed live.
 
@@ -14,7 +16,7 @@ The maintainer's newer guest driver (`valpackett/linux-qclaptops@0afa5730a6`, xe
 - **x86_64 interrupts:** each device gets a thread, named `irq <domid> - <devid>`. It waits for the backend to signal the call eventfd, reads the eventfd (which collects every signal so far), then notifies the guest's port once. A signal sent before the thread starts is delivered too. Interrupts need only `/dev/xen/evtchn`; `IOCTL_PRIVCMD_IRQFD` is no longer used on x86_64.
 - **Teardown:** when a device is removed, `XenInterrupt::exit()` stops and joins that thread before the backend is reset, as the irqfd was removed before. The thread owns its copy of the call eventfd, its stop eventfd and its epoll descriptor, and closes them on exit. It also holds the device that owns the event-channel handle, so the port cannot be unbound while it might still be notified.
 - **Arm and other architectures:** unchanged; they still use the irqfd. Those lines are kept as they were, now compiled only when not building for x86_64.
-- **Queue notifications (guest to backend):** unchanged by default; the kernel's ioeventfds still carry them. With `--userspace-queue-notify`, the daemon writes to the queue's kick eventfd itself, as it did before upstream commit `82b1e8c`, with two differences. Only the low 16 bits of the written value select the queue, as in the kernel. A notification for a queue that does not exist is ignored instead of indexing past the end of the queue list.
+- **Queue notifications (guest to backend):** unchanged by default; the kernel's ioeventfds still carry them. With `--userspace-queue-notify`, the daemon writes to the queue's kick eventfd itself, as it did before upstream commit `82b1e8c`, with two differences. Only the low 16 bits of the written value select the queue, as in the kernel. A notification for a queue that does not exist is ignored instead of indexing past the end of the queue list. Before patch 0003, the register write that carries the notification still panicked first, because the handler indexed the queue list with `QueueSel` before reaching that code.
 
 ## Usage
 
@@ -39,7 +41,7 @@ Ordinary eventfds stood in for the event channel. No Xen device was opened and n
 | Linked code in the x86_64 daemon (`nm`, link level only) | before: irqfd functions present; after: none, forwarding thread present | `results.log` |
 | Compiler, clippy and rustfmt findings, before vs. after, x86_64 and aarch64 | nothing new. On x86_64, 3 old warnings disappear: the never-read `xec` field, which the thread now reads, and 2 casts that are now compiled only for other architectures. The aarch64 lists are identical | `results.log` |
 | `git am` of both patches onto `3c14c57` | same tree as the tested branch | `results.log` |
-| With the routing patch, in either order | applies cleanly, same tree, 7 of 7 tests pass | `results.log` |
+| With the routing patch, in either order | applies cleanly, same tree, 7 of 7 tests pass. This was checked with the earlier routing patch (`7f5d8a4e...`); the current routing export (`db6e141f...`) adds three test lines and gives one tree in both orders as well ([log](../xen-routing/README.md#source-pin)) | `results.log` |
 
 ## What this does not show
 
@@ -53,15 +55,15 @@ Ordinary eventfds stood in for the event channel. No Xen device was opened and n
 - **Cost:** one thread per device, and one extra trip through the daemon per interrupt, and per queue notification with the flag.
 - **Arm at `3c14c57`:** the xenbus commit binds the guest's event channel on every architecture and hands that port number to the irqfd as an interrupt number. This is left as it was.
 - **Seen but not changed:**
-  - `io_read`/`io_write` index the queue list with the guest-chosen `QueueSel` without a bounds check.
+  - `init_vq` panics when the guest enables a queue whose descriptor, available or used address is 0.
   - An error from `io_event` leaves the request unanswered.
   - Upstream builds with compiler warnings, so `-D warnings` fails. clippy fails on `mut_from_ref` in `src/xfm.rs`, and rustfmt flags 3 files. All of this is the same before and after these patches.
-- The upstream README sentence "accepts two arguments" becomes "three" with the routing patch, and should say four with all three patches. These patches leave it alone so that the two series do not touch the same lines.
+- The upstream README sentence "accepts two arguments" becomes "three" with the routing patch, and should say four with the routing patch and 0002. These patches leave it alone so that the two series do not touch the same lines.
 - Every upstream commit carries a DCO `Signed-off-by`; whoever submits these must add their own. These are lab patches, not patches submitted to or accepted by Qubes.
 
 ## Lab handoff binary (not in this repository)
 
-A stripped release build of the combined series (routing patch, then 0001, then 0002; tree `51fcc9f`) is kept on the AWS build host in `/srv/qubes-lab/runs/virtgpu.9xi0drYu/xen-events/bin/handoff-fc41/`, with `BUILDINFO.txt` and `SHA256SUMS`.
+A stripped release build of the combined series (routing patch, then 0001, then 0002; tree `51fcc9f`; built before patch 0003, which it does not contain) is kept on the AWS build host in `/srv/qubes-lab/runs/virtgpu.9xi0drYu/xen-events/bin/handoff-fc41/`, with `BUILDINFO.txt` and `SHA256SUMS`.
 
 - `xen-vhost-frontend`: 1365464 bytes, SHA-256 `9352f0c7a6a21d9a9750c65a43070d2163acc437bcd078ebebb9b2bdce27cfc6`. The unstripped build is kept next to it.
 - **Build:** Fedora 41 with rustc/cargo 1.91.1 and glibc 2.40, `cargo build --locked --release`, then `strip`. All 7 tests pass with the same toolchain.
@@ -74,8 +76,8 @@ A stripped release build of the combined series (routing patch, then 0001, then 
 | | |
 |---|---|
 | Upstream | `https://github.com/QubesOS/xen-vhost-frontend`, branch `xenbus`; base `3c14c57b16212d9c722d40b24cc9ad788ed2be03`, the branch head on 2026-12-03 |
-| Commits | `0a3db7efb7020e29060ee783926a1654a3631c13`, `0e3d712af908796214c9422518551cab296f4c8b` on branch `fix/security-hardening` of the AWS checkout `/srv/qubes-lab/runs/virtgpu.9xi0drYu/xen-events/src`, not pushed |
-| Patch SHA-256 | 0001 `c8370ec0b3ee2213e5dd4488d58b6e73bc17292a33f114f847770df149b4392f`, 0002 `33f68a4b2dfed47e0af43e3985e129b26fb5b01f7e0ddb77f5323df08d9d1507` |
+| Commits | `0a3db7efb7020e29060ee783926a1654a3631c13`, `0e3d712af908796214c9422518551cab296f4c8b`, `61e17031389401d7f934302d6e55125f6443f3a2` on branch `fix/security-hardening` of the AWS checkout `/srv/qubes-lab/runs/virtgpu.9xi0drYu/xen-events/src`, not pushed |
+| Patch SHA-256 | 0001 `c8370ec0b3ee2213e5dd4488d58b6e73bc17292a33f114f847770df149b4392f`, 0002 `33f68a4b2dfed47e0af43e3985e129b26fb5b01f7e0ddb77f5323df08d9d1507` (exported as a series of two; with 0003, the series numbers in their subject lines become `1/3` and `2/3`), 0003 `d07f172f954e039f365f7b10168469118d327def06c98ea61152eed5a24622f6` |
 | Locked dependencies | `QubesOS/rust-vmm-xen` `008c3b6f42c5dd341bb44757dead0739f5f43b42`, `valpackett/vhost` `800061f7496f3792a3bf6f3f1be6622192216899`; Cargo.lock unchanged |
 | Guest and kernel references | `valpackett/linux-qclaptops` `0afa5730a6f662178556109e268afb3c2d9d8411` and `79357df6f8a720c5c6ad8a0ad0d056271e661335` |
 | Upstream sources read | Linux `d06ce6f1eb5eeffd4ebcfde345dc34a98131d106` (`drivers/xen/evtchn.c`, `privcmd.c`); Xen master `d1c9dda4eb59f41c5a3fed4c26a6bcd9a43ecd0c` and stable-4.19 `b359f28d3d42204f21f3daad1badcae39dc78ce3` (`dm_op.h`, `x86/hvm/dm.c`) |

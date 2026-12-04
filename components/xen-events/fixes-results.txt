@@ -1,0 +1,68 @@
+# xen-vhost-frontend patch 0003: queue registers of a queue that does not exist
+# Build host, rootless podman, --network=none, the Fedora 44 builder of this component (2 CPUs, 3 GiB)
+# Base: QubesOS/xen-vhost-frontend 3c14c57b plus patches 0001 and 0002 (commit 0e3d712a); fix: commit 61e17031
+# No Xen device was opened. The test calls the two helpers that io_read() and io_write() now use.
+
+== before the fix: the new test added to 0e3d712a, with helpers that index the way io_read and io_write did
+test interrupt::tests::drop_stops_forwarding_and_releases_notify ... ok
+test interrupt::tests::signals_before_start_are_one_notification ... ok
+test mmio::tests::registers_of_a_missing_queue_read_zero_and_ignore_writes ... FAILED
+test mmio::tests::userspace_queue_notify_kicks_only_the_named_queue ... ok
+test interrupt::tests::notifies_once_per_signal ... ok
+thread 'mmio::tests::registers_of_a_missing_queue_read_zero_and_ignore_writes' (850) panicked at src/mmio.rs:85:12:
+index out of bounds: the len is 2 but the index is 2
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== after the fix
+test interrupt::tests::drop_stops_forwarding_and_releases_notify ... ok
+test interrupt::tests::signals_before_start_are_one_notification ... ok
+test mmio::tests::registers_of_a_missing_queue_read_zero_and_ignore_writes ... ok
+test mmio::tests::userspace_queue_notify_kicks_only_the_named_queue ... ok
+test interrupt::tests::notifies_once_per_signal ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== clippy, before (0e3d712a) and after: the same 18 findings, 6 of them in mmio.rs, none on changed lines
+same finding kinds
+
+== rustfmt --check: the same 3 files as before (supported_devices.rs, xec.rs, xfm.rs); none in mmio.rs
+Diff in src/supported_devices.rs:8:
+Diff in src/xec.rs:26:
+Diff in src/xfm.rs:29:
+
+== aarch64 check
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.19s
+
+
+# xen-vhost-frontend patch 0004: non-blocking read of the call eventfd (commit b62b555d)
+
+== before the change: the new test, with the plain read the forwarder used
+test interrupt::tests::drop_stops_forwarding_and_releases_notify ... ok
+test interrupt::tests::notifies_once_per_signal ... ok
+test interrupt::tests::signals_before_start_are_one_notification ... ok
+test mmio::tests::registers_of_a_missing_queue_read_zero_and_ignore_writes ... ok
+test mmio::tests::userspace_queue_notify_kicks_only_the_named_queue ... ok
+test interrupt::tests::a_drained_call_eventfd_does_not_block ... FAILED
+thread 'interrupt::tests::a_drained_call_eventfd_does_not_block' (844) panicked at src/interrupt.rs:187:64:
+called `Result::unwrap()` on an `Err` value: Timeout
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.00s
+
+== after the change (b62b555d)
+test interrupt::tests::a_drained_call_eventfd_does_not_block ... ok
+test interrupt::tests::drop_stops_forwarding_and_releases_notify ... ok
+test interrupt::tests::signals_before_start_are_one_notification ... ok
+test mmio::tests::registers_of_a_missing_queue_read_zero_and_ignore_writes ... ok
+test mmio::tests::userspace_queue_notify_kicks_only_the_named_queue ... ok
+test interrupt::tests::notifies_once_per_signal ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+== on 5acc7a13, the same code before the helper was moved above the forwarder's doc comment
+50 repeated runs of the whole suite: 50 passed
+aarch64 check: 1 finished
+
+== clippy and rustfmt on b62b555d: the same findings as on 0e3d712a; none in interrupt.rs or mmio.rs
+Diff in src/supported_devices.rs:8:
+Diff in src/xec.rs:26:
+Diff in src/xfm.rs:29:
+
+== series in components/xen-events: 0001 and 0002 as published, 0003 and 0004 new
+git am of the four files onto 3c14c57b gives tree aef402de1c1af06cf38dca85e68214338c63899c, the tree of b62b555d
