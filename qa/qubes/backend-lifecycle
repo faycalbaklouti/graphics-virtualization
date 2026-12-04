@@ -1,0 +1,311 @@
+#!/bin/bash
+# Lab only: private R4.3.2 test hypervisor, after "qa/xen-frame/lab-toolstack apply" and with the
+# guest kernel staged. Loads the core-admin virtgpu extension into qubesd for this run and checks
+# that the server of a qube runs only for an opted-in qube, and only while its domain exists:
+#   1. an opted-out disposable: no server unit, no socket directory, no virtio GPU;
+#   2. an opted-in disposable started with qvm-start alone: its server listens before the domain
+#      is unpaused, and the guest's render node answers the CROSS_DOMAIN capability query;
+#   3. that qube shut down, started again, then killed after its opt-in was removed: each time
+#      its server unit and socket directory are gone;
+#   4. a native opt-in that the installed cross-domain-only server cannot provide: no start;
+#   5. the cross-domain opt-in again: the shared frontend still attaches the GPU.
+set -euo pipefail
+usage() {
+    echo 'usage: bash backend-lifecycle --private-lab SHARE_DIR DVM KERNEL' >&2
+    exit 2
+}
+[[ $# == 4 && $1 == --private-lab && $2 == /* ]] || usage
+share=$(realpath -- "$2") dvm=$3 kernel=$4
+[[ $dvm =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ && $kernel =~ ^[a-zA-Z0-9_.+-]+-virtgpu-guest$ ]] || usage
+exec </dev/null
+
+SITE=/usr/local/lib/python3.13/site-packages
+EXT=$SITE/qubes_virtgpu_lab.py DIST=$SITE/qubes_virtgpu_lab-0.dist-info
+SERVER=/usr/bin/qubes-virtgpu-host RUNTIME=/run/qubes-virtgpu
+DROPIN=/run/systemd/system/qubes-virtgpu-.service.d
+B=/opt/virtgpu-lab-lifecycle FRONTEND=virtgpu-life-frontend GGRANT=virtgpu-life-gntdev
+[[ $(findmnt -n -o SOURCE --target "$share") == attachshare ]]
+[[ $(qvm-ls --running --raw-list) == dom0 ]]
+[[ $(qubes-prefs default-kernel) != "$kernel" && -r /var/lib/qubes/vm-kernels/$kernel/modules.img ]]
+pid=$(systemctl show -p MainPID --value virtxend)
+[[ $pid =~ ^[1-9][0-9]*$ ]] && grep -Fq /opt/virtgpu-lab-toolstack/lib/libxenlight.so.4.19 "/proc/$pid/maps" ||
+    { echo 'run lab-toolstack apply first' >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.argv[1] not in sys.path)' "$SITE"
+for p in "$EXT" "$DIST" "$SERVER" "$RUNTIME" "$DROPIN" "$B"; do
+    [[ ! -e $p && ! -L $p ]] || { echo "$p exists" >&2; exit 1; }
+done
+! getent group "$GGRANT" >/dev/null || { echo "group $GGRANT exists" >&2; exit 1; }
+units() { systemctl list-units --all --plain --no-legend --full -- 'qubes-virtgpu-*' | awk '{print $1}'; }
+[[ -z $(units) ]] && ! systemctl is-active --quiet "$FRONTEND" || { echo 'a server or frontend unit exists' >&2; exit 1; }
+if pgrep -f -x '.*[/]xen-vhost-frontend( .*)?' >/dev/null; then echo 'a frontend is already running' >&2; exit 1; fi
+(cd "$share" && sha256sum --quiet -c SHA256SUMS)
+printf 'Input manifest %s\n' "$(sha256sum <"$share/SHA256SUMS" | cut -c1-64)"
+printf 'Hypervisor %s, %s, dom0 kernel %s, guest kernel %s\n' \
+    "$(rpm -q xen-hypervisor)" "$(rpm -q qubes-core-dom0)" "$(uname -r)" "$kernel"
+for f in ext/virtgpu.py server/qubes-virtgpu-host server/xen-vhost-frontend; do
+    printf 'Under test: %s %s\n' "$f" "$(sha256sum <"$share/$f" | cut -c1-64)"
+done
+
+tag=$(cut -c1-8 /proc/sys/kernel/random/uuid)
+names=() created=() reload_qubesd=
+since=$(date +%s)
+journal() { journalctl --since "@$since" --no-pager -o cat -u "$1" | tail -n "$2" | sed "s/^/$1| /"; }
+cleanup() {
+    local rc=$? bad=0 n p
+    set +e
+    trap - EXIT
+    if ((rc)); then
+        journal "$FRONTEND" 40
+        journalctl --since "@$since" --no-pager -o cat -u qubesd | tail -n 30 | sed 's/^/qubesd| /'
+    fi
+    for n in "${names[@]}"; do
+        if qvm-check -q --running -- "$n" 2>/dev/null || qvm-check -q --paused -- "$n" 2>/dev/null; then
+            qvm-kill -- "$n"
+        fi
+        if qvm-check -q -- "$n" 2>/dev/null; then qvm-remove --force -- "$n" || bad=1; fi
+        if qvm-check -q -- "$n" 2>/dev/null; then echo "$n still exists" >&2; bad=1; fi
+    done
+    systemctl stop -- 'qubes-virtgpu-*.service' "$FRONTEND.service" 2>/dev/null
+    if [[ -n $(units) ]] || systemctl is-active --quiet "$FRONTEND"; then echo 'units left behind' >&2; bad=1; fi
+    for p in "${created[@]}"; do if [[ -e $p || -L $p ]]; then rm -r --one-file-system -- "$p" || bad=1; fi; done
+    systemctl daemon-reload || bad=1
+    if [[ -n $reload_qubesd ]]; then
+        systemctl restart qubesd || bad=1
+        qvm-ls --raw-list >/dev/null || bad=1
+    fi
+    python3 -c 'import importlib.metadata as m, sys
+sys.exit(any(e.name == "virtgpu-lab" for e in m.entry_points(group="qubes.ext")))' ||
+        { echo 'the lab extension is still installed' >&2; bad=1; }
+    if getfacl -p /dev/xen/gntdev 2>/dev/null | grep -q "group:$GGRANT:"; then setfacl -x "g:$GGRANT" /dev/xen/gntdev || bad=1; fi
+    if getent group "$GGRANT" >/dev/null; then groupdel "$GGRANT" || bad=1; fi
+    if [[ -d $RUNTIME ]]; then rmdir -- "$RUNTIME" || bad=1; fi
+    for p in "$EXT" "$DIST" "$SERVER" "$RUNTIME" "$DROPIN" "$B"; do
+        if [[ -e $p || -L $p ]]; then echo "$p left behind" >&2; bad=1; fi
+    done
+    [[ $(xenstore-list /local/domain | tr '\n' ' ') == '0 ' ]] || { echo 'XenStore domains left behind' >&2; bad=1; }
+    printf 'Running qubes after cleanup: %s\n' "$(qvm-ls --running --raw-list | tr '\n' ' ')"
+    if ((bad)); then rc=1; else echo VERIFIED_LIFECYCLE_CLEANUP; fi
+    exit "$rc"
+}
+trap cleanup EXIT
+
+created+=("$B")
+install -d -m 0755 "$B"
+install -m 0755 "$share/server/xen-vhost-frontend" "$B/"
+created+=("$SERVER")
+install -m 0755 "$share/server/qubes-virtgpu-host" "$SERVER"
+created+=("$EXT" "$DIST")
+install -m 0644 "$share/ext/virtgpu.py" "$EXT"
+install -d -m 0755 "$DIST"
+printf 'Metadata-Version: 2.1\nName: qubes-virtgpu-lab\nVersion: 0\n' >"$DIST/METADATA"
+printf '[qubes.ext]\nvirtgpu-lab = qubes_virtgpu_lab:VirtGPU\n' >"$DIST/entry_points.txt"
+python3 -c 'import importlib.metadata as m
+(e,) = [e for e in m.entry_points(group="qubes.ext") if e.name == "virtgpu-lab"]
+print("Extension entry point:", e.value, "->", e.load().__name__)'
+groupadd --system "$GGRANT"
+setfacl -m "g:$GGRANT:rw" /dev/xen/gntdev
+# Host settings for every server unit go into a drop-in for the unit name prefix.
+created+=("$DROPIN")
+install -d -m 0755 "$DROPIN"
+printf '[Service]\nSupplementaryGroups=%s\nEnvironment=RUST_LOG=debug\n' "$GGRANT" >"$DROPIN/50-virtgpu-lab.conf"
+systemctl daemon-reload
+systemd-run --quiet --collect --unit="$FRONTEND" --property=RuntimeMaxSec=1800 --property=Restart=no -- \
+    "$B/xen-vhost-frontend" --per-domain-sockets --userspace-queue-notify --socket-path "$RUNTIME"
+reload_qubesd=1
+systemctl restart qubesd
+qvm-ls --raw-list >/dev/null
+echo 'qubesd restarted with the extension'
+
+guest() { qvm-run --no-autostart --no-gui --pass-io --no-color-output --no-color-stderr --no-shell -- "$@"; }
+new_disposable() {
+    qvm-create --class DispVM --template "$dvm" --label red "$1"
+    names+=("$1")
+    qvm-prefs -- "$1" netvm ''
+    qvm-prefs -- "$1" guivm ''
+    qvm-prefs -- "$1" memory 768
+    qvm-prefs -- "$1" maxmem 768
+    qvm-prefs -- "$1" vcpus 1
+    qvm-prefs -- "$1" virt_mode pvh
+    qvm-prefs -- "$1" kernel "$kernel"
+    qvm-features -- "$1" no-nomodeset 1
+}
+domid() {
+    local id
+    id=$(qvm-prefs -- "$1" xid)
+    [[ $id =~ ^[1-9][0-9]*$ && $(xenstore-read "/local/domain/$id/vm") == "/vm/$(qvm-prefs -- "$1" uuid)" ]]
+    echo "$id"
+}
+# Checks that UNIT runs the server as an unprivileged user and listens on the socket of DOMID.
+check_server() {
+    local unit=$1 id=$2 spid
+    systemctl is-active --quiet "$unit" || { echo "$unit is not active" >&2; exit 1; }
+    [[ $(units) == "$unit" ]] || { echo "unexpected server units: $(units)" >&2; exit 1; }
+    spid=$(systemctl show -p MainPID --value "$unit")
+    [[ $spid =~ ^[1-9][0-9]*$ && $(readlink "/proc/$spid/exe") == "$SERVER" ]]
+    [[ -S $RUNTIME/$id/gpu.sock0 && $(stat -c %a "$RUNTIME/$id") == 700 ]]
+    awk '/^Uid:|^Groups:|^CapEff:|^NoNewPrivs:/' "/proc/$spid/status" | tr '\t' ' ' | sed 's/^/server /'
+    [[ $(awk '/^Uid:/{print $2}' "/proc/$spid/status") != 0 && $(awk '/^CapEff:/{print $2}' "/proc/$spid/status") == 0000000000000000 ]]
+    tr '\0' ' ' <"/proc/$spid/cmdline" | sed 's/^/server command: /'
+    echo
+    printf 'Server unit %s: active; socket %s/%s/gpu.sock0 (directory mode 700, owner uid %s)\n' \
+        "$unit" "$RUNTIME" "$id" "$(stat -c %u "$RUNTIME/$id")"
+}
+# The unit's start job ends once the server listens; qubesd logs "Activating qube" just before
+# it unpauses the domain.
+check_order() {
+    local unit=$1 name=$2
+    python3 - "$since" "$unit" "$name" <<'EOF'
+import json, subprocess, sys
+since, unit, name = sys.argv[1:]
+def times(*args):
+    out = subprocess.run(["journalctl", "--since", "@" + since, "--no-pager", "-o", "json", *args],
+                         check=True, capture_output=True, text=True).stdout
+    return [(int(e["__REALTIME_TIMESTAMP"]), e["MESSAGE"]) for e in map(json.loads, out.splitlines())
+            if isinstance(e.get("MESSAGE"), str)]
+started = [t for t, m in times("-u", unit) if m.startswith("Started ")]
+activating = [t for t, m in times("-u", "qubesd") if m.endswith("vm.%s: Activating qube" % name)]
+if not started or not activating:
+    sys.exit("missing journal entries: started %d, activating %d" % (len(started), len(activating)))
+lead = (activating[-1] - started[-1]) / 1000
+print("Server listening %.1f ms before qubesd unpaused the domain" % lead)
+sys.exit(lead <= 0)
+EOF
+}
+wait_connected() {
+    local id=$1 i k
+    for ((i = 0; i < 150; i++)); do
+        [[ $(xenstore-read "/local/domain/0/backend/virtio/$id/0/state" 2>/dev/null) == 4 &&
+           $(xenstore-read "/local/domain/$id/device/virtio-mmio/0/state" 2>/dev/null) == 4 ]] && break
+        sleep 0.2
+    done
+    for k in "/local/domain/0/backend/virtio/$id/0/state" "/local/domain/$id/device/virtio-mmio/0/state"; do
+        printf '%s = %s\n' "$k" "$(xenstore-read "$k" 2>/dev/null || echo missing)"
+        [[ $(xenstore-read "$k" 2>/dev/null) == 4 ]] || { echo "domain $id: the device did not connect" >&2; exit 1; }
+    done
+}
+probe_gpu() {
+    local name=$1 dir=/home/user/.virtgpu-life out
+    guest "$name" /bin/sh -ec "umask 077; rm -rf $dir; mkdir $dir"
+    for f in guest-inventory render-check; do
+        guest "$name" /bin/sh -ec "cat > $dir/$f; chmod 700 $dir/$f" <"$share/guest/$f"
+    done
+    guest "$name" /bin/sh -ec 'for i in $(seq 1 40); do for n in /dev/dri/renderD*; do [ -c "$n" ] && exit 0; done; sleep 0.25; done; exit 1'
+    out=$(guest "$name" /bin/sh -s -- present "$dir/render-check" <"$share/guest/guest-inventory") ||
+        { sed 's/^/guest| /' <<<"$out"; echo "$name: no working virtio GPU" >&2; exit 1; }
+    sed 's/^/guest| /' <<<"$out"
+    grep -qx 'virtio capset mask: 0x20' <<<"$out" || { echo "$name: unexpected capsets" >&2; exit 1; }
+}
+# Waits until the domain's server unit, socket directory and XenStore entries are gone.
+check_gone() {
+    local id=$1 i p
+    for ((i = 0; i < 150; i++)); do
+        [[ -z $(units) && ! -e $RUNTIME/$id ]] && break
+        sleep 0.2
+    done
+    [[ -z $(units) ]] || { echo "server units left: $(units)" >&2; exit 1; }
+    [[ ! -e $RUNTIME/$id ]] || { echo "$RUNTIME/$id left behind" >&2; exit 1; }
+    for p in /local/domain /libxl /local/domain/0/backend/virtio; do
+        if xenstore-list "$p" 2>/dev/null | grep -Fxq "$id"; then echo "XenStore $p/$id left behind" >&2; exit 1; fi
+    done
+    systemctl is-active --quiet "$FRONTEND" || { echo 'the frontend stopped' >&2; exit 1; }
+    echo "Domain $id gone: no server unit, no $RUNTIME/$id, no XenStore entries; frontend active"
+}
+server_log() {
+    printf 'Server %s: %s capability queries answered; ' "$1" \
+        "$(journalctl --since "@$since" --no-pager -o cat -u "$1" | grep -c 'process_gpu_command: GetCapset' || :)"
+    journalctl --since "@$since" --no-pager -o cat -u "$1" | grep -E '^(Started|Stopped|Stopping|Failed)|Deactivated|exited' |
+        tr '\n' ';'
+    echo
+}
+
+echo '== 1. opted-out disposable'
+ctl=vg-life-ctl-$tag
+new_disposable "$ctl"
+cuuid=$(qvm-prefs -- "$ctl" uuid)
+qvm-features -- "$ctl" lab.virtgpu "cross-domain:$cuuid"
+qvm-features --unset -- "$ctl" lab.virtgpu
+! qvm-features -- "$ctl" | grep -q '^lab\.virtgpu ' || { echo 'opt-in not removed' >&2; exit 1; }
+qvm-start -- "$ctl"
+cid=$(domid "$ctl")
+echo "Control $ctl domid $cid, lab.virtgpu unset"
+[[ -z $(units) && ! -e $RUNTIME/$cid ]] || { echo 'the control got a server' >&2; exit 1; }
+echo 'Control: no server unit, no socket directory'
+virsh -c xen:/// dumpxml "$ctl" | python3 -c '
+import sys
+from xml.etree import ElementTree
+models = [m.get("type") for m in ElementTree.parse(sys.stdin).findall("./devices/video/model")]
+print("Control libvirt video models:", models)
+sys.exit("virtio" in models)'
+if xenstore-list "/local/domain/$cid/device" | grep -Fxq virtio-mmio; then echo 'control has a XenBus GPU' >&2; exit 1; fi
+out=$(guest "$ctl" /bin/sh -s -- absent <"$share/guest/guest-inventory") ||
+    { sed 's/^/guest| /' <<<"$out"; echo 'the control has a virtio GPU' >&2; exit 1; }
+sed 's/^/guest| /' <<<"$out"
+qvm-shutdown --wait --timeout 60 -- "$ctl"
+check_gone "$cid"
+qvm-remove --force -- "$ctl"
+
+echo '== 2. opted-in disposable, qvm-start only'
+gpu=vg-life-gpu-$tag
+new_disposable "$gpu"
+uuid=$(qvm-prefs -- "$gpu" uuid)
+qvm-features -- "$gpu" lab.virtgpu "cross-domain:$uuid"
+printf 'Opted in: %s lab.virtgpu=%s; kernel options: %s\n' "$gpu" "$(qvm-features -- "$gpu" lab.virtgpu)" \
+    "$(qvm-prefs -- "$gpu" kernelopts)"
+qvm-start -- "$gpu"
+id=$(domid "$gpu")
+unit=qubes-virtgpu-cross-domain-$id-$uuid.service
+echo "Guest $gpu domid $id kernel $(guest "$gpu" /bin/uname -r)"
+check_server "$unit" "$id"
+check_order "$unit" "$gpu"
+wait_connected "$id"
+probe_gpu "$gpu"
+
+echo '== 3. shutdown, second start, kill after the opt-in was removed'
+qvm-shutdown --wait --timeout 90 -- "$gpu"
+check_gone "$id"
+server_log "$unit"
+qvm-start -- "$gpu"
+id2=$(domid "$gpu")
+unit2=qubes-virtgpu-cross-domain-$id2-$uuid.service
+echo "Second start: domid $id2"
+check_server "$unit2" "$id2"
+wait_connected "$id2"
+probe_gpu "$gpu"
+qvm-features --unset -- "$gpu" lab.virtgpu
+echo 'Opt-in removed while the qube runs; the server keeps running until the domain stops'
+systemctl is-active --quiet "$unit2"
+qvm-kill -- "$gpu"
+check_gone "$id2"
+server_log "$unit2"
+
+echo '== 4. native opt-in, cross-domain-only server'
+qvm-features -- "$gpu" lab.virtgpu "native:$uuid"
+if out=$(qvm-start -- "$gpu" 2>&1); then
+    echo "$out"
+    echo 'the qube started without its server' >&2
+    exit 1
+fi
+echo "qvm-start refused: $out"
+journalctl --since "@$since" --no-pager -o cat -u qubesd | grep -F "vm.$gpu: Start failed: Failed to start the virtio-GPU server" |
+    tail -n 1 | sed 's/^/qubesd| /' | grep . || { echo 'no start failure from the extension' >&2; exit 1; }
+qvm-check -q --running -- "$gpu" && { echo "$gpu is running" >&2; exit 1; }
+for ((i = 0; i < 150; i++)); do [[ -z $(units) ]] && break; sleep 0.2; done
+[[ -z $(units) && -z $(ls -A "$RUNTIME") ]] || { echo 'the failed start left a server' >&2; exit 1; }
+[[ $(xenstore-list /local/domain | tr '\n' ' ') == '0 ' ]] || { echo 'the failed start left a domain' >&2; exit 1; }
+echo "Not started: no domain, no server unit, $RUNTIME empty"
+
+echo '== 5. the same qube, cross-domain opt-in, after the failed start'
+qvm-features -- "$gpu" lab.virtgpu "cross-domain:$uuid"
+qvm-start -- "$gpu"
+id3=$(domid "$gpu")
+unit3=qubes-virtgpu-cross-domain-$id3-$uuid.service
+echo "Third start: domid $id3"
+check_server "$unit3" "$id3"
+wait_connected "$id3"
+probe_gpu "$gpu"
+qvm-kill -- "$gpu"
+check_gone "$id3"
+server_log "$unit3"
+
+journal "$FRONTEND" 60 | grep -E 'Created device|Connecting to|Removed device|panicked|rror' || :
+echo "LIFECYCLE_RESULT control=no-server opted-in=$id,$id2,$id3 native-on-cross-domain-server=refused"
