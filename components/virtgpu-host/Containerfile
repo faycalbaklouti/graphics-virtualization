@@ -29,6 +29,22 @@ RUN lib=$(find /out -name 'libvirglrenderer.so.*.*' -type f | head -n 1) && test
  && strings "$lib" | grep -qx 'vrend OpenGL renderer is not compiled in' \
  && echo "native-only build: $lib"
 
+# CI-only profile (Qubes issue 8554): the same virglrenderer source with only the OpenGL
+# renderer (vrend), for a server that draws virgl contexts with llvmpipe. A virgl context hands
+# the guest's OpenGL command stream to the host's OpenGL driver: never install it for a qube.
+FROM registry.fedoraproject.org/fedora:${FEDORA} AS virglrenderer-ci-virgl
+RUN dnf -y install --setopt=install_weak_deps=False gcc git-core meson ninja-build pkgconf-pkg-config \
+      libdrm-devel libepoxy-devel mesa-libgbm-devel python3 python3-pyyaml && dnf clean all
+ARG VIRGLRENDERER=7b0f9d6ad3a8aca067f086fd9999a37a167d3a6e
+WORKDIR /virglrenderer
+RUN git init --quiet && git remote add origin https://gitlab.freedesktop.org/virgl/virglrenderer.git \
+ && git fetch --depth=1 origin "$VIRGLRENDERER" && git checkout --quiet --detach FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "$VIRGLRENDERER"
+RUN meson setup /build . --prefix=/usr --buildtype=release -Dvrend=true -Dplatforms=egl -Dvenus=false \
+      -Dvideo=false -Dtests=false \
+ && ninja -C /build && DESTDIR=/out meson install -C /build --no-rebuild \
+ && rm -r /out/usr/bin
+
 # The cross-domain profile links no virglrenderer.
 FROM registry.fedoraproject.org/fedora:${FEDORA} AS virglrenderer-cross-domain
 RUN mkdir -p /out/usr/lib64
@@ -39,7 +55,8 @@ FROM registry.fedoraproject.org/fedora:${FEDORA} AS build
 ARG PROFILE
 RUN set -eu; case "$PROFILE" in \
       native) set -- libdrm-devel ;; cross-domain) set -- ;; \
-      *) echo 'PROFILE must be native or cross-domain' >&2; exit 2 ;; esac; \
+      ci-virgl) set -- libdrm-devel libepoxy-devel mesa-libgbm-devel mesa-libEGL mesa-dri-drivers ;; \
+      *) echo 'PROFILE must be native, cross-domain or ci-virgl' >&2; exit 2 ;; esac; \
     dnf -y install --setopt=install_weak_deps=False cargo gcc git-core pkgconf-pkg-config "$@"; \
     dnf clean all
 COPY --from=virglrenderer /out/ /
@@ -55,12 +72,18 @@ COPY 0002-cross-domain-only-build.patch /tmp/qubes-cross-domain.patch
 RUN git apply --check /tmp/qubes-cross-domain.patch && git apply /tmp/qubes-cross-domain.patch
 COPY 0003-keep-guest-memory-mapped.patch /tmp/qubes-guest-memory.patch
 RUN git apply --check /tmp/qubes-guest-memory.patch && git apply /tmp/qubes-guest-memory.patch
+COPY 0004-ci-only-virgl-profile.patch /tmp/qubes-ci-virgl.patch
+# CI profile only: the other profiles build the same source as before this patch.
+RUN if test "$PROFILE" = ci-virgl; then \
+      git apply --check /tmp/qubes-ci-virgl.patch && git apply /tmp/qubes-ci-virgl.patch; fi
 RUN set -eu; case "$TRANSPORT" in \
       xen) set -- --features xen ;; \
       kvm) set -- ;; \
       *) echo 'TRANSPORT must be xen or kvm' >&2; exit 2 ;; \
     esac; \
     if test "$PROFILE" = cross-domain; then set -- --no-default-features "$@"; fi; \
+    if test "$PROFILE" = ci-virgl; then set -- --features ci-virgl "$@"; \
+      export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe; fi; \
     export CARGO_BUILD_JOBS=3; \
     cargo test --locked "$@"; \
     cargo build --release --locked "$@"; \
@@ -69,7 +92,10 @@ RUN set -eu; case "$TRANSPORT" in \
 FROM registry.fedoraproject.org/fedora:${FEDORA}
 ARG PROFILE
 RUN if test "$PROFILE" = native; then \
-      dnf -y install --setopt=install_weak_deps=False libdrm && dnf clean all; fi
+      dnf -y install --setopt=install_weak_deps=False libdrm && dnf clean all; fi; \
+    if test "$PROFILE" = ci-virgl; then \
+      dnf -y install --setopt=install_weak_deps=False libdrm libepoxy mesa-libgbm mesa-libEGL \
+        mesa-dri-drivers && dnf clean all; fi
 COPY --from=virglrenderer /out/usr/lib64/ /usr/lib64/
 RUN rm -rf /usr/lib64/pkgconfig/virglrenderer.pc
 COPY --from=build /usr/local/bin/qubes-virtgpu-host /usr/local/bin/

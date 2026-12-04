@@ -1,0 +1,53 @@
+CI-only virgl profile: qubes-virtgpu-host patch 0004, offline test record
+Recorded 2026-12-04 on the build host, in rootless Podman containers with --network=none.
+
+Scope: in-process tests. The server's real queue handler runs with guest memory in ordinary
+RAM: no Xen, no guest kernel and no grant mappings. The live Xen run is
+evidence/private-xen-virgl-frame.txt. Scripts and logs: evidence/ci-virgl-receipt.tar.xz.
+
+Trees
+  unchanged  QubesOS/qubes-virtgpu-host b81683f9 plus patches 0001-0003 (c00d6cdb)
+  before     the unchanged tree plus tests/ci_virgl.rs and the ci-virgl feature name in
+             Cargo.toml, without the server changes
+  committed  the unchanged tree plus 0004 as exported: commit aaee300d, patch sha256
+             53603d7057cce5f83e9ff7cc8ec222e8aea991f42b338f3f6267704c02f73126,
+             tests/ci_virgl.rs sha256 d49f2c250bfab4123743223eca4333f09497e2750a06cbc42c63eb798cd98bb1
+Test image: Fedora 44 with virglrenderer 1.3.0 (OpenGL renderer included) and Mesa's llvmpipe.
+The unchanged server's command line cannot ask for VIRGL2; the test builds the capset mask itself.
+
+1. The new test (cargo test --locked --features ci-virgl --test ci_virgl)
+   before     the test process is killed: signal: 11, SIGSEGV
+   committed  test a_virgl_clear_reaches_the_guest_backing ... ok; 20 of 20 repeated runs pass
+
+2. One-line breakages of 0004 (mutate.py), each applied to a copy of the committed tree
+   no-egl        use_egl = false                         SIGSEGV
+   no-create-3d  RESOURCE_CREATE_3D answers ERR_UNSPEC   panicked at tests/ci_virgl.rs:218:9,
+                                                         the check of a command's response type
+   no-readback   transfer_read is not called             panicked at tests/ci_virgl.rs:285:5,
+                                                         the check of the 8 bytes in guest memory
+
+3. All tests on the committed tree; tests passed per test target
+   default profile            cargo test --locked                                       9+0+0+1+6+0
+   cross-domain-only profile  cargo test --locked --no-default-features --features xen  9+0+0+1+6+0
+   CI profile                 cargo test --locked --features ci-virgl                   9+0+1+1+6+0
+   The CI test is compiled only with the ci-virgl feature; it counts 0 in the other two.
+
+4. Lints on the committed tree (cargo clippy --locked --all-targets FLAGS -- -D warnings)
+   Upstream already fails this gate: 13 "unneeded `return` statement" in src/device.rs and
+   1 "this function has too many arguments (9/7)" in src/renderer.rs.
+   default profile            the same findings by kind and file as the unchanged tree
+   cross-domain-only profile  the same findings by kind and file as the unchanged tree
+   CI profile                 10 and 1: the 3 it lacks are the ERR_UNSPEC stubs it compiles out
+   cargo fmt --all -- --check: clean
+
+5. Containerfile builds on the Qubes R4.3 dom0 build root (FEDORA=41, TRANSPORT=xen)
+   PROFILE=ci-virgl: cargo test inside the build passed 9+0+1+1+6+0, against the
+   virglrenderer this profile builds (7b0f9d6a, OpenGL renderer only) and Fedora 41's
+   Mesa 25.0.7. Built first with a recipe that applied 0004 to every profile, then with the
+   final recipe, which applies it only to this profile. Both builds gave the files of the
+   live run:
+     server            93d885bd1a3dad0577723b0ef890ad342a31618e32c732a666f6228860b1678e
+     libvirglrenderer  484106d414f324bd6085283c27b1629095f955059612a5f1f39936a942810130
+   PROFILE=cross-domain, final recipe: cargo test inside the build passed 9+0+1+6+0, and the
+   server is be688bcf836bdbeb89e281552bddb1fe06496c95cdcc71d2e7da3e57a332b788, the server of
+   the earlier lab runs.

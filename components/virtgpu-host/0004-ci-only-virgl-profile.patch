@@ -1,0 +1,550 @@
+From aaee300d9a0b0b9407bd3db98dc8df18ec7dd781 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:29:58 +0000
+Subject: [PATCH] Add a CI-only virgl profile for a software renderer
+
+Qubes issue 8554 asks for a fake, llvmpipe-backed virtio-GPU for
+integration tests. Add a cargo feature, ci-virgl, off by default, that
+lets the server offer the legacy virgl capset (VIRGL2) when it is asked
+for with --capset virgl. With it, rutabaga creates its virgl component
+with an OpenGL context, which a software driver such as llvmpipe
+provides, and the server handles RESOURCE_CREATE_3D and the 3D transfers
+by passing them to rutabaga, as the server did before the 2D and
+transfer API was removed.
+
+A virgl context hands the guest's OpenGL command stream to the host's
+OpenGL driver. That is what the native-context design avoids, so this
+profile exists for CI only: never build it for a qube that has a GPU.
+Builds without the feature are unchanged.
+
+The new test drives the real queue handler: it creates a virgl context
+and a 2x1 RGBA8 render target backed by guest pages, submits a clear,
+transfers the result back and checks all eight bytes in the guest's
+pages. It also checks that the host renderer the capset names is
+llvmpipe.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/Cargo.toml        |   3 +
+ vhost-device-gpu/src/device.rs     |  13 ++
+ vhost-device-gpu/src/lib.rs        |   8 +
+ vhost-device-gpu/src/main.rs       |   4 +
+ vhost-device-gpu/src/renderer.rs   |  90 ++++++++-
+ vhost-device-gpu/tests/ci_virgl.rs | 286 +++++++++++++++++++++++++++++
+ 6 files changed, 403 insertions(+), 1 deletion(-)
+ create mode 100644 vhost-device-gpu/tests/ci_virgl.rs
+
+diff --git a/vhost-device-gpu/Cargo.toml b/vhost-device-gpu/Cargo.toml
+index 0b51424..37f7bc7 100644
+--- a/vhost-device-gpu/Cargo.toml
++++ b/vhost-device-gpu/Cargo.toml
+@@ -15,6 +15,9 @@ resolver = "2"
+ [features]
+ default = ["native-contexts"]
+ native-contexts = ["rutabaga_gfx/virgl_renderer"]
++# CI only (Qubes issue 8554): legacy virgl contexts, drawn by the host OpenGL driver,
++# for a software renderer such as llvmpipe. Never build this for a qube.
++ci-virgl = ["native-contexts"]
+ xen = ["vm-memory/xen", "vhost/xen", "vhost-user-backend/xen"]
+ 
+ [dependencies]
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 671345d..fbd7fa0 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -252,14 +252,27 @@ impl VhostUserGpuBackendInner {
+             GpuCommand::CtxDetachResource(req) => {
+                 renderer.context_detach_resource(hdr.ctx_id.into(), req.resource_id.into())
+             }
++            #[cfg(feature = "ci-virgl")]
++            GpuCommand::ResourceCreate3d(req) => renderer.resource_create_3d(req),
++            #[cfg(feature = "ci-virgl")]
++            GpuCommand::TransferToHost3d(req) => {
++                renderer.transfer_to_host_3d(hdr.ctx_id.into(), req)
++            }
++            #[cfg(feature = "ci-virgl")]
++            GpuCommand::TransferFromHost3d(req) => {
++                renderer.transfer_from_host_3d(hdr.ctx_id.into(), req)
++            }
++            #[cfg(not(feature = "ci-virgl"))]
+             GpuCommand::ResourceCreate3d(_) => {
+                 warn!("virtio_gpu: GpuCommand::ResourceCreate3d unimplemented");
+                 return Err(ErrUnspec);
+             }
++            #[cfg(not(feature = "ci-virgl"))]
+             GpuCommand::TransferToHost3d(_) => {
+                 warn!("virtio_gpu: GpuCommand::TransferToHost3d unimplemented");
+                 return Err(ErrUnspec);
+             }
++            #[cfg(not(feature = "ci-virgl"))]
+             GpuCommand::TransferFromHost3d(_) => {
+                 warn!("virtio_gpu: GpuCommand::TransferFromHost3d unimplemented");
+                 return Err(ErrUnspec);
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 0e13975..57139bd 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -24,6 +24,8 @@ use std::{
+ 
+ use bitflags::bitflags;
+ use log::info;
++#[cfg(feature = "ci-virgl")]
++use rutabaga_gfx::RUTABAGA_CAPSET_VIRGL2;
+ use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM};
+ use thiserror::Error as ThisError;
+ use vhost_user_backend::VhostUserDaemon;
+@@ -37,6 +39,10 @@ bitflags! {
+     pub struct GpuCapset: u64 {
+         const CROSS_DOMAIN = 1 << RUTABAGA_CAPSET_CROSS_DOMAIN as u64;
+         const DRM = 1 << RUTABAGA_CAPSET_DRM as u64;
++        /// Legacy virgl contexts, for CI with a software renderer only. A virgl context
++        /// hands the guest OpenGL command stream to the host OpenGL driver.
++        #[cfg(feature = "ci-virgl")]
++        const VIRGL2 = 1 << RUTABAGA_CAPSET_VIRGL2 as u64;
+ 
+         const ALL_CAPSETS = Self::CROSS_DOMAIN.bits() | Self::DRM.bits();
+     }
+@@ -59,6 +65,8 @@ impl Display for GpuCapset {
+             match capset {
+                 Self::CROSS_DOMAIN => write!(f, "cross-domain")?,
+                 Self::DRM => write!(f, "drm")?,
++                #[cfg(feature = "ci-virgl")]
++                Self::VIRGL2 => write!(f, "virgl")?,
+                 _ => panic!("Unknown capset {:#x}", self.bits()),
+             }
+         }
+diff --git a/vhost-device-gpu/src/main.rs b/vhost-device-gpu/src/main.rs
+index 2c94429..28a957e 100644
+--- a/vhost-device-gpu/src/main.rs
++++ b/vhost-device-gpu/src/main.rs
+@@ -20,6 +20,10 @@ pub enum CapsetName {
+     /// GPU native contexts (vDRM)
+     #[cfg(feature = "native-contexts")]
+     Drm = GpuCapset::DRM.bits(),
++
++    /// Legacy virgl contexts on the host OpenGL driver: CI with llvmpipe only
++    #[cfg(feature = "ci-virgl")]
++    Virgl = GpuCapset::VIRGL2.bits(),
+ }
+ 
+ impl From<CapsetName> for GpuCapset {
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index cb5120a..c8cd200 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -45,6 +45,13 @@ use crate::{
+     },
+     GpuConfig,
+ };
++#[cfg(feature = "ci-virgl")]
++use crate::{
++    protocol::{virtio_gpu_resource_create_3d, virtio_gpu_transfer_host_3d},
++    GpuCapset,
++};
++#[cfg(feature = "ci-virgl")]
++use rutabaga_gfx::{ResourceCreate3D, Transfer3D};
+ 
+ fn create_fence_handler(
+     queue_ctl: VringRwLock,
+@@ -130,6 +137,22 @@ fn sglist_to_rutabaga_iovecs(
+     Ok((rutabaga_iovecs, guards))
+ }
+ 
++#[cfg(feature = "ci-virgl")]
++fn transfer_3d(req: &virtio_gpu_transfer_host_3d) -> Transfer3D {
++    Transfer3D {
++        x: req.box_.x.into(),
++        y: req.box_.y.into(),
++        z: req.box_.z.into(),
++        w: req.box_.w.into(),
++        h: req.box_.h.into(),
++        d: req.box_.d.into(),
++        level: req.level.into(),
++        stride: req.stride.into(),
++        layer_stride: req.layer_stride.into(),
++        offset: req.offset.into(),
++    }
++}
++
+ struct VirtioGpuResource {
+     #[allow(dead_code)]
+     id: u32,
+@@ -185,10 +208,16 @@ impl Renderer {
+         let fence_state = Arc::new(Mutex::new(FenceState::default()));
+         let fence = create_fence_handler(queue_ctl.clone(), fence_state.clone());
+ 
++        // Only a virgl context needs an OpenGL context on the host.
++        #[cfg(feature = "ci-virgl")]
++        let use_egl = gpu_config.capsets().contains(GpuCapset::VIRGL2);
++        #[cfg(not(feature = "ci-virgl"))]
++        let use_egl = false;
++
+         let rutabaga = RutabagaBuilder::new(gpu_config.capsets().bits(), fence)
+             .set_default_component(rutabaga_gfx::RutabagaComponentType::VirglRenderer)
+             .set_rutabaga_paths(Some(rutabaga_paths))
+-            .set_use_egl(false)
++            .set_use_egl(use_egl)
+             .set_use_gles(false)
+             .set_use_surfaceless(true)
+             // Since vhost-user-gpu is out-of-process this is the only type of blob resource that
+@@ -320,6 +349,65 @@ impl Renderer {
+         Ok(OkNoData)
+     }
+ 
++    /// Creates a classic 3D resource for a virgl context (CI only, see GpuCapset::VIRGL2).
++    /// The guest attaches its backing pages afterwards.
++    #[cfg(feature = "ci-virgl")]
++    pub fn resource_create_3d(&mut self, req: virtio_gpu_resource_create_3d) -> VirtioGpuResult {
++        let resource_id = req.resource_id.into();
++        self.rutabaga.resource_create_3d(
++            resource_id,
++            ResourceCreate3D {
++                target: req.target.into(),
++                format: req.format.into(),
++                bind: req.bind.into(),
++                width: req.width.into(),
++                height: req.height.into(),
++                depth: req.depth.into(),
++                array_size: req.array_size.into(),
++                last_level: req.last_level.into(),
++                nr_samples: req.nr_samples.into(),
++                flags: req.flags.into(),
++            },
++        )?;
++        // Rutabaga refuses a duplicate ID, so this does not replace an entry.
++        self.resources.insert(
++            resource_id,
++            VirtioGpuResource {
++                id: resource_id,
++                size: 0,
++                shmem_offset: None,
++                backing: Vec::new(),
++                backing_attached: false,
++                contexts: BTreeSet::new(),
++            },
++        );
++        Ok(OkNoData)
++    }
++
++    /// Copies a box of the guest backing pages into the host resource.
++    #[cfg(feature = "ci-virgl")]
++    pub fn transfer_to_host_3d(
++        &mut self,
++        ctx_id: u32,
++        req: virtio_gpu_transfer_host_3d,
++    ) -> VirtioGpuResult {
++        self.rutabaga
++            .transfer_write(ctx_id, req.resource_id.into(), transfer_3d(&req), None)?;
++        Ok(OkNoData)
++    }
++
++    /// Copies a box of the host resource into the guest backing pages.
++    #[cfg(feature = "ci-virgl")]
++    pub fn transfer_from_host_3d(
++        &mut self,
++        ctx_id: u32,
++        req: virtio_gpu_transfer_host_3d,
++    ) -> VirtioGpuResult {
++        self.rutabaga
++            .transfer_read(ctx_id, req.resource_id.into(), transfer_3d(&req), None)?;
++        Ok(OkNoData)
++    }
++
+     pub fn create_fence(&mut self, rutabaga_fence: RutabagaFence) -> VirtioGpuResult {
+         self.rutabaga.create_fence(rutabaga_fence)?;
+         Ok(OkNoData)
+diff --git a/vhost-device-gpu/tests/ci_virgl.rs b/vhost-device-gpu/tests/ci_virgl.rs
+new file mode 100644
+index 0000000..70ace84
+--- /dev/null
++++ b/vhost-device-gpu/tests/ci_virgl.rs
+@@ -0,0 +1,286 @@
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++//! CI profile only (Qubes issue 8554): a virgl context draws on the host's software renderer,
++//! and the result lands in the guest's own backing pages.
++#![cfg(feature = "ci-virgl")]
++
++use qubes_virtgpu_host::{
++    device::VhostUserGpuBackend,
++    protocol::{
++        virtio_gpu_box, virtio_gpu_cmd_submit, virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create,
++        virtio_gpu_ctx_resource, virtio_gpu_get_capset, virtio_gpu_mem_entry,
++        virtio_gpu_resource_attach_backing, virtio_gpu_resource_create_3d,
++        virtio_gpu_transfer_host_3d,
++    },
++    GpuCapset, GpuConfigBuilder,
++};
++use rutabaga_gfx::RUTABAGA_CAPSET_VIRGL2;
++use vhost_user_backend::{VhostUserBackend, VhostUserDaemon, VringRwLock, VringT};
++use virtio_bindings::{
++    bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE},
++    virtio_gpu::{
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_CREATE,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_GET_CAPSET,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_CREATE_3D,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_CAPSET,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_NODATA,
++    },
++};
++use virtio_queue::{desc::split::Descriptor, mock::MockSplitQueue};
++use vm_memory::{ByteValued, Bytes, GuestAddress, GuestMemoryAtomic, GuestMemoryMmap};
++use vmm_sys_util::epoll::EventSet;
++
++// From virglrenderer's virgl_hw.h, virgl_protocol.h and p_defines.h.
++const PIPE_TEXTURE_2D: u32 = 2;
++const PIPE_CLEAR_COLOR0: u32 = 1 << 2;
++const VIRGL_FORMAT_R8G8B8A8_UNORM: u32 = 67;
++const VIRGL_BIND_RENDER_TARGET: u32 = 1 << 1;
++const VIRGL_OBJECT_SURFACE: u32 = 8;
++const VIRGL_CCMD_CREATE_OBJECT: u32 = 1;
++const VIRGL_CCMD_SET_FRAMEBUFFER_STATE: u32 = 5;
++const VIRGL_CCMD_CLEAR: u32 = 7;
++
++const REQUESTS: u64 = 0x10_0000;
++const RESPONSES: u64 = 0x20_0000;
++const BACKING: u64 = 0x30_0000;
++
++fn command<T: ByteValued>(type_: u32, ctx_id: u32, payload: T, extra: &[u8]) -> Vec<u8> {
++    let hdr = virtio_gpu_ctrl_hdr {
++        type_: type_.into(),
++        ctx_id: ctx_id.into(),
++        ..Default::default()
++    };
++    [hdr.as_slice(), payload.as_slice(), extra].concat()
++}
++
++fn virgl(cmd: u32, object: u32, payload: &[u32]) -> Vec<u32> {
++    let mut dwords = vec![cmd | object << 8 | (payload.len() as u32) << 16];
++    dwords.extend_from_slice(payload);
++    dwords
++}
++
++fn response_type(response: &[u8]) -> u32 {
++    u32::from_le_bytes(response[..4].try_into().unwrap())
++}
++
++#[test]
++fn a_virgl_clear_reaches_the_guest_backing() {
++    const CTX: u32 = 1;
++    const RES: u32 = 1;
++    const SURFACE: u32 = 1;
++    let ok = virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_NODATA;
++
++    let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x40_0000)]).unwrap();
++    let ring = MockSplitQueue::new(&mem, 16);
++    let atomic = GuestMemoryAtomic::new(mem.clone());
++    let vring = VringRwLock::new(atomic.clone(), 16).unwrap();
++    *vring.get_mut().get_queue_mut() = ring.create_queue().unwrap();
++    let capset = GpuCapset::from_bits_retain(1 << RUTABAGA_CAPSET_VIRGL2);
++    let config = GpuConfigBuilder::default()
++        .set_capset(capset)
++        .build()
++        .unwrap();
++    let dev = VhostUserGpuBackend::new(config).unwrap();
++    // As in start_backend: the device registers the renderer's fence descriptor with the
++    // daemon's epoll handler. No command here asks for a fence, so that handler never runs.
++    let daemon = VhostUserDaemon::new(
++        "ci-virgl-test".to_string(),
++        dev.clone(),
++        GuestMemoryAtomic::new(GuestMemoryMmap::new()),
++    )
++    .unwrap();
++    dev.set_epoll_handler(&daemon.get_epoll_handlers());
++    dev.update_memory(atomic).unwrap();
++
++    // Each command is one chain: a request the device reads and a response it writes.
++    let mut sent = 0u16;
++    let mut send = |request: Vec<u8>, response_len: u32| -> Vec<u8> {
++        let request_addr = REQUESTS + u64::from(sent) * 0x1000;
++        let response_addr = RESPONSES + u64::from(sent) * 0x4000;
++        mem.write_slice(&request, GuestAddress(request_addr))
++            .unwrap();
++        let head = 2 * sent;
++        ring.add_desc_chains(
++            &[
++                Descriptor::new(
++                    request_addr,
++                    request.len() as u32,
++                    VRING_DESC_F_NEXT as u16,
++                    head + 1,
++                )
++                .into(),
++                Descriptor::new(response_addr, response_len, VRING_DESC_F_WRITE as u16, 0).into(),
++            ],
++            head,
++        )
++        .unwrap();
++        dev.handle_event(0, EventSet::IN, &[vring.clone()], 0)
++            .unwrap();
++        sent += 1;
++        assert_eq!(ring.used().idx().load(), sent);
++        let mut response = vec![0; response_len as usize];
++        mem.read_slice(&mut response, GuestAddress(response_addr))
++            .unwrap();
++        response
++    };
++
++    // The capset carries the host GL_RENDERER string. virglrenderer writes "llvmpipe" in it
++    // as "LLVMPIPE" (vrend_renderer.c, for glamor), so this names the host software driver.
++    let caps = send(
++        command(
++            virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_GET_CAPSET,
++            0,
++            virtio_gpu_get_capset {
++                capset_id: RUTABAGA_CAPSET_VIRGL2.into(),
++                capset_version: 2.into(),
++            },
++            &[],
++        ),
++        0x4000,
++    );
++    assert_eq!(
++        response_type(&caps),
++        virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_CAPSET
++    );
++    assert!(
++        caps.windows(8).any(|w| w == b"LLVMPIPE"),
++        "the host renderer is not llvmpipe"
++    );
++
++    let steps = [
++        (
++            "CTX_CREATE",
++            command(
++                virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_CREATE,
++                CTX,
++                virtio_gpu_ctx_create {
++                    context_init: RUTABAGA_CAPSET_VIRGL2.into(),
++                    ..Default::default()
++                },
++                &[],
++            ),
++        ),
++        (
++            "RESOURCE_CREATE_3D",
++            command(
++                virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_CREATE_3D,
++                0,
++                virtio_gpu_resource_create_3d {
++                    resource_id: RES.into(),
++                    target: PIPE_TEXTURE_2D.into(),
++                    format: VIRGL_FORMAT_R8G8B8A8_UNORM.into(),
++                    bind: VIRGL_BIND_RENDER_TARGET.into(),
++                    width: 2.into(),
++                    height: 1.into(),
++                    depth: 1.into(),
++                    array_size: 1.into(),
++                    ..Default::default()
++                },
++                &[],
++            ),
++        ),
++        (
++            "RESOURCE_ATTACH_BACKING",
++            command(
++                virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
++                0,
++                virtio_gpu_resource_attach_backing {
++                    resource_id: RES.into(),
++                    nr_entries: 1.into(),
++                },
++                virtio_gpu_mem_entry {
++                    addr: BACKING.into(),
++                    length: 0x1000.into(),
++                    padding: 0.into(),
++                }
++                .as_slice(),
++            ),
++        ),
++        (
++            "CTX_ATTACH_RESOURCE",
++            command(
++                virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE,
++                CTX,
++                virtio_gpu_ctx_resource {
++                    resource_id: RES.into(),
++                    padding: 0.into(),
++                },
++                &[],
++            ),
++        ),
++    ];
++    // A transfer that copies nothing would leave this pattern in place.
++    mem.write_slice(&[0xaa; 8], GuestAddress(BACKING)).unwrap();
++    for (name, request) in steps {
++        assert_eq!(response_type(&send(request, 24)), ok, "{name}");
++    }
++
++    let color = [0.2f32, 0.4, 0.6, 1.0].map(f32::to_bits);
++    let mut stream = virgl(
++        VIRGL_CCMD_CREATE_OBJECT,
++        VIRGL_OBJECT_SURFACE,
++        &[SURFACE, RES, VIRGL_FORMAT_R8G8B8A8_UNORM, 0, 0],
++    );
++    stream.extend(virgl(VIRGL_CCMD_SET_FRAMEBUFFER_STATE, 0, &[1, 0, SURFACE]));
++    stream.extend(virgl(
++        VIRGL_CCMD_CLEAR,
++        0,
++        &[
++            PIPE_CLEAR_COLOR0,
++            color[0],
++            color[1],
++            color[2],
++            color[3],
++            0,
++            0,
++            0,
++        ],
++    ));
++    let stream: Vec<u8> = stream
++        .iter()
++        .flat_map(|dword| dword.to_le_bytes())
++        .collect();
++    let submit = command(
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
++        CTX,
++        virtio_gpu_cmd_submit {
++            size: (stream.len() as u32).into(),
++            num_in_fences: 0.into(),
++        },
++        &stream,
++    );
++    assert_eq!(response_type(&send(submit, 24)), ok, "SUBMIT_3D");
++
++    let transfer = command(
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D,
++        CTX,
++        virtio_gpu_transfer_host_3d {
++            box_: virtio_gpu_box {
++                x: 0.into(),
++                y: 0.into(),
++                z: 0.into(),
++                w: 2.into(),
++                h: 1.into(),
++                d: 1.into(),
++            },
++            offset: 0.into(),
++            resource_id: RES.into(),
++            level: 0.into(),
++            stride: 8.into(),
++            layer_stride: 0.into(),
++        },
++        &[],
++    );
++    assert_eq!(
++        response_type(&send(transfer, 24)),
++        ok,
++        "TRANSFER_FROM_HOST_3D"
++    );
++
++    let mut pixels = [0u8; 8];
++    mem.read_slice(&mut pixels, GuestAddress(BACKING)).unwrap();
++    assert_eq!(pixels, [0x33, 0x66, 0x99, 0xff, 0x33, 0x66, 0x99, 0xff]);
++}
+-- 
+2.43.0
+
