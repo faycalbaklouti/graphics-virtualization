@@ -1,23 +1,25 @@
-From 7cc889e5b8d30c66930d7be2877994e4362c37d9 Mon Sep 17 00:00:00 2001
+From 500a399a725fcd524a799ef119d4c0b172a83c00 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 19:15:30 +0000
 Subject: [PATCH] Keep guest memory mapped while rutabaga can use it
 
 Guest-backed blobs are handed to rutabaga as raw pointers, and the pointer guard that produced each pointer was dropped in the same statement. With Xen grant mappings the guard owns the mapping, so the pages were unmapped while rutabaga, or a cross-domain context the resource was attached to, still held the pointer. The cross-domain rings are such blobs.
 
-Keep the guards with the resource. A cross-domain context takes the pointers over on attach and rutabaga does not detach on unref, so detach the resource from every context before releasing it and drop the guards only afterwards. The renderer is declared before the resource table so that contexts and their worker threads are gone before a page is unmapped at teardown. A resource that cannot be released keeps its mapping.
+Keep the guards with the resource. A cross-domain context takes the pointers over on attach and rutabaga does not detach on unref, so detach the resource from every context before releasing it and drop the guards only afterwards. The renderer is declared before the resource table so that at teardown each context is dropped, and joins its worker thread, before a page is unmapped. A resource that cannot be released keeps its mapping. When the guest detaches the backing of a resource that a context can see, the guards stay until the last such context is detached or destroyed, or the resource is released.
 
 Refuse to replace the backing of a resource that a context can see: the server cannot tell which pointers that context took, and keeping every earlier set mapped would let a guest grow its mappings without bound.
 
+Not covered: rutabaga_gfx (0.1.85, and 0.1.90) accepts a second CROSS_DOMAIN_CMD_INIT on a context. It replaces the context's state while the first worker may still be running. Depending on the channel type, that worker is either left running without being joined, or dropping the context waits for it forever. This needs a fix in rutabaga.
+
 Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 ---
- vhost-device-gpu/src/renderer.rs        | 89 +++++++++++++++++------
- vhost-device-gpu/tests/guest_backing.rs | 95 +++++++++++++++++++++++++
- 2 files changed, 163 insertions(+), 21 deletions(-)
+ vhost-device-gpu/src/renderer.rs        | 101 ++++++++++++---
+ vhost-device-gpu/tests/guest_backing.rs | 156 ++++++++++++++++++++++++
+ 2 files changed, 241 insertions(+), 16 deletions(-)
  create mode 100644 vhost-device-gpu/tests/guest_backing.rs
 
 diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
-index cb45136..943297f 100644
+index cb45136..4b10da3 100644
 --- a/vhost-device-gpu/src/renderer.rs
 +++ b/vhost-device-gpu/src/renderer.rs
 @@ -6,7 +6,7 @@
@@ -29,6 +31,21 @@ index cb45136..943297f 100644
      env,
      ffi::c_void,
      os::fd::{AsFd as _, FromRawFd as _},
+@@ -16,10 +16,10 @@ use std::{
+ 
+ use log::{debug, error, warn};
+ use rutabaga_gfx::{
+-    Rutabaga, RutabagaBuilder, RutabagaFence, RutabagaFenceHandler, RutabagaIntoRawDescriptor as _,
+-    RutabagaIovec, RutabagaPath, RUTABAGA_HANDLE_TYPE_MEM_DMABUF, RUTABAGA_MAP_ACCESS_MASK,
+-    RUTABAGA_MAP_ACCESS_READ, RUTABAGA_MAP_ACCESS_RW, RUTABAGA_MAP_ACCESS_WRITE,
+-    RUTABAGA_MAP_CACHE_MASK, RUTABAGA_PATH_TYPE_WAYLAND,
++    Rutabaga, RutabagaBuilder, RutabagaError, RutabagaFence, RutabagaFenceHandler,
++    RutabagaIntoRawDescriptor as _, RutabagaIovec, RutabagaPath, RUTABAGA_HANDLE_TYPE_MEM_DMABUF,
++    RUTABAGA_MAP_ACCESS_MASK, RUTABAGA_MAP_ACCESS_READ, RUTABAGA_MAP_ACCESS_RW,
++    RUTABAGA_MAP_ACCESS_WRITE, RUTABAGA_MAP_CACHE_MASK, RUTABAGA_PATH_TYPE_WAYLAND,
+ };
+ use vhost::vhost_user::{
+     message::{VhostUserMMap, VhostUserMMapFlags},
 @@ -29,7 +29,9 @@ use vhost_user_backend::{VringRwLock, VringT as _};
  use virtio_bindings::virtio_gpu::{
      virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE, VIRTIO_GPU_BLOB_MEM_HOST3D,
@@ -40,34 +57,29 @@ index cb45136..943297f 100644
  use vmm_sys_util::eventfd::EventFd;
  
  pub const RUTABAGA_HANDLE_TYPE_MEM_SHM: u32 = 0x0004; // XXX: not reexported
-@@ -101,37 +103,43 @@ fn create_fence_handler(
+@@ -101,10 +103,13 @@ fn create_fence_handler(
      })
  }
  
--fn sglist_to_rutabaga_iovecs(
-+/// Maps guest memory for rutabaga, which keeps only the bare pointers.
-+///
-+/// With Xen grant mappings a guard maps its pages when it is created and unmaps them when
-+/// it is dropped, so the caller must keep every returned guard until rutabaga can no longer
-+/// use the matching pointer.
-+fn map_guest_backing(
++/// Rutabaga keeps only the bare pointers. With Xen grant mappings a guard maps its pages
++/// when it is created and unmaps them when it is dropped, so the caller must keep every
++/// returned guard until rutabaga can no longer use the matching pointer.
+ fn sglist_to_rutabaga_iovecs(
      vecs: &[(GuestAddress, usize)],
      mem: &GuestMemoryMmap,
 -) -> std::result::Result<Vec<RutabagaIovec>, ()> {
--    if vecs
--        .iter()
--        .any(|&(addr, len)| mem.get_slice(addr, len).is_err())
--    {
--        return Err(());
--    }
--
--    let mut rutabaga_iovecs: Vec<RutabagaIovec> = Vec::new();
 +) -> std::result::Result<(Vec<RutabagaIovec>, Vec<PtrGuardMut>), ()> {
-+    let mut rutabaga_iovecs = Vec::new();
+     if vecs
+         .iter()
+         .any(|&(addr, len)| mem.get_slice(addr, len).is_err())
+@@ -113,25 +118,45 @@ fn sglist_to_rutabaga_iovecs(
+     }
+ 
+     let mut rutabaga_iovecs: Vec<RutabagaIovec> = Vec::new();
 +    let mut guards = Vec::new();
      for &(addr, len) in vecs {
 -        let slice = mem.get_slice(addr, len).unwrap();
-+        let guard = mem.get_slice(addr, len).map_err(|_| ())?.ptr_guard_mut();
++        let guard = mem.get_slice(addr, len).unwrap().ptr_guard_mut();
          rutabaga_iovecs.push(RutabagaIovec {
 -            base: slice.ptr_guard_mut().as_ptr().cast::<c_void>(),
 +            base: guard.as_ptr().cast::<c_void>(),
@@ -87,18 +99,30 @@ index cb45136..943297f 100644
      shmem_offset: Option<u64>,
 +    /// Keeps the guest pages mapped while rutabaga holds pointers into them.
 +    backing: Vec<PtrGuardMut>,
++    /// Whether `backing` is still attached in rutabaga. After a detach, the guards stay only
++    /// for the contexts that may have taken the pointers.
++    backing_attached: bool,
 +    /// Contexts this resource is attached to. A cross-domain context takes over the guest
 +    /// pointers on attach and keeps them until it is detached or destroyed.
 +    contexts: BTreeSet<u32>,
++}
++
++impl VirtioGpuResource {
++    /// Unmaps the backing once neither rutabaga nor a context can hold its pointers.
++    fn release_unused_backing(&mut self) {
++        if !self.backing_attached && self.contexts.is_empty() {
++            self.backing.clear();
++        }
++    }
  }
  
  pub struct Renderer {
-+    // Declared before the resources so that it is dropped first: every context and its
-+    // worker thread is gone before a guest page is unmapped.
++    // Declared before the resources so that it is dropped first: each context, and the
++    // worker thread it joins when dropped, is gone before a guest page is unmapped.
      rutabaga: Rutabaga,
      resources: BTreeMap<u32, VirtioGpuResource>,
      fence_state: Arc<Mutex<FenceState>>,
-@@ -182,12 +190,21 @@ impl Renderer {
+@@ -182,12 +207,21 @@ impl Renderer {
      }
  
      pub fn unref_resource(&mut self, resource_id: u32) -> VirtioGpuResult {
@@ -122,24 +146,26 @@ index cb45136..943297f 100644
          Ok(OkNoData)
      }
  
-@@ -197,13 +214,30 @@ impl Renderer {
+@@ -197,13 +231,31 @@ impl Renderer {
          mem: &GuestMemoryMmap,
          vecs: Vec<(GuestAddress, usize)>,
      ) -> VirtioGpuResult {
 -        let rutabaga_iovecs = sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?;
++        let (rutabaga_iovecs, guards) =
++            sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?;
 +        let resource = self
 +            .resources
 +            .get_mut(&resource_id)
-+            .ok_or(ErrInvalidResourceId)?;
++            .ok_or(ErrRutabaga(RutabagaError::InvalidResourceId))?;
 +        // A context may still use the current pointers, and which ones it took is not
 +        // visible here. Keeping every earlier set mapped would let a guest grow its
 +        // mappings without bound, so refuse instead.
 +        if !resource.backing.is_empty() && !resource.contexts.is_empty() {
 +            return Err(ErrUnspec);
 +        }
-+        let (rutabaga_iovecs, guards) = map_guest_backing(&vecs[..], mem).map_err(|_| ErrUnspec)?;
          self.rutabaga.attach_backing(resource_id, rutabaga_iovecs)?;
 +        resource.backing = guards;
++        resource.backing_attached = true;
          Ok(OkNoData)
      }
  
@@ -147,19 +173,19 @@ index cb45136..943297f 100644
          self.rutabaga.detach_backing(resource_id)?;
 +        if let Some(resource) = self.resources.get_mut(&resource_id) {
 +            // A context that took the pointers on attach keeps them until it is detached.
-+            if resource.contexts.is_empty() {
-+                resource.backing.clear();
-+            }
++            resource.backing_attached = false;
++            resource.release_unused_backing();
 +        }
          Ok(OkNoData)
      }
  
-@@ -234,16 +268,25 @@ impl Renderer {
+@@ -234,16 +286,27 @@ impl Renderer {
  
      pub fn destroy_context(&mut self, ctx_id: u32) -> VirtioGpuResult {
          self.rutabaga.destroy_context(ctx_id)?;
 +        for resource in self.resources.values_mut() {
 +            resource.contexts.remove(&ctx_id);
++            resource.release_unused_backing();
 +        }
          Ok(OkNoData)
      }
@@ -176,11 +202,12 @@ index cb45136..943297f 100644
          self.rutabaga.context_detach_resource(ctx_id, resource_id)?;
 +        if let Some(resource) = self.resources.get_mut(&resource_id) {
 +            resource.contexts.remove(&ctx_id);
++            resource.release_unused_backing();
 +        }
          Ok(OkNoData)
      }
  
-@@ -335,12 +378,14 @@ impl Renderer {
+@@ -335,12 +398,15 @@ impl Renderer {
          mem: &GuestMemoryMmap,
      ) -> VirtioGpuResult {
          let mut rutabaga_iovecs = None;
@@ -191,27 +218,29 @@ index cb45136..943297f 100644
          } else if blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D {
 -            rutabaga_iovecs =
 -                Some(sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?);
-+            let (iovecs, guards) = map_guest_backing(&vecs[..], mem).map_err(|_| ErrUnspec)?;
++            let (iovecs, guards) =
++                sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?;
 +            rutabaga_iovecs = Some(iovecs);
 +            backing = guards;
          }
  
          self.rutabaga.resource_create_blob(
-@@ -360,6 +405,8 @@ impl Renderer {
+@@ -360,6 +426,9 @@ impl Renderer {
              id: resource_id,
              size,
              shmem_offset: None,
 +            backing,
++            backing_attached: true,
 +            contexts: BTreeSet::new(),
          };
  
          // Rely on rutabaga to check for duplicate resource ids.
 diff --git a/vhost-device-gpu/tests/guest_backing.rs b/vhost-device-gpu/tests/guest_backing.rs
 new file mode 100644
-index 0000000..c2ca1e4
+index 0000000..78709d2
 --- /dev/null
 +++ b/vhost-device-gpu/tests/guest_backing.rs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,156 @@
 +// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 +use assert_matches::assert_matches;
 +use qubes_virtgpu_host::{protocol::GpuResponse, renderer::Renderer, GpuConfigBuilder};
@@ -272,23 +301,30 @@ index 0000000..c2ca1e4
 +}
 +
 +#[test]
-+fn released_guest_buffer_is_detached_from_its_context() {
++fn released_guest_buffer_is_detached_from_every_context() {
 +    let mut f = Fixture::new();
 +    f.attached_guest_blob(1, 7, 0x6000);
 +    f.attached_guest_blob(2, 8, 0x7000);
++    // Both buffers are attached to both contexts.
++    f.renderer.context_attach_resource(2, 7).unwrap();
++    f.renderer.context_attach_resource(1, 8).unwrap();
 +
 +    f.renderer.unref_resource(8).unwrap();
 +
-+    // Control: the buffer that was kept is still known to its context.
-+    f.renderer
-+        .submit_command(1, &mut init_command(7), &[])
-+        .unwrap();
-+    // The released buffer must be gone from its context, not only from the resource table:
-+    // the context would otherwise keep a pointer to guest pages that are no longer mapped.
-+    assert_matches!(
-+        f.renderer.submit_command(2, &mut init_command(8), &[]),
-+        Err(GpuResponse::ErrRutabaga(RutabagaError::InvalidResourceId))
-+    );
++    // The released buffer must be gone from each context, not only from the resource table:
++    // a context would otherwise keep a pointer to guest pages that are no longer mapped.
++    for ctx in [1, 2] {
++        assert_matches!(
++            f.renderer.submit_command(ctx, &mut init_command(8), &[]),
++            Err(GpuResponse::ErrRutabaga(RutabagaError::InvalidResourceId))
++        );
++    }
++    // Control: the buffer that was kept is still known to both contexts.
++    for ctx in [1, 2] {
++        f.renderer
++            .submit_command(ctx, &mut init_command(7), &[])
++            .unwrap();
++    }
 +}
 +
 +#[test]
@@ -304,6 +340,60 @@ index 0000000..c2ca1e4
 +    // took. Keeping every earlier page mapped would be unbounded, so the server refuses.
 +    assert_matches!(
 +        f.renderer.attach_backing(9, &f.mem, other_page()),
++        Err(GpuResponse::ErrUnspec)
++    );
++}
++
++#[test]
++fn detached_backing_is_released_with_its_last_context() {
++    let mut f = Fixture::new();
++    f.attached_guest_blob(5, 12, 0x6000);
++    f.attached_guest_blob(6, 13, 0x7000);
++    // The contexts may hold the detached pages, so they stay mapped until each context lets go
++    // of them: context 5 by detaching its buffer, context 6 by being destroyed.
++    f.renderer.detach_backing(12).unwrap();
++    f.renderer.detach_backing(13).unwrap();
++    f.renderer.context_detach_resource(5, 12).unwrap();
++    f.renderer.destroy_context(6).unwrap();
++    f.renderer.context_attach_resource(5, 12).unwrap();
++    f.renderer.context_attach_resource(5, 13).unwrap();
++    // Nothing holds the detached pages any more, so new backing must not be refused as if
++    // they were still in use.
++    for (resource, page) in [(12, 0x8000), (13, 0x9000)] {
++        f.renderer
++            .attach_backing(resource, &f.mem, vec![(GuestAddress(page), 0x1000)])
++            .unwrap();
++    }
++}
++
++#[test]
++fn detached_backing_stays_mapped_while_a_context_may_use_it() {
++    let mut f = Fixture::new();
++    f.attached_guest_blob(5, 12, 0x6000);
++    // Context 5 took the pointers on attach, so detaching the backing must not unmap them.
++    // The server keeps them, and new backing is refused as for backing a context can see.
++    f.renderer.detach_backing(12).unwrap();
++    assert_matches!(
++        f.renderer
++            .attach_backing(12, &f.mem, vec![(GuestAddress(0x7000), 0x1000)]),
++        Err(GpuResponse::ErrUnspec)
++    );
++}
++
++#[test]
++fn attached_backing_stays_mapped_after_its_last_context() {
++    let mut f = Fixture::new();
++    f.attached_guest_blob(5, 12, 0x6000);
++    // The backing is still attached, and rutabaga may still hold its pointers and hand them to
++    // the next context, so the pages stay mapped when the last context lets go.
++    f.renderer.context_detach_resource(5, 12).unwrap();
++    f.renderer
++        .create_context(6, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++        .unwrap();
++    f.renderer.context_attach_resource(6, 12).unwrap();
++    assert_matches!(
++        f.renderer
++            .attach_backing(12, &f.mem, vec![(GuestAddress(0x7000), 0x1000)]),
 +        Err(GpuResponse::ErrUnspec)
 +    );
 +}

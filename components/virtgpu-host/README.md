@@ -29,17 +29,32 @@ These two commands are deliberately **not** automatically chained: an administra
 
 **Clean stop on the private ISO lab:** the original launcher returned status 1 on a requested `SIGTERM`. Its process and socket went away, but systemd retained the transient unit as failed and refused to start a later unit with that name. The launcher now treats `SIGTERM` as a normal stop; cleanup still reports a failure if it cannot remove its owned directory. In the [repeat live run](../../evidence/cpu-frame-blocked-receipts.tar.xz), the server started for the manually selected guest, answered the guest's capability query, and its unit was `not-found` after stopping. This fixes repeat use of the launcher, not automatic backend lifecycle management.
 
+## Native profile without legacy renderers (Qubes issue 8969)
+
+The `native` profile of this directory's `Containerfile` builds virglrenderer from source at `7b0f9d6a` with `-Dvrend=false -Dvenus=false -Dvideo=false` and only the AMD and Intel DRM native contexts, and links the server against it. Fedora's package is not used: its virglrenderer 1.3.0 contains the OpenGL renderer. The `vrend` build option is in virglrenderer's main branch, not in the 1.3.0 release.
+
+The build fails if any source file under `src/vrend/` or `src/venus/` was compiled, if the library contains a string starting with `vrend_`, or if it lacks virglrenderer's "vrend OpenGL renderer is not compiled in" message. Exported symbols cannot tell the two builds apart: Fedora's library exports no `vrend_` symbol either. The same string check rejects Fedora's library, which holds 51 such strings. The vtest server that the build produces is not installed. [Record](../../evidence/native-only-virglrenderer.txt).
+
+**Not tested:** the native profile was built and its unit tests passed; it was not run against a GPU, because none was available. The `cross-domain` profile is unchanged and links no virglrenderer; rebuilt from this recipe, it gives the same binary as the lab run, byte for byte.
+
 ## Keeping guest memory mapped (patch 0003)
 
-The server hands guest-backed buffers to rutabaga as raw pointers. Before [0003](0003-keep-guest-memory-mapped.patch) it dropped the vm-memory guard that maps each Xen grant in the same statement, so the pages were unmapped while rutabaga and the cross-domain rings still pointed into them. 0003 keeps the guards with the resource, detaches a resource from its contexts before releasing it, and refuses to replace backing that a context can see, so a guest cannot make the server keep earlier mappings without bound.
+The server hands guest-backed buffers to rutabaga as raw pointers. Before [0003](0003-keep-guest-memory-mapped.patch) it dropped the vm-memory guard that maps each Xen grant in the same statement. So the pages were unmapped while rutabaga and the cross-domain rings still pointed into them. 0003 keeps the guards with the resource and detaches a resource from its contexts before releasing it. It refuses to replace backing that a context can see, so a guest cannot make the server keep earlier mappings without bound. After the guest detaches the backing, the guards stay until the last context that may hold the pointers is detached or destroyed.
 
-| Check | Without 0003 | With 0003 |
+| Check | Result | Evidence |
 |---|---|---|
-| `tests/guest_backing.rs`: a released buffer is detached from its context | fails: `Ok(OkNoData)` | passes |
-| `tests/guest_backing.rs`: backing a context can see is not replaced | fails: `Ok(OkNoData)` | passes |
-| All tests, native and cross-domain-only profiles, `--features xen` | 9 + 1 pass, 2 new fail | 9 + 1 + 2 pass; `cargo fmt --check` clean |
-| Live, private Xen lab: server grant mappings while a guest buffer exists | [unchanged at 6](../../evidence/private-xen-frame-before-0003.txt) | [6 to 7, back to 6 on release](../../evidence/private-xen-frame.txt) |
+| `tests/guest_backing.rs`, 5 tests, on upstream plus 0001 and 0002 | 4 fail (`Ok(OkNoData)` where the patched server refuses or has detached); the 5th, a regression test for the first published 0003, passes | [test record](../../evidence/guest-memory-mapped-tests.txt) |
+| The same tests on the first published 0003 and on revision 2 | each fails the 5th test: detached backing stayed mapped, and new backing was refused, after the last context had let go of it | same |
+| The same tests on four one-line breakages of the final patch (detach only one context; unmap at detach; ignore that rutabaga still holds the backing; keep detached backing after the context is destroyed) | each breakage fails exactly one test, a different one for each | same |
+| All tests, native and cross-domain-only profiles, `--features xen` | 9 + 1 + 5 pass; `cargo fmt --check` clean | same |
+| Live, private Xen lab: server grant mappings while a guest buffer exists | without 0003: [unchanged at 6](../../evidence/private-xen-frame-before-0003.txt); with the final patch: [6 to 7, back to 6 on release](../../evidence/private-xen-frame-least-privilege.txt) | links |
 
-Both servers come from this directory's `Containerfile` (`FEDORA=41`, `PROFILE=cross-domain`, `TRANSPORT=xen`); the only difference is the 0003 step. Pristine `b81683f9` plus 0001 to 0003 gave the tested tree exactly.
+Every server in the table comes from this directory's `Containerfile` (`FEDORA=41`, `PROFILE=cross-domain`, `TRANSPORT=xen`). Pristine `b81683f9` plus 0001 to 0003 gives the tested tree exactly. The tests run in ordinary memory, so they check which pointers the server keeps, not Xen grant mappings; the live run checks the mappings.
 
-**Not changed:** no limit on how much guest memory one server keeps mapped, which is a policy decision; the panic in vm-memory 0.18.0 when a grant cannot be mapped; and the order of detach and release against virglrenderer in native builds, which needs a GPU to test. **Review:** both independent reviews of 0003 ended without a verdict (one provider safeguard stop, one run that produced no output), so the change has not had a completed independent review.
+**Not changed:**
+- There is no limit on how much guest memory one server keeps mapped. That is a policy decision.
+- vm-memory 0.18.0 panics when a grant cannot be mapped.
+- rutabaga_gfx 0.1.85, and 0.1.90, accept a second `CROSS_DOMAIN_CMD_INIT` on one context and replace its state while the first worker may still run. Depending on the channel type, that worker is either left running without being joined, or destroying the context waits for it forever. A guest can trigger this; it needs a fix in rutabaga.
+- In the native profile, virglrenderer holds the iovec array that rutabaga passed at blob creation (`virgl_resource_create_from_iov`). A cross-domain context that takes the resource's iovecs on attach frees that array when it is detached, while virglrenderer may still point to it. The pinned DRM native contexts did not read a resource's iovecs in the code read, but this needs a fix in rutabaga, and a GPU to test.
+
+**Review:** the first Fable and Opus reviews were stopped by a provider safeguard. A direct Gemini review of revision 2 confirmed the release bug that the final revision fixes. A Claude Opus review of the final server code (the Fable lane fell back to Opus) found the release safe, and pointed out that two of its conditions had no test that could fail. Two tests added since then cover them, and the release test now also covers a destroyed context; a [breakage of each condition](../../evidence/guest-memory-mapped-tests.txt) fails one of them. Each review read the code; none ran it.
