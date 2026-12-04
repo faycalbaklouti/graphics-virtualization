@@ -27,7 +27,8 @@ One input directory (manifest SHA-256 `9491986857...`, every file hashed), Xen `
 | Frame `2e8b57`, checked outside the lab | not run | 32768 of 32768 pixels in one 256x128 rectangle, rest `000000` | [verdict](../../evidence/private-xen-frame-verify.json) |
 | Frame `6a5acd`, a second client | not run | same | [verdict](../../evidence/private-xen-frame-verify.json) |
 | Opted-out disposable, same toolstack and kernel | | no libvirt video model, no XenBus device, zero virtio GPUs | [control](../../evidence/private-xen-frame-control.txt) |
-| Final patch, least-privilege sandbox: mappings, and frames `8a2be2` and `ffa500` checked outside the lab | | 6, 7, 6; 8 while each frame is shown; 32768 of 32768 pixels for each frame | [run](../../evidence/private-xen-frame-least-privilege.txt), [verdict](../../evidence/private-xen-frame-least-privilege-verify.json) |
+| Revision 3 of the patch, least-privilege sandbox: mappings, and frames `8a2be2` and `ffa500` checked outside the lab | | 6, 7, 6; 8 while each frame is shown; 32768 of 32768 pixels for each frame | [run](../../evidence/private-xen-frame-least-privilege.txt), [verdict](../../evidence/private-xen-frame-least-privilege-verify.json) |
+| Final patch (server `be688bcf`), same sandbox: frames `4682b4` and `daa520` | | the same: 6, 7, 6; 8 per frame; 32768 of 32768 pixels each | [run](../../evidence/private-xen-frame-final.txt), [verdict](../../evidence/private-xen-frame-final-verify.json) |
 
 Without the patch, the guest buffer exists but the server holds no mapping for it: the pointer rutabaga keeps is already unmapped, so a ring message from the host would be written through it. The harness stops there and does not run frames on that server. The checker rejects a colour one step off and the pre-fix log, which has no capture.
 

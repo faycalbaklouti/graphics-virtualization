@@ -1,4 +1,4 @@
-# qubes-virtgpu-host patch 0003: tests/guest_backing.rs on each revision and on four mutants
+# qubes-virtgpu-host patch 0003: tests/guest_backing.rs on each revision and on six breakages
 # Build host, rootless podman, --network=none; image with rustc 1.100.0 (0ef1bc386 2026-11-09) (Fedora 1.100.0-1.fc44),cargo 1.100.0 (3acc79c0c 2026-11-05) (Fedora 1.100.0-1.fc44)
 # Every run below cleans the package first, then compiles it (its log has 'Compiling qubes-virtgpu-host').
 # Profile: --no-default-features --features xen (cross-domain only), the profile the Xen lab runs.
@@ -8,97 +8,131 @@
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... FAILED
 test backing_seen_by_a_context_is_not_replaced ... FAILED
-test detached_backing_is_released_with_its_last_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
 test detached_backing_stays_mapped_while_a_context_may_use_it ... FAILED
 test released_guest_buffer_is_detached_from_every_context ... FAILED
   assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
   assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
-  assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
   assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrRutabaga(RutabagaError::InvalidResourceId))`
-test result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
+test result: FAILED. 2 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
 == r1: 7cc889e5b8d30c66930d7be2877994e4362c37d9 0003 as first published (commit b8d368e of this repository)
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... FAILED
+test detached_backing_is_released_when_its_context_detaches ... FAILED
+test detached_backing_is_released_when_its_context_is_destroyed ... FAILED
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... ok
   called `Result::unwrap()` on an `Err` value: ErrUnspec
-test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  called `Result::unwrap()` on an `Err` value: ErrUnspec
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
 == r2: 4c375df869c99fd08726894403fb6d3a74cfa745 0003 revision 2
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... FAILED
+test detached_backing_is_released_when_its_context_detaches ... FAILED
+test detached_backing_is_released_when_its_context_is_destroyed ... FAILED
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... ok
   called `Result::unwrap()` on an `Err` value: ErrUnspec
-test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+  called `Result::unwrap()` on an `Err` value: ErrUnspec
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== final: 500a399a725fcd524a799ef119d4c0b172a83c00 0003 as exported now
+== final: bda8131f40ce346302baa2f844d9e95befd40a79 0003 as exported now
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... ok
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== mut-if-let: 500a399a: unref detaches only the first context (while let -> if let)
+== mut-if-let: bda8131f: unref detaches only the first context (while let -> if let)
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... FAILED
   assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrRutabaga(RutabagaError::InvalidResourceId))`
-test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== mut-detach-clears: 500a399a: DETACH_BACKING unmaps at once, even while a context may hold the pages
+== mut-detach-clears: bda8131f: DETACH_BACKING unmaps at once, even while a context may hold the pages
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
 test detached_backing_stays_mapped_while_a_context_may_use_it ... FAILED
 test released_guest_buffer_is_detached_from_every_context ... ok
   assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
-test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== mut-release-ignores-attached: 500a399a: the last context's release ignores that rutabaga still holds the backing
+== mut-release-ignores-attached: bda8131f: the last context's release ignores that rutabaga still holds the backing
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... FAILED
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... ok
   assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
-test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== mut-destroy-keeps: 500a399a: CTX_DESTROY does not release detached backing
+== mut-destroy-keeps: bda8131f: CTX_DESTROY does not release detached backing
 compiled: 1
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... FAILED
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... FAILED
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... ok
   called `Result::unwrap()` on an `Err` value: ErrUnspec
-test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== all tests, both profiles, on the final tree (amend4c-tests.log)
+== mut-detach-keeps: bda8131f: CTX_DETACH_RESOURCE does not release detached backing
+compiled: 1
+test attached_backing_stays_mapped_after_its_last_context ... ok
+test backing_seen_by_a_context_is_not_replaced ... ok
+test detached_backing_is_released_when_its_context_detaches ... FAILED
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
+test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
+test released_guest_buffer_is_detached_from_every_context ... ok
+  called `Result::unwrap()` on an `Err` value: ErrUnspec
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== mut-context-detach-clears: bda8131f: CTX_DETACH_RESOURCE unmaps the backing even while another context is attached
+compiled: 1
+test attached_backing_stays_mapped_after_its_last_context ... FAILED
+test backing_seen_by_a_context_is_not_replaced ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
+test detached_backing_stays_mapped_while_a_context_may_use_it ... FAILED
+test released_guest_buffer_is_detached_from_every_context ... ok
+  assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
+  assertion failed: `Ok(OkNoData)` does not match `Err(GpuResponse::ErrUnspec)`
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+== all tests, both profiles, on the final tree (amend5-tests.log)
 FMT_OK
 NATIVE_OK
 CROSS_OK
       4 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
       2 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-      2 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+      2 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
       2 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-== the Fedora 41 lab recipe (components/virtgpu-host/Containerfile, PROFILE=cross-domain TRANSPORT=xen) with this patch (server-image-5c.log)
+== the Fedora 41 lab recipe (components/virtgpu-host/Containerfile, PROFILE=cross-domain TRANSPORT=xen) with this patch (server-image-6.log)
 test attached_backing_stays_mapped_after_its_last_context ... ok
 test backing_seen_by_a_context_is_not_replaced ... ok
-test detached_backing_is_released_with_its_last_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
 test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
 test released_guest_buffer_is_detached_from_every_context ... ok
-server binary sha256 3e581b094d355bd9c08ad5b670343d2ef3fea7ce5f06f45b9f349a2320891339, identical to the binary of evidence/private-xen-frame-least-privilege.txt
+server binary sha256 be688bcf836bdbeb89e281552bddb1fe06496c95cdcc71d2e7da3e57a332b788, the binary of evidence/private-xen-frame-final.txt

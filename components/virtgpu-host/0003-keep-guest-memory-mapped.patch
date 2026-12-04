@@ -1,4 +1,4 @@
-From 500a399a725fcd524a799ef119d4c0b172a83c00 Mon Sep 17 00:00:00 2001
+From bda8131f40ce346302baa2f844d9e95befd40a79 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 19:15:30 +0000
 Subject: [PATCH] Keep guest memory mapped while rutabaga can use it
@@ -13,13 +13,13 @@ Not covered: rutabaga_gfx (0.1.85, and 0.1.90) accepts a second CROSS_DOMAIN_CMD
 
 Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 ---
- vhost-device-gpu/src/renderer.rs        | 101 ++++++++++++---
- vhost-device-gpu/tests/guest_backing.rs | 156 ++++++++++++++++++++++++
- 2 files changed, 241 insertions(+), 16 deletions(-)
+ vhost-device-gpu/src/renderer.rs        | 101 +++++++++++---
+ vhost-device-gpu/tests/guest_backing.rs | 176 ++++++++++++++++++++++++
+ 2 files changed, 261 insertions(+), 16 deletions(-)
  create mode 100644 vhost-device-gpu/tests/guest_backing.rs
 
 diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
-index cb45136..4b10da3 100644
+index cb45136..cb5120a 100644
 --- a/vhost-device-gpu/src/renderer.rs
 +++ b/vhost-device-gpu/src/renderer.rs
 @@ -6,7 +6,7 @@
@@ -99,8 +99,8 @@ index cb45136..4b10da3 100644
      shmem_offset: Option<u64>,
 +    /// Keeps the guest pages mapped while rutabaga holds pointers into them.
 +    backing: Vec<PtrGuardMut>,
-+    /// Whether `backing` is still attached in rutabaga. After a detach, the guards stay only
-+    /// for the contexts that may have taken the pointers.
++    /// Whether `backing` is still attached in rutabaga. After a detach, the guards stay while
++    /// any context is attached: the server cannot tell which context took the pointers.
 +    backing_attached: bool,
 +    /// Contexts this resource is attached to. A cross-domain context takes over the guest
 +    /// pointers on attach and keeps them until it is detached or destroyed.
@@ -237,10 +237,10 @@ index cb45136..4b10da3 100644
          // Rely on rutabaga to check for duplicate resource ids.
 diff --git a/vhost-device-gpu/tests/guest_backing.rs b/vhost-device-gpu/tests/guest_backing.rs
 new file mode 100644
-index 0000000..78709d2
+index 0000000..acf755f
 --- /dev/null
 +++ b/vhost-device-gpu/tests/guest_backing.rs
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,176 @@
 +// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
 +use assert_matches::assert_matches;
 +use qubes_virtgpu_host::{protocol::GpuResponse, renderer::Renderer, GpuConfigBuilder};
@@ -345,34 +345,54 @@ index 0000000..78709d2
 +}
 +
 +#[test]
-+fn detached_backing_is_released_with_its_last_context() {
++fn detached_backing_is_released_when_its_context_detaches() {
 +    let mut f = Fixture::new();
 +    f.attached_guest_blob(5, 12, 0x6000);
-+    f.attached_guest_blob(6, 13, 0x7000);
-+    // The contexts may hold the detached pages, so they stay mapped until each context lets go
-+    // of them: context 5 by detaching its buffer, context 6 by being destroyed.
++    // The context may hold the detached pages, so they stay mapped until it detaches the buffer.
 +    f.renderer.detach_backing(12).unwrap();
-+    f.renderer.detach_backing(13).unwrap();
 +    f.renderer.context_detach_resource(5, 12).unwrap();
-+    f.renderer.destroy_context(6).unwrap();
 +    f.renderer.context_attach_resource(5, 12).unwrap();
-+    f.renderer.context_attach_resource(5, 13).unwrap();
 +    // Nothing holds the detached pages any more, so new backing must not be refused as if
 +    // they were still in use.
-+    for (resource, page) in [(12, 0x8000), (13, 0x9000)] {
-+        f.renderer
-+            .attach_backing(resource, &f.mem, vec![(GuestAddress(page), 0x1000)])
-+            .unwrap();
-+    }
++    f.renderer
++        .attach_backing(12, &f.mem, vec![(GuestAddress(0x8000), 0x1000)])
++        .unwrap();
++}
++
++#[test]
++fn detached_backing_is_released_when_its_context_is_destroyed() {
++    let mut f = Fixture::new();
++    f.attached_guest_blob(6, 13, 0x7000);
++    f.renderer.detach_backing(13).unwrap();
++    // The destroyed context was the last one that could hold the detached pages.
++    f.renderer.destroy_context(6).unwrap();
++    f.renderer
++        .create_context(7, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++        .unwrap();
++    f.renderer.context_attach_resource(7, 13).unwrap();
++    f.renderer
++        .attach_backing(13, &f.mem, vec![(GuestAddress(0x9000), 0x1000)])
++        .unwrap();
 +}
 +
 +#[test]
 +fn detached_backing_stays_mapped_while_a_context_may_use_it() {
 +    let mut f = Fixture::new();
 +    f.attached_guest_blob(5, 12, 0x6000);
-+    // Context 5 took the pointers on attach, so detaching the backing must not unmap them.
-+    // The server keeps them, and new backing is refused as for backing a context can see.
++    f.renderer
++        .create_context(6, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++        .unwrap();
++    f.renderer.context_attach_resource(6, 12).unwrap();
++    // Context 5 took the pointers when it was attached first. Neither detaching the backing
++    // nor detaching the other context may unmap them, and new backing is refused as for
++    // backing a context can see.
 +    f.renderer.detach_backing(12).unwrap();
++    assert_matches!(
++        f.renderer
++            .attach_backing(12, &f.mem, vec![(GuestAddress(0x7000), 0x1000)]),
++        Err(GpuResponse::ErrUnspec)
++    );
++    f.renderer.context_detach_resource(6, 12).unwrap();
 +    assert_matches!(
 +        f.renderer
 +            .attach_backing(12, &f.mem, vec![(GuestAddress(0x7000), 0x1000)]),
