@@ -8,9 +8,11 @@
 # the build host and passed to the container. virglrenderer has no native context for it, as it
 # has none for nvidia-drm: its DRM backends are msm, amdgpu, asahi, panfrost and i915.
 # The test (no_native_context.rs, below) builds the server's real device with capsets
-# cross-domain,drm and --gpu-device /dev/dri/renderD128 when that node exists, then sends
-# GET_CAPSET_INFO for indexes 0, 1 and 2 through rust-vmm's mock split queue and the real handler.
-# It runs inside the server's crate as a scratch test; it is not part of any patch.
+# cross-domain,drm and, when /dev/dri/renderD128 exists, the device path set through
+# GpuConfigBuilder::set_gpu_device, which is what --gpu-device calls. The server binary is not
+# started. It then sends GET_CAPSET_INFO for indexes 0, 1 and 2 through rust-vmm's mock split
+# queue and the real handler. It runs inside the server's crate as a scratch test; it is not
+# part of any patch.
 # Response type 0x1200 is VIRTIO_GPU_RESP_ERR_UNSPEC. Capset id 5 is CROSS_DOMAIN.
 # No guest, no Xen and no GPU are involved.
 
