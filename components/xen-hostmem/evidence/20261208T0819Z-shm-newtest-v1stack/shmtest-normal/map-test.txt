@@ -1,0 +1,22 @@
+PATTERN tag=5845534d4d415031 first_words=5845534d4d415031 5845534d4d415030
+STEP map-unaligned-offset rc=-1 errno=EINVAL
+STEP unmap-nothing-mapped rc=-1 errno=ENOENT
+STEP map rc=0 errno=0
+STEP map-overlapping rc=-1 errno=EBUSY
+STEP map-readonly-memfd rc=0 errno=0
+STEP unmap-readonly-memfd rc=0 errno=0
+STEP map-write-sealed rc=0 errno=0
+STEP unmap-write-sealed rc=0 errno=0
+STEP map-future-write-sealed rc=0 errno=0
+STEP unmap-future-write-sealed rc=0 errno=0
+STEP unmap-with-fd rc=0 errno=0
+STEP remap-after-unmap-with-fd rc=0 errno=0
+STEP map-second-fd rc=0 errno=0
+STEP restrict-with-foreign-map rc=0 errno=0
+STEP unmap-second-fd rc=-1 errno=EPERM
+PATTERN tag=5845534d4d415032 first_words=5845534d4d415032 5845534d4d415033
+ROLLBACK_PROBE at 08:19:55
+STEP rollback-keeps-other-fd rc=-1 errno=ENXIO
+PATTERN tag=5845534d4d415032 first_words=5845534d4d415032 5845534d4d415033
+STEP unmap rc=0 errno=0
+DONE

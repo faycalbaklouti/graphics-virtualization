@@ -1,0 +1,19 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+gfn=$(sed -n 's/.*shm\.gfn=\(0x[0-9a-fA-F]*\).*/\1/p' /proc/cmdline)
+reads=$(sed -n 's/.*shm\.reads=\([0-9]*\).*/\1/p' /proc/cmdline)
+addr=$(printf '0x%x' $((gfn * 4096)))
+echo "SHMTEST_BOOT gfn=$gfn addr=$addr kernel=$(uname -r)"
+i=0
+while [ "$i" -lt "$reads" ]; do
+    w0=$(devmem "$addr" 64 2>&1)
+    w1=$(devmem "$(printf '0x%x' $((addr + 8)))" 64 2>&1)
+    echo "SHMTEST_READ $i $(date +%T) $w0 $w1"
+    i=$((i + 1))
+    sleep 1
+done
+echo "SHMTEST_DONE"
+poweroff -f

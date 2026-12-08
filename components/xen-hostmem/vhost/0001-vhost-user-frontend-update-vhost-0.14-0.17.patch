@@ -1,0 +1,122 @@
+From eacc262ba38c88dbc4902e7210cc200628b84ef7 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:48:25 +0000
+Subject: [PATCH 1/4] vhost-user-frontend: update vhost: 0.14 -> 0.17
+
+vhost 0.17 implements the shared memory protocol: the SHMEM protocol
+feature, GET_SHMEM_CONFIG, and the SHMEM_MAP and SHMEM_UNMAP requests a
+backend sends to map its buffers into a shared memory region of the
+device. A frontend needs it to give a device host-visible memory, for
+example the virtio-gpu host-visible region.
+
+vhost 0.17 requires vm-memory 0.18, so move to vm-memory 0.18,
+virtio-queue 0.18 and vmm-sys-util 0.15 as well.
+
+vm-memory 0.18 moved region iteration, the two-argument range check and
+the host address lookup to the GuestMemoryBackend trait, renamed its
+error type to GuestMemoryError and dropped NoMemoryRegion. The only way
+VhostUserMemoryRegionInfo::from_guest_region fails is a region without
+a file, so report that as MissingRegionFd.
+
+The crate never used thiserror, and with vm-memory 0.18 cargo reports
+it as an unused dependency, so drop it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/Cargo.toml                    | 9 ++++-----
+ crates/vhost-user-frontend/src/lib.rs                    | 4 ++--
+ crates/vhost-user-frontend/src/vhost_user/mod.rs         | 4 +++-
+ .../vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs | 8 +++-----
+ 4 files changed, 12 insertions(+), 13 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/Cargo.toml b/crates/vhost-user-frontend/Cargo.toml
+index 23e0d17..3d1b932 100644
+--- a/crates/vhost-user-frontend/Cargo.toml
++++ b/crates/vhost-user-frontend/Cargo.toml
+@@ -17,9 +17,8 @@ epoll = "4.3.1"
+ libc = "0.2.118"
+ log = "0.4.14"
+ seccompiler = "0.2.0"
+-thiserror = "1.0"
+-vhost = { version = "0.14", features = ["vhost-user-backend", "vhost-kern", "vhost-user-frontend"] }
++vhost = { version = "0.17", features = ["vhost-user-backend", "vhost-kern", "vhost-user-frontend"] }
+ virtio-bindings = "0.2.6"
+-virtio-queue = "0.16.0"
+-vm-memory = { version = "0.16.0", features = ["backend-mmap", "backend-atomic", "backend-bitmap"] }
+-vmm-sys-util = "0.14"
++virtio-queue = "0.18.0"
++vm-memory = { version = "0.18.0", features = ["backend-mmap", "backend-atomic", "backend-bitmap"] }
++vmm-sys-util = "0.15"
+diff --git a/crates/vhost-user-frontend/src/lib.rs b/crates/vhost-user-frontend/src/lib.rs
+index 81d72cc..f837eb1 100644
+--- a/crates/vhost-user-frontend/src/lib.rs
++++ b/crates/vhost-user-frontend/src/lib.rs
+@@ -26,7 +26,7 @@ pub use crate::vhost_user::*;
+ use std::fmt::{self, Debug};
+ 
+ use virtio_queue::{Queue, QueueT};
+-use vm_memory::{bitmap::AtomicBitmap, GuestAddress, GuestMemory};
++use vm_memory::{bitmap::AtomicBitmap, GuestAddress, GuestMemoryBackend};
+ 
+ pub type GuestMemoryMmap = vm_memory::GuestMemoryMmap<AtomicBitmap>;
+ pub type GuestRegionMmap = vm_memory::GuestRegionMmap<AtomicBitmap>;
+@@ -237,7 +237,7 @@ pub fn clone_queue(queue: &Queue) -> Queue {
+ /// to a host pointer and verify that the provided size define a valid
+ /// range within a single memory region.
+ /// Return None if it is out of bounds or if addr+size overlaps a single region.
+-pub fn get_host_address_range<M: GuestMemory + ?Sized>(
++pub fn get_host_address_range<M: GuestMemoryBackend + ?Sized>(
+     mem: &M,
+     addr: GuestAddress,
+     size: usize,
+diff --git a/crates/vhost-user-frontend/src/vhost_user/mod.rs b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+index 068f92e..03553e5 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -19,7 +19,9 @@ use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontendReqHandler};
+ use vhost::Error as VhostError;
+ use virtio_queue::Error as QueueError;
+ use virtio_queue::Queue;
+-use vm_memory::{mmap::MmapRegionError, Error as MmapError, GuestAddressSpace, GuestMemoryAtomic};
++use vm_memory::{
++    mmap::MmapRegionError, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryError as MmapError,
++};
+ use vmm_sys_util::eventfd::EventFd;
+ pub(crate) use vu_common_ctrl::VhostUserHandle;
+ 
+diff --git a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 07ccddb..9f87326 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -25,9 +25,7 @@ use vhost::vhost_user::message::{
+ use vhost::vhost_user::{Frontend, FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
+ use vhost::{VhostBackend, VhostUserDirtyLogRegion, VhostUserMemoryRegionInfo, VringConfigData};
+ use virtio_queue::{desc::Descriptor, Queue, QueueT};
+-use vm_memory::{
+-    Address, Error as MmapError, FileOffset, GuestAddress, GuestMemory, GuestMemoryRegion,
+-};
++use vm_memory::{Address, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
+ use vmm_sys_util::eventfd::EventFd;
+ 
+ // Size of a dirty page for vhost-user.
+@@ -64,7 +62,7 @@ impl VhostUserHandle {
+         let mut regions = Vec::new();
+         for region in mem.iter() {
+             let region = VhostUserMemoryRegionInfo::from_guest_region(region)
+-                .map_err(|_| Error::VhostUserMemoryRegion(MmapError::NoMemoryRegion))?;
++                .map_err(|_| Error::MissingRegionFd)?;
+             regions.push(region);
+         }
+ 
+@@ -77,7 +75,7 @@ impl VhostUserHandle {
+ 
+     pub fn add_memory_region(&mut self, region: &GuestRegionMmap) -> Result<()> {
+         let region = VhostUserMemoryRegionInfo::from_guest_region(region)
+-            .map_err(|_| Error::VhostUserMemoryRegion(MmapError::NoMemoryRegion))?;
++            .map_err(|_| Error::MissingRegionFd)?;
+ 
+         self.vu
+             .add_mem_region(&region)
+-- 
+2.47.3
+

@@ -1,0 +1,789 @@
+From 8398041ae38b15dd1ee4f70a73ded64bce4bd729 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 07:01:12 +0000
+Subject: [PATCH 2/3] shmem: Map the backend's buffers into a shared memory
+ window
+
+A virtio device can have shared memory regions: guest physical memory
+that the device fills with host memory, such as the virtio-gpu
+host-visible region that blob resources are mapped into. Over
+vhost-user, the backend gives their sizes in reply to GET_SHMEM_CONFIG,
+asks the frontend to map a buffer into a region with SHMEM_MAP, and to
+remove it again with SHMEM_UNMAP.
+
+The toolstack sets aside a window of guest physical memory for the
+regions of a device and writes its base and size to the backend
+directory of the device as shm_base and shm_size. When both are there,
+request SHMEM, BACKEND_REQ and BACKEND_SEND_FD from the backend, and
+when it acks all three, ask it for its regions. Place them one after
+another in the window, each on a 2 MiB boundary and cut down to whole
+pages of the space left. A region of size 0, or one that does not fit,
+does not exist; the id of a region is its index.
+
+Serve SHMEM_MAP with IOCTL_PRIVCMD_MAP_TO_DOMAIN, a new privcmd ioctl
+of Linux that maps the pages of a memfd or DMA-BUF at guest frames of a
+domain. A request with a flag that vhost does not define gets EINVAL.
+The ioctl cannot map read-only, so a request without the WRITABLE flag
+gets EPERM: mapping it writable would give the guest write access to a
+buffer that the backend shared read-only. A request must start on a
+page of the file and on a page of an existing region, its length,
+rounded up to whole pages, must stay inside the region, and the file
+offset plus that length must stay below 2^64; otherwise it gets EINVAL.
+A request that overlaps a range of the region that is mapped already
+gets EBUSY. SHMEM_UNMAP must name a mapped range by the same region,
+offset and length, or it gets ENOENT.
+
+Each device has its own privcmd file, owned by the request handler.
+When the device goes away the file is closed, which unmaps whatever is
+still mapped.
+
+The XenStore client reports a missing key like any other error, so a
+key that cannot be read counts as missing. With neither key, the
+frontend requests the same features as before and nothing changes. A
+malformed window fails the setup of the device.
+
+The guest does not see the regions yet: the SHM registers still read
+as if there were none.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs  |   7 +-
+ src/main.rs    |   4 +
+ src/mmio.rs    |  59 ++++++--
+ src/privcmd.rs | 135 ++++++++++++++++++
+ src/shmem.rs   | 380 +++++++++++++++++++++++++++++++++++++++++++++++++
+ src/xs.rs      |  19 ++-
+ 6 files changed, 587 insertions(+), 17 deletions(-)
+ create mode 100644 src/privcmd.rs
+ create mode 100644 src/shmem.rs
+
+diff --git a/src/device.rs b/src/device.rs
+index f172032..4107ebc 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -18,8 +18,8 @@ use xen_bindings::bindings::{ioreq, xenbus_state_XenbusStateConnected};
+ use crate::xec::XenEventChannel;
+ 
+ use super::{
+-    guest::XenGuest, interrupt::XenInterrupt, mmio::XenMmio, supported_devices::SUPPORTED_DEVICES,
+-    Error, Result, XsHandle, BACKEND_PATH,
++    guest::XenGuest, interrupt::XenInterrupt, mmio::XenMmio, shmem::ShmWindow,
++    supported_devices::SUPPORTED_DEVICES, Error, Result, XsHandle, BACKEND_PATH,
+ };
+ 
+ pub const VIRTIO_MMIO_IO_SIZE: u64 = 0x200;
+@@ -80,6 +80,7 @@ pub struct XenDevice {
+     pub dev_id: u32,
+     pub addr: u64,
+     pub irq: u32,
++    pub shm_window: Option<ShmWindow>,
+     pub guest: Arc<XenGuest>,
+     interrupt: Mutex<Option<Arc<XenInterrupt>>>,
+     pub xec: XenEventChannel,
+@@ -94,6 +95,7 @@ impl XenDevice {
+         let dev_dir = format!("{}/{}/{}", BACKEND_PATH, guest.fe_domid, dev_id);
+         let compatible = xsh.read_str(&dev_dir, "type")?;
+         let addr = xsh.read_int(&be, "base")? as u64;
++        let shm_window = ShmWindow::read(&xsh, &be)?;
+         let irq = xsh.read_int(&fe, "event-channel")? as u32;
+ 
+         let mut xec = XenEventChannel::new()?;
+@@ -141,6 +143,7 @@ impl XenDevice {
+             dev_id,
+             addr,
+             irq: local_evtch,
++            shm_window,
+             guest,
+             interrupt: Mutex::new(None),
+             xec,
+diff --git a/src/main.rs b/src/main.rs
+index da0f639..3b01e92 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -9,6 +9,8 @@ mod frontend;
+ mod guest;
+ mod interrupt;
+ mod mmio;
++mod privcmd;
++mod shmem;
+ mod supported_devices;
+ mod xdm;
+ mod xec;
+@@ -66,6 +68,8 @@ pub enum Error {
+     EventFdWriteFailed(io::Error),
+     #[error("Failed to read eventfd: {0:?}")]
+     EventFdReadFailed(io::Error),
++    #[error("Invalid shared memory window: shm_base {0:?}, shm_size {1:?}")]
++    InvalidShmWindow(Option<String>, Option<String>),
+ }
+ 
+ fn main() -> Result<()> {
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 114ceb7..029de56 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -33,7 +33,12 @@ use vm_memory::{
+ 
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+ 
+-use super::{device::XenDevice, guest::XenGuest, Error, Result};
++use super::{
++    device::XenDevice,
++    guest::XenGuest,
++    shmem::{ShmLayout, ShmemHandler},
++    Error, Result,
++};
+ use xen_bindings::bindings::{ioreq, IOREQ_READ, IOREQ_WRITE, XC_PAGE_SHIFT, XC_PAGE_SIZE};
+ use xen_ioctls::xc_domain_info;
+ 
+@@ -130,6 +135,7 @@ pub struct XenMmio {
+     userspace_queue_notify: bool,
+     guest_size: usize,
+     guest: Arc<XenGuest>,
++    shmem: Option<Arc<ShmemHandler>>,
+ }
+ 
+ impl XenMmio {
+@@ -162,6 +168,7 @@ impl XenMmio {
+             userspace_queue_notify,
+             guest_size,
+             guest: guest.clone(),
++            shmem: None,
+         };
+ 
+         let xfm = guest.xfm.lock().unwrap();
+@@ -291,14 +298,7 @@ impl XenMmio {
+                 } else {
+                     // Guest sends feature sel 1 first, followed by 0. Once that is done, lets
+                     // negotiate features.
+-                    dev.gdev
+-                        .lock()
+-                        .unwrap()
+-                        .negotiate_features(
+-                            self.driver_features,
+-                            VhostUserProtocolFeatures::XEN_MMAP,
+-                        )
+-                        .map_err(Error::VhostFrontendError)?;
++                    self.negotiate_features(dev)?;
+                 }
+             }
+             VIRTIO_MMIO_QUEUE_READY => {
+@@ -329,6 +329,47 @@ impl XenMmio {
+         Ok(())
+     }
+ 
++    // With a shared memory window, also lays out the shared memory regions of the device in it,
++    // and serves the backend's requests to map its buffers there. That needs SHMEM to learn the
++    // regions, BACKEND_REQ for the requests and BACKEND_SEND_FD for the buffers they map. This
++    // is set up once; a later negotiation keeps the regions and what is mapped in them.
++    fn negotiate_features(&mut self, dev: &XenDevice) -> Result<()> {
++        let shm_features = VhostUserProtocolFeatures::SHMEM
++            | VhostUserProtocolFeatures::BACKEND_REQ
++            | VhostUserProtocolFeatures::BACKEND_SEND_FD;
++        let features = match dev.shm_window {
++            Some(_) => VhostUserProtocolFeatures::XEN_MMAP | shm_features,
++            None => VhostUserProtocolFeatures::XEN_MMAP,
++        };
++
++        let mut gdev = dev.gdev.lock().unwrap();
++        let (_, acked) = gdev
++            .negotiate_features(self.driver_features, features)
++            .map_err(Error::VhostFrontendError)?;
++        let acked = VhostUserProtocolFeatures::from_bits_truncate(acked);
++
++        if let (Some(window), None) = (dev.shm_window, &self.shmem) {
++            if acked.contains(shm_features) {
++                let config = gdev.get_shmem_config().map_err(Error::VhostFrontendError)?;
++                let sizes = config
++                    .memory_sizes
++                    .iter()
++                    .copied()
++                    .take(config.nregions as usize);
++                let layout = ShmLayout::new(window, sizes);
++                let handler =
++                    ShmemHandler::new(dev.guest.fe_domid, layout).map_err(Error::XenIoctlError)?;
++                let handler = Arc::new(handler);
++
++                // Registered before the device is activated, which sets up the channel.
++                gdev.set_backend_req_handler(handler.clone());
++                self.shmem = Some(handler);
++            }
++        }
++
++        Ok(())
++    }
++
+     fn sort_regions(&mut self) {
+         self.regions
+             .sort_by(|a, b| a.start_addr().partial_cmp(&b.start_addr()).unwrap());
+diff --git a/src/privcmd.rs b/src/privcmd.rs
+new file mode 100644
+index 0000000..04600a9
+--- /dev/null
++++ b/src/privcmd.rs
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// IOCTL_PRIVCMD_MAP_TO_DOMAIN of /dev/xen/privcmd maps the pages of a file, such as a memfd or a
++// DMA-BUF, into the physical address space of a domain.
++
++use std::convert::TryFrom;
++use std::fs::{File, OpenOptions};
++use std::io;
++use std::mem::size_of;
++use std::os::raw::{c_uint, c_ulong};
++use std::os::unix::io::AsRawFd;
++
++use vmm_sys_util::ioctl::{ioctl_expr, ioctl_with_ref, _IOC_WRITE};
++
++/// struct privcmd_map_to_domain of include/uapi/xen/privcmd.h.
++#[repr(C)]
++struct PrivcmdMapToDomain {
++    /// Byte offset into the file, page aligned.
++    offset: u64,
++    /// Number of pages.
++    num: u64,
++    /// First guest frame.
++    gfn: u64,
++    fd: u32,
++    flags: u32,
++    dom: u16,
++    pad: [u8; 6],
++}
++
++const _: () = assert!(size_of::<PrivcmdMapToDomain>() == 40);
++
++// _IOW('P', 11, struct privcmd_map_to_domain)
++const IOCTL_PRIVCMD_MAP_TO_DOMAIN: c_ulong = ioctl_expr(
++    _IOC_WRITE,
++    b'P' as c_uint,
++    11,
++    size_of::<PrivcmdMapToDomain>() as c_uint,
++);
++const PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP: u32 = 1;
++
++/// Guest frames gfn..gfn + num.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct GuestFrames {
++    pub gfn: u64,
++    pub num: u64,
++}
++
++/// A /dev/xen/privcmd file that maps file pages into the physical address space of one domain.
++/// The pages stay mapped until they are unmapped or the file is closed, which unmaps all of them.
++pub struct DomainMapper {
++    privcmd: File,
++    dom: u16,
++}
++
++impl DomainMapper {
++    pub fn new(dom: u16) -> io::Result<Self> {
++        let privcmd = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open("/dev/xen/privcmd")?;
++        Ok(Self { privcmd, dom })
++    }
++
++    /// Maps the pages of `file` from byte `offset` on at `frames`. The ioctl has no read-only
++    /// mappings: the domain can always write to them.
++    pub fn map(&self, frames: GuestFrames, file: &dyn AsRawFd, offset: u64) -> io::Result<()> {
++        let fd = u32::try_from(file.as_raw_fd())
++            .map_err(|_| io::Error::from_raw_os_error(libc::EBADF))?;
++        self.ioctl(&PrivcmdMapToDomain {
++            offset,
++            num: frames.num,
++            gfn: frames.gfn,
++            fd,
++            flags: 0,
++            dom: self.dom,
++            pad: [0; 6],
++        })
++    }
++
++    /// Unmaps `frames`, which map() mapped.
++    pub fn unmap(&self, frames: GuestFrames) -> io::Result<()> {
++        self.ioctl(&PrivcmdMapToDomain {
++            offset: 0,
++            num: frames.num,
++            gfn: frames.gfn,
++            fd: 0,
++            flags: PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP,
++            dom: self.dom,
++            pad: [0; 6],
++        })
++    }
++
++    fn ioctl(&self, arg: &PrivcmdMapToDomain) -> io::Result<()> {
++        // SAFETY: the request number encodes the size of PrivcmdMapToDomain, which has the layout
++        // of struct privcmd_map_to_domain (repr(C), 40 bytes, asserted above). The kernel only
++        // reads that many bytes from `arg` (_IOW), which stays borrowed for the whole call, and
++        // keeps no pointer to it.
++        let ret = unsafe { ioctl_with_ref(&self.privcmd, IOCTL_PRIVCMD_MAP_TO_DOMAIN, arg) };
++        if ret < 0 {
++            Err(io::Error::last_os_error())
++        } else {
++            Ok(())
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::io::RawFd;
++
++    struct NegativeFd;
++
++    impl AsRawFd for NegativeFd {
++        fn as_raw_fd(&self) -> RawFd {
++            -1
++        }
++    }
++
++    #[test]
++    fn map_refuses_a_negative_fd_before_the_ioctl() {
++        // An ioctl that reached /dev/null would fail with ENOTTY.
++        let mapper = DomainMapper {
++            privcmd: File::open("/dev/null").unwrap(),
++            dom: 1,
++        };
++        let frames = GuestFrames {
++            gfn: 0x10_0000,
++            num: 1,
++        };
++
++        let res = mapper.map(frames, &NegativeFd, 0);
++        assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::EBADF));
++    }
++}
+diff --git a/src/shmem.rs b/src/shmem.rs
+new file mode 100644
+index 0000000..1076464
+--- /dev/null
++++ b/src/shmem.rs
+@@ -0,0 +1,380 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// Virtio shared memory regions of a device, such as the virtio-gpu host-visible region, placed in
++// a window of the guest's physical address space that the toolstack set aside for the device, and
++// the backend's requests to map its buffers into them.
++
++use std::collections::BTreeMap;
++use std::convert::TryFrom;
++use std::io;
++use std::os::unix::io::AsRawFd;
++use std::sync::Mutex;
++
++use vhost::vhost_user::message::{VhostUserMMap, VhostUserMMapFlags};
++use vhost::vhost_user::{HandlerResult, VhostUserFrontendReqHandler};
++use xen_bindings::bindings::{XC_PAGE_SHIFT, XC_PAGE_SIZE};
++
++use super::{
++    privcmd::{DomainMapper, GuestFrames},
++    xs::parse_int,
++    Error, Result, XsHandle,
++};
++
++const PAGE_SIZE: u64 = XC_PAGE_SIZE as u64;
++// Each region starts on a 2 MiB boundary, so that it can be mapped with large pages.
++const REGION_ALIGN: u64 = 2 << 20;
++
++fn page_aligned(value: u64) -> bool {
++    value & (PAGE_SIZE - 1) == 0
++}
++
++/// The guest-physical window for the shared memory regions of a device: page aligned, not empty
++/// and below 2^64.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ShmWindow {
++    base: u64,
++    size: u64,
++}
++
++impl ShmWindow {
++    pub fn new(base: u64, size: u64) -> Option<Self> {
++        let aligned = page_aligned(base) && page_aligned(size);
++        (aligned && size > 0 && base.checked_add(size).is_some()).then_some(Self { base, size })
++    }
++
++    /// Reads the window from the "shm_base" and "shm_size" keys that the toolstack writes to the
++    /// backend directory `be` of the device. Without both keys, the device has no window.
++    pub fn read(xsh: &XsHandle, be: &str) -> Result<Option<Self>> {
++        // XsHandle reports a missing key like any other XenStore failure, so a key that cannot be
++        // read counts as missing.
++        Self::parse(
++            xsh.read_str(be, "shm_base").ok(),
++            xsh.read_str(be, "shm_size").ok(),
++        )
++    }
++
++    fn parse(base: Option<String>, size: Option<String>) -> Result<Option<Self>> {
++        let window = match (&base, &size) {
++            (None, None) => return Ok(None),
++            (Some(b), Some(s)) => parse_int(b, u64::from_str_radix)
++                .ok()
++                .zip(parse_int(s, u64::from_str_radix).ok())
++                .and_then(|(b, s)| Self::new(b, s)),
++            _ => None,
++        };
++        window.map(Some).ok_or(Error::InvalidShmWindow(base, size))
++    }
++}
++
++/// Where a shared memory region sits in guest physical memory.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ShmRegion {
++    pub gpa: u64,
++    pub len: u64,
++}
++
++/// The shared memory regions of a device, by region id. A region that the device asks no memory
++/// for, or that does not fit in the window, does not exist.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ShmLayout(Vec<Option<ShmRegion>>);
++
++impl ShmLayout {
++    /// Places the regions of the given sizes one after another in `window`, each on a 2 MiB
++    /// boundary and cut down to whole pages of the space left.
++    pub fn new(window: ShmWindow, sizes: impl IntoIterator<Item = u64>) -> Self {
++        let end = window.base + window.size;
++        let mut next = window.base;
++        let mut regions = Vec::new();
++
++        for size in sizes {
++            let region = next
++                .checked_next_multiple_of(REGION_ALIGN)
++                .filter(|&gpa| gpa < end)
++                .map(|gpa| ShmRegion {
++                    gpa,
++                    len: size.min(end - gpa) & !(PAGE_SIZE - 1),
++                })
++                .filter(|region| region.len > 0);
++            if let Some(region) = region {
++                next = region.gpa + region.len;
++            }
++            regions.push(region);
++        }
++
++        Self(regions)
++    }
++
++    pub fn region(&self, id: u32) -> Option<ShmRegion> {
++        self.0.get(usize::try_from(id).ok()?).copied().flatten()
++    }
++}
++
++// (region id, offset in the region) -> (length the backend asked for, guest frames mapped)
++type Mapped = BTreeMap<(u8, u64), (u64, GuestFrames)>;
++
++/// Serves the backend's requests to map its buffers into the shared memory regions of a device.
++pub struct ShmemHandler {
++    mapper: DomainMapper,
++    layout: ShmLayout,
++    mapped: Mutex<Mapped>,
++}
++
++impl ShmemHandler {
++    pub fn new(domid: u16, layout: ShmLayout) -> io::Result<Self> {
++        Ok(Self {
++            mapper: DomainMapper::new(domid)?,
++            layout,
++            mapped: Mutex::default(),
++        })
++    }
++}
++
++impl VhostUserFrontendReqHandler for ShmemHandler {
++    fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
++        let mut mapped = self.mapped.lock().unwrap();
++        let frames = check_map(&self.layout, &mapped, req)?;
++        self.mapper.map(frames, fd, req.fd_offset)?;
++        mapped.insert((req.shmid, req.shm_offset), (req.len, frames));
++        Ok(0)
++    }
++
++    fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
++        let mut mapped = self.mapped.lock().unwrap();
++        let frames = check_unmap(&mapped, req)?;
++        self.mapper.unmap(frames)?;
++        mapped.remove(&(req.shmid, req.shm_offset));
++        Ok(0)
++    }
++}
++
++// The guest frames that a SHMEM_MAP request maps: whole pages, from a page of the file, inside one
++// region, and not over a range of that region that is mapped already.
++fn check_map(layout: &ShmLayout, mapped: &Mapped, req: &VhostUserMMap) -> io::Result<GuestFrames> {
++    let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
++
++    // IOCTL_PRIVCMD_MAP_TO_DOMAIN cannot map read-only, and a writable mapping of a buffer
++    // that the backend shares read-only would let the guest write to it.
++    let flags = VhostUserMMapFlags::from_bits(req.flags).ok_or_else(invalid)?;
++    if !flags.contains(VhostUserMMapFlags::WRITABLE) {
++        return Err(io::Error::from_raw_os_error(libc::EPERM));
++    }
++    let region = layout.region(req.shmid.into()).ok_or_else(invalid)?;
++    if !page_aligned(req.shm_offset) || !page_aligned(req.fd_offset) || req.len == 0 {
++        return Err(invalid());
++    }
++    let len = req
++        .len
++        .checked_next_multiple_of(PAGE_SIZE)
++        .ok_or_else(invalid)?;
++    if req.fd_offset.checked_add(len).is_none() {
++        return Err(invalid());
++    }
++    let end = req
++        .shm_offset
++        .checked_add(len)
++        .filter(|&end| end <= region.len)
++        .ok_or_else(invalid)?;
++
++    // Of the ranges of this region that start before the end of the request, one overlaps it if
++    // it ends after the request starts.
++    let busy = mapped
++        .range((req.shmid, 0)..(req.shmid, end))
++        .any(|(&(_, start), &(_, frames))| start + frames.num * PAGE_SIZE > req.shm_offset);
++    if busy {
++        return Err(io::Error::from_raw_os_error(libc::EBUSY));
++    }
++
++    Ok(GuestFrames {
++        gfn: (region.gpa + req.shm_offset) >> XC_PAGE_SHIFT,
++        num: len >> XC_PAGE_SHIFT,
++    })
++}
++
++// The guest frames that a SHMEM_MAP request with the same region, offset and length mapped.
++fn check_unmap(mapped: &Mapped, req: &VhostUserMMap) -> io::Result<GuestFrames> {
++    match mapped.get(&(req.shmid, req.shm_offset)) {
++        Some(&(len, frames)) if len == req.len => Ok(frames),
++        _ => Err(io::Error::from_raw_os_error(libc::ENOENT)),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn some(s: &str) -> Option<String> {
++        Some(s.to_string())
++    }
++
++    fn request(shmid: u8, shm_offset: u64, len: u64) -> VhostUserMMap {
++        VhostUserMMap {
++            shmid,
++            shm_offset,
++            len,
++            flags: VhostUserMMapFlags::WRITABLE.bits(),
++            ..Default::default()
++        }
++    }
++
++    fn errno<T>(res: io::Result<T>) -> Option<i32> {
++        res.err().and_then(|e| e.raw_os_error())
++    }
++
++    #[test]
++    fn window_needs_both_keys_with_page_aligned_values() {
++        let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000);
++        assert_eq!(ShmWindow::parse(None, None).unwrap(), None);
++        assert_eq!(
++            ShmWindow::parse(some("0x200000000"), some("4294967296")).unwrap(),
++            window
++        );
++
++        for (base, size) in [
++            (some("0x200000000"), None),
++            (None, some("0x100000000")),
++            (some("0x2000000zz"), some("0x100000000")),
++            (some("0x200000000"), some("0")),
++            (some("0x200000800"), some("0x100000000")),
++            (some("0x200000000"), some("0x100000800")),
++            (some("0xfffffffffffff000"), some("0x2000")),
++        ] {
++            let res = ShmWindow::parse(base.clone(), size.clone());
++            assert!(res.is_err(), "{:?} {:?}", base, size);
++        }
++    }
++
++    #[test]
++    fn layout_aligns_each_region_and_cuts_it_to_the_window() {
++        // 6 MiB from 4 KiB past a 2 MiB boundary.
++        let window = ShmWindow::new(0x1_0000_1000, 0x60_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 0x10_0000, 0x800, 0x1234, 1 << 33, 0x1000]);
++
++        let region = |gpa, len| Some(ShmRegion { gpa, len });
++        assert_eq!(
++            (0..7).map(|id| layout.region(id)).collect::<Vec<_>>(),
++            [
++                None,
++                region(0x1_0020_0000, 0x10_0000),
++                None,
++                region(0x1_0040_0000, 0x1000),
++                region(0x1_0060_0000, 0x1000),
++                None,
++                None,
++            ]
++        );
++
++        // The virtio-gpu host-visible region gets the whole window.
++        let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 1 << 33]);
++        assert_eq!(layout.region(1), region(0x2_0000_0000, 0x1_0000_0000));
++    }
++
++    #[test]
++    fn map_requests_must_fit_a_region_and_not_overlap() {
++        let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
++        // Region 1 is 512 KiB at the start of the window, region 2 one page at 2 MiB.
++        let layout = ShmLayout::new(window, [0, 0x8_0000, 0x1000]);
++        let mut mapped = Mapped::new();
++
++        let frames = check_map(&layout, &mapped, &request(1, 0x1000, 0x1800)).unwrap();
++        assert_eq!(
++            frames,
++            GuestFrames {
++                gfn: 0x10_0001,
++                num: 2
++            }
++        );
++        mapped.insert((1, 0x1000), (0x1800, frames));
++
++        let mut unaligned_file = request(1, 0x4000, 0x1000);
++        unaligned_file.fd_offset = 0x800;
++        // The file range ends below 2^64 only until its length is rounded up to a page.
++        let mut file_overflow = request(1, 0x4000, 0x800);
++        file_overflow.fd_offset = u64::MAX - 0xfff;
++        for req in [
++            request(0, 0, 0x1000),
++            request(3, 0, 0x1000),
++            request(1, 0x4800, 0x1000),
++            unaligned_file,
++            request(1, 0x4000, 0),
++            request(1, 0x4000, u64::MAX),
++            request(1, 0x7_f000, 0x1001),
++            request(1, u64::MAX - 0xfff, 0x1000),
++            file_overflow,
++        ] {
++            let res = check_map(&layout, &mapped, &req);
++            assert_eq!(errno(res), Some(libc::EINVAL), "{:?}", req);
++        }
++
++        for req in [request(1, 0x2000, 0x1000), request(1, 0, 0x1001)] {
++            let res = check_map(&layout, &mapped, &req);
++            assert_eq!(errno(res), Some(libc::EBUSY), "{:?}", req);
++        }
++
++        // A file range may end with the last page below 2^64.
++        let mut file_end = request(1, 0x4000, 0x800);
++        file_end.fd_offset = u64::MAX - 0x1fff;
++        for req in [
++            request(1, 0, 0x1000),
++            request(1, 0x3000, 0x1000),
++            request(2, 0, 0x1000),
++            file_end,
++        ] {
++            assert!(check_map(&layout, &mapped, &req).is_ok(), "{:?}", req);
++        }
++    }
++
++    #[test]
++    fn map_requests_must_ask_for_a_writable_mapping() {
++        let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 0x8_0000]);
++        let writable = request(1, 0, 0x1000);
++        let read_only = VhostUserMMap {
++            flags: 0,
++            ..writable
++        };
++
++        assert!(check_map(&layout, &Mapped::new(), &writable).is_ok());
++        let res = check_map(&layout, &Mapped::new(), &read_only);
++        assert_eq!(errno(res), Some(libc::EPERM));
++    }
++
++    #[test]
++    fn map_requests_with_unknown_flags_are_invalid() {
++        let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 0x8_0000]);
++        let writable = request(1, 0, 0x1000);
++
++        assert!(check_map(&layout, &Mapped::new(), &writable).is_ok());
++        for unknown in [1 << 1, 1 << 63] {
++            let req = VhostUserMMap {
++                flags: writable.flags | unknown,
++                ..writable
++            };
++            let res = check_map(&layout, &Mapped::new(), &req);
++            assert_eq!(errno(res), Some(libc::EINVAL), "{:?}", req);
++        }
++    }
++
++    #[test]
++    fn unmap_requests_must_match_a_mapping() {
++        let frames = GuestFrames {
++            gfn: 0x10_0001,
++            num: 2,
++        };
++        let mapped = Mapped::from([((1, 0x1000), (0x1800, frames))]);
++
++        assert_eq!(
++            check_unmap(&mapped, &request(1, 0x1000, 0x1800)).unwrap(),
++            frames
++        );
++        for req in [
++            request(1, 0x1000, 0x2000),
++            request(1, 0x2000, 0x1000),
++            request(2, 0x1000, 0x1800),
++        ] {
++            let res = check_unmap(&mapped, &req);
++            assert_eq!(errno(res), Some(libc::ENOENT), "{:?}", req);
++        }
++    }
++}
+diff --git a/src/xs.rs b/src/xs.rs
+index a395b8a..0ec5d63 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -3,7 +3,7 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::str;
++use std::{num::ParseIntError, str};
+ 
+ use xen_bindings::bindings::{
+     xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+@@ -53,11 +53,7 @@ impl XsHandle {
+     pub fn read_int(&self, base: &str, node: &str) -> Result<u32> {
+         let res = self.read_str(base, node)?;
+ 
+-        match res.strip_prefix("0x") {
+-            Some(x) => u32::from_str_radix(x, 16),
+-            None => res.parse::<u32>(),
+-        }
+-        .map_err(Error::ParseFailure)
++        parse_int(&res, u32::from_str_radix).map_err(Error::ParseFailure)
+     }
+ 
+     pub fn write_int(&self, base: &str, node: &str, val: u32) -> Result<()> {
+@@ -146,3 +142,14 @@ impl XsHandle {
+         }
+     }
+ }
++
++/// Parses an integer read from XenStore: decimal, or hexadecimal after "0x".
++pub fn parse_int<T>(
++    value: &str,
++    from_str_radix: fn(&str, u32) -> std::result::Result<T, ParseIntError>,
++) -> std::result::Result<T, ParseIntError> {
++    match value.strip_prefix("0x") {
++        Some(hex) => from_str_radix(hex, 16),
++        None => from_str_radix(value, 10),
++    }
++}
+-- 
+2.47.3
+

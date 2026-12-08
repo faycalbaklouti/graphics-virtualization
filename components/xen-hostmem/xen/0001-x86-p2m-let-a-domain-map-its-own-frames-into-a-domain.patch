@@ -1,0 +1,282 @@
+From 90cd7672ea28664fadb562b3fd4ec1fc9929d01a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:50:00 +0000
+Subject: [PATCH] x86/p2m: let a domain map its own frames into a domain it
+ controls
+
+An IOREQ server that provides a virtio shared memory region, such as the
+host-visible memory region of a virtio-GPU device, has to map buffers it owns
+into the guest it serves, and take them back at any time.
+XENMAPSPACE_gmfn_foreign only maps frames of a third domain into the target.
+
+Accept DOMID_SELF as foreign_domid: the caller's own frames are then mapped
+into domid, which must be another domain whose physmap the caller may change
+(xatp_permission_check()) and not a control domain.  The caller can map only
+its writable RAM (p2m_ram_rw), only into an empty slot of domid, and not once
+domid is dying.  The slot is only queried, so that a populate-on-demand or
+paged-out entry is not populated first, and the dying check is made under
+domid's p2m lock, so that no entry is added after relinquish_p2m_mapping() has
+passed its slot.  The frames are reference counted like any other foreign
+entry, and XENMEM_remove_from_physmap and relinquish_p2m_mapping() drop them.
+
+A PV owner could later turn such a frame into a page table or descriptor page
+that the other domain can still write.  So while a frame of a PV domain, other
+than a system domain, is mapped into a domain that is not a control domain,
+the entry holds a writable type reference on it.  This depends only on
+properties that never change, so the insertion and the removal of an entry
+always agree, and p2m_add_foreign() takes the reference before domid's p2m
+lock.  Without an XSM policy no other path maps such a frame into a domain
+that is not a control domain.  With FLASK, other foreign mappings of PV frames
+into such domains take the reference too, so a frame that is currently a page
+table or descriptor page is then refused instead of being mapped writable.
+
+The map_gmfn_foreign XSM check asks whether domid may map the foreign domain's
+memory, which the dummy policy refuses here, so it is not made for DOMID_SELF.
+Under FLASK, DOMID_SELF is therefore covered only by the add_to_physmap check
+on domid.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen/arch/x86/include/asm/p2m.h | 30 +++++++++++-
+ xen/arch/x86/mm/p2m.c          | 89 +++++++++++++++++++++++++++++++---
+ xen/include/public/memory.h    |  4 +-
+ 3 files changed, 114 insertions(+), 9 deletions(-)
+
+diff --git a/xen/arch/x86/include/asm/p2m.h b/xen/arch/x86/include/asm/p2m.h
+index aa1bf7c..09f89a3 100644
+--- a/xen/arch/x86/include/asm/p2m.h
++++ b/xen/arch/x86/include/asm/p2m.h
+@@ -398,6 +398,10 @@ struct p2m_domain {
+ #include <xen/p2m-common.h>
+ 
+ bool arch_acquire_resource_check(const struct domain *d);
++#ifdef CONFIG_HVM
++bool p2m_foreign_needs_type_ref(const struct domain *d,
++                                const struct domain *owner);
++#endif
+ 
+ /*
+  * Updates vCPU's n2pm to match its np2m_base in VMCx12 and returns that np2m.
+@@ -1059,18 +1063,32 @@ static inline int p2m_entry_modify(struct p2m_domain *p2m, p2m_type_t nt,
+         break;
+ 
+     case p2m_map_foreign:
++    {
++        struct page_info *page;
++        const struct domain *owner;
++
+         if ( !mfn_valid(nfn) || p2m != p2m_get_hostp2m(p2m->domain) )
+         {
+             ASSERT_UNREACHABLE();
+             return -EINVAL;
+         }
+ 
+-        if ( !page_get_owner_and_reference(mfn_to_page(nfn)) )
++        page = mfn_to_page(nfn);
++        owner = page_get_owner_and_reference(page);
++        if ( !owner )
+             return -EBUSY;
+ 
++        if ( p2m_foreign_needs_type_ref(p2m->domain, owner) &&
++             !get_page_type(page, PGT_writable_page) )
++        {
++            put_page(page);
++            return -EBUSY;
++        }
++
+         p2m->nr_foreign++;
+ 
+         break;
++    }
+ 
+     default:
+         break;
+@@ -1084,14 +1102,22 @@ static inline int p2m_entry_modify(struct p2m_domain *p2m, p2m_type_t nt,
+         break;
+ 
+     case p2m_map_foreign:
++    {
++        struct page_info *page;
++
+         if ( !mfn_valid(ofn) || p2m != p2m_get_hostp2m(p2m->domain) )
+         {
+             ASSERT_UNREACHABLE();
+             return -EINVAL;
+         }
+-        put_page(mfn_to_page(ofn));
++
++        page = mfn_to_page(ofn);
++        if ( p2m_foreign_needs_type_ref(p2m->domain, page_get_owner(page)) )
++            put_page_type(page);
++        put_page(page);
+         p2m->nr_foreign--;
+         break;
++    }
+ 
+     default:
+         break;
+diff --git a/xen/arch/x86/mm/p2m.c b/xen/arch/x86/mm/p2m.c
+index 29f5c7c..962dae3 100644
+--- a/xen/arch/x86/mm/p2m.c
++++ b/xen/arch/x86/mm/p2m.c
+@@ -1865,6 +1865,8 @@ out_p2m_audit:
+  * Usage: - libxl on pvh dom0 creating a guest and doing privcmd_ioctl_mmap.
+  *        - xentrace running on dom0 mapping xenheap pages. foreigndom would
+  *          be DOMID_XEN in such a case.
++ *        - an IOREQ server mapping its own buffers into the shared memory
++ *          region of a device it emulates. foreigndom is DOMID_SELF then.
+  *        etc..
+  *
+  * Side Effect: the mfn for fgfn will be refcounted in lower level routines
+@@ -1879,6 +1881,7 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+     p2m_type_t p2mt, p2mt_prev;
+     mfn_t prev_mfn, mfn;
+     struct page_info *page;
++    bool typed = false;
+     int rc;
+     struct domain *fdom;
+ 
+@@ -1887,20 +1890,35 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+ 
+     if ( foreigndom == DOMID_XEN )
+         fdom = rcu_lock_domain(dom_xen);
++    else if ( foreigndom == DOMID_SELF )
++        /*
++         * The caller maps one of its own frames into tdom.  Its authority over
++         * tdom was checked by xatp_permission_check().
++         */
++        fdom = rcu_lock_current_domain();
+     else
+     {
+         rc = rcu_lock_remote_domain_by_id(foreigndom, &fdom);
+         if ( rc )
+             return rc;
++    }
+ 
+-        rc = -EINVAL;
+-        if ( tdom == fdom )
++    rc = -EINVAL;
++    if ( tdom == fdom )
++        goto out;
++
++    if ( foreigndom != DOMID_SELF )
++    {
++        rc = xsm_map_gmfn_foreign(XSM_TARGET, tdom, fdom);
++        if ( rc )
+             goto out;
+     }
+-
+-    rc = xsm_map_gmfn_foreign(XSM_TARGET, tdom, fdom);
+-    if ( rc )
++    else if ( is_control_domain(tdom) )
++    {
++        /* Not into a control domain, see p2m_foreign_needs_type_ref(). */
++        rc = -EPERM;
+         goto out;
++    }
+ 
+     /*
+      * Take a refcnt on the mfn. NB: following supported for foreign mapping:
+@@ -1918,10 +1936,52 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+         rc = -EINVAL;
+         goto put_one;
+     }
++
++    if ( foreigndom == DOMID_SELF && p2mt != p2m_ram_rw )
++    {
++        /* Only the caller's writable RAM. */
++        rc = -EINVAL;
++        goto put_one;
++    }
++
++    /*
++     * The writable type reference that the entry will hold, see
++     * p2m_foreign_needs_type_ref(), is taken here, before tdom's p2m lock;
++     * the entry then takes its own.
++     */
++    if ( p2m_foreign_needs_type_ref(tdom, page_get_owner(page)) )
++    {
++        rc = -EBUSY;
++        if ( !get_page_type(page, PGT_writable_page) )
++            goto put_one;
++        typed = true;
++    }
+     mfn = page_to_mfn(page);
+ 
+     /* Remove previously mapped page if it is present. */
+-    prev_mfn = get_gfn(tdom, gpfn, &p2mt_prev);
++    if ( foreigndom != DOMID_SELF )
++        prev_mfn = get_gfn(tdom, gpfn, &p2mt_prev);
++    else
++    {
++        /*
++         * Only into an empty slot, and not once tdom is dying: an entry added
++         * after relinquish_p2m_mapping() went past its slot would never be
++         * dropped.  The slot is only queried, so that a PoD or paged-out
++         * entry is not populated first, and tdom's p2m lock, held from here
++         * to put_gfn(), orders the check against relinquish_p2m_mapping().
++         */
++        prev_mfn = get_gfn_query(tdom, gpfn, &p2mt_prev);
++
++        rc = -ESRCH;
++        if ( tdom->is_dying )
++            goto put_both;
++
++        rc = -EBUSY;
++        if ( mfn_valid(prev_mfn) ||
++             (p2mt_prev != p2m_invalid && p2mt_prev != p2m_mmio_dm) )
++            goto put_both;
++    }
++
+     if ( mfn_valid(prev_mfn) )
+     {
+         if ( is_special_page(mfn_to_page(prev_mfn)) )
+@@ -1953,6 +2013,8 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+     put_gfn(tdom, gpfn);
+ 
+  put_one:
++    if ( typed )
++        put_page_type(page);
+     put_page(page);
+ 
+  out:
+@@ -1962,6 +2024,21 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+     return rc;
+ }
+ 
++/*
++ * While a frame of a PV domain, other than a system domain, is mapped into a
++ * domain that is not a control domain, the entry holds a writable type
++ * reference on it, so that its owner cannot turn it into a page table or
++ * descriptor page that the other domain could still write.  This depends only
++ * on properties that never change, so the insertion and the removal of an
++ * entry always agree.
++ */
++bool p2m_foreign_needs_type_ref(const struct domain *d,
++                                const struct domain *owner)
++{
++    return owner && is_pv_domain(owner) && !is_system_domain(owner) &&
++           !is_control_domain(d);
++}
++
+ int xenmem_add_to_physmap_one(
+     struct domain *d,
+     unsigned int space,
+diff --git a/xen/include/public/memory.h b/xen/include/public/memory.h
+index bd9fc37..8f6de2f 100644
+--- a/xen/include/public/memory.h
++++ b/xen/include/public/memory.h
+@@ -260,7 +260,9 @@ struct xen_add_to_physmap_batch {
+     domid_t foreign_domid; /* IFF gmfn_foreign. Should be 0 for other spaces. */
+ #else
+     union xen_add_to_physmap_batch_extra {
+-        domid_t foreign_domid; /* gmfn_foreign */
++        domid_t foreign_domid; /* gmfn_foreign; on x86, DOMID_SELF maps the
++                                  caller's own writable RAM into empty
++                                  slots of domid */
+         uint16_t res0;  /* All the other spaces. Should be 0 */
+     } u;
+ #endif
+-- 
+2.47.3
+
