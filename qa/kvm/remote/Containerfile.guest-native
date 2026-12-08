@@ -4,10 +4,13 @@
 ARG GUEST_IMAGE=registry.fedoraproject.org/fedora:44
 
 FROM registry.fedoraproject.org/fedora:44 AS mesa
+# iris builds its internal shaders with mesa-clc, which needs clang, libclc and the SPIR-V
+# translator and tools (the same build dependencies as Fedora's mesa.spec).
 RUN dnf -y install --setopt=install_weak_deps=False gcc gcc-c++ meson ninja-build pkgconf-pkg-config \
       python3-mako python3-pyyaml python3-packaging bison flex xz \
       libdrm-devel elfutils-libelf-devel expat-devel zlib-ng-compat-devel libzstd-devel \
       llvm-devel libglvnd-devel \
+      clang-devel libclc-devel spirv-llvm-translator-devel spirv-tools-devel \
  && dnf clean all
 ARG MESA_VERSION=26.2.8
 ARG MESA_SHA256=58878dbad3a4bf7ec29639f5db8e2905631a52169729282a2f2614adf3cecbcf
