@@ -1,15 +1,18 @@
 #!/bin/bash
-# Local entry point: syncs remote/ to the build host, runs the requested stages there and
-# fetches this invocation's evidence into evidence/<RUN_ID>/.
+# Local entry point: syncs remote/, qa/render/render-check.c and the server recipe in
+# components/virtgpu-host to the build host, runs the requested stages there and fetches this
+# invocation's evidence into evidence/<RUN_ID>/.
 #   ./run-kvm-smoke.sh [STAGE...]
 #   default stages: sources host-image build guest-image initramfs run fetch
 #   env: SMOKE_HOST (default aws); SMOKE_WORK (reuse a work dir this script created
 #        earlier; otherwise a fresh one is made under SMOKE_BASE, default
-#        /srv/qubes-lab/runs); MODES; RUN_ID (default: unique per invocation); CARGO_SEED
+#        /srv/qubes-lab/runs); MODES (crossdomain virgl venus native; default the first
+#        three); RUN_ID (default: unique per invocation); CARGO_SEED
 # After a failed stage the remaining stages are skipped except fetch, so the requested
 # evidence is still copied back before the script exits nonzero.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
 host=${SMOKE_HOST:-aws}
 base=${SMOKE_BASE:-/srv/qubes-lab/runs}
 modes=${MODES:-crossdomain virgl venus}
@@ -30,7 +33,7 @@ safe_path "$base" || die "SMOKE_BASE must be a safe absolute path"
 [ -z "$seed" ] || safe_path "$seed" || die "CARGO_SEED must be a safe absolute path"
 for mode in $modes; do
     case "$mode" in
-        crossdomain | virgl | venus) ;;
+        crossdomain | virgl | venus | native) ;;
         *) die "unknown mode '$mode' in MODES" ;;
     esac
 done
@@ -70,8 +73,10 @@ fetch() {
     echo "evidence in $dest"
 }
 
-tar -C "$here" -cf - remote |
-    remote "rm -rf -- $(shq "$work/harness/remote") && mkdir -p $(shq "$work/harness") && tar -C $(shq "$work/harness") -xf -"
+upload=(qa/kvm/remote qa/render/render-check.c components/virtgpu-host/Containerfile)
+for patch in "$repo"/components/virtgpu-host/0*.patch; do upload+=("components/virtgpu-host/${patch##*/}"); done
+tar -C "$repo" --transform 's,^qa/kvm/remote,remote,;s,^qa/render/,render/,;s,^components/,,' -cf - "${upload[@]}" |
+    remote "cd $(shq "$work") && rm -rf -- harness/remote harness/render harness/virtgpu-host && mkdir -p harness && tar -C harness -xf -"
 rc=0
 for stage in "$@"; do
     if [ "$stage" = fetch ]; then

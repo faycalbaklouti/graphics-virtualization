@@ -1,6 +1,6 @@
 #!/bin/bash
 # PID 1 of the throwaway smoke guest (its root filesystem is the initramfs). The mode
-# comes from the kernel command line (smoke.mode=crossdomain|virgl|venus) and every
+# comes from the kernel command line (smoke.mode=crossdomain|virgl|venus|native) and every
 # verdict is a "SMOKE_RESULT name=..." line on ttyS0 that run-smoke.sh collects.
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin HOME=/root
 mount -t proc proc /proc
@@ -64,6 +64,30 @@ virgl_mode() {
     result virgl_gl_readback "$(verdict $?)"
 }
 
+# The guest has no device from the host GPU's vendor (the PCI list shows that), so a GL renderer
+# naming that vendor can only come through the native context of the virtio GPU.
+native_mode() {
+    local vendor d
+    vendor=$(sed -n 's/.*smoke\.vendor=\([A-Za-z]*\).*/\1/p' /proc/cmdline)
+    sed 's/^/mesa-build| /' /usr/lib/mesa-native-build.txt
+    for d in /sys/bus/pci/devices/*; do
+        echo "guest-pci| ${d##*/} $(cat "$d/vendor"):$(cat "$d/device") class=$(cat "$d/class")"
+    done
+    virtgpu-capset-probe /dev/dri/renderD128 drm
+    result capset_probe "$(verdict $?)"
+    render-check --native /dev/dri/renderD128 --write-rgba /tmp/native.rgba
+    result native_render_check "$(verdict $?)"
+    if [ -s /tmp/native.rgba ]; then
+        echo "SMOKE native_rgba=$(od -An -tx1 /tmp/native.rgba | tr -d ' \n')"
+    fi
+    if [ -n "$vendor" ]; then
+        gl-readback-probe "$vendor"
+        result native_gl_readback "$(verdict $?)"
+    else
+        result native_gl_readback "FAIL(no smoke.vendor)"
+    fi
+}
+
 venus_mode() {
     virtgpu-capset-probe /dev/dri/renderD128 venus
     result capset_probe "$(verdict $?)"
@@ -96,6 +120,7 @@ case "$mode" in
     crossdomain) crossdomain_mode ;;
     virgl) virgl_mode ;;
     venus) venus_mode ;;
+    native) native_mode ;;
     *) result mode "FAIL(unknown '$mode')" ;;
 esac
 echo "SMOKE_DONE mode=$mode"

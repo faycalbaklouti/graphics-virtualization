@@ -78,12 +78,31 @@ The guest prints `SMOKE_SURFACE_PRESENTED` only after Weston's frame callback ha
 keeps the surface mapped until the host has taken the screenshot and written `ACK` to the guest's
 serial console.
 
+## How Track 3 is wired
+
+```text
+guest: render-check --native, gl-readback-probe  (Mesa 26.2.8 rebuilt with the AMD and Intel virtio backends)
+  -> /dev/dri/renderD128 (virtio_gpu, DRM native-context capset, host-visible blobs)
+  -> crosvm 4f7ef557 on KVM, generic vhost-user frontend
+  -> qubes-virtgpu-host, native profile of components/virtgpu-host (TRANSPORT=kvm;
+     virglrenderer 7b0f9d6a with the AMD and Intel DRM native contexts only)
+  -> the host's i915 or amdgpu render node
+```
+
+A pass means: the guest's only DRM device is the virtio GPU; it offers the DRM capset and no
+legacy capset; Mesa loads the GPU vendor's driver on it without a software fallback; the GL
+renderer names that vendor, although the guest has no device of that vendor; and both readbacks
+match (the 2-pixel image of `render-check`, then all 32768 pixels of the test image). It says
+nothing about Xen: there the device has no host-visible memory, which a native context needs for
+its first buffer ([source record](../../evidence/native-context-host-visible.txt)).
+
 ## Run it
 
 From this directory (requires `ssh aws` reaching a host with podman and `/dev/kvm`):
 
 ```sh
 ./run-kvm-smoke.sh                     # all stages in a new work dir; prints SMOKE_WORK=... RUN_ID=...
+SMOKE_HOST=gpuhost MODES=native ./run-kvm-smoke.sh   # Track 3 on a host with an AMD or Intel GPU
 export SMOKE_WORK=/srv/qubes-lab/runs/qa-kvm.AbC123   # the value printed above
 ./run-kvm-smoke.sh run fetch           # rerun the guests on the existing builds
 MODES=crossdomain ./run-kvm-smoke.sh run fetch
@@ -100,12 +119,15 @@ tests/harness-negative.sh              # control-flow test with fixtures, no KVM
   invocations in the same work dir at once.
 - **Inputs:** `SMOKE_HOST` (default `aws`), `SMOKE_BASE`, `SMOKE_WORK`, `CARGO_SEED` (an existing
   cargo `registry` directory to copy instead of downloading), `MODES` (any of
-  `crossdomain virgl venus`) and `RUN_ID` (default: timestamp plus a random suffix; an existing
-  run id is refused). Paths must be absolute and use only `A-Za-z0-9._/-`, without `..`. Every
+  `crossdomain virgl venus native`; default the first three) and `RUN_ID` (default: timestamp
+  plus a random suffix; an existing run id is refused). Only the requested modes' parts are
+  built. `native` needs a host render node bound to `i915` or `amdgpu`; only that mode's
+  container gets it. Paths must be absolute and use only `A-Za-z0-9._/-`, without `..`. Every
   value is checked locally and again on the build host, and is single-quoted for the remote shell.
 - **Exit status:** nonzero if any stage fails, any requested mode fails, or a requested mode was
   not built. A failed `crosvm-gpu` build never blocks the cross-domain build, but a later `virgl`
-  or `venus` request then fails. After a failure the remaining stages are skipped except
+  or `venus` request then fails. `native` on a host without a supported render node fails with
+  `reason=no-supported-gpu`. After a failure the remaining stages are skipped except
   `fetch`, which still copies that run's evidence back.
 - **Verdict:** each mode writes `evidence/<run>/<mode>/summary.txt`, ending in
   `RUNNER mode=... status=0` only if every `SMOKE_RESULT` and capture check passed.
@@ -138,11 +160,12 @@ crosvm-gpu run ... --gpu backend=virglrenderer,context-types=venus,vulkan=true,e
 
 | Path | Purpose |
 |---|---|
-| `run-kvm-smoke.sh` | Local entry point: syncs `remote/`, runs stages on the build host, fetches evidence |
-| `remote/stages.sh` | Build-host stages: pinned sources, images, builds, initramfs, runs, teardown |
-| `remote/build.sh` | In-container builds: backend (no `xen`), crosvm (vhost-user only, and `gpu,virgl_renderer`), proxy, guest tools |
-| `remote/run-smoke.sh` | One guest run per mode (`crossdomain`, `virgl`, `venus`), screenshots, traces, verdict |
-| `remote/mkinitramfs.sh` | Packs the guest root (Fedora 44 kernel 7.3.6-200.fc44, Mesa 26.2.8) as a zstd initramfs |
+| `run-kvm-smoke.sh` | Local entry point: syncs `remote/`, `qa/render/render-check.c` and the server recipe (`components/virtgpu-host`), runs stages on the build host, fetches evidence |
+| `remote/stages.sh` | Build-host stages: pinned sources, images (with `native`: the native server image and the native guest root), builds, initramfs, runs, teardown |
+| `remote/build.sh` | In-container builds: backend (no `xen`), crosvm (vhost-user only, and `gpu,virgl_renderer`), proxy, guest tools including `render-check` |
+| `remote/run-smoke.sh` | One guest run per mode (`crossdomain`, `virgl`, `venus`, `native`), screenshots, traces, verdict |
+| `remote/mkinitramfs.sh` | Packs a guest root (Fedora 44 kernel 7.3.6-200.fc44, Mesa 26.2.8) as a zstd initramfs |
+| `remote/Containerfile.guest-native` | The guest root with Mesa 26.2.8 rebuilt with `amdgpu-virtio` and `intel-virtio-experimental` |
 | `remote/verify_capture.py` | Pixel-exact pattern check of a capture (Pillow, `python3-pillow` in the host image) |
 | `remote/Containerfile.host`, `remote/Containerfile.guest` | Host toolchain + Weston, and the throwaway guest root |
 | `remote/guest/init` | Guest PID 1: runs the steps for the mode given on the kernel command line |
@@ -150,7 +173,7 @@ crosvm-gpu run ... --gpu backend=virglrenderer,context-types=venus,vulkan=true,e
 | `remote/guest/shm-pattern-client.c` | xdg-shell client that draws the test image via wl_shm or EGL |
 | `remote/guest/gl-readback-probe.c` | Offscreen GLES render plus readback check (virgl workload) |
 | `remote/guest/pattern.h` | The test image shared by the guest tools (mirrored in `verify_capture.py`) |
-| `tests/harness-negative.sh` | Control-flow test with a fake `ssh` and `podman`: failure propagation, fetch on failure, ownership checks, input validation, teardown scope |
+| `tests/harness-negative.sh` | Control-flow test with a fake `ssh` and `podman`: failure propagation, fetch on failure, ownership checks, input validation, teardown scope, and the native mode without inputs, without a supported GPU and with a fixture i915 node |
 | `evidence/20261203T152252Z-final/` | Console logs, capset traces, captures, verdicts and versions for each mode |
 
 ## Bring-up notes
@@ -168,7 +191,7 @@ crosvm-gpu run ... --gpu backend=virglrenderer,context-types=venus,vulkan=true,e
   image names, and a built-in PNG decoder. `run-smoke.sh`, the guest code and the run commands
   are unchanged since, so the captures still stand. `crossdomain/reverify-pillow.txt` rechecks
   them with the Pillow checker: both pass, and a wrong marker or a single changed pixel fails.
-  `tests/harness-negative.sh` covers the new control flow (30 checks, all passing).
+  `tests/harness-negative.sh` covers the new control flow (40 checks, all passing).
 - Earlier development runs remain on the build host under
   `/srv/qubes-lab/runs/virtgpu.9xi0drYu/kvm/runs/`, with build logs in `logs/`, separate from the
   final evidence. That directory predates the owner marker and is not a harness work dir:

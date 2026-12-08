@@ -1,7 +1,10 @@
 #!/bin/bash
 # Runs in the host image with the guest image mounted read-only at /guest and writes
-# /work/out/vmlinuz, /work/out/kernel-version and /work/out/guest-root.cpio.zst.
+# /work/out/vmlinuz, /work/out/kernel-version and /work/out/NAME.cpio.zst:
+#   mkinitramfs.sh [NAME]   (default guest-root)
 set -euo pipefail
+name=${1:-guest-root}
+[[ "$name" =~ ^[a-z][a-z-]*$ ]] || { echo "mkinitramfs.sh: bad name '$name'" >&2; exit 2; }
 out=/work/out
 mkdir -p "$out"
 kver=$(ls /guest/lib/modules)
@@ -29,6 +32,6 @@ EOF
         -o -path ./usr/share/locale -o -path ./var/cache -o -path ./var/lib/dnf \) -prune -o -print |
         cpio -o -H newc -R 0:0 --quiet)
     console_cpio
-} | zstd -q -T0 -3 -f -o "$out/guest-root.cpio.zst"
-ls -l "$out/vmlinuz" "$out/guest-root.cpio.zst"
+} | zstd -q -T0 -3 -f -o "$out/$name.cpio.zst"
+ls -l "$out/vmlinuz" "$out/$name.cpio.zst"
 echo "guest kernel $kver"

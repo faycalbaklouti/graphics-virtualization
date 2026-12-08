@@ -44,6 +44,11 @@ build_guest_tools() {
         -lwayland-client -lwayland-egl -lEGL -lGLESv2
     gcc -O2 -Wall -Wextra -Werror -o "$out/gl-readback-probe" "$GUEST_SRC/gl-readback-probe.c" \
         -lEGL -lGLESv2
+    local -a cflags libs
+    read -ra cflags <<< "$(pkg-config --cflags egl glesv2 gbm libdrm)"
+    read -ra libs <<< "$(pkg-config --libs egl glesv2 gbm libdrm)"
+    gcc -O2 -std=c11 -Wall -Wextra -Werror "${cflags[@]}" -o "$out/render-check" \
+        /work/harness/render/render-check.c "${libs[@]}"
     install -m 0755 /work/target-proxy/release/wl-cross-domain-proxy "$out/"
 }
 

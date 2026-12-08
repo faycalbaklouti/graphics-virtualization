@@ -1,0 +1,33 @@
+# Guest root for the native mode: the guest image with Mesa rebuilt from its release tarball with
+# the virtio backends for AMD (amdgpu-virtio) and Intel (intel-virtio-experimental) native
+# contexts, which Fedora's Mesa leaves out (evidence/guest-mesa-native-context-options.txt).
+ARG GUEST_IMAGE=registry.fedoraproject.org/fedora:44
+
+FROM registry.fedoraproject.org/fedora:44 AS mesa
+RUN dnf -y install --setopt=install_weak_deps=False gcc gcc-c++ meson ninja-build pkgconf-pkg-config \
+      python3-mako python3-pyyaml python3-packaging bison flex xz \
+      libdrm-devel elfutils-libelf-devel expat-devel zlib-ng-compat-devel libzstd-devel \
+      llvm-devel libglvnd-devel \
+ && dnf clean all
+ARG MESA_VERSION=26.2.8
+ARG MESA_SHA256=58878dbad3a4bf7ec29639f5db8e2905631a52169729282a2f2614adf3cecbcf
+WORKDIR /src
+RUN curl -fsSLO "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz" \
+ && echo "$MESA_SHA256  mesa-$MESA_VERSION.tar.xz" | sha256sum -c - \
+ && tar -xf "mesa-$MESA_VERSION.tar.xz"
+RUN set -- -Dplatforms= -Dglx=disabled -Degl=enabled -Dgbm=enabled -Dglvnd=enabled \
+      -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=iris,radeonsi,llvmpipe -Dvulkan-drivers= \
+      -Dvideo-codecs= -Dllvm=enabled -Dshared-llvm=enabled \
+      -Dintel-virtio-experimental=true -Damdgpu-virtio=true \
+      -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
+ && meson setup /build "mesa-$MESA_VERSION" --prefix=/usr --libdir=lib64 --buildtype=release "$@" \
+ && ninja -C /build \
+ && DESTDIR=/out meson install -C /build --no-rebuild \
+ && mkdir -p /out/usr/lib \
+ && printf 'mesa %s sha256 %s\noptions %s\n' "$MESA_VERSION" "$MESA_SHA256" "$*" \
+      > /out/usr/lib/mesa-native-build.txt
+
+FROM ${GUEST_IMAGE}
+ARG HARNESS_LABEL
+LABEL qa.kvm.harness=${HARNESS_LABEL}
+COPY --from=mesa /out/usr/ /usr/

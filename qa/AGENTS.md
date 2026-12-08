@@ -26,8 +26,8 @@ Own file: score 8 (53 files, 123 ctags symbols, 27 path references from outside 
 | `qubes/backend-lifecycle --private-lab SHARE DVM KERNEL` | private test dom0, after `xen-frame/lab-toolstack apply` | qubesd with the gpu-lifecycle extension starts a server only for the opted-in qube, before its domain runs; llvmpipe draws the 2-pixel image in that qube with `/dev/dri` hidden (bytes printed as base64); after shutdown and kill no server unit, socket directory or XenStore entry is left; a native start the server cannot provide is refused; full cleanup | drawing; the frontend's own lifecycle |
 | `qubes/verify_software_frame.py LOG` | outside the lab | exactly one software frame, after the `/dev/dri` empty line, equal to `ff0000ff00ff00ff` | how the bytes were drawn |
 | `xen-buffer/qubes-pair [--private-lab-receiver-kernel RELEASE] DVM RENDER GRANT {grant\|dmabuf}` | test dom0, two new networkless PVH disposables | peer reads the shader pixels through a grant; `dmabuf` also exports a 1-page DMA-BUF; with the option only the consumer boots the staged guest kernel and both `uname -r` values are checked | a GPU import |
-| `kvm/run-kvm-smoke.sh [STAGE...]` | local driver; work on `ssh aws` with podman and `/dev/kvm` | Track 1: the Qubes server carried guest frames to Weston pixel-exact | Xen, the DRM capset, dmabuf |
-| `kvm/tests/harness-negative.sh` | local, fake `ssh` and `podman` | harness control flow (30 checks) | - |
+| `kvm/run-kvm-smoke.sh [STAGE...]` | local driver; work on `ssh aws` (or `SMOKE_HOST`) with podman and `/dev/kvm`; `MODES=native` also needs a host render node bound to `i915` or `amdgpu` | Track 1: the Qubes server carried guest frames to Weston pixel-exact. Track 3 (`native`): through the native profile, the guest's vendor driver drew on the host GPU and both readbacks matched | Xen, dmabuf |
+| `kvm/tests/harness-negative.sh` | local, fake `ssh` and `podman` | harness control flow (40 checks) | - |
 
 ## CONVENTIONS
 - Private-lab scripts refuse to run without `--private-lab` (or `--private-lab-control`) and validate arguments first (`/run/*` tool directory, `*-virtgpu-guest` release names).

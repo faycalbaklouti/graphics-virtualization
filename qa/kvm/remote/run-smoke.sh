@@ -1,6 +1,8 @@
 #!/bin/bash
-# Runs inside the host image (with /dev/kvm, without /dev/dri) for one mode and leaves
-# all evidence in RUN_DIR:   run-smoke.sh crossdomain|virgl|venus RUN_DIR
+# Runs inside the host image (with /dev/kvm) for one mode and leaves all evidence in RUN_DIR:
+#   run-smoke.sh crossdomain|virgl|venus|native RUN_DIR
+# Only the native mode gets a host render node: NATIVE_RENDER_NODE (i915 or amdgpu) and
+# NATIVE_VENDOR, the word the guest's GL renderer must contain.
 set -euo pipefail
 mode=$1
 run=$2
@@ -61,7 +63,15 @@ console_has() { grep -qE "$1" "$run/console.log"; }
 record_versions() {
     {
         echo "date_utc=$(date -u +%FT%TZ) mode=$mode host_kernel=$(uname -r)"
-        echo "backend=qubes-virtgpu-host $(git -C /work/src/qubes-virtgpu-host rev-parse HEAD) (default features, no xen)"
+        if [ "$mode" = native ]; then
+            echo "backend=native profile of components/virtgpu-host, TRANSPORT=kvm, patches 0001-0003:"
+            grep -E '^ARG (UPSTREAM|VIRGLRENDERER|DRM_RENDERERS)=' /work/harness/virtgpu-host/Containerfile | sort -u
+            sha256sum "$out/native/qubes-virtgpu-host" "$out/native/lib/libvirglrenderer.so.1"
+            local dev=/sys/class/drm/${NATIVE_RENDER_NODE##*/}/device
+            echo "host_gpu=$NATIVE_RENDER_NODE driver=$(readlink "$dev/driver" | sed 's,.*/,,') pci=$(cat "$dev/vendor" "$dev/device" | paste -sd:)"
+        else
+            echo "backend=qubes-virtgpu-host $(git -C /work/src/qubes-virtgpu-host rev-parse HEAD) (default features, no xen)"
+        fi
         echo "crosvm=$(git -C /work/src/crosvm rev-parse HEAD)"
         echo "wl-cross-domain-proxy=$(git -C /work/src/wl-cross-domain-proxy rev-parse HEAD)"
         echo "guest_kernel=$(cat "$out/kernel-version")"
@@ -81,15 +91,23 @@ capture() {
         > "$run/verify-$1.json" || true
 }
 
-run_crossdomain() {
+# Headless Weston for the cross-domain channel, then the server SERVER with CAPSETS; any further
+# arguments are environment assignments for the server.
+start_backend() {
+    local server=$1 capsets=$2
+    shift 2
     weston --backend=headless --renderer=pixman --shell=kiosk --socket=wayland-host \
         --width=640 --height=480 --idle-time=0 --debug > "$run/weston.log" 2>&1 &
     pids+=($!)
     wait_for 30 test -S "$XDG_RUNTIME_DIR/wayland-host"
-    WAYLAND_DISPLAY=wayland-host RUST_LOG=debug "$bin/qubes-virtgpu-host" \
-        --socket-path "$XDG_RUNTIME_DIR/gpu.sock" --capset cross-domain > "$run/backend.log" 2>&1 &
+    env "$@" WAYLAND_DISPLAY=wayland-host RUST_LOG=debug "$server" \
+        --socket-path "$XDG_RUNTIME_DIR/gpu.sock" --capset "$capsets" > "$run/backend.log" 2>&1 &
     pids+=($!)
     wait_for 30 test -S "$XDG_RUNTIME_DIR/gpu.sock"
+}
+
+run_crossdomain() {
+    start_backend "$bin/qubes-virtgpu-host" cross-domain
     mkfifo "$run/console.in"
     timeout 900 "$bin/crosvm" run --disable-sandbox --cpus 2 --mem 4096 \
         --serial type=stdout,hardware=serial,num=1,console=true,stdin=true \
@@ -108,6 +126,18 @@ run_crossdomain() {
     done
     local rc=0
     wait "$vm" || rc=$?
+    echo "crosvm exit status $rc" >> "$run/crosvm.log"
+}
+
+# The native profile's capsets, as the gpu-lifecycle hook starts them for a native qube.
+run_native() {
+    local rc=0
+    start_backend "$out/native/qubes-virtgpu-host" cross-domain,drm "LD_LIBRARY_PATH=$out/native/lib"
+    timeout 900 "$bin/crosvm" run --disable-sandbox --cpus 2 --mem 4096 \
+        --serial type=stdout,hardware=serial,num=1,console=true \
+        --vhost-user "gpu,max-queue-size=1024,socket=$XDG_RUNTIME_DIR/gpu.sock" \
+        --initrd "$out/guest-native-root.cpio.zst" -p "$cmdline smoke.vendor=$NATIVE_VENDOR" \
+        "$out/vmlinuz" < /dev/null > "$run/console.log" 2> "$run/crosvm.log" || rc=$?
     echo "crosvm exit status $rc" >> "$run/crosvm.log"
 }
 
@@ -134,5 +164,6 @@ case "$mode" in
         run_gpu "backend=virglrenderer,context-types=venus,vulkan=true,egl=true,surfaceless=true" \
             --gpu-render-server "path=/usr/libexec/virgl_render_server"
         ;;
+    native) run_native ;;
     *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac

@@ -6,8 +6,14 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d "${TMPDIR:-/tmp}/qa-kvm-negative.XXXXXX")
 trap 'rm -rf -- "$t"' EXIT
-mkdir -p "$t/bin" "$t/base" "$t/h"
-cp -r "$src/run-kvm-smoke.sh" "$src/remote" "$t/h/"
+mkdir -p "$t/bin" "$t/base" "$t/repo/qa/kvm" "$t/repo/qa/render" "$t/repo/components/virtgpu-host"
+cp -r "$src/run-kvm-smoke.sh" "$src/remote" "$t/repo/qa/kvm/"
+cp "$src/../render/render-check.c" "$t/repo/qa/render/"
+cp "$src/../../components/virtgpu-host/Containerfile" "$src"/../../components/virtgpu-host/0*.patch \
+    "$t/repo/components/virtgpu-host/"
+# sysfs fixtures for the native mode: no render node, and one render node bound to i915.
+mkdir -p "$t/sysfs-none" "$t/sysfs/renderD128/device" "$t/drivers/i915"
+ln -s "$t/drivers/i915" "$t/sysfs/renderD128/device/driver"
 
 cat > "$t/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -37,9 +43,10 @@ exit "$status"
 EOF
 chmod +x "$t/bin/ssh" "$t/bin/podman"
 export PATH="$t/bin:$PATH" SMOKE_HOST=fixturehost SMOKE_BASE="$t/base" FAKE_PODMAN_LOG="$t/podman.log"
+export DRM_SYSFS="$t/sysfs-none"
 unset SMOKE_WORK MODES RUN_ID CARGO_SEED
-smoke=$t/h/run-kvm-smoke.sh
-evidence=$t/h/evidence
+smoke=$t/repo/qa/kvm/run-kvm-smoke.sh
+evidence=$t/repo/qa/kvm/evidence
 failures=0
 
 expect() {
@@ -74,6 +81,9 @@ expect "second fresh invocation" 1 "$smoke" fetch
 w2=$(work_of_last)
 check "each invocation gets its own work dir" test -n "$w1" -a -n "$w2" -a "$w1" != "$w2"
 check "owner markers (name prefixes) differ" test "$(cat "$w1/.qa-kvm-owner")" != "$(cat "$w2/.qa-kvm-owner")"
+check "upload carries render-check.c and the server recipe" \
+    test -f "$w1/harness/render/render-check.c" -a -f "$w1/harness/virtgpu-host/Containerfile" \
+    -a -f "$w1/harness/virtgpu-host/0001-optional-backend-channel.patch"
 
 export SMOKE_WORK=$w1
 mkdir -p "$w1/out/bin"
@@ -99,6 +109,23 @@ expect "reusing a run id is refused" 2 env RUN_ID=t-pass "$smoke" run
 expect "parent directory is not a fetchable run" 2 env RUN_ID=.. "$smoke" fetch
 expect "current directory is not a fetchable run" 2 env RUN_ID=. "$smoke" fetch
 check "existing run evidence left intact" grep -q 'status=0' "$w1/runs/t-pass/crossdomain/summary.txt"
+
+expect "requested native without its inputs fails the run" 1 \
+    env MODES=native RUN_ID=t-native-unbuilt "$smoke" run fetch
+check "unbuilt native recorded and fetched" \
+    grep -q 'reason=not-built' "$evidence/t-native-unbuilt/native/summary.txt"
+mkdir -p "$w1/out/native/lib"
+touch "$w1/out/guest-native-root.cpio.zst" "$w1/out/native/lib/libvirglrenderer.so.1"
+install -m 0755 /dev/null "$w1/out/native/qubes-virtgpu-host"
+expect "native without an i915 or amdgpu render node fails the run" 1 \
+    env MODES=native RUN_ID=t-native-nogpu "$smoke" run fetch
+check "missing GPU recorded and fetched" \
+    grep -q 'reason=no-supported-gpu' "$evidence/t-native-nogpu/native/summary.txt"
+expect "native with an i915 render node passes" 0 \
+    env MODES=native RUN_ID=t-native DRM_SYSFS="$t/sysfs" "$smoke" run fetch
+check "native runner got that render node and vendor" grep -q -- \
+    '--device /dev/dri/renderD128 -e NATIVE_RENDER_NODE=/dev/dri/renderD128 -e NATIVE_VENDOR=Intel' "$t/podman.log"
+check "native evidence fetched" grep -q 'RUNNER mode=native status=0' "$evidence/t-native/native/summary.txt"
 
 mkdir -p "$t/base/foreign/out"
 touch "$t/base/foreign/out/sentinel"
