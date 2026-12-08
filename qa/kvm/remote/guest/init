@@ -13,7 +13,7 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t debugfs debugfs /sys/kernel/debug
 
-mode=$(sed -n 's/.*smoke\.mode=\([a-z]*\).*/\1/p' /proc/cmdline)
+mode=$(sed -n 's/.*smoke\.mode=\([a-z-]*\).*/\1/p' /proc/cmdline)
 
 result() { echo "SMOKE_RESULT $1=$2"; }
 verdict() { if [ "$1" -eq 0 ]; then echo PASS; else echo "FAIL(rc=$1)"; fi; }
