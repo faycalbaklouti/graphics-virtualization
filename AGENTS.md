@@ -24,7 +24,7 @@ graphics-virtualization/
 | What is still missing for a working GPU in a qube | `docs/xen-integration.md` | what worked in the private Xen lab and how it was assisted, what is still missing, dom0 warnings |
 | Change, rebuild or re-verify a patch or the guest kernel | `components/` | `components/AGENTS.md` |
 | Run or add a harness | `qa/` | `qa/AGENTS.md` |
-| Cite a result | `evidence/*.txt`, `components/*/evidence/`, `components/*/*.log`, `qa/kvm/evidence/<RUN_ID>/` | quote the file's own scope lines |
+| Cite a result | `evidence/*.txt`, `components/*/evidence/`, `components/*/*.log`, `qa/kvm/evidence/<RUN_ID>/`, `qa/xen-native/evidence/<RUN_ID>/` | quote the file's own scope lines |
 | Raw logs behind a result | `components/*/receipt.tar.xz`, `components/pvh-config/iso-release-logs.tar.xz`, `evidence/*.tar.xz` | binary archives; component receipts are optional for review |
 
 ## CODE MAP
@@ -38,12 +38,12 @@ Refs: identifier matches in other tracked files, excluding `.log` and `.txt` evi
 | `check` | C fn | `components/xen-pvh-layout/test/pvh_virtio_test.c:42` | 36 calls in file | prints `CHECK <scope> <what> PASS\|FAIL` |
 | `check_results` | Py fn | `components/xen-pvh-layout/test/expect.py:33` | - | parses `CHECK` and `SUMMARY` lines; accepts only the expected outcome |
 | `check` | Py fn | `components/pvh-config/verify/check.py:15` | - | prints the `PASS`/`FAIL <name>` lines of `strict-summary.txt`; any `FAIL` makes the run exit 1 |
-| `pattern_xrgb`, `pattern_fnv1a64` | C inline fns | `qa/kvm/remote/guest/pattern.h:12`, `:28` | 2, 4 | 256x128 test image and its hash, shared by the guest tools |
+| `pattern_xrgb`, `pattern_fnv1a64` | C inline fns | `qa/kvm/remote/guest/pattern.h:12`, `:37` | 2, 4 | 256x128 test image and its hash, shared by the guest tools |
 | `PATTERN_MARKER_A`, `PATTERN_MARKER_B` | C macros | `qa/kvm/remote/guest/pattern.h:9-10` | 4, 1 | per-client marker colours `0x123456`, `0xc0ffee` |
-| `pattern` | Py fn | `qa/kvm/remote/verify_capture.py:19` | - | host-side copy of `pattern_xrgb` for the pixel-exact capture check |
-| `expected_fnv1a64` | Py fn | `qa/kvm/remote/verify_native.py:24` | - | recomputes the test image's FNV-1a hash that a native run's readback must match |
+| `pattern` | Py fn | `qa/kvm/remote/verify_capture.py:17` | - | host-side copy of `pattern_xrgb` for the pixel-exact capture check |
+| `expected_image`, `expected_fnv1a64` | Py fns | `qa/kvm/remote/verify_native.py:39`, `:44` | - | the test image's RGBA bytes and RGB FNV-1a hash that a native run's exported readback must match |
 | `publish` | C fn | `qa/xen-buffer/grant-frame.c:35` | - | producer: reads the 2-pixel RGBA readback and grants it to the peer |
-| `stage_*` dispatch | bash | `qa/kvm/remote/stages.sh:164-170` | - | build-host stages driven by `qa/kvm/run-kvm-smoke.sh` |
+| `stage_*` dispatch | bash | `qa/kvm/remote/stages.sh:245-251` | - | build-host stages driven by `qa/kvm/run-kvm-smoke.sh` |
 
 ## CONVENTIONS
 - Publish project source, patches, tests, and evidence in this repository. Do not publish AWS addresses, cloud account or resource identifiers, workstation addresses, credentials, private keys, or private VM images. Check history, filenames, archive members, and images before a public release. Use host aliases or placeholders in examples; never copy a raw environment or infrastructure inventory into a report.
@@ -91,6 +91,6 @@ qa/kvm/tests/harness-negative.sh   # offline control-flow test with fake ssh and
 ## NOTES
 - Keep builds, containers and large outputs on the designated build host, not in a development qube's temporary filesystem.
 - `/srv/qubes-lab/...` paths in the READMEs are on the build host, not in this checkout.
-- Evidence comes from different labs: the private R4.3.2 lab at ISO baseline (Xen 4.19.5-2) or the AWS nested lab (Xen 4.19.6-6). File names do not tell (`qubes-uuid-selection.txt` is from the private lab), so quote the file's header.
+- Evidence comes from different labs: the private R4.3.2 lab at ISO baseline (Xen 4.19.5-2), the AWS nested lab (Xen 4.19.6-6), or a rented AMD GPU host (KVM Track 3, and Xen 4.20 with Debian as dom0 in `qa/xen-native`). File names do not tell (`qubes-uuid-selection.txt` is from the private lab), so quote the file's header.
 - `qa/render/render-check` is a build output (gitignored).
 - No repo-wide test command: each harness runs where its README says.

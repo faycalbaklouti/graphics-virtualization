@@ -1,0 +1,56 @@
+Rented GPU hosts for the native-context runs, 2026-12-08. Two OVH dedicated servers, ordered and
+paid through the provider API. Provider host names, addresses, MAC addresses and identifiers are
+left out; journal lines in the Xen run records show host A's own name, qubes-gpu-amd. Indented lines are copied from read-only host checks (lspci, sysfs, dmesg, dmidecode,
+setpci) run on each host; text after "->" is an explanation added here. Firmware settings were read
+from the firmware setup screen over the provider's IPMI serial console.
+
+== Host A: AMD (used for qa/kvm Track 3 and qa/xen-native)
+Board:
+  sys_vendor: MSI
+  board_name: S3991
+  bios_version: ES399AOC.A18
+  model name	: AMD Ryzen 7 9700X 8-Core Processor
+As delivered, display-class PCI devices:
+  0000:02:00.0 class=0x030000 vendor=0x1a03 device=0x2000 driver=ast boot_vga=1 iommu_group=15
+  display devices: 1
+As delivered, the processor's graphics function (lspci -nn -s 08:):
+  08:00.0 Non-Essential Instrumentation [1300]: Advanced Micro Devices, Inc. [AMD] Raphael/Granite Ridge PCIe Dummy Function [1022:14de] (rev c5)
+Firmware setup (AMI Aptio), entered with "systemctl reboot --firmware-setup":
+  Advanced > AMD CBS > NBIO Common Options > GFX Configuration
+    dGPU Only Mode               [Disabled]       -> unchanged
+    iGPU Configuration           [iGPU Disabled]  -> changed to [UMA_AUTO]
+    UMA Version                  [Auto]           -> unchanged
+    GPU Host Translation Cache   [Auto]           -> unchanged
+  Save & Exit > Save Changes and Reset
+After the change:
+  0000:02:00.0 class=0x030000 vendor=0x1a03 device=0x2000 driver=ast boot_vga=1 iommu_group=15
+  0000:08:00.0 class=0x030000 vendor=0x1002 device=0x13c0 driver=amdgpu boot_vga=0 iommu_group=21
+  display devices: 2
+  08:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0] (rev c5)
+  crw-rw---- 1 root render 226, 128 Dec  8 03:31 renderD128
+  iommu_group: 21 members: 0000:08:00.0
+  amdgpu 0000:08:00.0: amdgpu: Fetched VBIOS from VFCT
+  amdgpu 0000:08:00.0: amdgpu: SMU is initialized successfully!
+  [drm] Initialized amdgpu 3.61.0 for 0000:08:00.0 on minor 1   -> on kernel 6.12.118+deb13-amd64
+  [drm] Initialized amdgpu 3.64.0 for 0000:08:00.0 on minor 1   -> on kernel 7.3.4+deb13-amd64
+
+== Host B: Intel (not used: its processor graphics is disabled)
+Board:
+  sys_vendor: GIGABYTE
+  board_name: MX33-BSA-V1
+  bios_version: F13
+  model name	: Intel(R) Xeon(R) E-2386G CPU @ 3.50GHz
+  00:1f.0 ISA bridge [0601]: Intel Corporation C252 LPC/eSPI Controller [8086:438c] (rev 11)
+Display-class PCI devices (nothing at 00:02.0, where Intel processor graphics appears):
+  0000:05:00.0 class=0x030000 vendor=0x1a03 device=0x2000 driver=none boot_vga=1 iommu_group=16
+  display devices: 1
+Host bridge 00:00.0 registers:
+  DEVEN(0x54)=0000800d   -> bit 4 (D2EN, enable for the graphics device 00:02.0) is 0
+  GGC(0x50): 0003        -> bit 0 (GGCLCK) set: the register is locked; bits 15:8 (GMS) are 0: no
+                            memory set aside for the graphics device
+Firmware setup (AMI Aptio): Chipset > System Agent (SA) Configuration offers VT-d, CRID, Above 4GB
+MMIO BIOS assignment and Memory Configuration, and no graphics page. The only display setting found,
+Advanced > Chipset Configuration > Onboard VGA Controller (the board's ASPEED controller), was set
+from [Enabled] to [Disabled] to see whether the processor graphics would take over. The board then
+stopped completing POST: the serial console stayed blank after reset code B3, through two power
+cycles. Restoring the setting was requested from the provider. No test ran on this host.
