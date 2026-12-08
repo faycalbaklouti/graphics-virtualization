@@ -30,12 +30,27 @@ while read -r m expect want; do
         bad=1
     fi
 done <<EOF
-m1-devid-uses-virtio-kind checks pvh-two-devices
+m1-devid-uses-virtio-kind checks pvh-shm-and-plain,pvh-two-devices
 m2-no-lapic-exclusion checks pvh-hole-full,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special
 m3-entry-not-counted sanitizer domain_construct_memmap
-m4-no-dash-frontend-path checks pvh-gpu,pvh-two-devices
-m5-no-size-key checks pvh-gpu,pvh-two-devices
+m4-no-dash-frontend-path checks pvh-gpu,pvh-shm,pvh-shm-and-plain,pvh-two-devices
+m5-no-size-key checks pvh-gpu,pvh-shm,pvh-shm-and-plain,pvh-two-devices
 m6-search-from-zero checks pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-two-devices,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special
 m7-no-e820-overlap-check checks pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-two-devices,pvh-8g-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special
+m8-shm-window-not-counted sanitizer domain_construct_memmap
+m9-shm-1m-granularity checks pvh-2g-shm-3m
+m10-shm-fit-ignores-base checks pvh-2g-shm-too-large
+m11-shm-2m-alignment checks pvh-2g-two-shm,pvh-8g-shm
+m12-shm-ignores-map checks pvh-2g-shm-top-rdm,pvh-2g-two-shm,pvh-8g-shm
+m13-shm-highmem-overwritten checks pvh-8g-shm
+m14-shm-base-not-recorded checks pvh-2g-shm,pvh-2g-shm-and-plain,pvh-2g-two-shm,pvh-8g-shm
+m15-shm-window-is-ram checks pvh-2g-shm,pvh-2g-shm-and-plain,pvh-2g-two-shm,pvh-8g-shm
+m16-shm-no-type-check checks hvm-2g-shm,pv-2g-shm
+m17-shm-no-transport-check checks pvh-2g-unset-shm
+m18-shm-no-keys checks pvh-shm,pvh-shm-and-plain,pvh-shm-read-back
+m19-shm-keys-without-size checks pvh-shm-and-plain
+m20-shm-size-key-has-base checks pvh-shm,pvh-shm-and-plain,pvh-shm-read-back
+m21-shm-no-top-check checks pvh-2g-shm-top-rdm
+m22-shm-no-read-back checks pvh-shm-read-back
 EOF
 exit $bad

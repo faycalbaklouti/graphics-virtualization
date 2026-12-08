@@ -1,9 +1,11 @@
-"""Compare pvh_virtio_test results of the unpatched and patched builds.
+"""Compare pvh_virtio_test results of two builds.
 
-Usage: compare.py BASE_RESULTS PATCHED_RESULTS
+Usage: compare.py BASE_RESULTS PATCHED_RESULTS [CHANGED]
 Exit status 0 only if both runs finished (SUMMARY matches the CHECK lines),
 both contain every scenario in SCENARIOS, they ran the same number of checks
-for each scenario, and every section in UNCHANGED is identical.
+for each scenario, and every section in UNCHANGED is identical.  With
+CHANGED, a comma-separated list of scenarios, every section of every other
+scenario must be identical instead.
 """
 import re
 import sys
@@ -18,6 +20,12 @@ SCENARIOS = [
     "memmap pvh-rdm-up-to-special", "memmap pvh-hole-full",
     "xenstore pvh-gpu", "xenstore pvh-two-devices", "xenstore hvm-gpu",
     "xenstore pv-gpu", "xenstore pvh-transport-unset",
+    "memmap pvh-2g-shm", "memmap pvh-8g-shm", "memmap pvh-2g-two-shm",
+    "memmap pvh-2g-shm-and-plain", "memmap pvh-2g-shm-3m",
+    "memmap pvh-2g-shm-too-large", "memmap hvm-2g-shm", "memmap pv-2g-shm",
+    "memmap pvh-2g-unset-shm", "xenstore pvh-shm",
+    "xenstore pvh-shm-and-plain", "memmap pvh-2g-shm-top-rdm",
+    "xenstore pvh-shm-read-back",
 ]
 UNCHANGED = [
     "memmap pvh-2g-none", "memmap pvh-8g-none",
@@ -50,6 +58,8 @@ def load(path):
     return sections, summary, checks
 
 
+changed = set(filter(None, sys.argv[3].split(","))) \
+    if len(sys.argv) > 3 else None
 errors, runs = [], {}
 for name, path in (("base", sys.argv[1]), ("patched", sys.argv[2])):
     try:
@@ -79,7 +89,12 @@ if len(runs) == 2:
     if runs["base"][2] != runs["patched"][2]:
         errors.append("check totals differ: base %d, patched %d"
                       % (runs["base"][2], runs["patched"][2]))
-    for key in UNCHANGED:
+    if changed is None:
+        unchanged = UNCHANGED
+    else:
+        unchanged = sorted(k for k in set(base) | set(patched)
+                           if k.split(" ", 1)[1] not in changed)
+    for key in unchanged:
         if key not in base or key not in patched:
             errors.append("missing unchanged section %s" % key)
         elif base[key] != patched[key]:

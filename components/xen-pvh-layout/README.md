@@ -2,6 +2,8 @@
 
 **Outcome:** this libxl patch reserves guest address space and writes the XenStore entries that the guest driver and the Xen vhost frontend read. The build-side tests below exercise Xen 4.19.6 + Qubes R4.3 tool libraries without a hypervisor. A separate [live paused-domain test](../../evidence/private-paused-layout.txt) checked the XenStore entries on private Xen 4.19.5-2. Neither test demonstrates an attached GPU in a running qube. [Who supplies the device list](#who-supplies-the-device-list) explains why libxl alone is not sufficient.
 
+[Patch 0002](#patch-0002-a-shared-memory-window) adds a shared memory window to such a device, for [host-visible memory](../xen-hostmem/README.md).
+
 ## What the patch does
 
 [`0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch`](0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch) changes libxl only. For each `virtio` entry with `transport=mmio` of an x86 PVH guest:
@@ -47,6 +49,25 @@ The memory-map scenarios cover 2 GiB and 8 GiB guests, the ACPI root pointer abo
 - No Xen host or guest ran. No domain was created, and neither the daemon nor the guest driver was started.
 - Arm was not built. The x86 part is in `libxl_x86.c` or under `#if defined(__i386__) || defined(__x86_64__)`, so Arm keeps the 4.19 behavior by construction.
 - Upstream `stable-4.19` and `staging` were only checked with `git apply --check`.
+
+## Patch 0002: a shared memory window
+
+[`0002-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-memory-window.patch`](0002-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-memory-window.patch) applies on top of 0001. A `virtio` entry of an x86 PVH guest with `transport=mmio` may set `shm_size` (in `xl`: `shm_size=1G`), a multiple of 2 MiB. libxl then:
+
+1. Takes guest address space above every entry of the guest's memory map, starting at a 1 GiB boundary. It refuses the domain with `ERROR_INVAL` if the map already ends above the last 1 GiB boundary of the 64-bit space, so no address can wrap.
+2. Marks the window as reserved in the guest's memory map.
+3. Writes its address and size as `shm_base` and `shm_size` to the device's backend directory, and reads them back from there.
+
+With a `shm_size`, other x86 guest types and transports fail to build; Arm ignores it. `LIBXL_HAVE_DEVICE_VIRTIO_SHM` tells callers that the fields exist. Without `shm_size`, nothing changes.
+
+| Check | Result | Evidence |
+|---|---|---|
+| `test/ci.sh` against 0001 + 0002 | `CI PASS`. 336 of 336 checks pass. The upstream base fails 170 of 336. 0001 alone fails 42 of 336, all in the 13 window scenarios. All 34 result sections without a window are identical between 0001 alone and 0001 + 0002, and the 12 without a PVH virtio device are identical to the base. All 22 mutants are caught, m8 to m22 being the window's | [`evidence/shm-ci-run.txt`](evidence/shm-ci-run.txt) |
+| `test/selftest.sh` | `SELFTEST PASS` | [`evidence/shm-ci-selftest.txt`](evidence/shm-ci-selftest.txt) |
+| The previous version of 0002 | Fails exactly the two scenarios its review found: a memory map that ends in the top 1 GiB of the address space put the window at address 0, on top of RAM, and the read-back returned no window. 4 of 336 checks fail | [`evidence/shm-before-fix.txt`](evidence/shm-before-fix.txt) |
+| Live, with a port of 0002 to Debian's Xen 4.20 | XenStore had `shm_base` and `shm_size`, and the guest's memory map showed the window as reserved | [qa/xen-native](../../qa/xen-native/README.md) |
+
+**Limits of 0002.** The window is not checked against the CPU's physical address width. No libxl code lists virtio devices back today; 0001 records PVH devices under `virtio_mmio`, which such a list would also need to read. The 4.19.6 libxl with 0002 was built only as the harness builds it: the two changed files with the Qubes R4.3 flags. The live runs used the 4.20 port.
 
 ## Who supplies the device list
 
@@ -107,6 +128,7 @@ $run --cap-add=SYS_PTRACE localhost/virtgpu9xi0-pvh-layout-fc41 sh $PWD/test/sel
 | Xen base | `1e04cd7ccb8bca71a2567819dd846018e61970b5`, tag `qubes-r4.3-base` "Xen 4.19.6 with Qubes R4.3 patches" (qubes-vmm-xen 4.19.6-6), cloned from `/srv/qubes-lab/tcb/xen-4.19`, which was not modified |
 | Patch commit | `efbf600eb6b425d2b1b3842ef4af94f80dd1c989`, branch `fix/security-hardening` of `/srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/src`, not pushed |
 | Patch SHA-256 | `65b4b9740fd3d9fb8317c02f7b398031c707314413952e8cd57066444ebbf9b5` |
+| Patch 0002 | Commit `608ce06d8a8606639e87284b93c1fdaecc659d6e` on 0001, branch `fix/security-hardening` of `/srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/shm-lab/src`, not pushed. SHA-256 `eb20dd3ede429d59822423680c0d77ae233577d36281b51b6fe136e0df6144e8`. Its port to Debian's Xen 4.20 (`4.20.4+63-g7abfd2bce2`) is commit `aca0b1bbd58c30f97d5f67a9cb539a57cdc25ecb`, patch SHA-256 `eac1d197a26e637109f0d9ff73c0f8c8f93c956fe1659e143eb437dc151166c7`, built as `libxenlight.so.4.20.0` `61acaca539663f73...` |
 | Patched `libxl.h` SHA-256 | `f50c995dd06b3ab7f795bb07e859762f7139cf69bdc4bc3d578fc9d149e85a6e` (the header a libvirt build would compile against; stock Qubes 4.19.6 is `2546fafd...`) |
 | Upstream checked | `stable-4.19` `b359f28d3d42`, `staging` `d1c9dda4eb59` |
 | Guest driver | [valpackett/linux-qclaptops `d447dae5`](https://github.com/valpackett/linux-qclaptops/tree/d447dae5dbb4ef57367fc843dbd6a6ac09d78db6) `drivers/virtio/virtio_mmio_xenbus.c` (from `0afa5730` "virtio-mmio: add xenbus probing") |

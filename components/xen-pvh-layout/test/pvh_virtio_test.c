@@ -391,6 +391,51 @@ static void dump_store(void)
                nodes[idx[i]].val, perms_str(nodes[idx[i]].path));
 }
 
+/* ---- Shared memory windows ---- */
+
+/* Requested window size per device and, for xenstore, the window base. */
+struct shm_spec {
+    uint64_t size[MAX_DEV];
+    uint64_t base[MAX_DEV];
+};
+
+/*
+ * A tree without LIBXL_HAVE_DEVICE_VIRTIO_SHM has no windows.  There the
+ * request is dropped, so that the same window checks run and fail instead of
+ * the build.
+ */
+static void set_shm(libxl_device_virtio *v, uint64_t base, uint64_t size)
+{
+#ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+    v->shm_base = base;
+    v->shm_size = size;
+#else
+    (void)v;
+    (void)base;
+    (void)size;
+#endif
+}
+
+static uint64_t get_shm_base(const libxl_device_virtio *v)
+{
+#ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+    return v->shm_base;
+#else
+    (void)v;
+    return 0;
+#endif
+}
+
+static uint64_t get_shm_size(const libxl_device_virtio *v)
+{
+#ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+    return v->shm_size;
+#else
+    (void)v;
+    return 0;
+#endif
+}
+
 /* ---- Memory map ---- */
 
 struct rdm_spec {
@@ -418,6 +463,8 @@ struct memmap_result {
     uint64_t mmio_start, lowmem_end, highmem_end;
     unsigned int nr_mmio;
     uint64_t base[MAX_DEV];
+    unsigned int nr_dev;                /* all virtio devices */
+    uint64_t shm_size[MAX_DEV], shm_base[MAX_DEV];
 };
 
 /* name, type, memory, vcpus, RSDP above 1MB, mmio devices, unset device */
@@ -441,7 +488,8 @@ static const char *e820_name(uint32_t type)
     }
 }
 
-static void run_memmap(const struct memmap_case *c, struct memmap_result *r)
+static void run_memmap(const struct memmap_case *c, const struct shm_spec *shm,
+                       struct memmap_result *r)
 {
     libxl__gc *gc = &test_gc;
     static struct xc_dom_arch arch = { .page_shift = XC_PAGE_SHIFT };
@@ -471,6 +519,8 @@ static void run_memmap(const struct memmap_case *c, struct memmap_result *r)
         dc.virtios[i].type = strdup(GPU_TYPE);
         dc.virtios[i].transport = i < c->nr_mmio ?
             LIBXL_VIRTIO_TRANSPORT_MMIO : LIBXL_VIRTIO_TRANSPORT_UNKNOWN;
+        if (shm)
+            set_shm(&dc.virtios[i], 0, shm->size[i]);
     }
     dc.num_rdms = c->nr_rdms;
     dc.rdms = c->nr_rdms ? calloc(c->nr_rdms, sizeof(*dc.rdms)) : NULL;
@@ -526,6 +576,11 @@ static void run_memmap(const struct memmap_case *c, struct memmap_result *r)
     r->nr_mmio = c->nr_mmio;
     for (i = 0; i < c->nr_mmio; i++)
         r->base[i] = dc.virtios[i].base;
+    r->nr_dev = dc.num_virtios;
+    for (i = 0; i < r->nr_dev; i++) {
+        r->shm_size[i] = shm ? shm->size[i] : 0;
+        r->shm_base[i] = get_shm_base(&dc.virtios[i]);
+    }
 
     printf("memmap %s: type=%s mem=%"PRIu64"M vcpus=%u rc=%d "
            "set_memory_map_calls=%u\n", c->name,
@@ -546,6 +601,9 @@ static void run_memmap(const struct memmap_case *c, struct memmap_result *r)
         printf("  virtio[%u] transport=%s base=%#"PRIx64" irq=%u\n", i,
                libxl_virtio_transport_to_string(dc.virtios[i].transport),
                dc.virtios[i].base, dc.virtios[i].irq);
+    for (i = 0; shm && i < r->nr_dev; i++)
+        printf("  virtio[%u] shm_size=%#"PRIx64" shm_base=%#"PRIx64"\n", i,
+               r->shm_size[i], r->shm_base[i]);
 
     libxl_domain_config_dispose(&dc);
     free(dom);
@@ -609,6 +667,86 @@ static void check_memmap(const char *name, const struct memmap_result *r,
     }
 }
 
+/*
+ * A guest with shared memory windows has the memory map of the same guest
+ * without them (plain) plus one Reserved entry per window.  expect[i] is
+ * where the window of device i must start, or 0 if it asks for none.
+ */
+static void check_shm(const char *name, const struct memmap_result *r,
+                      const struct memmap_result *plain,
+                      const uint64_t *expect)
+{
+    unsigned int i, j, k, windows = 0, kept = 0;
+
+    check(name, "domain build succeeded", r->rc == 0, "rc=%d", r->rc);
+    check(name, "memory map set once, same map for guest",
+          r->map_calls == 1 && r->guest_map_matches, "calls=%u",
+          r->map_calls);
+    for (i = 0; i < r->nr_dev; i++) {
+        uint64_t b = r->shm_base[i], s = r->shm_size[i];
+        unsigned int same = 0, clash = 0;
+
+        if (!expect[i]) {
+            check(name, "no window without shm_size", b == 0,
+                  "device %u shm_base=%#"PRIx64, i, b);
+            continue;
+        }
+        windows++;
+        check(name, "window base as expected", b == expect[i],
+              "device %u shm_base=%#"PRIx64" expected=%#"PRIx64, i, b,
+              expect[i]);
+        check(name, "window at or above 4G, 1G aligned",
+              b >= GB(4) && !(b % GB(1)), "device %u shm_base=%#"PRIx64,
+              i, b);
+        for (j = 0; j < r->nr; j++) {
+            const struct e820entry *e = &r->map[j];
+
+            if (e->addr == b && e->size == s && e->type == E820_RESERVED)
+                same++;
+            else if (overlaps(b, s, e->addr, e->size))
+                clash++;
+        }
+        check(name, "window is one E820 Reserved entry", same == 1,
+              "device %u matching entries=%u", i, same);
+        check(name, "window overlaps no other entry", clash == 0,
+              "device %u overlapping entries=%u", i, clash);
+        for (k = 0; k < i; k++)
+            if (expect[k])
+                check(name, "window above the previous window",
+                      b >= r->shm_base[k] + r->shm_size[k],
+                      "device %u=%#"PRIx64" device %u ends %#"PRIx64,
+                      i, b, k, r->shm_base[k] + r->shm_size[k]);
+    }
+    /* The entries of the map without windows, unchanged and in order */
+    for (j = 0; j < r->nr && kept < plain->nr; j++)
+        if (!memcmp(&r->map[j], &plain->map[kept], sizeof(r->map[j])))
+            kept++;
+    check(name, "map = map without windows + windows",
+          kept == plain->nr && r->nr == plain->nr + windows,
+          "entries=%u without windows=%u kept=%u windows=%u", r->nr,
+          plain->nr, kept, windows);
+    for (i = 0; i < r->nr_mmio; i++)
+        check(name, "virtio-mmio page as without windows",
+              r->base[i] == plain->base[i],
+              "device %u base=%#"PRIx64" without=%#"PRIx64, i, r->base[i],
+              plain->base[i]);
+}
+
+/* A window libxl must refuse: the build fails before any map is set. */
+static void check_shm_rejected(const char *name,
+                               const struct memmap_result *r)
+{
+    unsigned int i;
+
+    check(name, "build fails with ERROR_INVAL", r->rc == ERROR_INVAL,
+          "rc=%d", r->rc);
+    check(name, "no memory map handed to Xen", r->map_calls == 0,
+          "calls=%u", r->map_calls);
+    for (i = 0; i < r->nr_dev; i++)
+        check(name, "no window recorded", r->shm_base[i] == 0,
+              "device %u shm_base=%#"PRIx64, i, r->shm_base[i]);
+}
+
 /* ---- Xenstore ---- */
 
 /* Linux memparse(), as used by the guest driver for "size". */
@@ -670,7 +808,7 @@ struct xs_case {
     bool expect_mmio;
 };
 
-static void run_xs(const struct xs_case *c)
+static void run_xs(const struct xs_case *c, const struct shm_spec *shm)
 {
     libxl__gc *gc = &test_gc;
     unsigned int i;
@@ -692,6 +830,8 @@ static void run_xs(const struct xs_case *c)
         v.type = strdup(GPU_TYPE);
         v.transport = c->transport;
         v.base = c->base[i];
+        if (shm)
+            set_shm(&v, shm->base[i], shm->size[i]);
         rc = libxl__device_add(gc, DOMID, &libxl__virtio_devtype, &v);
         devid[i] = v.devid;
         check(c->name, "libxl__device_add succeeded", rc == 0,
@@ -801,6 +941,20 @@ static void run_xs(const struct xs_case *c)
             check(c->name, "BACKEND no size key (unchanged)",
                   !xs_val(GCSPRINTF("%s/size", be)), "absent");
         }
+        if (shm && shm->size[i]) {
+            v = xs_val(GCSPRINTF("%s/shm_base", be));
+            check(c->name, "BACKEND shm_base = window base (hex)",
+                  v && !strcmp(v, GCSPRINTF("0x%"PRIx64, shm->base[i])),
+                  "device %u: %s", i, v ? v : "(missing)");
+            v = xs_val(GCSPRINTF("%s/shm_size", be));
+            check(c->name, "BACKEND shm_size = window size (hex)",
+                  v && !strcmp(v, GCSPRINTF("0x%"PRIx64, shm->size[i])),
+                  "device %u: %s", i, v ? v : "(missing)");
+        } else if (shm) {
+            check(c->name, "BACKEND no shm keys without shm_size",
+                  !xs_val(GCSPRINTF("%s/shm_base", be)) &&
+                  !xs_val(GCSPRINTF("%s/shm_size", be)), "device %u", i);
+        }
 
         /* libxl's own record, used to remove the device again. */
         v = xs_val(GCSPRINTF("%s/frontend", lp));
@@ -812,12 +966,63 @@ static void run_xs(const struct xs_case *c)
     }
 }
 
+/*
+ * The virtio device type lists /libxl/<domid>/device/virtio, but libxl keeps
+ * the record of a PVH virtio-mmio device under device/virtio_mmio.
+ */
+static int virtio_mmio_records(libxl__gc *gc, uint32_t domid, char **path)
+{
+    *path = GCSPRINTF("/libxl/%u/device/virtio_mmio", domid);
+    return 0;
+}
+
+/*
+ * Read the PVH devices of the last run_xs() back as libxl's device list does:
+ * libxl__device_list() with the virtio type's from_xenstore().  Each device
+ * must come back with the base and the window it was added with.
+ */
+static void check_read_back(const char *name, const struct xs_case *c,
+                            const struct shm_spec *shm)
+{
+    libxl__gc *gc = &test_gc;
+    libxl__device_type dt = libxl__virtio_devtype;
+    libxl_device_virtio *list;
+    unsigned int i;
+    int num;
+
+    dt.get_path = virtio_mmio_records;
+    list = libxl__device_list(gc, &dt, DOMID, &num);
+    printf("xenstore %s: read back %d of %u devices\n", name, num, c->ndev);
+    for (i = 0; (int)i < num; i++)
+        printf("  virtio[%u] devid=%d base=%#"PRIx64" shm_base=%#"PRIx64
+               " shm_size=%#"PRIx64"\n", i, list[i].devid, list[i].base,
+               get_shm_base(&list[i]), get_shm_size(&list[i]));
+    check(name, "device list returns every device", num == (int)c->ndev,
+          "devices=%d", num);
+    for (i = 0; i < c->ndev; i++) {
+        const libxl_device_virtio *v = (int)i < num ? &list[i] : NULL;
+        uint64_t base = v ? get_shm_base(v) : 0;
+        uint64_t size = v ? get_shm_size(v) : 0;
+
+        check(name, "read back devid and base",
+              v && v->devid == (int)i && v->base == c->base[i],
+              "device %u base=%#"PRIx64, i, v ? v->base : 0);
+        check(name, "read back shm_base", v && base == shm->base[i],
+              "device %u shm_base=%#"PRIx64" expected=%#"PRIx64, i, base,
+              shm->base[i]);
+        check(name, "read back shm_size", v && size == shm->size[i],
+              "device %u shm_size=%#"PRIx64" expected=%#"PRIx64, i, size,
+              shm->size[i]);
+    }
+    libxl__device_list_free(&dt, list, num);
+}
+
 int main(void)
 {
     xentoollog_logger_stdiostream *lg =
         xtl_createlogger_stdiostream(stderr, XTL_DEBUG, 0);
     pthread_mutexattr_t attr;
-    struct memmap_result r, none, two;
+    struct memmap_result r, none, two, gpu2g, gpu8g;
     uint64_t expect[MAX_DEV];
     unsigned int i;
     uint64_t free0;
@@ -844,7 +1049,7 @@ int main(void)
         };
 
         for (i = 0; i < ARRAY_SIZE(nodev); i++) {
-            run_memmap(&nodev[i], &r);
+            run_memmap(&nodev[i], NULL, &r);
             if (i == 0)
                 none = r;
         }
@@ -859,7 +1064,7 @@ int main(void)
         };
 
         for (i = 0; i < ARRAY_SIZE(one); i++) {
-            run_memmap(&one[i], &r);
+            run_memmap(&one[i], NULL, &r);
             expect[0] = acpi_end(&r);
             check_memmap(one[i].name, &r, expect);
             if (i == 0) {
@@ -867,8 +1072,11 @@ int main(void)
                                       LIBXL_VIRTIO_TRANSPORT_MMIO, 1,
                                       { r.base[0] }, true };
 
-                run_xs(&xc);
+                gpu2g = r;
+                run_xs(&xc, NULL);
             }
+            if (i == 2)                 /* pvh-8g-gpu */
+                gpu8g = r;
         }
     }
 
@@ -878,7 +1086,7 @@ int main(void)
         struct memmap_case c = CASE("pvh-2g-two-devices", PVH, 2048, 2,
                                     true, 2, false);
 
-        run_memmap(&c, &two);
+        run_memmap(&c, NULL, &two);
         expect[0] = free0;
         expect[1] = free0 + PAGE;
         check_memmap(c.name, &two, expect);
@@ -899,7 +1107,7 @@ int main(void)
                                   SPECIAL_END };
 
         for (i = 0; i < ARRAY_SIZE(c); i++) {
-            run_memmap(&c[i], &r);
+            run_memmap(&c[i], NULL, &r);
             expect[0] = want[i];
             check_memmap(c[i].name, &r, expect);
         }
@@ -911,7 +1119,7 @@ int main(void)
                                    { LAPIC_END, SPECIAL_START - LAPIC_END },
                                    { SPECIAL_END, GB(4) - SPECIAL_END } } };
 
-        run_memmap(&c, &r);
+        run_memmap(&c, NULL, &r);
         check(c.name, "build fails when the hole is full", r.rc != 0,
               "rc=%d", r.rc);
         check(c.name, "no memory map handed to Xen", r.map_calls == 0,
@@ -935,7 +1143,81 @@ int main(void)
         };
 
         for (i = 0; i < ARRAY_SIZE(xc); i++)
-            run_xs(&xc[i]);
+            run_xs(&xc[i], NULL);
+    }
+
+    /* Shared memory windows: above RAM, 1G aligned, one after the other. */
+    {
+        const struct {
+            struct memmap_case guest;
+            struct shm_spec shm;
+            const struct memmap_result *plain;
+            uint64_t expect[MAX_DEV];
+        } c[] = {
+            { CASE("pvh-2g-shm", PVH, 2048, 2, true, 1, false),
+              { .size = { GB(1) } }, &gpu2g, { GB(4) } },
+            { CASE("pvh-8g-shm", PVH, 8192, 4, true, 1, false),
+              { .size = { GB(1) } }, &gpu8g, { GB(9) } },
+            { CASE("pvh-2g-two-shm", PVH, 2048, 2, true, 2, false),
+              { .size = { GB(1) + MB(2), MB(2) } }, &two,
+              { GB(4), GB(6) } },
+            { CASE("pvh-2g-shm-and-plain", PVH, 2048, 2, true, 2, false),
+              { .size = { GB(1), 0 } }, &two, { GB(4), 0 } },
+        };
+
+        for (i = 0; i < ARRAY_SIZE(c); i++) {
+            run_memmap(&c[i].guest, &c[i].shm, &r);
+            check_shm(c[i].guest.name, &r, c[i].plain, c[i].expect);
+        }
+    }
+
+    /* Windows libxl must refuse: size, room, guest type and transport. */
+    {
+        const struct {
+            struct memmap_case guest;
+            struct shm_spec shm;
+        } c[] = {
+            { CASE("pvh-2g-shm-3m", PVH, 2048, 2, true, 1, false),
+              { .size = { MB(3) } } },
+            { CASE("pvh-2g-shm-too-large", PVH, 2048, 2, true, 1, false),
+              { .size = { ~(GB(4) - 1) } } },
+            /* An RDM page ends in the last 1G of the address space. */
+            { { .name = "pvh-2g-shm-top-rdm", .type = LIBXL_DOMAIN_TYPE_PVH,
+                .mem_mb = 2048, .vcpus = 2, .rsdp_unrestricted = true,
+                .nr_mmio = 1, .nr_rdms = 1,
+                .rdms = { { ~(GB(1) - 1), PAGE } } },
+              { .size = { GB(1) } } },
+            { CASE("hvm-2g-shm", HVM, 2048, 2, true, 1, false),
+              { .size = { GB(1) } } },
+            { CASE("pv-2g-shm", PV, 2048, 2, true, 1, false),
+              { .size = { GB(1) } } },
+            { CASE("pvh-2g-unset-shm", PVH, 2048, 2, true, 0, true),
+              { .size = { GB(1) } } },
+        };
+
+        for (i = 0; i < ARRAY_SIZE(c); i++) {
+            run_memmap(&c[i].guest, &c[i].shm, &r);
+            check_shm_rejected(c[i].guest.name, &r);
+        }
+    }
+
+    /* Xenstore: the window keys, on a device with and one without a window */
+    {
+        const struct shm_spec one_window = { .size = { GB(1) },
+                                             .base = { GB(4) } };
+        const struct shm_spec first_only = { .size = { GB(1), 0 },
+                                             .base = { GB(4), 0 } };
+        struct xs_case xc[] = {
+            { "pvh-shm", LIBXL_DOMAIN_TYPE_PVH, LIBXL_VIRTIO_TRANSPORT_MMIO,
+              1, { gpu2g.base[0] }, true },
+            { "pvh-shm-and-plain", LIBXL_DOMAIN_TYPE_PVH,
+              LIBXL_VIRTIO_TRANSPORT_MMIO, 2, { two.base[0], two.base[1] },
+              true },
+        };
+
+        run_xs(&xc[0], &one_window);
+        check_read_back("pvh-shm-read-back", &xc[0], &one_window);
+        run_xs(&xc[1], &first_only);
     }
 
     store_clear();
