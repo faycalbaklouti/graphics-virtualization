@@ -34,7 +34,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [ -n "$mode" ] || exit 0
 dir=$work${dir#/work}
-status_var=FAKE_RUNNER_STATUS_$mode
+status_var=FAKE_RUNNER_STATUS_${mode//-/_}
 status=${!status_var:-0}
 mkdir -p "$dir"
 echo "fixture console for $mode" > "$dir/console.log"
@@ -126,6 +126,10 @@ expect "native with an i915 render node passes" 0 \
 check "native runner got that render node and vendor" grep -q -- \
     '--device /dev/dri/renderD128 -e NATIVE_RENDER_NODE=/dev/dri/renderD128 -e NATIVE_VENDOR=Intel' "$t/podman.log"
 check "native evidence fetched" grep -q 'RUNNER mode=native status=0' "$evidence/t-native/native/summary.txt"
+expect "native and its stock-Mesa control together pass" 0 \
+    env MODES="native native-control" RUN_ID=t-native-both DRM_SYSFS="$t/sysfs" "$smoke" run fetch
+check "control evidence fetched" \
+    grep -q 'RUNNER mode=native-control status=0' "$evidence/t-native-both/native-control/summary.txt"
 
 mkdir -p "$t/base/foreign/out"
 touch "$t/base/foreign/out/sentinel"

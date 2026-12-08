@@ -1,6 +1,6 @@
 #!/bin/bash
 # PID 1 of the throwaway smoke guest (its root filesystem is the initramfs). The mode
-# comes from the kernel command line (smoke.mode=crossdomain|virgl|venus|native) and every
+# comes from the kernel command line (smoke.mode=crossdomain|virgl|venus|native|native-control) and every
 # verdict is a "SMOKE_RESULT name=..." line on ttyS0 that run-smoke.sh collects.
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin HOME=/root
 mount -t proc proc /proc
@@ -88,6 +88,26 @@ native_mode() {
     fi
 }
 
+# The same device and server with Fedora's own Mesa, which has no virtio backend for AMD or Intel
+# native contexts: both native checks must refuse it, so they are shown to fail without one.
+native_control_mode() {
+    local vendor rc_render rc_probe
+    vendor=$(sed -n 's/.*smoke\.vendor=\([A-Za-z]*\).*/\1/p' /proc/cmdline)
+    echo "mesa-package| $(rpm -q mesa-dri-drivers mesa-libEGL)"
+    virtgpu-capset-probe /dev/dri/renderD128 drm
+    result capset_probe "$(verdict $?)"
+    render-check --native /dev/dri/renderD128
+    rc_render=$?
+    gl-readback-probe "${vendor:-none}"
+    rc_probe=$?
+    echo "SMOKE control render_check_exit=$rc_render gl_readback_exit=$rc_probe"
+    if [ -n "$vendor" ] && [ "$rc_render" -ne 0 ] && [ "$rc_probe" -ne 0 ]; then
+        result stock_mesa_refused PASS
+    else
+        result stock_mesa_refused FAIL
+    fi
+}
+
 venus_mode() {
     virtgpu-capset-probe /dev/dri/renderD128 venus
     result capset_probe "$(verdict $?)"
@@ -121,6 +141,7 @@ case "$mode" in
     virgl) virgl_mode ;;
     venus) venus_mode ;;
     native) native_mode ;;
+    native-control) native_control_mode ;;
     *) result mode "FAIL(unknown '$mode')" ;;
 esac
 echo "SMOKE_DONE mode=$mode"

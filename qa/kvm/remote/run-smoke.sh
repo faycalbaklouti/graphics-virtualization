@@ -1,8 +1,9 @@
 #!/bin/bash
 # Runs inside the host image (with /dev/kvm) for one mode and leaves all evidence in RUN_DIR:
-#   run-smoke.sh crossdomain|virgl|venus|native RUN_DIR
-# Only the native mode gets a host render node: NATIVE_RENDER_NODE (i915 or amdgpu) and
-# NATIVE_VENDOR, the word the guest's GL renderer must contain.
+#   run-smoke.sh crossdomain|virgl|venus|native|native-control RUN_DIR
+# Only the native modes get a host render node: NATIVE_RENDER_NODE (i915 or amdgpu) and
+# NATIVE_VENDOR, the word the guest's GL renderer must contain. native-control boots the guest
+# root with Fedora's own Mesa instead of the rebuilt one.
 set -euo pipefail
 mode=$1
 run=$2
@@ -63,7 +64,7 @@ console_has() { grep -qE "$1" "$run/console.log"; }
 record_versions() {
     {
         echo "date_utc=$(date -u +%FT%TZ) mode=$mode host_kernel=$(uname -r)"
-        if [ "$mode" = native ]; then
+        if [ "$mode" = native ] || [ "$mode" = native-control ]; then
             echo "backend=native profile of components/virtgpu-host, TRANSPORT=kvm, patches 0001-0003:"
             grep -E '^ARG (UPSTREAM|VIRGLRENDERER|DRM_RENDERERS)=' /work/harness/virtgpu-host/Containerfile | sort -u
             sha256sum "$out/native/qubes-virtgpu-host" "$out/native/lib/libvirglrenderer.so.1"
@@ -129,14 +130,15 @@ run_crossdomain() {
     echo "crosvm exit status $rc" >> "$run/crosvm.log"
 }
 
-# The native profile's capsets, as the gpu-lifecycle hook starts them for a native qube.
+# The native profile's capsets, as the gpu-lifecycle hook starts them for a native qube. The guest
+# root is the one with the rebuilt Mesa, or for the control the one with Fedora's Mesa.
 run_native() {
-    local rc=0
+    local rc=0 root=$1
     start_backend "$out/native/qubes-virtgpu-host" cross-domain,drm "LD_LIBRARY_PATH=$out/native/lib"
     timeout 900 "$bin/crosvm" run --disable-sandbox --cpus 2 --mem 4096 \
         --serial type=stdout,hardware=serial,num=1,console=true \
         --vhost-user "gpu,max-queue-size=1024,socket=$XDG_RUNTIME_DIR/gpu.sock" \
-        --initrd "$out/guest-native-root.cpio.zst" -p "$cmdline smoke.vendor=$NATIVE_VENDOR" \
+        --initrd "$out/$root.cpio.zst" -p "$cmdline smoke.vendor=$NATIVE_VENDOR" \
         "$out/vmlinuz" < /dev/null > "$run/console.log" 2> "$run/crosvm.log" || rc=$?
     echo "crosvm exit status $rc" >> "$run/crosvm.log"
 }
@@ -164,6 +166,7 @@ case "$mode" in
         run_gpu "backend=virglrenderer,context-types=venus,vulkan=true,egl=true,surfaceless=true" \
             --gpu-render-server "path=/usr/libexec/virgl_render_server"
         ;;
-    native) run_native ;;
+    native) run_native guest-native-root ;;
+    native-control) run_native guest-root ;;
     *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac

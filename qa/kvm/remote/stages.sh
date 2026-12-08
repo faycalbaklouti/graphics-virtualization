@@ -4,7 +4,7 @@
 # Stages: sources host-image build guest-image initramfs run teardown
 # WORK must hold the .qa-kvm-owner marker written when run-kvm-smoke.sh created it. Image,
 # container and label names derive from that marker, so separate work dirs never collide.
-# The native mode also needs a host render node bound to i915 or amdgpu (found under DRM_SYSFS,
+# The native modes also need a host render node bound to i915 or amdgpu (found under DRM_SYSFS,
 # default /sys/class/drm).
 set -euo pipefail
 
@@ -25,7 +25,7 @@ PREFIX=$(cat "$WORK/.qa-kvm-owner")
 MODES=${MODES:-crossdomain virgl venus}
 for mode in $MODES; do
     case "$mode" in
-        crossdomain | virgl | venus | native) ;;
+        crossdomain | virgl | venus | native | native-control) ;;
         *) die "unknown mode '$mode'" ;;
     esac
 done
@@ -98,7 +98,7 @@ stage_sources() {
 
 stage_host_image() {
     build_image -t "$HOST_IMG" -f "$H/Containerfile.host" "$H"
-    if wants native; then
+    if wants native || wants native-control; then
         # The server as the native profile ships it, without the xen feature, which changes the
         # vhost-user wire format (see build.sh).
         podman build --label "qa.kvm.harness=$PREFIX" --build-arg PROFILE=native --build-arg TRANSPORT=kvm \
@@ -124,7 +124,7 @@ extract_native_server() {
 stage_build() {
     local target targets=(proxy guest-tools)
     if wants crossdomain; then targets=(backend "${targets[@]}"); fi
-    if wants crossdomain || wants native; then targets+=(crosvm); fi
+    if wants crossdomain || wants native || wants native-control; then targets+=(crosvm); fi
     for target in "${targets[@]}"; do
         in_host --name "$PREFIX-build" "$HOST_IMG" bash /work/harness/remote/build.sh "$target"
     done
@@ -132,7 +132,7 @@ stage_build() {
     if wants crossdomain; then
         install -m 0755 "$WORK/target-backend/debug/qubes-virtgpu-host" "$WORK/out/bin/"
     fi
-    if wants crossdomain || wants native; then
+    if wants crossdomain || wants native || wants native-control; then
         install -m 0755 "$WORK/target-crosvm/release/crosvm" "$WORK/out/bin/"
     fi
     # The non-native --gpu track must never block the other tracks; a requested
@@ -144,7 +144,7 @@ stage_build() {
             echo "crosvm-gpu build failed: requested virgl/venus modes will fail" >&2
         fi
     fi
-    if wants native; then extract_native_server; fi
+    if wants native || wants native-control; then extract_native_server; fi
 }
 
 stage_guest_image() {
@@ -175,9 +175,9 @@ missing_inputs() {
     local needed=("out/vmlinuz")
     case "$1" in
         crossdomain) needed+=("out/guest-root.cpio.zst" "out/bin/crosvm" "out/bin/qubes-virtgpu-host") ;;
-        native)
-            needed+=("out/guest-native-root.cpio.zst" "out/bin/crosvm" "out/native/qubes-virtgpu-host"
-                "out/native/lib/libvirglrenderer.so.1")
+        native | native-control)
+            needed+=("out/bin/crosvm" "out/native/qubes-virtgpu-host" "out/native/lib/libvirglrenderer.so.1")
+            if [ "$1" = native ]; then needed+=("out/guest-native-root.cpio.zst"); else needed+=("out/guest-root.cpio.zst"); fi
             ;;
         *) needed+=("out/guest-root.cpio.zst" "out/bin/crosvm-gpu") ;;
     esac
@@ -201,10 +201,10 @@ stage_run() {
             continue
         fi
         extra=()
-        if [ "$mode" = native ]; then
+        if [ "$mode" = native ] || [ "$mode" = native-control ]; then
             if ! gpu=$(host_render_node); then
-                echo "RUNNER mode=native status=1 reason=no-supported-gpu" > "$runs/$mode/summary.txt"
-                echo "mode native: FAILED, no render node bound to i915 or amdgpu on this host" >&2
+                echo "RUNNER mode=$mode status=1 reason=no-supported-gpu" > "$runs/$mode/summary.txt"
+                echo "mode $mode: FAILED, no render node bound to i915 or amdgpu on this host" >&2
                 status=1
                 continue
             fi

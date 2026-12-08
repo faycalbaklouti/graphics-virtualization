@@ -6,8 +6,8 @@
 #   default stages: sources host-image build guest-image initramfs run fetch
 #   env: SMOKE_HOST (default aws); SMOKE_WORK (reuse a work dir this script created
 #        earlier; otherwise a fresh one is made under SMOKE_BASE, default
-#        /srv/qubes-lab/runs); MODES (crossdomain virgl venus native; default the first
-#        three); RUN_ID (default: unique per invocation); CARGO_SEED
+#        /srv/qubes-lab/runs); MODES (crossdomain virgl venus native native-control; default
+#        the first three); RUN_ID (default: unique per invocation); CARGO_SEED
 # After a failed stage the remaining stages are skipped except fetch, so the requested
 # evidence is still copied back before the script exits nonzero.
 set -euo pipefail
@@ -33,7 +33,7 @@ safe_path "$base" || die "SMOKE_BASE must be a safe absolute path"
 [ -z "$seed" ] || safe_path "$seed" || die "CARGO_SEED must be a safe absolute path"
 for mode in $modes; do
     case "$mode" in
-        crossdomain | virgl | venus | native) ;;
+        crossdomain | virgl | venus | native | native-control) ;;
         *) die "unknown mode '$mode' in MODES" ;;
     esac
 done
