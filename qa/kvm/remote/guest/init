@@ -13,7 +13,15 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t debugfs debugfs /sys/kernel/debug
 
-mode=$(sed -n 's/.*smoke\.mode=\([a-z-]*\).*/\1/p' /proc/cmdline)
+mode=
+vendor=
+read -r -a cmdline < /proc/cmdline
+for arg in "${cmdline[@]}"; do
+    case "$arg" in
+        smoke.mode=*) mode=${arg#smoke.mode=} ;;
+        smoke.vendor=*) vendor=${arg#smoke.vendor=} ;;
+    esac
+done
 
 result() { echo "SMOKE_RESULT $1=$2"; }
 verdict() { if [ "$1" -eq 0 ]; then echo PASS; else echo "FAIL(rc=$1)"; fi; }
@@ -64,15 +72,18 @@ virgl_mode() {
     result virgl_gl_readback "$(verdict $?)"
 }
 
-# The guest has no device from the host GPU's vendor (the PCI list shows that), so a GL renderer
-# naming that vendor can only come through the native context of the virtio GPU.
+# The guest has no GPU of the host GPU's vendor (the PCI list shows that), so a GL renderer
+# naming that vendor can only come through the native context of the virtio GPU. The readback
+# probe's pixels leave the guest gzip-compressed so verify_native.py can check them itself.
 native_mode() {
-    local vendor d
-    vendor=$(sed -n 's/.*smoke\.vendor=\([A-Za-z]*\).*/\1/p' /proc/cmdline)
+    local d pci=0
     sed 's/^/mesa-build| /' /usr/lib/mesa-native-build.txt
     for d in /sys/bus/pci/devices/*; do
+        [ -e "$d" ] || continue
+        pci=$((pci + 1))
         echo "guest-pci| ${d##*/} $(cat "$d/vendor"):$(cat "$d/device") class=$(cat "$d/class")"
     done
+    [ "$pci" -gt 0 ] || echo "guest-pci| none"
     virtgpu-capset-probe /dev/dri/renderD128 drm
     result capset_probe "$(verdict $?)"
     render-check --native /dev/dri/renderD128 --write-rgba /tmp/native.rgba
@@ -81,8 +92,11 @@ native_mode() {
         echo "SMOKE native_rgba=$(od -An -tx1 /tmp/native.rgba | tr -d ' \n')"
     fi
     if [ -n "$vendor" ]; then
-        gl-readback-probe "$vendor"
+        GLPROBE_RGBA_FILE=/tmp/readback.rgba gl-readback-probe "$vendor"
         result native_gl_readback "$(verdict $?)"
+        if [ -s /tmp/readback.rgba ]; then
+            echo "SMOKE readback_rgba_gz_b64=$(gzip -9nc /tmp/readback.rgba | base64 -w0)"
+        fi
     else
         result native_gl_readback "FAIL(no smoke.vendor)"
     fi
@@ -91,8 +105,7 @@ native_mode() {
 # The same device and server with Fedora's own Mesa, which has no virtio backend for AMD or Intel
 # native contexts: both native checks must refuse it, so they are shown to fail without one.
 native_control_mode() {
-    local vendor rc_render rc_probe
-    vendor=$(sed -n 's/.*smoke\.vendor=\([A-Za-z]*\).*/\1/p' /proc/cmdline)
+    local rc_render rc_probe
     echo "mesa-package| $(rpm -q mesa-dri-drivers mesa-libEGL)"
     virtgpu-capset-probe /dev/dri/renderD128 drm
     result capset_probe "$(verdict $?)"

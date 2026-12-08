@@ -1,13 +1,14 @@
 // Renders pattern.h with GLES2 on an EGL surfaceless context (offscreen FBO), reads it
-// back and compares every pixel, and prints the FNV-1a hash of the pixels it read so a
-// checker outside the guest can recompute it. Each argument is a substring that
-// GL_RENDERER must contain (case-insensitive), e.g. "virgl" "llvmpipe" for virgl on host
-// llvmpipe.
+// back and compares every pixel, alpha included, and prints the FNV-1a hash of the RGB bytes
+// it read. With GLPROBE_RGBA_FILE set, it also writes the RGBA bytes it read there, rows from
+// the top, for a checker outside the guest. Each argument is a substring that GL_RENDERER
+// must contain (case-insensitive), e.g. "virgl" "llvmpipe" for virgl on host llvmpipe.
 #define _GNU_SOURCE
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define PATTERN_WITH_GL
@@ -65,10 +66,22 @@ int main(int argc, char **argv)
                 readback_hash = fnv1a64_byte(readback_hash, p[i]);
             uint32_t got = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
             uint32_t want = pattern_xrgb(x, y, PATTERN_MARKER_A);
-            if (got != want && mismatches++ == 0)
-                printf("GLPROBE first mismatch x=%d y=%d got=%06x want=%06x\n", x, y, got,
-                       want);
+            if ((got != want || p[3] != 0xff) && mismatches++ == 0)
+                printf("GLPROBE first mismatch x=%d y=%d got=%06x alpha=%02x want=%06x alpha=ff\n",
+                       x, y, got, p[3], want);
         }
+    }
+    int written = 1;
+    const char *dump = getenv("GLPROBE_RGBA_FILE");
+    if (dump) {
+        FILE *f = fopen(dump, "wb");
+        for (int y = 0; f && y < PATTERN_H; y++)
+            if (fwrite(&pixels[(PATTERN_H - 1 - y) * PATTERN_W * 4], 4, PATTERN_W, f) != PATTERN_W)
+                written = 0;
+        if (!f || fclose(f) != 0)
+            written = 0;
+        if (!written)
+            printf("GLPROBE could not write %s\n", dump);
     }
     int missing = 0;
     for (int i = 1; i < argc; i++) {
@@ -77,11 +90,12 @@ int main(int argc, char **argv)
             missing++;
         }
     }
+    GLenum err = glGetError();
     printf("GLPROBE readback %dx%d mismatches=%d gl_error=0x%x pattern_fnv1a64=%016llx "
            "readback_fnv1a64=%016llx\n",
-           PATTERN_W, PATTERN_H, mismatches, glGetError(),
+           PATTERN_W, PATTERN_H, mismatches, err,
            (unsigned long long)pattern_fnv1a64(PATTERN_MARKER_A), (unsigned long long)readback_hash);
-    int ok = mismatches == 0 && missing == 0;
+    int ok = mismatches == 0 && missing == 0 && err == GL_NO_ERROR && written;
     printf("GLPROBE_RESULT %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

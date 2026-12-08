@@ -18,7 +18,8 @@ pids=()
 # Evidence is written on every exit path, so a failing step never drops the
 # captures or the guest/host capset traces gathered before it.
 finish() {
-    local pid status=0
+    local rc=$? pid status=0 verdict need
+    [ "$rc" -eq 0 ] || status=1
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     wait 2>/dev/null || true
     touch "$run/console.log"
@@ -37,13 +38,22 @@ finish() {
         grep -hE '^(SMOKE_RESULT|PROBE_RESULT|GLPROBE_RESULT|SMOKE_DONE)' "$run/console.log" || true
         for f in "$run"/verify-*.json; do
             if [ -e "$f" ]; then
-                echo "CAPTURE $(basename "$f" .json) $(grep -o '"verdict": "[A-Z]*"' "$f")"
+                verdict=$(grep -o '"verdict": "[A-Z]*"' "$f" || true)
+                echo "CHECK $(basename "$f" .json) ${verdict:-\"verdict\": \"MISSING\"}"
             fi
         done
     } > "$run/summary.txt"
-    if ! grep -q '^SMOKE_DONE' "$run/summary.txt" || grep -qE '=FAIL|"FAIL"' "$run/summary.txt"; then
+    if ! grep -q '^SMOKE_DONE' "$run/summary.txt" || grep -qE '=FAIL|"(FAIL|MISSING)"' "$run/summary.txt"; then
         status=1
     fi
+    case "$mode" in
+        native) need=(native) ;;
+        crossdomain) need=(shm egl) ;;
+        *) need=() ;;
+    esac
+    for f in "${need[@]}"; do
+        grep -q "^CHECK verify-$f \"verdict\": \"PASS\"\$" "$run/summary.txt" || status=1
+    done
     echo "RUNNER mode=$mode status=$status" >> "$run/summary.txt"
     cat "$run/summary.txt"
     exit "$status"
@@ -76,7 +86,8 @@ record_versions() {
         echo "crosvm=$(git -C /work/src/crosvm rev-parse HEAD)"
         echo "wl-cross-domain-proxy=$(git -C /work/src/wl-cross-domain-proxy rev-parse HEAD)"
         echo "guest_kernel=$(cat "$out/kernel-version")"
-        echo "host_dri_nodes=$(ls /dev/dri 2>/dev/null || echo none)"
+        echo "container_dri_nodes=$(ls /dev/dri 2>/dev/null || echo none)"
+        (cd /work/harness && sha256sum remote/*.py remote/*.sh remote/guest/*)
         rpm -q weston virglrenderer mesa-dri-drivers mesa-vulkan-drivers
     } > "$run/versions.txt"
 }
@@ -143,7 +154,7 @@ run_native() {
         "$out/vmlinuz" < /dev/null > "$run/console.log" 2> "$run/crosvm.log" || rc=$?
     echo "crosvm exit status $rc" >> "$run/crosvm.log"
     if [ "$mode" = native ]; then
-        python3 /work/harness/remote/verify_native.py "$run/console.log" "$NATIVE_VENDOR" \
+        python3 /work/harness/remote/verify_native.py "$run/console.log" "$run/backend.log" "$NATIVE_VENDOR" \
             > "$run/verify-native.json" || true
     fi
 }

@@ -1,0 +1,29 @@
+Negative cases for remote/verify_native.py, run on 2026-12-08 against this run's files.
+Checker: remote/verify_native.py sha256 fcbf9053212986090268c275d80c271824cf57a57c02c50c031bba08cc4553f6 (the copy versions.txt records).
+Each case changes one input of this run (native/console.log, the server log, or the vendor
+argument) or uses another run's files, runs the checker, and must give the expected exit status
+with the named check among the failed ones. Files from other runs: ../native-control/,
+../../20261208T0405Z-amd-native-k612/native/ (host kernel 6.12.118) and
+../../../../xen-native/evidence/20261208T0458Z-xen-amd4/native/ (Xen).
+
+ok  exit=0 expected=0 this run: console and server log of native/: failed none
+ok  exit=1 expected=1 server log of this run's native-control/ (no accepted submission): failed host_accepted_gpu_submissions
+ok  exit=1 expected=1 server log of the kernel 6.12.118 run (no accepted submission): failed host_accepted_gpu_submissions
+ok  exit=1 expected=1 exported pixels: green byte of pixel x=100 y=40 XOR 1: failed readback_pixels_match, readback_hashes_agree
+ok  exit=1 expected=1 exported pixels: alpha of pixel x=7 y=0 set to 00: failed readback_pixels_match
+ok  exit=1 expected=1 exported pixels: last pixel cut off: failed readback_pixels_exported, readback_pixels_match, readback_hashes_agree
+ok  exit=1 expected=1 exported pixels: last 8 base64 characters replaced by A: failed readback_pixels_exported, readback_pixels_match, readback_hashes_agree
+ok  exit=1 expected=1 exported pixels: line removed: failed readback_pixels_exported, readback_pixels_match, readback_hashes_agree
+ok  exit=1 expected=1 vendor argument Intel: failed renderer_names_vendor, probe_renderer_names_vendor, probe_gl_vendor_is_vendor, host_accepted_gpu_submissions
+ok  exit=1 expected=1 GL renderer line prefixed with softpipe: failed renderer_names_vendor
+ok  exit=1 expected=1 probe's GL vendor Mesa: failed probe_gl_vendor_is_vendor
+ok  exit=1 expected=1 capset mask 0x64 (adds VIRGL2): failed capset_drm_without_legacy
+ok  exit=1 expected=1 capset mask 0xe0 (adds bit 7): failed capset_drm_without_legacy
+ok  exit=1 expected=1 second Mesa driver line (kms_swrast): failed mesa_driver_virtio_gpu
+ok  exit=1 expected=1 probe reports 7 mismatches: failed readback_reported_clean
+ok  exit=1 expected=1 extra DRM node renderD129: failed guest_dri_nodes_are_the_virtio_gpu
+ok  exit=1 expected=1 AMD display device 1002:13c0 added to the PCI list: failed guest_has_no_other_display_device
+ok  exit=1 expected=1 this run's native-control/ (Fedora's Mesa): failed guest_has_no_other_display_device, mesa_driver_virtio_gpu, renderer_names_vendor, shader_pixels_match, probe_renderer_names_vendor, probe_gl_vendor_is_vendor, readback_pixels_exported, readback_pixels_match, readback_hashes_agree, guest_verdicts_pass, host_accepted_gpu_submissions
+ok  exit=1 expected=1 Xen run 20261208T0458Z-xen-amd4 (no host-visible memory): failed mesa_driver_virtio_gpu, renderer_names_vendor, shader_pixels_match, probe_renderer_names_vendor, probe_gl_vendor_is_vendor, guest_verdicts_pass, host_accepted_gpu_submissions
+
+19 of 19 cases as expected.
