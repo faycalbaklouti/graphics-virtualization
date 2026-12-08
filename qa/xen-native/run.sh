@@ -5,13 +5,23 @@
 # The guest boots the guest-only kernel with the KVM harness root; its console is recorded and
 # checked with qa/kvm/remote/verify_native.py. Mode "control" boots the same guest without the
 # virtio device. Everything started is removed, and the outputs are given to WORK's owner.
-#   run.sh WORK RUN_ID native|control      (as root)
+#   [FRONTEND=PATH] [XEN_TOOLS=DIR] [SHM_SIZE=1G] run.sh WORK RUN_ID native|control      (as root)
+# FRONTEND defaults to WORK/art/xen-vhost-frontend. XEN_TOOLS (default WORK/art/libxl) holds the
+# libxenlight to use, and an xl binary of its own if the system xl cannot parse the config.
+# SHM_SIZE gives the device a host-visible memory window of that size (needs xen-hostmem).
 set -euo pipefail
 work=${1:?usage: run.sh WORK RUN_ID native|control}
 run=${2:?usage: run.sh WORK RUN_ID native|control}
 mode=${3:?usage: run.sh WORK RUN_ID native|control}
 test -f "$work/.owner"
 [[ $run =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "bad RUN_ID" >&2; exit 2; }
+frontend=${FRONTEND:-$work/art/xen-vhost-frontend}
+tools=${XEN_TOOLS:-$work/art/libxl}
+shm_size=${SHM_SIZE:-}
+[[ -z $shm_size || $shm_size =~ ^[1-9][0-9]*[KMG]$ ]] || { echo "bad SHM_SIZE" >&2; exit 2; }
+xl_bin=xl
+[ ! -x "$tools/xl" ] || xl_bin=$tools/xl
+xlt() { LD_LIBRARY_PATH=$tools "$xl_bin" "$@"; }
 case $mode in native | control) ;; *) echo "bad mode" >&2; exit 2 ;; esac
 out=$work/runs/$run/$mode
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 2; }
@@ -32,7 +42,7 @@ bg=()
 cleanup() {
     local rc=$? bad=0
     [ "${#bg[@]}" -eq 0 ] || kill "${bg[@]}" 2> /dev/null || true
-    xl destroy "$name" > /dev/null 2>&1 || true
+    xlt destroy "$name" > /dev/null 2>&1 || true
     if [ -n "$domid" ]; then
         for _ in $(seq 1 75); do
             xenstore-list /local/domain/0/backend/virtio 2> /dev/null | grep -Fxq "$domid" || break
@@ -55,8 +65,11 @@ cleanup() {
             fi
         done
     fi
-    if xl list | awk 'NR > 1 {print $1}' | grep -Fxq "$name"; then echo "CLEANUP domain $name still exists"; bad=1; fi
+    if xlt list | awk 'NR > 1 {print $1}' | grep -Fxq "$name"; then echo "CLEANUP domain $name still exists"; bad=1; fi
     if systemctl is-active --quiet "$unit"; then echo "CLEANUP frontend unit still active"; bad=1; fi
+    xl dmesg | tail -n 60 > "$out/xl-dmesg-tail.txt" 2>&1 || true
+    dmesg | grep -E 'privcmd' > "$out/dom0-privcmd.txt" 2>&1 || true
+    if grep -q 'leaking' "$out/dom0-privcmd.txt"; then echo "CLEANUP privcmd kept pages that may still be mapped"; bad=1; fi
     echo "CLEANUP done bad=$bad"
     [ "$bad" -eq 0 ] || rc=1
     echo "RUNNER mode=$mode status=$rc" >> "$out/summary.txt"
@@ -70,8 +83,11 @@ trap cleanup EXIT
     xl info | grep -E '^(xen_version|xen_caps|xen_scheduler|virt_caps|total_memory|free_memory|nr_cpus)\s'
     echo "dom0_gpu=$(lspci -nnk -s 08:00.0 | tr '\n' ' ' | tr -s ' \t' ' ')"
     echo "host_render_nodes=$(cd /dev/dri && echo *)"
-    sha256sum "$work/art/xen-vhost-frontend" "$work/art/vmlinuz-virtgpu-guest" "$work/art/xen-guest-native-root.img" \
-        "$work/art/initxen.cpio.zst" "$work/art/libxl/libxenlight.so.4.20.0"
+    echo "shm_size=${shm_size:-none} xl=$xl_bin"
+    sha256sum "$frontend" "$work/art/vmlinuz-virtgpu-guest" "$work/art/xen-guest-native-root.img" \
+        "$work/art/initxen.cpio.zst" "$tools"/libxenlight.so.4.20.0
+    [ "$xl_bin" = xl ] || sha256sum "$xl_bin" "$tools"/libxlutil.so.4.20.0
+    sha256sum "$(modinfo -n xen-privcmd)"
     echo "guest_kernel=$(cat "$work/art/kernelrelease")"
     echo "server_image=$(as_user podman image inspect --format '{{.Id}}' "$image")"
     as_user podman run --rm --entrypoint /bin/sh "$image" -c 'sha256sum /usr/local/bin/qubes-virtgpu-host /usr/lib64/libvirglrenderer.so.1.*'
@@ -83,7 +99,7 @@ xenstore-watch /local/domain/0/backend/virtio > "$out/xenstore-watch.txt" 2>&1 &
 bg+=($!)
 systemd-run --quiet --unit="$unit" --property=RuntimeMaxSec=900 --property=Restart=no \
     --setenv=RUST_BACKTRACE=1 -- \
-    "$work/art/xen-vhost-frontend" --per-domain-sockets --userspace-queue-notify --socket-path "$rs"
+    "$frontend" --per-domain-sockets --userspace-queue-notify --socket-path "$rs"
 stamp frontend started
 
 cat > "$out/guest.cfg" <<EOF
@@ -99,11 +115,12 @@ on_reboot = "destroy"
 on_crash = "destroy"
 EOF
 if [ "$mode" = native ]; then
-    echo 'virtio = [ "backend=0,transport=mmio,grant_usage=1,type=virtio,device16" ]' >> "$out/guest.cfg"
+    spec="backend=0,transport=mmio,grant_usage=1,type=virtio,device16${shm_size:+,shm_size=$shm_size}"
+    echo "virtio = [ \"$spec\" ]" >> "$out/guest.cfg"
 fi
 rm -f "$console"
-LD_LIBRARY_PATH=$work/art/libxl xl create -p "$out/guest.cfg" > "$out/xl-create.log" 2>&1
-domid=$(xl domid "$name")
+xlt create -p "$out/guest.cfg" > "$out/xl-create.log" 2>&1
+domid=$(xlt domid "$name")
 [[ $domid =~ ^[1-9][0-9]*$ ]]
 echo "domid=$domid" >> "$out/versions.txt"
 stamp "domain $domid created paused"
@@ -129,10 +146,10 @@ if [ "$mode" = native ]; then
     stamp "server socket ready"
 fi
 xenstore-ls -f "/local/domain/0/backend/virtio/$domid" > "$out/xenstore-backend.txt" 2>&1 || true
-xl unpause "$name"
+xlt unpause "$name"
 stamp "domain unpaused"
 for _ in $(seq 1 600); do
-    xl list | awk 'NR > 1 {print $1}' | grep -Fxq "$name" || break
+    xlt list | awk 'NR > 1 {print $1}' | grep -Fxq "$name" || break
     grep -q '^SMOKE_DONE' "$console" 2> /dev/null && break
     sleep 0.5
 done

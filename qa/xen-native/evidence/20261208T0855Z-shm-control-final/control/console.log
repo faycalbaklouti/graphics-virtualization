@@ -1,0 +1,42 @@
+[    0.151809] ACPI: No IOAPIC entries present
+[    0.387817] PCI: Fatal: No config space access function found
+[    0.387817] virt/tdx: TDX not supported by the host platform
+[    0.399798] ACPI: OSL: SCI (ACPI GSI 9) not registered
+XEN_GUEST kernel=7.4.0-rc4-next-20261127-virtgpu-guest
+XEN_GUEST virtio devices: 
+XEN_GUEST xenbus state: 
+guest-e820| [    0.000000] BIOS-e820: [mem 0x0000000000000000-0x000000000009ffff]  System RAM
+guest-e820| [    0.000000] BIOS-e820: [mem 0x00000000000a0000-0x00000000000fffff]  device reserved
+guest-e820| [    0.000000] BIOS-e820: [mem 0x0000000000100000-0x00000000fbffffff]  System RAM
+guest-e820| [    0.000000] BIOS-e820: [mem 0x00000000fc000000-0x00000000fc00603f]  ACPI data
+guest-e820| [    0.000000] BIOS-e820: [gap 0x00000000fc006040-0x00000000feff7fff]
+guest-e820| [    0.000000] BIOS-e820: [mem 0x00000000feff8000-0x00000000feffffff]  device reserved
+guest-e820| [    0.000000] BIOS-e820: [gap 0x00000000ff000000-0x00000000ffffffff]
+guest-e820| [    0.000000] BIOS-e820: [mem 0x0000000100000000-0x0000000103ffffff]  System RAM
+guest-dmesg| [    0.159924] xen: PV spinlocks enabled
+guest-dmesg| [    0.324577] xen:events: Using FIFO-based ABI
+guest-dmesg| [    0.324938] xen:events: Xen HVM callback vector for event delivery is enabled
+guest-dmesg| [    0.326481] clocksource: xen: mask: 0xffffffffffffffff max_cycles: 0x1cd42e4dffb, max_idle_ns: 881590591483 ns
+guest-dmesg| [    0.326481] Xen: using vcpuop timer interface
+guest-dmesg| [    0.387653] xen:grant_table: Grant tables using version 1 layout
+guest-dmesg| [    0.387683] Grant table initialized
+guest-dmesg| [    0.402439] xen:balloon: Initialising balloon driver
+SMOKE_BOOT mode=native kernel=7.4.0-rc4-next-20261127-virtgpu-guest
+SMOKE no render node
+ls: cannot access '/dev/dri': No such file or directory
+mesa-build| mesa 26.2.8 sha256 58878dbad3a4bf7ec29639f5db8e2905631a52169729282a2f2614adf3cecbcf
+mesa-build| options -Dplatforms= -Dglx=disabled -Degl=enabled -Dgbm=enabled -Dglvnd=enabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=iris,radeonsi,llvmpipe -Dvulkan-drivers= -Dvideo-codecs= -Dllvm=enabled -Dshared-llvm=enabled -Dintel-virtio-experimental=true -Damdgpu-virtio=true -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled
+guest-pci| none
+PROBE open /dev/dri/renderD128: No such file or directory
+SMOKE_RESULT capset_probe=FAIL(rc=1)
+/dev/dri/renderD128: No such file or directory
+SMOKE_RESULT native_render_check=FAIL(rc=1)
+GLPROBE egl 1.5 vendor='Mesa' renderer='llvmpipe (LLVM 22.1.8, 256 bits)' version='OpenGL ES 3.2 Mesa 26.2.8'
+GLPROBE renderer lacks 'AMD'
+GLPROBE readback 256x128 mismatches=0 gl_error=0x0 pattern_fnv1a64=828a0a72358dae25 readback_fnv1a64=828a0a72358dae25
+GLPROBE_RESULT FAIL
+SMOKE_RESULT native_gl_readback=FAIL(rc=1)
+SMOKE readback_rgba_gz_b64=H4sIAAAAAAACA+3T5/MIBADGcYmMqPxCJUUZlVVERSW0KCNkS5lRaQhtnqz2oDRQNCilbIVQGWW0pElpIrT38q1XXe971d33nvv8A8/dt6B+Rwr+AwoVkvQ/VWD/kv3bv2T/9i/Zv/1L9m//kv3bv2T/9i/Zv/1L9u+Hkv1Lsn9J9i/J/iXZvyT7lyRJkiRJkiRJkiRJkiRJkiRJkiRJkiRJkvQP55xzzjnnnHPOOeecc84555xzzjnnnHPOOeecc84555xzzjnnnHPOOeecc84555xzzjnnnHPOOeecc84555xzzjnnnHPOOeecc84555xzzv29QkiSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJEmSJMJuu0LhP8Puf4Qiv4eiv4U9fg3FfgnFfw4lfgolfwx7/hBKfR9Kfxf2+jbs/U3Y5+tQ5qtQ8GXYd2couyOU2x7KfxH22xb23xoO2BIqfB4O/CxU/DQc9Ek4+ONQ6aNQeXM45MNw6AehyqZQdWOo9n6o/l447N1w+DvhiLdDjbdCzQ2h1puh9vpQ541w5OvhqNdC3VdDvVfC0etC/bWhwZpwzOpw7MvhuJdCw1Wh0cpw/IpwwvJw4ouh8QvhpOdDk2Wh6dLQbEk4+blwyuJw6qJw2sJw+rOh+TOhxYJwxvxw5rzQcm5oNSe0nh3azApnzQxtnw7tngrtZ4Sznwwdnggdp4dOj4fOj4Uu00LXqaHbo6H7I+Gch0OPh8K5U8J5k0PPB0OvB0LvSaHPxNB3Quh3fzj/vtD/3jDgnnDB+HDh3eGiu8LAceHiseGSO8Old4TLbg+DbguX3xoG3xKG3ByG3hSuuDFceUO4aky4enS4ZlS4dmS4bkQYdn0YnpDh4fphYcR1YeS1YdQ1YfTVYcxV4YYrw41XhJuGhpuHhFsGh1svD7cNCrdfFu64NNx5SRh7cRg3MNx1Ubj7wjD+gnDPgHBv/3Df+eH+fmFC3zCxT5jUOzzQKzzYM0w+L0w5NzzUIzx8Tnike3i0W5jaNUzrEh7rHB7vFKZ3DE90CE+eHWa0D0+1C0+3DTPPCrPahNmtw5xWYW7LMO/MMP+MsKBFeKZ5ePb0sPC0sOjUsPiU8NzJYUmzsLRpWNYkPH9SeKFxePHEsPyEsOL4sLJRWNUwvHRcePnYsPqYsKZBWFs/rDs6vFIvvFo3vHZUeP3I8EadsL52eLNW2FAzvFUjvH1EeOfw8O5h4b3q4f1qYWPVsKlK+ODQ8OEhYXPl8FGl8PHB4ZODwqcVw2cHhs8rhC0HhK37h237hS/Kh+3lwo6yYee+4cuC8FWZ8PU+4Zu9w7d7he9Kh+9LhR/2DD+WDD+VCD8XD78UC7/uEX4rGn4vEv7YPfxZOOzaLX/HH/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/u3f/v/V/9/AT5l5EgAAAIA
+SMOKE_DONE mode=native
+[   41.743677] sysrq: Power Off
+[   41.743788] reboot: Power down

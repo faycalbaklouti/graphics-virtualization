@@ -34,6 +34,7 @@ i=0
 while [ ! -e /sys/bus/virtio/devices/virtio0 ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
 echo "XEN_GUEST virtio devices: $(ls /sys/bus/virtio/devices 2>/dev/null | tr '\n' ' ')"
 echo "XEN_GUEST xenbus state: $(cat /sys/bus/xen/devices/*/state 2>/dev/null | tr '\n' ' ')"
+dmesg | grep -E 'BIOS-e820' | sed 's/^/guest-e820| /'
 dmesg | grep -Ei 'virtio|xenbus|grant|mmio|xen:' | tail -n 40 | sed 's/^/guest-dmesg| /'
 umount /dev /sys /proc 2>/dev/null
 exec /init
