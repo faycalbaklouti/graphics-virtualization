@@ -3,14 +3,16 @@
 This directory boots a real KVM guest with crosvm and drives the pinned
 `QubesOS/qubes-virtgpu-host` backend (commit `b81683f9`) through its cross-domain capset, the way
 the backend's README describes for KVM. A second, separate track runs crosvm's own built-in
-virtio-gpu (virgl and Venus) on host software renderers, as a non-native reference workload.
+virtio-gpu (virgl and Venus) on host software renderers, as a non-native reference workload. A
+third track runs the server's native profile on a host with a real AMD GPU.
 
-Everything heavy runs on the `aws` build host in rootless podman containers (Fedora 44). Nothing
-here runs on Xen, in dom0 or on a Qubes system.
+Everything heavy runs in rootless podman containers (Fedora 44) on the host named by
+`SMOKE_HOST`: the `aws` build host for Tracks 1 and 2, a rented server with an AMD GPU for Track 3.
+Nothing here runs on Xen, in dom0 or on a Qubes system.
 
 ## Results
 
-Run `20261203T152252Z-final`. All files referenced below are in
+Tracks 1 and 2: run `20261203T152252Z-final`; the files referenced in those two sections are in
 `evidence/20261203T152252Z-final/`.
 
 ### Track 1: Qubes backend, cross-domain capset (passes)
@@ -48,6 +50,37 @@ Host-side traces for this track are limited to virglrenderer startup lines
 (`no valid GPU path provided`, `gl_version 32 - es profile enabled`, `GLSL feature level 430`).
 crosvm's GPU device does not log individual capset requests, even at debug level.
 
+### Track 3: native contexts on a real AMD GPU (passes; reference only)
+
+Run `20261208T0359Z-amd-native-verified`; files in `evidence/20261208T0359Z-amd-native-verified/`.
+The host was a rented bare-metal server: AMD Ryzen 7 9700X with its integrated Radeon GPU
+(Granite Ridge, PCI ID `1002:13c0`), Debian 13 with the backports kernel `7.3.4+deb13-amd64`, and
+`amdgpu` driving render node `renderD128`. The GPU came switched off in the board's firmware and
+was switched on there (AMD CBS > NBIO > GFX Configuration > iGPU Configuration).
+
+KVM guest (Fedora kernel 7.3.7, Mesa 26.2.8 rebuilt with `amdgpu-virtio`) -> crosvm
+`--vhost-user gpu` -> `qubes-virtgpu-host`, native profile of
+[components/virtgpu-host](../../components/virtgpu-host/README.md) (`TRANSPORT=kvm`, patches
+0001-0003, virglrenderer with only the amdgpu and i915 native contexts) -> the host's `amdgpu`
+render node.
+
+| Check | Result | Evidence |
+|---|---|---|
+| The guest's GPU is the virtio device, with the DRM capset and no legacy one | PASS. The guest's only DRM device is `virtio_gpu`; `SUPPORTED_CAPSET_IDs=0x60` (cross-domain, DRM). DRM `GET_CAPS` and `CONTEXT_INIT` succeed. The device offers an 8 GiB host-visible region. | `native/guest-capset-trace.txt` |
+| Mesa drives the host's AMD GPU through it | PASS. Mesa driver `virtio_gpu`, GL renderer `AMD Ryzen 7 9700X 8-Core Processor (radeonsi, raphael_mendocino, ACO, DRM 3.64, ...)`. The guest has no AMD device of its own: its PCI list shows only emulated and virtio devices. | `native/console.log` |
+| The pixels it drew are right | PASS. `render-check --native` read back `ff0000ff00ff00ff`. The readback probe drew the 256x128 test image and printed the FNV-1a hash of the pixels it read back, `828a0a72358dae25`. `remote/verify_native.py` recomputed the expected hash outside the guest and matched it, along with the capsets, driver, renderer and shader bytes. | `native/verify-native.json` |
+| The Qubes server ran the work | PASS. 3 `CtxCreate`, 21 `ResourceCreateBlob`, 18 `ResourceMapBlob`, 131 `CmdSubmit3d`; virglrenderer's amdgpu context logged each blob and submission. | `native/backend-commands.txt`, `native/backend.log` |
+| Negative control: Fedora's own Mesa | PASS. Same server, GPU and device; the guest root has Fedora's Mesa, which has no virtio backend for native contexts. Mesa fell back to `llvmpipe`, `render-check --native` refused it, and the probe reported `renderer lacks 'AMD'`. | `native-control/console.log`, `native-control/summary.txt` |
+
+**The host kernel decides it.** The same binaries on the same host failed on Debian 13's stable
+kernel 6.12.118. The probe passed and Mesa started the AMD driver, then crosvm's virtual CPU
+stopped with `Bad address (os error 14)` once the guest used GPU memory mapped into it, and nothing
+was drawn (run `20261208T0405Z-amd-native-k612`; first seen in `20261208T0341Z-amd-native`). The
+backports kernel 7.3.4 passed twice (`20261208T0354Z-amd-native-k73`, then the run above). The
+likely cause, not bisected here: until Linux 6.13, KVM refused guest mappings of memory without a
+reference-counted page, which is what amdgpu exports
+([KVM series](https://lwn.net/Articles/993684/)).
+
 ## What this does not show
 
 - **Nothing about Xen or Qubes integration.** The backend's own README says Xen support is in
@@ -55,12 +88,18 @@ crosvm's GPU device does not log individual capset requests, even at debug level
   cannot talk to crosvm: in the vhost crate, `xen` adds two fields to every
   `VhostUserMemoryRegion`, changing the wire format. Track 1 therefore uses a default-features
   build of the same commit.
-- **Not the DRM (native context) capset.** It needs a host GPU render node, and the build host
-  has none.
+- **Native contexts only on KVM, and on one GPU.** Tracks 1 and 2 never use the DRM capset.
+  Track 3 does, on one AMD integrated GPU, with crosvm's host-visible memory, which the Xen device
+  does not have: on Xen a native context stops at its first buffer
+  ([source record](../../evidence/native-context-host-visible.txt)). No Intel GPU was tested: the
+  rented Intel server's integrated GPU was switched off in its firmware. Only one render node
+  existed, so GPU selection was not exercised.
 - **Not dmabuf.** The capset reports `supports_dmabuf=0`, and the proxy offered no
   `zwp_linux_dmabuf_v1`. Only wl_shm was exercised.
 - **No sandboxing and no performance.** crosvm ran with `--disable-sandbox`, the backend ran
-  unconfined, and only a single frame per client was checked.
+  unconfined (in Track 3 with the host's render node in its container), and only a single frame
+  per client was checked. Track 3 drew one image per check; no Vulkan, video or GPU fault was
+  tried.
 
 ## How Track 1 is wired
 
@@ -92,7 +131,8 @@ guest: render-check --native, gl-readback-probe  (Mesa 26.2.8 rebuilt with the A
 A pass means: the guest's only DRM device is the virtio GPU; it offers the DRM capset and no
 legacy capset; Mesa loads the GPU vendor's driver on it without a software fallback; the GL
 renderer names that vendor, although the guest has no device of that vendor; and both readbacks
-match (the 2-pixel image of `render-check`, then all 32768 pixels of the test image). It says
+match: the 2-pixel image of `render-check`, then the 256x128 test image, whose readback hash
+`remote/verify_native.py` checks outside the guest (`verify-native.json`). It says
 nothing about Xen: there the device has no host-visible memory, which a native context needs for
 its first buffer ([source record](../../evidence/native-context-host-visible.txt)).
 
@@ -127,7 +167,8 @@ tests/harness-negative.sh              # control-flow test with fixtures, no KVM
   `crossdomain virgl venus native native-control`; default the first three) and `RUN_ID`
   (default: timestamp plus a random suffix; an existing run id is refused). Only the requested
   modes' parts are built. The two native modes need a host render node bound to `i915` or
-  `amdgpu`; only their containers get it. Paths must be absolute and use only `A-Za-z0-9._/-`, without `..`. Every
+  `amdgpu`; only their containers get it. With `amdgpu`, the host kernel must be newer than
+  Debian 13's 6.12 (see Track 3). Paths must be absolute and use only `A-Za-z0-9._/-`, without `..`. Every
   value is checked locally and again on the build host, and is single-quoted for the remote shell.
 - **Exit status:** nonzero if any stage fails, any requested mode fails, or a requested mode was
   not built. A failed `crosvm-gpu` build never blocks the cross-domain build, but a later `virgl`
@@ -172,14 +213,17 @@ crosvm-gpu run ... --gpu backend=virglrenderer,context-types=venus,vulkan=true,e
 | `remote/mkinitramfs.sh` | Packs a guest root (Fedora 44 kernel 7.3.6-200.fc44, Mesa 26.2.8) as a zstd initramfs |
 | `remote/Containerfile.guest-native` | The guest root with Mesa 26.2.8 rebuilt with `amdgpu-virtio` and `intel-virtio-experimental` |
 | `remote/verify_capture.py` | Pixel-exact pattern check of a capture (Pillow, `python3-pillow` in the host image) |
+| `remote/verify_native.py` | Check of a native run's console outside the guest: DRM capset without legacy ones, `virtio_gpu`, a renderer naming the vendor and not llvmpipe, the shader bytes, and the readback hash against the image of `pattern.h` |
 | `remote/Containerfile.host`, `remote/Containerfile.guest` | Host toolchain + Weston, and the throwaway guest root |
 | `remote/guest/init` | Guest PID 1: runs the steps for the mode given on the kernel command line |
 | `remote/guest/virtgpu-capset-probe.c` | DRM `GETPARAM`, `GET_CAPS` and `CONTEXT_INIT` probe for any capset |
 | `remote/guest/shm-pattern-client.c` | xdg-shell client that draws the test image via wl_shm or EGL |
-| `remote/guest/gl-readback-probe.c` | Offscreen GLES render plus readback check (virgl workload) |
+| `remote/guest/gl-readback-probe.c` | Offscreen GLES render plus readback check (virgl and native workloads); prints the hash of the pixels it read |
 | `remote/guest/pattern.h` | The test image shared by the guest tools (mirrored in `verify_capture.py`) |
 | `tests/harness-negative.sh` | Control-flow test with a fake `ssh` and `podman`: failure propagation, fetch on failure, ownership checks, input validation, teardown scope, and the native modes without inputs, without a supported GPU and with a fixture i915 node |
-| `evidence/20261203T152252Z-final/` | Console logs, capset traces, captures, verdicts and versions for each mode |
+| `evidence/20261203T152252Z-final/` | Tracks 1 and 2: console logs, capset traces, captures, verdicts and versions for each mode |
+| `evidence/20261208T0359Z-amd-native-verified/` | Track 3 and its control, with the verdict from outside the guest |
+| `evidence/20261208T0354Z-amd-native-k73/`, `20261208T0405Z-amd-native-k612/`, `20261208T0341Z-amd-native/` | Track 3 on kernel 7.3.4 before the outside check, the 6.12 rerun, and the first attempt (see Bring-up notes) |
 
 ## Bring-up notes
 
@@ -204,3 +248,16 @@ crosvm-gpu run ... --gpu backend=virglrenderer,context-types=venus,vulkan=true,e
     the marker colours were added.
   - `20261203T152008Z-all1`: the first virgl readback failed inside my probe, which asked EGL for
     window configs on the surfaceless platform. It was fixed by requesting pbuffer configs.
+- Track 3 host: Debian 13 with `podman`, `firmware-amd-graphics` and no `nomodeset` on the kernel
+  command line (the provider's default had it). Rootless podman also needed lingering for the
+  user (`loginctl enable-linger`) and `dbus-user-session`; without them `podman build` failed at
+  its first `RUN` step with `sd-bus call: Interactive authentication required`.
+- The native guest Mesa builds `iris` too, which needs `mesa-clc` at build time, and that needs
+  clang, libclc, the SPIR-V LLVM translator and SPIR-V tools. `Containerfile.guest-native`
+  installs them, as Fedora's `mesa.spec` does.
+- In run `20261208T0341Z-amd-native`, `guest/init` read `smoke.mode=` with `[a-z]*`, so
+  `native-control` ran the native steps on Fedora's Mesa: that run's control result is a native
+  failure, not a control result. It now reads `[a-z-]*`.
+- Before run `20261208T0359Z-amd-native-verified`, `gl-readback-probe` printed only the expected
+  image's hash. It now also prints the hash of the pixels it read (`readback_fnv1a64`), which
+  `verify_native.py` checks; the earlier runs have the old line.
