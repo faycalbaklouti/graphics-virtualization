@@ -41,6 +41,7 @@ Refs: identifier matches in other tracked files, excluding `.log` and `.txt` evi
 | `pattern_xrgb`, `pattern_fnv1a64` | C inline fns | `qa/kvm/remote/guest/pattern.h:12`, `:28` | 2, 4 | 256x128 test image and its hash, shared by the guest tools |
 | `PATTERN_MARKER_A`, `PATTERN_MARKER_B` | C macros | `qa/kvm/remote/guest/pattern.h:9-10` | 4, 1 | per-client marker colours `0x123456`, `0xc0ffee` |
 | `pattern` | Py fn | `qa/kvm/remote/verify_capture.py:19` | - | host-side copy of `pattern_xrgb` for the pixel-exact capture check |
+| `expected_fnv1a64` | Py fn | `qa/kvm/remote/verify_native.py:24` | - | recomputes the test image's FNV-1a hash that a native run's readback must match |
 | `publish` | C fn | `qa/xen-buffer/grant-frame.c:35` | - | producer: reads the 2-pixel RGBA readback and grants it to the peer |
 | `stage_*` dispatch | bash | `qa/kvm/remote/stages.sh:164-170` | - | build-host stages driven by `qa/kvm/run-kvm-smoke.sh` |
 

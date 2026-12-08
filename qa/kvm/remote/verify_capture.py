@@ -11,8 +11,6 @@ import json
 import os
 import sys
 
-from PIL import Image
-
 W, H, BAND, MARKER = 256, 128, 32, 16
 
 
@@ -26,6 +24,8 @@ def pattern(x: int, y: int, marker_rgb: tuple[int, int, int]) -> tuple[int, int,
 
 
 def main() -> int:
+    from PIL import Image
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--marker", default="123456")
     parser.add_argument("capture")

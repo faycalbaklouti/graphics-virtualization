@@ -131,7 +131,8 @@ run_crossdomain() {
 }
 
 # The native profile's capsets, as the gpu-lifecycle hook starts them for a native qube. The guest
-# root is the one with the rebuilt Mesa, or for the control the one with Fedora's Mesa.
+# root is the one with the rebuilt Mesa, or for the control the one with Fedora's Mesa. The native
+# mode's console is then checked here, outside the guest, by verify_native.py.
 run_native() {
     local rc=0 root=$1
     start_backend "$out/native/qubes-virtgpu-host" cross-domain,drm "LD_LIBRARY_PATH=$out/native/lib"
@@ -141,6 +142,10 @@ run_native() {
         --initrd "$out/$root.cpio.zst" -p "$cmdline smoke.vendor=$NATIVE_VENDOR" \
         "$out/vmlinuz" < /dev/null > "$run/console.log" 2> "$run/crosvm.log" || rc=$?
     echo "crosvm exit status $rc" >> "$run/crosvm.log"
+    if [ "$mode" = native ]; then
+        python3 /work/harness/remote/verify_native.py "$run/console.log" "$NATIVE_VENDOR" \
+            > "$run/verify-native.json" || true
+    fi
 }
 
 run_gpu() {

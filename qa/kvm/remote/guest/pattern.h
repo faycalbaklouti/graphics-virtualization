@@ -25,16 +25,23 @@ static inline uint32_t pattern_xrgb(int x, int y, uint32_t marker)
     }
 }
 
+#define FNV1A64_INIT 0xcbf29ce484222325ull
+
+static inline uint64_t fnv1a64_byte(uint64_t hash, uint8_t byte)
+{
+    return (hash ^ byte) * 0x100000001b3ull;
+}
+
+// FNV-1a over the image's R, G, B bytes, rows from the top: the hash a reader of the image
+// must reproduce from the pixels it read (remote/verify_native.py recomputes it).
 static inline uint64_t pattern_fnv1a64(uint32_t marker)
 {
-    uint64_t hash = 0xcbf29ce484222325ull;
+    uint64_t hash = FNV1A64_INIT;
     for (int y = 0; y < PATTERN_H; y++) {
         for (int x = 0; x < PATTERN_W; x++) {
             uint32_t px = pattern_xrgb(x, y, marker);
-            for (int shift = 16; shift >= 0; shift -= 8) {
-                hash ^= (px >> shift) & 0xff;
-                hash *= 0x100000001b3ull;
-            }
+            for (int shift = 16; shift >= 0; shift -= 8)
+                hash = fnv1a64_byte(hash, (px >> shift) & 0xff);
         }
     }
     return hash;
