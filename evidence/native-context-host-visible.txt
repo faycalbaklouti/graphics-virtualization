@@ -1,0 +1,151 @@
+# Native contexts need host-visible memory from their first buffer (source reading)
+# Read 2026-12-08 on the build host. Scope: source code only. Nothing was built or run, and the
+# failure below was not observed live: no Xen run has offered a native capset yet, because the lab
+# has no supported GPU.
+#
+# Sources
+#   Mesa 26.2.8 release tarball https://archive.mesa3d.org/mesa-26.2.8.tar.xz
+#     sha256 58878dbad3a4bf7ec29639f5db8e2905631a52169729282a2f2614adf3cecbcf
+#   Linux torvalds/linux master at 36727e33dc6a7655d52370afb22696a0b418d70c
+#     drivers/gpu/drm/virtio/virtgpu_ioctl.c sha256 4ee9ae08aabf2adff2416b21b378cf02b8ead8a29079214e42a877b7917c2445
+#     drivers/gpu/drm/virtio/virtgpu_vram.c  sha256 647c7cceb7edff082ab63834c51d71110ac72337d51f5b1bb53ab3a7201c5ded
+#
+# Result
+#   Mesa's native-context drivers for Intel (i915) and AMD (amdgpu), like those for Freedreno and
+#   Asahi, connect through vdrm_virtgpu_connect(). After the capset query and CONTEXT_INIT it
+#   allocates its command-response buffer as a mappable host blob (VIRTGPU_BLOB_MEM_HOST3D with
+#   VIRTGPU_BLOB_FLAG_USE_MAPPABLE and no deferred-mapping hint). The guest kernel maps that blob
+#   while creating it, and the mapping returns -EINVAL when the device has no host-visible memory.
+#   vdrm_virtgpu_connect() then returns NULL and the driver does not load.
+#   The Xen device in this repository's live runs reports "-host_visible"
+#   (evidence/private-xen-virgl-frame.txt, line 17): xen-vhost-frontend 3c14c57b reports no
+#   shared-memory region (docs/xen-integration.md).
+#   So on that device a native context stops at its first buffer, before any GPU command, whatever
+#   GPU the host has. A supported AMD or Intel GPU is necessary for a native frame on Xen, but not
+#   sufficient: the device must also offer a host-visible memory region.
+#
+# Excerpts, verbatim with line numbers:
+--- mesa-26.2.8/src/virtio/vdrm/vdrm_virtgpu.c lines 372-410
+ 372  vdrm_virtgpu_connect(int fd, uint32_t context_type)
+ 373  {
+ 374     struct virgl_renderer_capset_drm caps;
+ 375     struct virtgpu_device *vgdev;
+ 376     struct vdrm_device *vdev;
+ 377     int ret;
+ 378  
+ 379     ret = get_capset(fd, &caps);
+ 380     if (ret) {
+ 381        mesa_logi("could not get caps: %s", strerror(errno));
+ 382        return NULL;
+ 383     }
+ 384  
+ 385     /* If the context type does not match, return silently. This does not
+ 386      * indicate anything is wrong, just that we're trying to probe the wrong
+ 387      * driver. If we logged here, we would spam for every vdrm driver.
+ 388      */
+ 389     if (caps.context_type != context_type)
+ 390        return NULL;
+ 391  
+ 392     ret = set_context(fd);
+ 393     if (ret) {
+ 394        mesa_logi("Could not set context type: %s", strerror(errno));
+ 395        return NULL;
+ 396     }
+ 397  
+ 398     vgdev = calloc(1, sizeof(*vgdev));
+ 399     if (!vgdev)
+ 400        return NULL;
+ 401  
+ 402     vgdev->fd = fd;
+ 403  
+ 404     ret = init_shmem(vgdev);
+ 405     if (ret) {
+ 406        free(vgdev);
+ 407        return NULL;
+ 408     }
+ 409  
+ 410     vdev = &vgdev->base;
+--- mesa-26.2.8/src/virtio/vdrm/vdrm_virtgpu.c lines 321-352
+ 321  static int
+ 322  init_shmem(struct virtgpu_device *vgdev)
+ 323  {
+ 324     struct vdrm_device *vdev = &vgdev->base;
+ 325     struct drm_virtgpu_resource_create_blob args = {
+ 326           .blob_mem   = VIRTGPU_BLOB_MEM_HOST3D,
+ 327           .blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE,
+ 328           .size       = SHMEM_SZ,
+ 329           .blob_id    = 0,
+ 330     };
+ 331     int ret;
+ 332  
+ 333     ret = virtgpu_ioctl(vgdev->fd, VIRTGPU_RESOURCE_CREATE_BLOB, &args);
+ 334     if (ret) {
+ 335        mesa_logi("failed to allocate shmem buffer: %s", strerror(errno));
+ 336        return ret;
+ 337     }
+ 338  
+ 339     vgdev->shmem_handle = args.bo_handle;
+ 340  
+ 341     ret = map_handle(vgdev->fd, vgdev->shmem_handle, args.size, (void **)&vdev->shmem, NULL);
+ 342     if (ret) {
+ 343        gem_close(vgdev, vgdev->shmem_handle);
+ 344        vgdev->shmem_handle = 0;
+ 345        return ret;
+ 346     }
+ 347  
+ 348     uint32_t offset = vdev->shmem->rsp_mem_offset;
+ 349     vdev->rsp_mem_len = args.size - offset;
+ 350     vdev->rsp_mem = &((uint8_t *)vdev->shmem)[offset];
+ 351  
+ 352     return 0;
+--- mesa-26.2.8/src/intel/dev/virtio/intel_virtio_device.c lines 101-107
+ 101  
+ 102     if (debug_get_bool_option("INTEL_VIRTIO_FORCE_VTEST", false)) {
+ 103        dev->vdrm = vdrm_device_connect(-1, VIRTGPU_DRM_CONTEXT_I915);
+ 104        dev->vpipe = true;
+ 105     } else {
+ 106        dev->vdrm = vdrm_device_connect(fd, VIRTGPU_DRM_CONTEXT_I915);
+ 107     }
+--- mesa-26.2.8/src/amd/common/virtio/amdgpu_virtio_device.c lines 123-125
+ 123  
+ 124     struct vdrm_device *vdev = vdrm_device_connect(fd, VIRTGPU_DRM_CONTEXT_AMDGPU);
+ 125     if (vdev == NULL) {
+--- linux drivers/gpu/drm/virtio/virtgpu_ioctl.c lines 584-589
+ 584  	if (guest_blob)
+ 585  		ret = virtio_gpu_object_create(vgdev, &params, &bo, NULL);
+ 586  	else if (!guest_blob && host3d_blob)
+ 587  		ret = virtio_gpu_vram_create(vgdev, &params, &bo);
+ 588  	else
+ 589  		return -EINVAL;
+--- linux drivers/gpu/drm/virtio/virtgpu_vram.c lines 152-161
+ 152  static int virtio_gpu_vram_map(struct virtio_gpu_object *bo)
+ 153  {
+ 154  	int ret;
+ 155  	uint64_t offset;
+ 156  	struct virtio_gpu_object_array *objs;
+ 157  	struct virtio_gpu_device *vgdev = bo->base.base.dev->dev_private;
+ 158  	struct virtio_gpu_object_vram *vram = to_virtio_gpu_vram(bo);
+ 159  
+ 160  	if (!vgdev->has_host_visible)
+ 161  		return -EINVAL;
+--- linux drivers/gpu/drm/virtio/virtgpu_vram.c lines 225-238
+ 225  	virtio_gpu_cmd_resource_create_blob(vgdev, &vram->base, params, NULL,
+ 226  					    0);
+ 227  	if (!(params->blob_hints & DRM_VIRTGPU_BLOB_FLAG_HINT_DEFER_MAPPING)) {
+ 228  		if (params->blob_flags & VIRTGPU_BLOB_FLAG_USE_MAPPABLE) {
+ 229  			ret = virtio_gpu_vram_map(&vram->base);
+ 230  			if (ret) {
+ 231  				virtio_gpu_vram_free(obj);
+ 232  				return ret;
+ 233  			}
+ 234  		}
+ 235  	}
+ 236  
+ 237  	*bo_ptr = &vram->base;
+ 238  	return 0;
+#
+# To re-read:
+#   curl -fsSLO https://archive.mesa3d.org/mesa-26.2.8.tar.xz && sha256sum mesa-26.2.8.tar.xz
+#   tar -xf mesa-26.2.8.tar.xz && grep -rn 'vdrm_device_connect(' mesa-26.2.8/src --include=*.c
+#   c=36727e33dc6a7655d52370afb22696a0b418d70c
+#   curl -fsSL "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/drivers/gpu/drm/virtio/virtgpu_vram.c?id=$c" | sed -n '152,161p;225,238p'
