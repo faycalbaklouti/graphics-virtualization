@@ -96,9 +96,10 @@ reference count, and amdgpu's larger buffers contain such pages. The
   `VhostUserMemoryRegion`, changing the wire format. Track 1 therefore uses a default-features
   build of the same commit.
 - **Native contexts only on KVM, and on one GPU.** Tracks 1 and 2 never use the DRM capset.
-  Track 3 does, on one AMD integrated GPU, with crosvm's host-visible memory, which the Xen device
-  does not have: on the same host under Xen, a native context stopped at its first buffer
-  ([qa/xen-native](../xen-native/README.md)). No Intel GPU was tested (only `amdgpu` has run).
+  Track 3 does, on one AMD integrated GPU, with crosvm's host-visible memory. The Xen device has
+  such memory only with the [xen-hostmem](../../components/xen-hostmem/README.md) lab patches: on
+  the same host under Xen, a native context stopped at its first buffer without them and drew
+  with them ([qa/xen-native](../xen-native/README.md)). No Intel GPU was tested (only `amdgpu` has run).
   The server's container was given a single render node, so GPU selection was not exercised.
 - **Not dmabuf.** The capset reports `supports_dmabuf=0`, and the proxy offered no
   `zwp_linux_dmabuf_v1`. Only wl_shm was exercised.
@@ -142,9 +143,8 @@ no software rasterizer; `render-check` read back its 2 shader pixels; the guest 
 bytes of the 256x128 test image it read back, and every pixel matches `guest/pattern.h`; the
 guest's own verdicts pass; and the server log shows the host GPU driver accepting at least two
 command submissions, one per drawing program. Only amdgpu's log line is known, so an Intel run
-fails that last check until its line is added. It says nothing about Xen: there the device has no
-host-visible memory, and on the same host under Xen the native context stopped at its first
-buffer ([qa/xen-native](../xen-native/README.md)).
+fails that last check until its line is added. It says nothing about Xen;
+[qa/xen-native](../xen-native/README.md) runs the same checker there.
 
 `native-control` is its negative control: the same server and host GPU, but the guest root with
 Fedora's own Mesa, which has no virtio backend for these native contexts

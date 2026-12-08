@@ -5,7 +5,7 @@
 **Branch:** main
 
 ## OVERVIEW
-Integration lab for the Qubes OS opt-in virtio-GPU native-context design: exported upstream patches (Xen libxl, xen-vhost-frontend, qubes-virtgpu-host, qubes-core-admin, Qubes libvirt), a guest-only kernel recipe, one test harness per platform, and the recorded evidence. Shell, small C probes, Python checkers and Podman Containerfiles; no application code, no top-level build, no CI config.
+Integration lab for the Qubes OS opt-in virtio-GPU native-context design: exported upstream patches (Xen hypervisor and libxl, Linux privcmd, xen-vhost-frontend and its vhost crate, qubes-virtgpu-host, qubes-core-admin, Qubes libvirt), a guest-only kernel recipe, one test harness per platform, and the recorded evidence. Shell, small C probes, Python checkers and Podman Containerfiles; no application code, no top-level build, no CI config.
 
 ## STRUCTURE
 ```
