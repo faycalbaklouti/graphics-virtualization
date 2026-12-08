@@ -105,12 +105,13 @@ podman build --cpu-period=100000 --cpu-quota=200000 --memory=3g --memory-swap=3g
     -t localhost/virtgpu9xi0-pvh-layout-fc41 builder
 run="podman run --rm --network=none --cpus=2 --memory=3g --memory-swap=3g -v $PWD:$PWD"
 $run localhost/virtgpu9xi0-pvh-layout-fc41 sh $PWD/builder/build.sh src-base base
+$run localhost/virtgpu9xi0-pvh-layout-fc41 sh $PWD/builder/build.sh src-0001 0001
 $run localhost/virtgpu9xi0-pvh-layout-fc41 sh $PWD/builder/build.sh src patched
 $run --cap-add=SYS_PTRACE localhost/virtgpu9xi0-pvh-layout-fc41 sh $PWD/test/ci.sh
 $run --cap-add=SYS_PTRACE localhost/virtgpu9xi0-pvh-layout-fc41 sh $PWD/test/selftest.sh
 ```
 
-`src` is the patched clone and `src-base` a worktree at `qubes-r4.3-base`.
+`src` is the patched clone with 0001 and 0002, `src-0001` a worktree at the 0001 commit, and `src-base` a worktree at `qubes-r4.3-base`. `build.sh` configures and builds each tree, which `test/run.sh` needs before it can build the harness against it. The 0002 results above came from this layout with `shm-lab/src` as `src` and the earlier `src` as `src-0001`, both mounted read-only.
 
 - `test/run.sh TREE NAME` builds the harness against one tree and runs it, writing to `test/out-NAME`. It exits 0 if every check passed, 1 if checks failed, 2 if the build failed (see `build.log`) and 3 if a sanitizer stopped the run.
 - `test/expect.py` accepts a run only if it finished with the expected outcome. A failed build, a missing log or an unexpected sanitizer report is never accepted.
