@@ -1,8 +1,78 @@
 # Nested Xen test bed: memory lending end to end
 
-**Outcome (2026-12-09):** memory lending works end to end in **nested Xen inside a KVM VM on the AMD build host. This is not Qubes and not bare metal.** The VM runs the Xen lending series round 2 (`6f214c921f09`), a Debian 13 PV dom0 with the [privcmd lending series](../../components/privcmd-lending/README.md) round 2 kernel and the libxl round-3 tools. A PVH guest read and wrote memory that dom0 lent to it from memfds through its 1 GiB window. In the main case 65,541 guest faults were resolved by lending the frame, and `lendtest` passed 62 of 62 checks. A lent page was swapped out while lent and came back on the guest's next read with a new frame and the right bytes. 193 revokes kept the XSA-535 order. A destroyed guest, a FAIL reply and a write to a read-only slot were handled as designed, and dom0's foreign maps of lent frames were refused. **Revoke timing does not meet the project's S07 bound** of 250 ms per blockable callback here: the longest callback took 901.5 ms, and revoking a 64 MiB slot took 0.9 s to 3.10 s. The Xen lane's round 3 is investigating a 30x slowdown between the interim and the final round-2 hypervisor builds. No GPU memory was lent, no GPU frame was drawn, and no acceptance criterion has run.
+**Round 3 rerun (2026-12-09): PASS.** The lending matrix ran again on the final round of every series: the [Xen lending series](../../components/xen-lending/README.md) round 3 (`4de49e4944dc`), the [privcmd lending series](../../components/privcmd-lending/README.md) round 3 (`de92b31720a6`) and the same libxl round-3 tools. Each of round 2's 191 checks gave the same result in round 3: 0 differ, 0 are missing and 0 are new ([round 3 rerun](#round-3-rerun-run-r3-20261209t1502z)). This is nested Xen inside a KVM VM on the AMD build host, not Qubes and not bare metal.
+
+**Outcome of round 2 (2026-12-09):** memory lending works end to end in **nested Xen inside a KVM VM on the AMD build host. This is not Qubes and not bare metal.** The VM runs the Xen lending series round 2 (`6f214c921f09`), a Debian 13 PV dom0 with the [privcmd lending series](../../components/privcmd-lending/README.md) round 2 kernel and the libxl round-3 tools. A PVH guest read and wrote memory that dom0 lent to it from memfds through its 1 GiB window. In the main case 65,541 guest faults were resolved by lending the frame, and `lendtest` passed 62 of 62 checks. A lent page was swapped out while lent and came back on the guest's next read with a new frame and the right bytes. 193 revokes kept the XSA-535 order. A destroyed guest, a FAIL reply and a write to a read-only slot were handled as designed, and dom0's foreign maps of lent frames were refused. **Revoke timing does not meet the project's S07 bound** of 250 ms per blockable callback here: the longest callback took 901.5 ms, and revoking a 64 MiB slot took 0.9 s to 3.10 s. The Xen lane's round 3 found no such slowdown in Xen: on this bed the host's KVM sets revoke time (see the correction under [Revoke order and timing](#revoke-order-and-timing)). No GPU memory was lent, no GPU frame was drawn, and no acceptance criterion has run.
 
 The [lane's handoff](HANDOFF-lending.md) has every step, check and command. The run records are in [`evidence/lending/`](evidence/lending/), the lane's scripts and tools in [`lending/`](lending/). The round-1 test bed is described [below](#the-round-1-test-bed).
+
+## Round 3 rerun (run `r3-20261209T1502Z`)
+
+Round 2's matrix ran again, case for case, on the final round of every series. It is still nested Xen inside a KVM VM on the AMD build host: **not Qubes and not bare metal**. The [lane's handoff](HANDOFF-lending.md#round-3-rerun-2026-12-09) has every step; the records are in [`evidence/lending/r3-20261209T1502Z/`](evidence/lending/r3-20261209T1502Z/). The driver [`r3-run.sh`](lending/scripts/r3-run.sh) ran detached and ended with `R3-RUN 15:27:27 DONE fail=0` and `# exit=0` ([`r3-run.txt`](evidence/lending/r3-20261209T1502Z/r3-run.txt)).
+
+### Builds the rerun used
+
+| Piece | What | SHA-256 | Build ID | Evidence |
+|---|---|---|---|---|
+| Xen | lending series round 3, `4de49e4944dc`, `debug=y` | `xen.gz` `a58f7d70a589f86483c647b857c268b0e054a9e0056ece5aa07899cd4c572b8e` | `4f54da2ec60db41a3465a8e233db845324719421` | [`copy-inputs-r3.txt`](evidence/lending/r3-20261209T1502Z/copy-inputs-r3.txt), [`booted-r3.txt`](evidence/lending/r3-20261209T1502Z/booted-r3.txt) |
+| dom0 kernel | privcmd lending round 3 (`de92b31720a6`), release `7.4.0-rc6-privcmd-lending-gde92b31720a6` | `bzImage` `b90516d9bfe2858e0193efbba82e69310d5e029b62003606961f7afea54be40a`, modules (21 `.ko`) `8efce02230df8258240a0b9bb60831d96a5495eb8cd4d6add8f18cd9f6da9d6c`, config `3e3c630f4ad3e7702b9a227da06d908f6c9882523b4908cedf8c05626d777245` (the same as round 2's) | vmlinux `b72cac9e1dd30dc9576e4537cfba601a70583e37`, `xen-privcmd.ko` `f3079f3e64f88365ee83b2a8cc76cfee1eeddc18` | [`copy-inputs-r3.txt`](evidence/lending/r3-20261209T1502Z/copy-inputs-r3.txt), [`install-lab-r3.txt`](evidence/lending/r3-20261209T1502Z/install-lab-r3.txt), [`booted-r3.txt`](evidence/lending/r3-20261209T1502Z/booted-r3.txt) |
+| Tools | the same build as round 2: libxl round 3 (`5b6baa52f2`) | `tools-dist.tar.gz` `351bc172c6f09badc2c07ce2ca5f99f7b3e79282e5a5400b05933df9d1f3bd43` | - | [`copy-inputs-r3.txt`](evidence/lending/r3-20261209T1502Z/copy-inputs-r3.txt), [`install-lab-r3.txt`](evidence/lending/r3-20261209T1502Z/install-lab-r3.txt) |
+| Lender test and guest | the same files as round 2 | `lendtest` `a9979a34fd9ebee1b4245b9bc7e835c684c673fd94f022b17e7ddaf6f3aa0360` | - | [`install-lab-r3.txt`](evidence/lending/r3-20261209T1502Z/install-lab-r3.txt) |
+| Round comparison | [`compare-rounds.py`](lending/analysis/compare-rounds.py) | `bb51fb6a8f65d5b3a60f2690117fb3d44aadebfe6804221fc9ce6778b39bf188` | - | [`SHA256SUMS-lending.txt`](SHA256SUMS-lending.txt), [`comparison/selftest.txt`](evidence/lending/r3-20261209T1502Z/comparison/selftest.txt) |
+
+All sums of the round-3 inputs: [`inputs/SHA256SUMS-r3`](evidence/lending/inputs/SHA256SUMS-r3). The binaries are not published; the raw records of this run are named by SHA-256 in [`raw-SHA256SUMS.txt`](evidence/lending/raw-SHA256SUMS.txt).
+
+### What booted
+
+| Check | Result | Evidence |
+|---|---|---|
+| Staged files, by SHA-256 inside dom0 | `xen.gz`, `vmlinuz`, config and `System.map` equal the inputs; 21 of 21 `.ko` files equal the tarball's; `xl`, libxenlight and `xentrace` equal the round-2 tools; the five test files equal round 2's | [`install-lab-r3.txt`](evidence/lending/r3-20261209T1502Z/install-lab-r3.txt) |
+| What booted, read from the running system | `xl info`: `git:4de49e4944` and build ID `4f54da2ec60db41a3465a8e233db845324719421`; `uname -r` `7.4.0-rc6-privcmd-lending-gde92b31720a6`; the vmlinux and running `xen-privcmd` build IDs: 10 of 10 lines PASS | [`booted-r3.txt`](evidence/lending/r3-20261209T1502Z/booted-r3.txt) |
+| Negative control for that check: the round-2 kernel, before the install | fails by name: the 6 kernel lines and the total; the 3 Xen lines pass | [`booted-before-install.txt`](evidence/lending/r3-20261209T1502Z/booted-before-install.txt) |
+| Both sanitizers live in `lendtest` | ASan: heap-use-after-free; UBSan: signed integer overflow | [`asan-probe.txt`](evidence/lending/r3-20261209T1502Z/asan-probe.txt), [`ubsan-probe.txt`](evidence/lending/r3-20261209T1502Z/ubsan-probe.txt) |
+
+### Round 2 next to round 3
+
+| Case | Round 2 | Round 3 | Evidence (round 3) |
+|---|---|---|---|
+| main: positive path, live rewrite, movement, negative cases, ordering sweep, FAIL policy | 62 checks, 0 failed; trace 12 PASS | **62 checks, 0 failed; trace 12 PASS** | [`main/`](evidence/lending/r3-20261209T1502Z/main/) |
+| teardown: `xl destroy` while lent | 16 checks, 0 failed; trace 6 PASS | **16 checks, 0 failed; trace 6 PASS** | [`teardown/`](evidence/lending/r3-20261209T1502Z/teardown/) |
+| rofault: guest write to a read-only slot | 11 checks, 0 failed; trace 5 PASS | **11 checks, 0 failed; trace 5 PASS** | [`rofault/`](evidence/lending/r3-20261209T1502Z/rofault/) |
+| Repeat of main | 62 checks, 0 failed; trace 12 PASS | **62 checks, 0 failed; trace 12 PASS** | [`main-timing-2/`](evidence/lending/r3-20261209T1502Z/main-timing-2/) |
+| Revoke order (xentrace and privcmd tracepoints, main) | 193 full chains, 0 out of order or failed | **193 full chains (100 needed), 0 out of order or failed**; the sweep: 128 revokes, 128 full, 128 generations, 128 invalidates | [`main/lendtrace-report.txt`](evidence/lending/r3-20261209T1502Z/main/lendtrace-report.txt) |
+| Movement (main) | the word-A frame changed after the page-out; compaction did not move the lent page | **the same**: pagemap `0x109b39` -> `0x10a214`, Xen's MAP frame `2581702` -> `2579947`; `compact_memory` migrated 691 pages (15 failed), not the lent page | [`main/lendtest.log`](evidence/lending/r3-20261209T1502Z/main/lendtest.log) |
+| FAIL policy (main) | `(XEN) d1v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain` | **the same line** | [`main/lendtest.log`](evidence/lending/r3-20261209T1502Z/main/lendtest.log) |
+| Control: unpatched Xen staging with the round-3 kernel | `LEND_OPEN` EINVAL; 2/2 | **`LEND_OPEN` -22 EINVAL; 2/2** | [`control-stock-xen-lab-kernel/`](evidence/lending/r3-20261209T1502Z/control-stock-xen-lab-kernel/) |
+| Control: round-3 Xen with Debian's stock kernel `6.12.121+deb13-amd64` | `LEND_OPEN`, `LEND_SLOT` ENOTTY; 3/3 | **`LEND_OPEN` -25 ENOTTY, `LEND_SLOT` ENOTTY; 3/3** | [`control-lab-xen-stock-kernel/`](evidence/lending/r3-20261209T1502Z/control-lab-xen-stock-kernel/) |
+| Clean shutdown | `reboot: Power down`, `(XEN) Entering ACPI S5 state.` | **the same; QEMU exited** | [`vm-poweroff-final.txt`](evidence/lending/r3-20261209T1502Z/vm-poweroff-final.txt) |
+
+[`compare-rounds.py`](lending/analysis/compare-rounds.py) pairs every check of the two rounds by its text, with numbers replaced by `#`, one row each in [`comparison/compare.md`](evidence/lending/r3-20261209T1502Z/comparison/compare.md): `COMPARE checks=191 same=168 RESULT DIFFERS=0 ONLY IN A=0 ONLY IN B=0 values differ=23` ([`comparison/compare.txt`](evidence/lending/r3-20261209T1502Z/comparison/compare.txt)). The 23 checks with different numbers pass in both rounds: run-to-run values (swap-out deltas, the frames before and after the page-out, guest sequence numbers, timings), and in the repeat run the borrower vCPU that took the FAIL read (`d1v1` in round 2, `d1v0` in round 3). Its self-test passes: two identical copies of round 2 compare as 191 "same", and planted defects are each reported ([`comparison/selftest.txt`](evidence/lending/r3-20261209T1502Z/comparison/selftest.txt)).
+
+### Timing (recorded, not judged against S07)
+
+| | Round 2 main | Round 2 repeat | Round 3 main | Round 3 repeat |
+|---|---|---|---|---|
+| Longest invalidate callback (the 64 MiB slot, 16384 frames) | 901.5 ms | 949.6 ms | 42.5 ms | 1388.4 ms |
+| All 389 revoke chunks: median / p99 / max | 124.6 us / 351.6 ms / 1.09 s | 123.6 us / 487.7 ms / 801.8 ms | 378.9 us / 6.78 ms / 13.5 ms | 171.9 us / 107.1 ms / 703.1 ms |
+
+Each run's `lendtrace-report.txt` gives these in microseconds (round 3: [`main`](evidence/lending/r3-20261209T1502Z/main/lendtrace-report.txt), [`repeat`](evidence/lending/r3-20261209T1502Z/main-timing-2/lendtrace-report.txt)); the [handoff](HANDOFF-lending.md#timing-recorded-not-judged-against-s07) has more rows. The same 64 MiB revoke took 42.5 ms in one round-3 run and 1388.4 ms in the next, a factor of 33 on one build. On this bed the host's KVM, not Xen, decides how long a revoke takes ([Xen series](../../components/xen-lending/README.md#what-this-does-not-show)), so these numbers say nothing about S07; that needs the bare-metal run. The order held in every revoke of both runs in both rounds (`CHECK no revoke out of order or failed (bad 0, error 0) PASS`).
+
+### What the rerun reaches, and what it does not show
+
+- It drives the teardown path that Xen round 3 changed (RR3): after `xl destroy`, revokes and `LEND_SLOT DELETE` answer `-ESRCH` and count as done, as in round 2. It does not provoke the race that RR3 closes.
+- It does not reach Xen round 3's other changes: RR1 (no borrower here destroys its lender), RR2's refusal (the window starts at 4 GiB, far from the xAPIC page, and was admitted) or GR9 (stock answers for ordinary IOREQ Servers).
+- GR9 cannot run on this bed: dom0 has no QEMU, so no ordinary IOREQ Server can exist next to a lending window. `xl -vvv create` of a minimal HVM guest stops with exit status 6 before any domain exists (`qemu-xen is unavailable`) ([`gr9/`](evidence/lending/r3-20261209T1502Z/gr9/)).
+- privcmd round 3 changed code only on the failure path of an OPEN whose event channel cannot be bound to an IRQ. Nothing here makes a binding fail, so this run gives no evidence on that change. The round-3 module ran every lending path of the matrix.
+- Not shown, as in round 2: Qubes, bare metal, a GPU, any acceptance criterion S01-S12, a grant of a lent page by the guest, `move_pages` across NUMA nodes, lender death. No review of this run.
+
+### Source pins of the rerun (read 2026-12-09)
+
+| | |
+|---|---|
+| Xen | the [Xen lending series](../../components/xen-lending/README.md) round 3, `4de49e4944dc9d17f983ae4d2c7702280830f449`, on staging `2886b63d36d2f51884bd70c3d6af10740657988f` |
+| dom0 kernel | the [privcmd lending series](../../components/privcmd-lending/README.md) round 3, `de92b31720a6628c2a275dbb89212c2134835c94` (branch `lending-r3`; the lane's `lending` branch has moved since), on Linux master `b83b037f934ea2bca81cc159e11e6814bb435ac7` |
+| Tools | libxl round 3, `5b6baa52f2e4fee4359c6168468456e144606faf`, the same build as round 2 |
+| Controls | unpatched Xen staging `2886b63d36d2f51884bd70c3d6af10740657988f`; Debian 13's stock kernel `6.12.121+deb13-amd64` |
 
 ## Builds the lending run used
 
@@ -21,7 +91,7 @@ The binaries, the VM image and the raw traces are not published. The raw records
 
 | | |
 |---|---|
-| Xen | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263` (the Xen lane's branch; not published in this pass) |
+| Xen | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263` (the Xen lane's branch, not published; [round 3 is published](../../components/xen-lending/README.md)) |
 | dom0 kernel | the privcmd lending series round 2, `6ced75c76b17e230059535e64cd789a539e8301f`, 3 commits on Linux master `b83b037f934ea2bca81cc159e11e6814bb435ac7` ([round 3 is published](../../components/privcmd-lending/README.md)) |
 | Tools | libxl round 3, `5b6baa52f2e4fee4359c6168468456e144606faf` (the [staging series](../../components/xen-pvh-layout/staging/README.md)) |
 | Controls | unpatched Xen staging `2886b63d36d2f51884bd70c3d6af10740657988f` (the round-1 test bed's); Debian 13's stock kernel `6.12.121+deb13-amd64` |
@@ -80,13 +150,13 @@ Evidence: [`main/lendtest.log`](evidence/lending/r2-20261209T1150Z/main/lendtest
 - **Longest invalidate callback:** 901.5 ms, the 64 MiB slot (16384 frames). Repeat run: 949.6 ms ([`main-timing-2/lendtrace-report.txt`](evidence/lending/r2-20261209T1150Z/main-timing-2/lendtrace-report.txt)).
 - **A 64 MiB slot:** `MADV_DONTNEED` over it gives one invalidate of 901.5 ms with 64 revoke hypercalls and 900.7 ms in Xen; per 256-frame chunk, leaf clearing takes 14.1 ms, the flush 7.2 us, the reference put 0.3 us and the puts 2.9 us. `LEND_SLOT DELETE` of the same slot takes 3.05 s (leaf clearing 47.7 ms per chunk); repeat run 3.10 s.
 - **All 389 revoke chunks:** median 124.6 us, p99 351.6 ms, maximum 1.09 s.
-- **S07 is not met here.** It asks for at most 250 ms per blockable callback. The flush and the reference drop stay in microseconds, so the XSA-535 order holds; leaf clearing dominates. On this nested host leaf clearing is about 30 times slower on the final round-2 build than on the interim one (64 MiB slot: 56 ms on `643336cb5622` against 901 ms and 950 ms; DELETE 0.32 s against 3.05 s and 3.10 s), while the revoke loop is the same code in both. The interim numbers come from a superseded run ([handoff](HANDOFF-lending.md), "Open risks"). The Xen lane's round 3 is investigating; the bound needs measuring on bare metal.
+- **S07 is not met here.** It asks for at most 250 ms per blockable callback. The flush and the reference drop stay in microseconds, so the XSA-535 order holds; leaf clearing dominates. On this nested host leaf clearing is about 30 times slower on the final round-2 build than on the interim one (64 MiB slot: 56 ms on `643336cb5622` against 901 ms and 950 ms; DELETE 0.32 s against 3.05 s and 3.10 s), while the revoke loop is the same code in both. The interim numbers come from a superseded run ([handoff](HANDOFF-lending.md), "Open risks"). **Correction (round 3):** the Xen lane found no such slowdown in Xen. With the same `lendtest`, the interim and the final round-2 builds are equally slow, and both vary by a factor of 40 from run to run; the 30x compared the final build with one superseded interim run that used an older `lendtest`. On this bed the host's KVM decides how long a revoke takes ([Xen series](../../components/xen-lending/README.md#what-this-does-not-show)). The bound needs measuring on bare metal.
 
 ## What this does not show
 
 - Qubes or bare metal: Xen ran nested inside a KVM VM on the AMD build host, with a Debian 13 PV dom0, no qubesd and no Qubes opt-in.
 - A GPU: only memfd memory was lent. No GPU buffer, no virtio-GPU device, no frame, and none of the acceptance criteria S01-S12 has run.
-- The final Linux series: the dom0 kernel carries privcmd round 2 (`6ced75c76b17`), not round 3; the [gntdev restriction](../../components/gntdev-restrict/README.md) is not used.
+- The final Linux series: the dom0 kernel carries privcmd round 2 (`6ced75c76b17`), not round 3; the [gntdev restriction](../../components/gntdev-restrict/README.md) is not used. The [round-3 rerun](#round-3-rerun-run-r3-20261209t1502z) carries privcmd round 3.
 - Not run: a grant of a lent page by the guest (it needs guest kernel code); `move_pages` across NUMA nodes (the PV dom0 sees one node); movement by compaction (the lent page was not migrated); lender death during a lend, destroy with faults in flight, unmap while faults wait.
 - No review of this run.
 
@@ -105,7 +175,7 @@ As the lane recorded them ([handoff](HANDOFF-lending.md), "Superseded records"):
 
 ## Open risks
 
-- The revoke cost above; it is the Xen lane's to explain.
+- The revoke cost above; it was the Xen lane's to explain, and its round 3 traced it to the host's KVM, not Xen (the correction above).
 - The test bed's relay can stall when a host client connects right after a session ends. The lane's [`vmlib.sh`](lending/scripts/vmlib.sh) avoids the reconnect, puts a timeout on every ssh call and restarts QEMU over QMP when contact is lost; two control boots needed that restart and then passed.
 - Installing the tools over `/` reverted a prep setting in `/etc`; [`install-lab.sh`](lending/scripts/install-lab.sh) now excludes `./etc` and checks the setting.
 - `xl destroy` waits 10 s and prints `unable to remove device ... virtio/N/0 - rc -9`, because no virtio backend runs; exit status 0.
@@ -119,6 +189,8 @@ On the build host, in the nested lane's directory (`/srv/qubes-lab/runs/lending.
 scripts/final-run.sh RUN                       # detached: install, boot, the cases, the controls, power-off
 python3 analysis/lendtrace.py report evidence/RUN/main --expect main
 ```
+
+The round-3 rerun: [`copy-inputs-r3.sh`](lending/scripts/copy-inputs-r3.sh) copies and checks the round-3 inputs, `scripts/r3-run.sh lending/RUN` runs the matrix (detached), and `python3 analysis/compare-rounds.py evidence/r2-20261209T1150Z evidence/lending/RUN evidence/lending/RUN/comparison` compares the rounds; `--selftest evidence/r2-20261209T1150Z` tests the comparison first.
 
 ## The round-1 test bed
 

@@ -1,6 +1,6 @@
 # Xen: memory lending (round 3)
 
-**Outcome:** eight patches on Xen staging `2886b63d` let a domain that runs a guest's device model lend frames of its own memory into a window of that guest's physical address space, and take them back at any time, without pinning them. Round 3 is the final round of this series. It was built and tested **without booting it**: a harness links the real hypervisor objects, puts test doubles around them, and runs as a Linux process and inside a small KVM guest. Round 2 of the series also ran end to end in [nested Xen inside KVM](../../qa/xen-nested/README.md). Nothing ran in Qubes or on bare metal.
+**Outcome:** eight patches on Xen staging `2886b63d` let a domain that runs a guest's device model lend frames of its own memory into a window of that guest's physical address space, and take them back at any time, without pinning them. Round 3 is the final round of this series. It was built and tested **without booting it**: a harness links the real hypervisor objects, puts test doubles around them, and runs as a Linux process and inside a small KVM guest. Round 2 of the series ran end to end in [nested Xen inside KVM](../../qa/xen-nested/README.md), and round 3 [ran the same 191 checks there](../../qa/xen-nested/README.md#round-3-rerun-run-r3-20261209t1502z) with the same results. Nothing ran in Qubes or on bare metal.
 
 The [lane's handoff](HANDOFF.md) has every check with its command and evidence path; its paths are relative to the lane's directory on the build host ([Files](#files) says where they are here). The patches are in [`patches/`](patches/), the harness in [`harness/`](harness/), the evidence in [`evidence/`](evidence/).
 
@@ -76,7 +76,7 @@ The orchestrator repeated the key steps in its own directory, from the exported 
 
 ## What this does not show
 
-- Nothing ran on bare metal or in Qubes, and round 3 was not booted by this lane.
+- Nothing ran on bare metal or in Qubes. Round 3 booted only in [nested Xen inside KVM](../../qa/xen-nested/README.md#round-3-rerun-run-r3-20261209t1502z), which does not reach RR1, RR2's refusal or GR9.
 - The harness is a model of the hypervisor around its real objects. Its second mode is a KVM guest, not Xen.
 - The FLASK fixes have no test: the harness cannot link FLASK, and Qubes uses the default XSM policy, not FLASK. The full configuration compiles `flask/hooks.c` with 0 warnings; that is all.
 - Revoke timing has not been measured meaningfully. In the nested test bed, Xen runs inside KVM, and the host's KVM decides how long a revoke takes: in one 0.75 s stall it made the revoking CPU take 55 000 nested page-fault exits at Xen's write of a p2m leaf, and the same build ranged over a factor of 6-40 from run to run ([handoff, round 3](HANDOFF.md#the-revoke-slowdown-is-not-a-hypervisor-regression)). On bare metal no hypervisor runs under Xen; the bare-metal timing check (S07) has not run.

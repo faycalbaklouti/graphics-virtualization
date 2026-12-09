@@ -1,0 +1,34 @@
+# command: 'timeout' '300' './vm-ssh.sh' 'bash -s'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T15:17:40Z
+device model binary: /usr/bin/qemu-system-i386 absent
+device model binary: /usr/libexec/xen-qemu-system-i386 absent
+device model binary: /usr/lib/xen/bin/qemu-system-i386 absent
+device model path compiled into libxenlight: /usr/bin/qemu-system-i386
+packages named qemu, seabios, ovmf or ipxe: 0
+total 316
+-rw-r--r-- 1 root root 321912 Dec  9 08:41 hvmloader
+virt_caps              : pv hvm hap gnttab-v1 gnttab-v2
+xen_changeset          : Wed Dec 9 06:55:14 2026 +0000 git:4de49e4944
+--- xl list before
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  6144     8     r-----     305.0
+--- xl create /root/lend/gr9-hvm.cfg
+xl create exit 6
+libxl: info: libxl_create.c:108:libxl__domain_build_info_setdefault: qemu-xen is unavailable: No such file or directory
+libxl: error: libxl_create.c:122:libxl__domain_build_info_setdefault: unknown device model version
+libxl: error: libxl_create.c:1273:libxl__domain_config_setdefault: Unable to set domain build info defaults
+--- xl list after
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  6144     8     r-----     305.6
+--- xl dmesg, last 8 lines
+(XEN) rdx: 0000000000013018   rsi: 0000000000000000   rdi: 00000000004975f8
+(XEN) rbp: 0000000000000004   rsp: 00007fffe86f1dd0   r8:  00007a7643e30018
+(XEN) r9:  0000000000000000   r10: 0000000000000001   r11: 4c524f5752495445
+(XEN) r12: 00007a7643e33000   r13: 00007fffe86f1eb0   r14: 00007a7643e32018
+(XEN) r15: 00007a7643e31020   cr0: 0000000080050033   cr4: 0000000000750ef0
+(XEN) cr3: 000000000640d000   cr2: 00000000004a501b
+(XEN) fsb: 00000000352cd400   gsb: 0000000000000000   gss: ffff8880bb1d5000
+(XEN) ds: 0000   es: 0000   fs: 0000   gs: 0000   ss: 002b   cs: 0033
+# finished: 2026-12-09T15:17:42Z
+# exit=0

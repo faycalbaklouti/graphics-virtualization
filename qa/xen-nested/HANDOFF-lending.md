@@ -1,5 +1,200 @@
 # HANDOFF: nested lane (lending.QfgOPc8i): memory lending end to end in nested Xen
 
+## Round 3 rerun (2026-12-09)
+
+**Status: PASS NESTED-R3.** Round 2's matrix ran again, case for case, on the final round of every series: Xen lending round 3 (`4de49e4944dc`), privcmd round 3 (`de92b31720a6`) and the libxl round-3 tools (`5b6baa52f2`). Each of round 2's 191 checks gives the same result in round 3: 0 results differ, 0 checks are missing and 0 are new.
+
+- Scope: nested Xen inside KVM on the AMD build host. This is not Qubes and not bare metal.
+- This is the first run of privcmd round 3 and Xen round 3 together on Xen. Which of their changes it reaches is listed under "Which round-3 changes this run reaches".
+- Timing on this bed is set by the host's KVM, which retries Xen's page-table writes (xen/HANDOFF.md, "Round 3"). The times below are recorded, not judged against S07.
+- Evidence: `evidence/lending/r3-20261209T1502Z/` (the lane path the brief names; round 2's lane path is `evidence/r2-20261209T1150Z/`, left untouched). Every file starts with its command line and ends with `# exit=N` (`bin/rec`).
+- Driver: `scripts/r3-run.sh lending/r3-20261209T1502Z`, run detached. `r3-run.txt` starts at 15:10:20 UTC and ends with `R3-RUN 15:27:27 DONE fail=0` and `# exit=0`.
+- No addresses or IDs in the lane: 8 values (this host's and this workstation's addresses, the AWS address and instance IDs) and 4 patterns give 0 matches in 1453 files (`identifier-scan-r3.txt`; values read at run time, never written).
+
+### Inputs (copied read-only, proven by sha256: `copy-inputs-r3.txt`)
+
+| Input | File in the lane | sha256 | Build ID |
+|---|---|---|---|
+| Xen round 3, **debug=y** (`xen/art/debug-y/xen.gz`, branch `lending` at `4de49e4944dc9d17f983ae4d2c7702280830f449`) | `inputs/xen-r3/xen.gz` | `a58f7d70a589f86483c647b857c268b0e054a9e0056ece5aa07899cd4c572b8e` | `4f54da2ec60db41a3465a8e233db845324719421` |
+| dom0 kernel, privcmd round 3 (`lending-r3` = `de92b31720a6628c2a275dbb89212c2134835c94`), release `7.4.0-rc6-privcmd-lending-gde92b31720a6` | `inputs/privcmd-r3/bzImage-7.4.0-rc6-privcmd-lending-gde92b31720a6` | `b90516d9bfe2858e0193efbba82e69310d5e029b62003606961f7afea54be40a` | vmlinux `b72cac9e1dd30dc9576e4537cfba601a70583e37` |
+| its modules (21 `.ko`) | `inputs/privcmd-r3/modules-7.4.0-rc6-privcmd-lending-gde92b31720a6.tar.xz` | `8efce02230df8258240a0b9bb60831d96a5495eb8cd4d6add8f18cd9f6da9d6c` | `xen-privcmd.ko` `f3079f3e64f88365ee83b2a8cc76cfee1eeddc18` |
+| its config (byte-identical to round 2's) | `inputs/privcmd-r3/config-7.4.0-rc6-privcmd-lending-gde92b31720a6` | `3e3c630f4ad3e7702b9a227da06d908f6c9882523b4908cedf8c05626d777245` | |
+| Tools: `tools-r3`, the same build round 2 used | `tools-r3/tools-dist.tar.gz` | `351bc172c6f09badc2c07ce2ca5f99f7b3e79282e5a5400b05933df9d1f3bd43` | libxenlight `691a98cae03a574c1a9e976ef396968753fb3896` |
+
+- Round 2 also used a debug=y hypervisor. All sums of the round-3 inputs: `inputs/SHA256SUMS-r3`.
+- privcmd's branch `lending` has since moved to `6a28b5578e0d` (an amended commit after round 3). Branch `lending-r3` still holds `de92b31720a6`, and the art release used here is that commit's.
+- `include/uapi/xen/privcmd.h` is the same blob (`e88cac6d...`) at `6ced75c76b17`, `de92b31720a6` and the branch head. So `lendtest` (`a9979a34...`, built against that header) did not need a rebuild.
+- Tools: libxl/HANDOFF.md's binary sums (libxenlight `57f72e5e...`) are of that lane's own Fedora 41 build with `/usr/lib64` paths, which a Debian-path build cannot equal byte for byte. What can match does: `tools-r3` was built from the commit and tree that libxl/HANDOFF.md names for round 3 (`5b6baa52f2e4...`, tree `927f7561cd03...`), the libxl branch still points there, and all 315 files still equal `tools-r3/dist-SHA256SUMS.txt`. So it was not rebuilt.
+
+### What was staged and what booted
+
+| Check | Result | Evidence |
+|---|---|---|
+| Staged files, by sha256 inside dom0 | `/boot/lab/xen.gz` `a58f7d70...`, `/boot/lab/vmlinuz` `b90516d9...`, config and System.map equal the inputs; 21 of 21 modules equal the tarball; xl, libxenlight and xentrace equal `tools-r3` (not reinstalled); the five test files equal round 2's (`lendtest` `a9979a34...`) | `install-lab-r3.txt` |
+| Negative control for the identity check: the round-2 kernel, before the install | fails by name: the 6 kernel lines and the total FAIL (release, vmlinux and module build IDs, module path, `vmlinuz` and module sums); the 3 Xen lines pass, because the xen lane had left the round-3 `xen.gz` in `/boot/lab` | `booted-before-install.txt` |
+| What booted (lab entry), read from the running system | `xl info`: `xen_changeset ... git:4de49e4944`, `build_id 4f54da2ec60db41a3465a8e233db845324719421`; `uname -r` `7.4.0-rc6-privcmd-lending-gde92b31720a6`; vmlinux build ID `b72cac9e...` in `/sys/kernel/notes`; running `xen-privcmd` build ID `f3079f3e...`, loaded from that release's tree: 10 of 10 lines PASS. The same check passes again on the last boot, after the controls | `booted-r3.txt`, `controls/booted-r3-lab.txt`, `boot-facts.txt` |
+| `xl info` | `xen_version 4.23-unstable`, `virt_caps pv hvm hap gnttab-v1 gnttab-v2`, `nr_nodes 2`, `cpu_mhz 3792.859` (round 2: the same values, with `cpu_mhz 3792.867`) | `boot-facts.txt` |
+| Both sanitizers live in `lendtest` | `asan-probe`: heap-use-after-free; `ubsan-probe`: signed integer overflow | `asan-probe.txt`, `ubsan-probe.txt` |
+
+### The matrix: round 2 next to round 3
+
+| Case | Round 2 (`evidence/r2-20261209T1150Z/`) | Round 3 | Evidence (round 3) |
+|---|---|---|---|
+| main (borrower 1): positive path, live rewrite, movement, negative cases, ordering sweep, FAIL policy | 62 checks, 0 failed; trace 12 PASS | **62 checks, 0 failed; trace 12 PASS** | `main/` |
+| teardown (borrower 2): `xl destroy` while lent | 16 checks, 0 failed; trace 6 PASS | **16 checks, 0 failed; trace 6 PASS** | `teardown/` |
+| rofault (borrower 3): guest write to a read-only slot | 11 checks, 0 failed; trace 5 PASS | **11 checks, 0 failed; trace 5 PASS** | `rofault/` |
+| Repeat of main | 62 checks, 0 failed; trace 12 PASS | **62 checks, 0 failed; trace 12 PASS** | `main-timing-2/` |
+| Revoke order (xentrace + privcmd tracepoints, main) | 193 full chains, 0 out of order or failed; sweep 128/128/128/128 | **193 full chains (100 needed), 0 out of order or failed; sweep: 128 revokes, 128 full, 128 gens, 128 invalidates; exactly one FAIL reply** | `main/lendtrace-report.txt` |
+| Movement (main) | the word-A frame changed after the pageout; compaction did not move the lent page | **the same: pagemap `0x109b39` -> `0x10a214`, Xen MAP frame `2581702` -> `2579947`, resolve frames equal Xen's MAP frames; `compact_memory` migrated 691 pages (15 failed), not the lent page** | `main/lendtest.log`, `main/lendtrace-report.txt` |
+| FAIL policy (main) | `(XEN) d1v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain` | **the same line** | `main/lendtest.log` |
+| Teardown details | dying (`--p--d`) while the fd is open; DELETE after death 0 (`-ESRCH` counts as done); ADD gives ESRCH; no warning in xl dmesg; gone from `xl list` and XenStore after close | **the same 7 lines** | `teardown/lendtest.log` |
+| Negative cases | as listed in round 2's table below | **every negative check gives the same errno text and the same result** | `main/lendtest.log`, `rofault/` |
+| Control `stock-xen-lab-kernel` (staging `git:2886b63d36` + the round-3 kernel) | `LEND_OPEN` EINVAL; 2/2 | **`LEND_OPEN` -22 EINVAL; 2/2** | `control-stock-xen-lab-kernel/`, `controls/facts-stock-xen-lab-kernel.txt` |
+| Control `lab-xen-stock-kernel` (round-3 Xen + stock `6.12.121+deb13-amd64`) | `LEND_OPEN`, `LEND_SLOT` ENOTTY; 3/3 | **`LEND_OPEN` -25 ENOTTY, `LEND_SLOT` ENOTTY; 3/3** | `control-lab-xen-stock-kernel/`, `controls/facts-lab-xen-stock-kernel.txt` |
+| Control `control` entry | boots `git:2886b63d36` with `6.12.121`; its files and the GRUB menu equal the prep's record | **the same** (checked before every reboot) | `controls/boot-control.txt`, `controls/facts-control.txt` |
+| STRICT_DEVMEM in the borrower | `/dev/mem` opens and maps the window, PAT write-back | **the same** (`LR devmem open ok`, `LR devmem mmap ok`, `LR memtype PAT: ... write-back`) | `main/console.log` |
+| Clean shutdown | `reboot: Power down`, `(XEN) Entering ACPI S5 state.` | **the same; QEMU exited** | `vm-poweroff-final.txt` |
+
+Every check, one row each: `comparison/compare.md` (191 rows), made by `analysis/compare-rounds.py` (new in this round). It pairs checks by their text with numbers replaced by `#`. Its self-test passes (`comparison/selftest.txt`): two identical copies of round 2 give 191 "same", and planted defects are each reported (a PASS flipped to FAIL, a dropped check, a missing trace report, a changed value).
+
+### Differences, verbatim
+
+0 results differ, 0 checks are missing and 0 are new (`comparison/compare.txt`: `COMPARE checks=191 same=168 RESULT DIFFERS=0 ONLY IN A=0 ONLY IN B=0 values differ=23`). 23 checks pass in both rounds with different numbers:
+
+- run-to-run values: `pswpout` deltas, the frames before and after the pageout (they still differ, which is what the check requires), guest sequence numbers one lower, and timings;
+- in the repeat run, which borrower vCPU took the FAIL read: `d1v1` in round 2, `d1v0` in round 3, with the same gpa, the same reply `0x2` and the same crash.
+
+All 23, verbatim (A = round 2, B = round 3; the trace-report lines are cut at 300 characters here, in full in `comparison/differences.txt`):
+
+```text
+--- main/lendtest
+A: LT [35.008240] CHECK step4 pswpout rose by 831 PASS
+B: LT [37.417378] CHECK step4 pswpout rose by 747 PASS
+--- main/lendtest
+A: LT [37.899125] CHECK step4 the re-faulted page has a different frame: pfn 0x12bda6 -> 0x107ddb PASS
+B: LT [39.766044] CHECK step4 the re-faulted page has a different frame: pfn 0x109b39 -> 0x10a214 PASS
+--- main/lendtest
+A: LT [43.643290] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 421 us, mean 200 us PASS
+B: LT [123.282211] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 11188 us, mean 1828 us PASS
+--- main/lendtest
+A: LT [50.023280] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 912836 us PASS
+B: LT [233.056594] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 71725 us PASS
+--- main/lendtest
+A: LT [54.753283] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 3053334 us PASS
+B: LT [273.550082] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 81924 us PASS
+--- main/lendtest
+A: LT [57.757833] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 21) PASS
+B: LT [276.484355] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 20) PASS
+--- main/lendtest
+A: LT [60.761878] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 24) PASS
+B: LT [279.482240] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 23) PASS
+--- main/lendtest
+A: LT [62.764415] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 26) PASS
+B: LT [281.482150] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 25) PASS
+--- main/lendtest
+A: LT [63.851035] CHECK fail no guest line after the one in flight (last seq 26, at delete 26) PASS
+B: LT [282.700079] CHECK fail no guest line after the one in flight (last seq 25, at delete 25) PASS
+--- main/lendtrace
+A: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [901548.0], 'span_us': 912863.0, 'xen_revoke_us': 900697.954871605, 'xen_steps_mean_us': [14063.0, 7.2, 0.3, 2.9]}) PASS
+B: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [42548.0], 'span_us': 71796.0, 'xen_revoke_us': 41238.45574011583, 'xen_steps_mean_us': [532.7, 107.2, 0.3, 4.2]}) PASS
+--- main/lendtrace
+A: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2441817, 'frame_after': 2589220, 'changed': True}]) PASS
+B: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2581702, 'frame_after': 2579947, 'changed': True}]) PASS
+--- main-timing-2/lendtest
+A: LT [135.533219] CHECK step4 pswpout rose by 517 PASS
+B: LT [36.659420] CHECK step4 pswpout rose by 477 PASS
+--- main-timing-2/lendtest
+A: LT [138.431224] CHECK step4 the re-faulted page has a different frame: pfn 0x10903e -> 0x108dc3 PASS
+B: LT [38.995582] CHECK step4 the re-faulted page has a different frame: pfn 0x10c99a -> 0x10b992 PASS
+--- main-timing-2/lendtest
+A: LT [144.336112] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 69163 us, mean 738 us PASS
+B: LT [70.860699] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 51089 us, mean 796 us PASS
+--- main-timing-2/lendtest
+A: LT [150.573479] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 960784 us PASS
+B: LT [85.582720] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 1416170 us PASS
+--- main-timing-2/lendtest
+A: LT [155.298288] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 3104054 us PASS
+B: LT [113.646049] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 373043 us PASS
+--- main-timing-2/lendtest
+A: LT [158.303680] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 22) PASS
+B: LT [116.279297] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 21) PASS
+--- main-timing-2/lendtest
+A: LT [161.307533] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 25) PASS
+B: LT [119.283304] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 24) PASS
+--- main-timing-2/lendtest
+A: LT [163.309611] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 27) PASS
+B: LT [121.284100] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 26) PASS
+--- main-timing-2/lendtest
+A: LT [164.398512] CHECK fail Xen crashed the borrower: "(XEN) d1v1 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain" PASS
+B: LT [122.453268] CHECK fail Xen crashed the borrower: "(XEN) d1v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain" PASS
+--- main-timing-2/lendtest
+A: LT [164.398554] CHECK fail no guest line after the one in flight (last seq 27, at delete 27) PASS
+B: LT [122.453320] CHECK fail no guest line after the one in flight (last seq 26, at delete 26) PASS
+--- main-timing-2/lendtrace
+A: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [949556.0], 'span_us': 960816.0, 'xen_revoke_us': 948795.628951827, 'xen_steps_mean_us': [14814.2, 7.5, 0.2, 2.9]}) PASS
+B: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [1388351.0], 'span_us': 1416234.0, 'xen_revoke_us': 1386469.123908808, 'xen_steps_mean_us': [21297.2, 361.7, 0.3, 4.3]}) PASS
+--- main-timing-2/lendtrace
+A: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2584513, 'frame_after': 2585148, 'changed': True}]) PASS
+B: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2569829, 'frame_after': 2573933, 'changed': True}]) PASS
+```
+
+### Timing (recorded, not judged against S07)
+
+| | Round 2 main | Round 2 repeat | Round 3 main | Round 3 repeat |
+|---|---|---|---|---|
+| Longest invalidate callback (the 64 MiB slot, 16384 frames) | 901.5 ms | 949.6 ms | 42.5 ms | 1388.4 ms |
+| Longest for a 128-page slot | 0.23 ms | 69.0 ms | 11.0 ms | 50.9 ms |
+| 64 MiB slot, `MADV_DONTNEED`: time in Xen (64 revoke hypercalls) | 900.7 ms | 948.8 ms | 41.2 ms | 1386.5 ms |
+| 64 MiB slot, `LEND_SLOT DELETE` returned in (lendtest) | 3.05 s | 3.10 s | 81.9 ms | 373.0 ms |
+| Per 256-frame chunk, `MADV_DONTNEED` slot, means: leaf clearing / flush / to reference put / puts | 14.1 ms / 7.2 us / 0.3 us / 2.9 us | 14.8 ms / 7.5 us / 0.2 us / 2.9 us | 532.7 us / 107.2 us / 0.3 us / 4.2 us | 21.3 ms / 361.7 us / 0.3 us / 4.3 us |
+| Flush step, `DELETE` slot, mean per chunk | 7.4 us | 7.3 us | 450.5 us | 15.3 us |
+| All 389 revoke chunks: median / p99 / max | 124.6 us / 351.6 ms / 1.09 s | 123.6 us / 487.7 ms / 801.8 ms | 378.9 us / 6.78 ms / 13.5 ms | 171.9 us / 107.1 ms / 703.1 ms |
+
+- The order held in every revoke of both runs in both rounds: `CHECK no revoke out of order or failed (bad 0, error 0) PASS`.
+- The same 64 MiB revoke took 42.5 ms in one round-3 run and 1388 ms in the next, a factor of 33 on one build (two boots of it).
+- The flush step averaged 7.2-7.5 us per chunk in round 2 and 15.3-450.5 us in round 3. The xen lane's revoke loop is the same in rounds 1-3 (one deferred NPT flush per 256-frame chunk, xen/HANDOFF.md "Note for the R4.3 backport"). This bed cannot tell whether the difference comes from the build or from the host's KVM, so it is only recorded.
+- Case wall times (`case-*.txt`): main 4 min 39 s in round 3 and 60 s in round 2; the repeat 1 min 58 s and 50 s.
+
+### GR9: not run, because this bed cannot run an ordinary HVM guest with a QEMU device model
+
+- dom0 has no QEMU. None of `/usr/bin/qemu-system-i386` (the path the tools were configured with, `--with-system-qemu`), `/usr/libexec/xen-qemu-system-i386` or `/usr/lib/xen/bin/qemu-system-i386` exists. 0 packages named qemu, seabios, ovmf or ipxe are installed, and `/usr/lib/xen/boot/` holds only `hvmloader` (the tools were built with `--disable-seabios --disable-rombios --disable-ipxe`). The VM has no network (`-nic none`).
+- `xl -vvv create` of a minimal HVM guest (64 MiB, no disk, no network) on the lab boot stops before any domain exists, with exit status 6: `libxl: info: libxl_create.c:108:libxl__domain_build_info_setdefault: qemu-xen is unavailable: No such file or directory`, then `unknown device model version` and `Unable to set domain build info defaults`. `xl list` afterwards shows only Domain-0.
+- So no device model, and so no ordinary IOREQ Server, could exist next to a lending window here. GR9's paths are covered only by the xen lane's harness (xen/HANDOFF.md, "GR9 closed"), not by a live run. Running it would need a QEMU with Xen support built against these tools, and HVM firmware; that is outside this brief.
+- Evidence: `gr9/device-model-check.txt`, `gr9/hvm-probe.txt`, `gr9/xl-create-vvv.log`. `gr9/capability-probe.txt` is a first attempt that got no ssh contact (exit 255) and holds no result.
+
+### Which round-3 changes this run reaches
+
+- Xen round 3 changed four paths (xen/HANDOFF.md, "Round 3"): RR1 (a borrower that destroys its own lender), RR2 (refusing a window over the default xAPIC page), RR3 (the teardown flag, now set as soon as the window lent into the dying domain goes) and GR9 (stock answers for ordinary IOREQ Servers and for domains that never had a window).
+- This matrix drives the teardown path that RR3 changed: after `xl destroy`, revokes and `LEND_SLOT DELETE` answer `-ESRCH` and count as done, as in round 2. It does not provoke the race that RR3 closes (an unmap exactly as the borrower's lock is released).
+- It does not reach RR1 (no borrower here destroys its lender or is its lender's device model), RR2's refusal (the window starts at 4 GiB, far from the xAPIC page, and was admitted) or GR9 (no ordinary IOREQ Server exists in this bed).
+- privcmd round 3 changed code only on the failure path of an OPEN whose vCPU event channel cannot be bound to an IRQ (F2); F1 added comments and a KUnit test (privcmd/HANDOFF.md, "Round 3"). Nothing in this matrix makes a binding fail, so this run gives no evidence on F2. The round-3 module (`f3079f3e...`) ran every lending path of the matrix.
+
+### Lane changes in round 3
+
+- New files only: `scripts/copy-inputs-r3.sh` (`4efee1f0...`), `scripts/install-lab-r3.sh` (`5273e159...`; round 2's `install-lab.sh` with the round-3 kernel, a sha256 check of every module, tools reinstalled only if they differ, and `update-initramfs`'s own exit status), `scripts/booted-r3.sh` (`345d9d44...`) with `scripts/dom0/booted-facts.sh` (`8a58b74f...`), `scripts/dom0/gr9-probe.sh` (`5c9a92ae...`), `scripts/r3-run.sh` (`a3b81f17...`) and `analysis/compare-rounds.py` (`bb51fb6a...`).
+- `scripts/r3-run.sh` follows `scripts/final-run.sh`. It adds the identity checks, the GR9 step and the repeat run, and it allows one more run of `boot-entry.sh` and of `contact` if the first fails; neither was needed.
+- Unchanged and used as in round 2: `lender/` (`lendtest` `a9979a34...`), `reader/`, `borrower/`, `analysis/lendtrace.py`, `scripts/dom0/lend-run.sh`, `scripts/run-case.sh`, `scripts/boot-entry.sh`, `scripts/boot-facts.sh`, `scripts/vmlib.sh`. No bug fix was needed in them.
+- Cosmetic: the driver's progress lines print an empty lendtest result, because their pattern `LT RESULT` (copied from `final-run.sh`) does not match `LT [time] RESULT`. The logs themselves are complete.
+
+### Test bed transport
+
+- The first ssh contact after a fresh boot failed on 2 of 3 boots before the run (`contact-1.txt`: two failed tries, each followed by a QMP restart; the third worked) and on 2 of 5 boots in the run (`controls/boot-control.txt` and `controls/boot-lab.txt`: `boot-entry.sh`'s second attempt worked). The ssh master exits with 255 and prints nothing at `LogLevel=ERROR`. This is the relay problem that round 2 recorded; the prep's scripts and image were not changed.
+- The VM is powered off, as the xen lane left it (`vm-poweroff-final.txt`).
+- dom0 changes in the bed's overlay (not the image): the `lab` entry now boots round 3 (`/boot/lab/xen.gz` `a58f7d70...`, `/boot/lab/vmlinuz` `b90516d9...` and its initrd); `/boot/{vmlinuz,config,System.map,initrd.img}-7.4.0-rc6-privcmd-lending-gde92b31720a6`; its modules under `/lib/modules/`; `/root/lend/gr9-hvm.cfg`, `gr9-create.log`, the `update-initramfs` log, and the run's copies under `/root/lend/ev/lending/`. The round-2 kernel files stay in `/boot` and `/lib/modules`. The `control` entry and the GRUB menu are unchanged (checked before every reboot).
+
+### Not done, and why
+
+- GR9 as a live run: not possible in this bed (above).
+- Grant of a lent page by the borrower, `move_pages` across NUMA nodes, lender death: as in round 2; they are not in the matrix.
+- No review by this lane; no Fable review (COMMON.md, REVIEWS).
+
+### Open risks
+
+- The timings above are from this nested bed only. S07 needs the bare-metal run.
+- A run aborts if the first ssh contact fails three times in a row twice (`contact` and its one extra round in `r3-run.sh`); today 4 of 8 fresh boots needed a restart or a second attempt.
+
+## Round 2 (as handed off; the round-3 rerun above repeats its matrix)
+
 **Status: PASS NESTED** on the xen lane's final round-2 hypervisor (`6f214c921f09`, `xen.gz` sha256 `bc0b33ac32ee8b7a049bb488a2a64cdf32b0bbaad290c5f46df39f796e93c6f4`, build ID `7c52da69e1554567ade09ed58376e668ce0c4d55`), with the privcmd lane's round-2 dom0 kernel and the libxl lane's round-3 tools, inside the nested-prep KVM test bed on the AMD build host.
 
 Lane directory: `/srv/qubes-lab/runs/lending.QfgOPc8i/nested`. The test bed is described in `HANDOFF-prep.md` (same directory). Every evidence file starts with its command line and ends with `# exit=N` (`bin/rec`). Every run directory's `*/versions.txt` and `boot-facts.txt` carry the sha256 of the `xen.gz` that was booted.

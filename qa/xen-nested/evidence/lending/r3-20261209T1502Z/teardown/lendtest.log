@@ -1,0 +1,383 @@
+LT [307.967593] lendtest teardown dom2 (lend-b2), pid 634, CPU affinity 0
+LT [307.976501] console log /var/log/xen/console/guest-lend-b2.log opened
+LT [308.014411] $ xenstore-read /local/domain/0/backend/virtio/2/0/shm_base -> exit 0
+LT [308.014461] | 0x100000000
+LT [308.061031] $ xenstore-read /local/domain/0/backend/virtio/2/0/shm_size -> exit 0
+LT [308.061031] | 0x40000000
+LT [308.061031] CHECK window from XenStore: shm_base 0x100000000 shm_size 0x40000000 -> first gfn 0x100000 nr 0x40000 (lendread's lend.base is 0x100000000) PASS
+LT [308.061031] MARK lendtest: open
+LT [308.263318] CHECK LEND_OPEN on a privcmd fd restricted to dom2, gfn 0x100000 nr 0x40000 -> 7 (fd) PASS
+LT [308.263357] MARK lendtest: slots
+LT [308.263477] region lend-ctl: memfd 1 pages mapped shared at 0x7f18f131a000, window frames 0x0-0x0 (gfn 0x100000), pattern tag 0x0
+LT [308.263615] region lend-A: memfd 16 pages mapped shared at 0x7f18f130a000, window frames 0x10-0x1f (gfn 0x100010), pattern tag 0xc1
+LT [308.263731] region lend-B: memfd 16 pages mapped shared at 0x7f18f11f0000, window frames 0x20-0x2f (gfn 0x100020), pattern tag 0xc2
+LT [308.263782] LEND_SLOT ADD slot=0 gfn=0x100000 nr=1 flags=0 uaddr=0x7f18f131a000 (lend-ctl) -> 0 0
+LT [308.263791] CHECK ADD slot 0: control page, read-only PASS
+LT [308.263801] LEND_SLOT ADD slot=1 gfn=0x100010 nr=16 flags=0 uaddr=0x7f18f130a000 (lend-A) -> 0 0
+LT [308.263807] CHECK ADD slot 1: region A, 16 pages, PRIVCMD_LEND_F_WRITE off PASS
+LT [308.263815] LEND_SLOT ADD slot=2 gfn=0x100020 nr=16 flags=PRIVCMD_LEND_F_WRITE uaddr=0x7f18f11f0000 (lend-B) -> 0 0
+LT [308.263828] CHECK ADD slot 2: region B, 16 pages, PRIVCMD_LEND_F_WRITE PASS
+LT [308.411462] $ xl unpause 2 -> exit 0
+LT [313.936860] < LR start base=0x100000000 ctl=0x0 a=0x13018 b=0x25020 period=1000
+LT [313.936860] < LR devmem open ok
+LT [313.936860] < LR devmem mmap ok: /dev/mem maps the unclaimed window under STRICT_DEVMEM
+LT [313.936860] < LR memtype PAT: [mem 0x0000000100000000-0x0000000100001000] write-back
+LT [313.936860] < LR memtype PAT: [mem 0x0000000100013000-0x0000000100014000] write-back
+LT [313.936860] < LR memtype PAT: [mem 0x0000000100025000-0x0000000100026000] write-back
+LT [313.963812] < LR seq=1 a=0x4c00c10000000603 b=0x4c00c20000000a04
+LT [314.965055] < LR seq=2 a=0x4c00c10000000603 b=0x4c00c20000000a04
+LT [315.952452] < LR seq=3 a=0x4c00c10000000603 b=0x4c00c20000000a04
+LT [315.952503] CHECK teardown guest reads the lent pattern: 3 more guest lines, all words as expected (last seq 3) PASS
+LT [315.952519] MARK lendtest: destroy
+LT [316.236659] $ xl dmesg -> exit 0
+LT [316.236659] xl-dmesg| Xen 4.23-unstable
+LT [316.236659] xl-dmesg| (XEN) Xen version 4.23-unstable (debian@) (gcc (Debian 14.2.0-19) 14.2.0) debug=y Wed Dec  9 13:41:08 UTC 2026
+LT [316.236659] xl-dmesg| (XEN) Latest ChangeSet: Wed Dec 9 06:55:14 2026 +0000 git:4de49e4944
+LT [316.236659] xl-dmesg| (XEN) build-id: 4f54da2ec60db41a3465a8e233db845324719421
+LT [316.236659] xl-dmesg| (XEN) CPU Vendor: AMD, Family 26 (0x1a), Model 68 (0x44), Stepping 0 (raw 00b40f40)
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.236659] xl-dmesg| (XEN) BSP microcode revision: 0x0b40403b
+LT [316.236659] xl-dmesg| (XEN) Bootloader: GRUB 2.12-9+deb13u4
+LT [316.236659] xl-dmesg| (XEN) Command line: console=com1 com1=115200,8n1 dom0_mem=6G,max:6G loglvl=all guest_loglvl=all
+LT [316.236659] xl-dmesg| (XEN) Xen image load base address: 0x7f400000
+LT [316.236659] xl-dmesg| (XEN) Video information:
+LT [316.236659] xl-dmesg| (XEN)  No VGA detected
+LT [316.236659] xl-dmesg| (XEN) Disc information:
+LT [316.236659] xl-dmesg| (XEN)  Found 1 MBR signatures
+LT [316.236659] xl-dmesg| (XEN)  Found 1 EDD information structures
+LT [316.236659] xl-dmesg| (XEN) Using IDT event delivery
+LT [316.236659] xl-dmesg| (XEN) Failed to convert E820 RAM f5280-f545e to RESERVED
+LT [316.236659] xl-dmesg| (XEN) Xen-e820 RAM map:
+LT [316.236659] xl-dmesg| (XEN)  [0000000000000000, 000000000009fbff] (usable)
+LT [316.237381] xl-dmesg| (XEN)  [000000000009fc00, 000000000009ffff] (reserved)
+LT [316.237421] xl-dmesg| (XEN)  [00000000000f0000, 00000000000fffff] (reserved)
+LT [316.237427] xl-dmesg| (XEN)  [0000000000100000, 000000007ffdcfff] (usable)
+LT [316.237433] xl-dmesg| (XEN)  [000000007ffdd000, 000000007fffffff] (reserved)
+LT [316.237438] xl-dmesg| (XEN)  [00000000b0000000, 00000000bfffffff] (reserved)
+LT [316.237444] xl-dmesg| (XEN)  [00000000fed1c000, 00000000fed1ffff] (reserved)
+LT [316.237450] xl-dmesg| (XEN)  [00000000feffc000, 00000000feffffff] (reserved)
+LT [316.237455] xl-dmesg| (XEN)  [00000000fffc0000, 00000000ffffffff] (reserved)
+LT [316.237461] xl-dmesg| (XEN)  [0000000100000000, 000000047fffffff] (usable)
+LT [316.237467] xl-dmesg| (XEN)  [000000fd00000000, 000000ffffffffff] (reserved)
+LT [316.237472] xl-dmesg| (XEN) ACPI: RSDP 000F5240, 0014 (r0 BOCHS )
+LT [316.237478] xl-dmesg| (XEN) ACPI: RSDT 7FFE2712, 003C (r1 BOCHS  BXPC            1 BXPC        1)
+LT [316.237484] xl-dmesg| (XEN) ACPI: FACP 7FFE2382, 00F4 (r3 BOCHS  BXPC            1 BXPC        1)
+LT [316.237490] xl-dmesg| (XEN) ACPI: DSDT 7FFE0040, 2342 (r1 BOCHS  BXPC            1 BXPC        1)
+LT [316.237496] xl-dmesg| (XEN) ACPI: FACS 7FFE0000, 0040
+LT [316.237502] xl-dmesg| (XEN) ACPI: APIC 7FFE2476, 00B0 (r3 BOCHS  BXPC            1 BXPC        1)
+LT [316.237508] xl-dmesg| (XEN) ACPI: HPET 7FFE2526, 0038 (r1 BOCHS  BXPC            1 BXPC        1)
+LT [316.237514] xl-dmesg| (XEN) ACPI: SRAT 7FFE255E, 0150 (r1 BOCHS  BXPC            1 BXPC        1)
+LT [316.237520] xl-dmesg| (XEN) ACPI: MCFG 7FFE26AE, 003C (r1 BOCHS  BXPC            1 BXPC        1)
+LT [316.237526] xl-dmesg| (XEN) ACPI: WAET 7FFE26EA, 0028 (r1 BOCHS  BXPC            1 BXPC        1)
+LT [316.237544] xl-dmesg| (XEN) PFN compression yields no space gain, disabling
+LT [316.237550] xl-dmesg| (XEN) System RAM: 16383MB (16776688kB)
+LT [316.237556] xl-dmesg| (XEN) NUMA: Node 0 PXM 0 [0000000000000000, 000000000009ffff]
+LT [316.237562] xl-dmesg| (XEN) NUMA: Node 0 PXM 0 [0000000000100000, 000000007fffffff]
+LT [316.237568] xl-dmesg| (XEN) NUMA: Node 0 PXM 0 [0000000100000000, 000000027fffffff]
+LT [316.237574] xl-dmesg| (XEN) NUMA: Node 1 PXM 1 [0000000280000000, 000000047fffffff]
+LT [316.237580] xl-dmesg| (XEN) NUMA: Using 19 for the hash shift
+LT [316.237586] xl-dmesg| (XEN) Xen heap: 42 bits
+LT [316.237592] xl-dmesg| (XEN) Domain heap initialised DMA width 32 bits
+LT [316.237598] xl-dmesg| (XEN) found SMP MP-table at 000f5460
+LT [316.237604] xl-dmesg| (XEN) DMI 2.8 present.
+LT [316.237610] xl-dmesg| (XEN) PCI: MCFG configuration 0: base b0000000 segment 0000 buses 00 - ff
+LT [316.237621] xl-dmesg| (XEN) PCI: MCFG area at b0000000 reserved in E820
+LT [316.237627] xl-dmesg| (XEN) PCI: Using MCFG for segment 0000 bus 00-ff
+LT [316.237633] xl-dmesg| (XEN) Using APIC driver default
+LT [316.237639] xl-dmesg| (XEN) ACPI: PM-Timer IO Port: 0x608 (24 bits)
+LT [316.237645] xl-dmesg| (XEN) ACPI: SLEEP INFO: pm1x_cnt[1:604,1:0], pm1x_evt[1:600,1:0]
+LT [316.237652] xl-dmesg| (XEN) ACPI: 32/64X FACS address mismatch in FADT - 7ffe0000/0000000000000000, using 32
+LT [316.237658] xl-dmesg| (XEN) ACPI:             wakeup_vec[7ffe000c], vec_size[20]
+LT [316.237664] xl-dmesg| (XEN) ACPI: Local APIC address 0xfee00000
+LT [316.237670] xl-dmesg| (XEN) ACPI: IOAPIC (id[0x00] address[0xfec00000] gsi_base[0])
+LT [316.237687] xl-dmesg| (XEN) IOAPIC[0]: apic_id 0, version 17, address 0xfec00000, GSI 0-23
+LT [316.237694] xl-dmesg| (XEN) ACPI: INT_SRC_OVR (bus 0 bus_irq 0 global_irq 2 dfl dfl)
+LT [316.237700] xl-dmesg| (XEN) ACPI: INT_SRC_OVR (bus 0 bus_irq 5 global_irq 5 high level)
+LT [316.237707] xl-dmesg| (XEN) ACPI: INT_SRC_OVR (bus 0 bus_irq 9 global_irq 9 high level)
+LT [316.237713] xl-dmesg| (XEN) ACPI: INT_SRC_OVR (bus 0 bus_irq 10 global_irq 10 high level)
+LT [316.237720] xl-dmesg| (XEN) ACPI: INT_SRC_OVR (bus 0 bus_irq 11 global_irq 11 high level)
+LT [316.237726] xl-dmesg| (XEN) ACPI: IRQ0 used by override.
+LT [316.237733] xl-dmesg| (XEN) ACPI: IRQ2 used by override.
+LT [316.237739] xl-dmesg| (XEN) ACPI: IRQ5 used by override.
+LT [316.237746] xl-dmesg| (XEN) ACPI: IRQ9 used by override.
+LT [316.237752] xl-dmesg| (XEN) ACPI: IRQ10 used by override.
+LT [316.237759] xl-dmesg| (XEN) ACPI: IRQ11 used by override.
+LT [316.237765] xl-dmesg| (XEN) ACPI: HPET id: 0x8086a201 base: 0xfed00000
+LT [316.237772] xl-dmesg| (XEN) Using ACPI (MADT) for SMP configuration information
+LT [316.237778] xl-dmesg| (XEN) SMP: Allowing 8 CPUs (0 hotplug CPUs)
+LT [316.237785] xl-dmesg| (XEN) IRQ limits: 24 GSI, 1640 MSI/MSI-X
+LT [316.237792] xl-dmesg| (XEN) Switched to APIC driver x2apic_mixed
+LT [316.237799] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237806] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237812] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237819] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237826] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237833] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237846] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237853] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d0402d95b6 [amd_process_freq+0x189/0x29d] -> ffff82d0402d95a5
+LT [316.237860] xl-dmesg| (XEN) xstate: size: 0x988 and states: 0x2e7
+LT [316.237867] xl-dmesg| (XEN) CPU0: AMD Fam1ah machine check reporting enabled
+LT [316.237874] xl-dmesg| (XEN) Speculative mitigation facilities:
+LT [316.237881] xl-dmesg| (XEN)   Hardware hints: RDCL_NO SKIP_L1DFL MDS_NO GDS_NO RFDS_NO STIBP_ALWAYS IBPB_BRTYPE SRSO_US_NO
+LT [316.237888] xl-dmesg| (XEN)   Hardware features: IBPB IBRS STIBP SSBD PSFD L1D_FLUSH VIRT_SSBD SBPB
+LT [316.237895] xl-dmesg| (XEN)   Compiled-in support: INDIRECT_THUNK RETURN_THUNK HARDEN_ARRAY HARDEN_BRANCH HARDEN_GUEST_ACCESS HARDEN_LOCK
+LT [316.237903] xl-dmesg| (XEN)   Xen settings: BTI-Thunk: RETPOLINE, SPEC_CTRL: IBRS- STIBP+ SSBD- PSFD-, Other: BRANCH_HARDEN
+LT [316.237910] xl-dmesg| (XEN)   Support for HVM VMs: MSR_SPEC_CTRL MSR_VIRT_SPEC_CTRL RSB IBPB-entry
+LT [316.237918] xl-dmesg| (XEN)   Support for PV VMs: MSR_SPEC_CTRL IBPB-entry
+LT [316.237925] xl-dmesg| (XEN)   XPTI (64-bit PV only): Dom0 disabled, DomU disabled (without PCID)
+LT [316.237932] xl-dmesg| (XEN)   PV L1TF shadowing: Dom0 disabled, DomU disabled
+LT [316.237940] xl-dmesg| (XEN) Using scheduler: SMP Credit Scheduler rev2 (credit2)
+LT [316.237947] xl-dmesg| (XEN) Initializing Credit2 scheduler
+LT [316.237954] xl-dmesg| (XEN)  load_precision_shift: 18
+LT [316.237961] xl-dmesg| (XEN)  load_window_shift: 30
+LT [316.237969] xl-dmesg| (XEN)  underload_balance_tolerance: 0
+LT [316.237976] xl-dmesg| (XEN)  overload_balance_tolerance: -3
+LT [316.237984] xl-dmesg| (XEN)  runqueues arrangement: socket
+LT [316.237991] xl-dmesg| (XEN)  cap enforcement granularity: 10ms
+LT [316.238034] xl-dmesg| (XEN) load tracking window length 1073741824 ns
+LT [316.238047] xl-dmesg| (XEN) Platform timer is 100.000MHz HPET
+LT [316.238056] xl-dmesg| (XEN) Detected 3792.859 MHz processor.
+LT [316.238063] xl-dmesg| (XEN) Freed 1024kB unused BRK memory
+LT [316.238078] xl-dmesg| (XEN) alt table ffff82d0404acb98 -> ffff82d0404c1000
+LT [316.238086] xl-dmesg| (XEN) I/O virtualisation disabled
+LT [316.238093] xl-dmesg| (XEN) nr_sockets: 2
+LT [316.238101] xl-dmesg| (XEN) Enabling APIC mode.  Using 1 I/O APICs
+LT [316.238108] xl-dmesg| (XEN) ENABLING IO-APIC IRQs
+LT [316.238124] xl-dmesg| (XEN)  -> Using new ACK method
+LT [316.238131] xl-dmesg| (XEN) ..TIMER: vector=0xF0 apic1=0 pin1=2 apic2=-1 pin2=-1
+LT [316.238142] xl-dmesg| (XEN) TSC deadline timer enabled
+LT [316.238149] xl-dmesg| (XEN) Wallclock source: CMOS RTC
+LT [316.238157] xl-dmesg| (XEN) Allocated console ring of 64 KiB.
+LT [316.238164] xl-dmesg| (XEN) HVM: ASIDs enabled
+LT [316.238172] xl-dmesg| (XEN) SVM: Supported advanced features:
+LT [316.238179] xl-dmesg| (XEN)  - Nested Page Tables (NPT)
+LT [316.238187] xl-dmesg| (XEN)  - Last Branch Record (LBR) Virtualisation
+LT [316.238195] xl-dmesg| (XEN)  - Next-RIP Saved on #VMEXIT
+LT [316.238205] xl-dmesg| (XEN)  - VMCB Clean Bits
+LT [316.238219] xl-dmesg| (XEN)  - TLB flush by ASID
+LT [316.238231] xl-dmesg| (XEN)  - Virtual VMLOAD/VMSAVE
+LT [316.238243] xl-dmesg| (XEN)  - Virtual GIF
+LT [316.238259] xl-dmesg| (XEN)  - Pause-Intercept Filter
+LT [316.238271] xl-dmesg| (XEN)  - Pause-Intercept Filter Threshold
+LT [316.238280] xl-dmesg| (XEN)  - TSC Rate MSR
+LT [316.238288] xl-dmesg| (XEN)  - Virtual NMI
+LT [316.238296] xl-dmesg| (XEN) HVM: SVM enabled
+LT [316.238304] xl-dmesg| (XEN) HVM: Hardware Assisted Paging (HAP) detected
+LT [316.238312] xl-dmesg| (XEN) HVM: HAP page sizes: 4kB, 2MB, 1GB
+LT [316.238320] xl-dmesg| (XEN) Brought up 8 CPUs
+LT [316.238327] xl-dmesg| (XEN) Scheduling granularity: cpu, 1 CPU per sched-resource
+LT [316.238335] xl-dmesg| (XEN) Initializing Credit2 scheduler
+LT [316.238343] xl-dmesg| (XEN)  load_precision_shift: 18
+LT [316.238351] xl-dmesg| (XEN)  load_window_shift: 30
+LT [316.238359] xl-dmesg| (XEN)  underload_balance_tolerance: 0
+LT [316.238367] xl-dmesg| (XEN)  overload_balance_tolerance: -3
+LT [316.238375] xl-dmesg| (XEN)  runqueues arrangement: socket
+LT [316.238383] xl-dmesg| (XEN)  cap enforcement granularity: 10ms
+LT [316.238391] xl-dmesg| (XEN) load tracking window length 1073741824 ns
+LT [316.238399] xl-dmesg| (XEN) Adding cpu 0 to runqueue 0
+LT [316.238406] xl-dmesg| (XEN)  First cpu on runqueue, activating
+LT [316.238414] xl-dmesg| (XEN) Adding cpu 1 to runqueue 0
+LT [316.238431] xl-dmesg| (XEN) Adding cpu 2 to runqueue 0
+LT [316.238439] xl-dmesg| (XEN) Adding cpu 3 to runqueue 0
+LT [316.238447] xl-dmesg| (XEN) Adding cpu 4 to runqueue 1
+LT [316.238455] xl-dmesg| (XEN)  First cpu on runqueue, activating
+LT [316.238463] xl-dmesg| (XEN) Adding cpu 5 to runqueue 1
+LT [316.238471] xl-dmesg| (XEN) Adding cpu 6 to runqueue 1
+LT [316.238479] xl-dmesg| (XEN) Adding cpu 7 to runqueue 1
+LT [316.238487] xl-dmesg| (XEN) mcheck_poll: Machine check polling timer started.
+LT [316.238495] xl-dmesg| (XEN) Running stub recovery selftests...
+LT [316.238503] xl-dmesg| (XEN) Fixup #UD[0000]: ffff82d07fffe044 [ffff82d07fffe044] -> ffff82d040394330
+LT [316.238511] xl-dmesg| (XEN) Fixup #GP[0000]: ffff82d07fffe045 [ffff82d07fffe045] -> ffff82d040394330
+LT [316.238520] xl-dmesg| (XEN) Fixup #SS[0000]: ffff82d07fffe044 [ffff82d07fffe044] -> ffff82d040394330
+LT [316.238528] xl-dmesg| (XEN) Fixup #BP[0000]: ffff82d07fffe045 [ffff82d07fffe045] -> ffff82d040394330
+LT [316.238536] xl-dmesg| (XEN) NX (Execute Disable) protection active
+LT [316.238544] xl-dmesg| (XEN) d0 has maximum 1664 PIRQs
+LT [316.238552] xl-dmesg| (XEN) *** Building a PV Dom0 ***
+LT [316.238561] xl-dmesg| (XEN) ELF: phdr: paddr=0x1000000 memsz=0x1c1d57c
+LT [316.238569] xl-dmesg| (XEN) ELF: phdr: paddr=0x2e00000 memsz=0xd33000
+LT [316.238577] xl-dmesg| (XEN) ELF: memory: 0x1000000 -> 0x3b33000
+LT [316.238585] xl-dmesg| (XEN) ELF: note: PHYS32_RELOC align: 0x200000 min: 0x1000000 max: 0x3fffffff
+LT [316.238594] xl-dmesg| (XEN) ELF: note: PHYS32_ENTRY = 0x37502f0
+LT [316.238602] xl-dmesg| (XEN) ELF: note: GUEST_OS = "linux"
+LT [316.238610] xl-dmesg| (XEN) ELF: note: GUEST_VERSION = "2.6"
+LT [316.238626] xl-dmesg| (XEN) ELF: note: XEN_VERSION = "xen-3.0"
+LT [316.238634] xl-dmesg| (XEN) ELF: note: VIRT_BASE = 0xffffffff80000000
+LT [316.238643] xl-dmesg| (XEN) ELF: note: INIT_P2M = 0x8000000000
+LT [316.238651] xl-dmesg| (XEN) ELF: note: ENTRY = 0xffffffff83750940
+LT [316.238659] xl-dmesg| (XEN) ELF: note: FEATURES = "!writable_page_tables"
+LT [316.238668] xl-dmesg| (XEN) ELF: note: PAE_MODE = "yes"
+LT [316.238677] xl-dmesg| (XEN) ELF: note: L1_MFN_VALID
+LT [316.238685] xl-dmesg| (XEN) ELF: note: MOD_START_PFN = 0x1
+LT [316.238694] xl-dmesg| (XEN) ELF: note: PADDR_OFFSET = 0
+LT [316.238706] xl-dmesg| (XEN) ELF: note: SUPPORTED_FEATURES = 0x8801
+LT [316.238715] xl-dmesg| (XEN) ELF: note: LOADER = "generic"
+LT [316.238723] xl-dmesg| (XEN) ELF: note: SUSPEND_CANCEL = 0x1
+LT [316.238732] xl-dmesg| (XEN) ELF: addresses:
+LT [316.238740] xl-dmesg| (XEN)     virt_base        = 0xffffffff80000000
+LT [316.238749] xl-dmesg| (XEN)     elf_paddr_offset = 0x0
+LT [316.238757] xl-dmesg| (XEN)     virt_offset      = 0xffffffff80000000
+LT [316.238766] xl-dmesg| (XEN)     virt_kstart      = 0xffffffff81000000
+LT [316.238775] xl-dmesg| (XEN)     virt_kend        = 0xffffffff83b33000
+LT [316.238783] xl-dmesg| (XEN)     virt_entry       = 0xffffffff83750940
+LT [316.238792] xl-dmesg| (XEN)     p2m_base         = 0x8000000000
+LT [316.238801] xl-dmesg| (XEN)  Xen  kernel: 64-bit, lsb
+LT [316.238809] xl-dmesg| (XEN)  Dom0 kernel: 64-bit, lsb, paddr 0x1000000 -> 0x3b33000
+LT [316.238818] xl-dmesg| (XEN) PHYSICAL MEMORY ARRANGEMENT:
+LT [316.238827] xl-dmesg| (XEN)  Dom0 alloc.:   0000000238000000->000000023c000000 (1553678 pages to be allocated)
+LT [316.238835] xl-dmesg| (XEN)  Init. ramdisk: 000000047f50e000->000000047fffff4d
+LT [316.238844] xl-dmesg| (XEN) VIRTUAL MEMORY ARRANGEMENT:
+LT [316.238853] xl-dmesg| (XEN)  Loaded kernel: ffffffff81000000->ffffffff83b33000
+LT [316.238862] xl-dmesg| (XEN)  Phys-Mach map: 0000008000000000->0000008000c00000
+LT [316.238870] xl-dmesg| (XEN)  Start info:    ffffffff83b33000->ffffffff83b334b8
+LT [316.238879] xl-dmesg| (XEN)  Page tables:   ffffffff83b34000->ffffffff83b55000
+LT [316.238888] xl-dmesg| (XEN)  Boot stack:    ffffffff83b55000->ffffffff83b56000
+LT [316.238897] xl-dmesg| (XEN)  TOTAL:         ffffffff80000000->ffffffff83c00000
+LT [316.238906] xl-dmesg| (XEN)  ENTRY ADDRESS: ffffffff83750940
+LT [316.238914] xl-dmesg| (XEN) Dom0 has maximum 8 VCPUs
+LT [316.238923] xl-dmesg| (XEN) ELF: phdr 0 at 0xffffffff81000000 -> 0xffffffff82c1d57c
+LT [316.238932] xl-dmesg| (XEN) ELF: phdr 1 at 0xffffffff82e00000 -> 0xffffffff83a5f000
+LT [316.238941] xl-dmesg| (XEN) Initial low memory virq threshold set at 0x4000 pages.
+LT [316.238950] xl-dmesg| (XEN) Scrubbing Free RAM in background
+LT [316.238958] xl-dmesg| (XEN) Std. Loglevel: All
+LT [316.238972] xl-dmesg| (XEN) Guest Loglevel: All
+LT [316.238981] xl-dmesg| (XEN) *** Serial input to DOM0 (type 'CTRL-a' three times to switch input)
+LT [316.239041] xl-dmesg| (XEN) Freed 684kB init memory
+LT [316.239072] xl-dmesg| (XEN) d0: Forcing write emulation on MFNs b0000-bffff
+LT [316.239082] xl-dmesg| (XEN) d0: Forcing read-only access to MFN fed00
+LT [316.239091] xl-dmesg| (XEN) PCI add device 0000:00:00.0
+LT [316.239100] xl-dmesg| (XEN) PCI add device 0000:00:01.0
+LT [316.239110] xl-dmesg| (XEN) PCI add device 0000:00:02.0
+LT [316.239119] xl-dmesg| (XEN) PCI add device 0000:00:1f.0
+LT [316.239128] xl-dmesg| (XEN) PCI add device 0000:00:1f.2
+LT [316.239137] xl-dmesg| (XEN) PCI add device 0000:00:1f.3
+LT [316.239146] xl-dmesg| (XEN) d0: Forcing read-only access to MFN fed00
+LT [316.239156] xl-dmesg| (XEN) xentrace: requesting 17 t_info pages for 2048 trace pages on 8 cpus
+LT [316.239165] xl-dmesg| (XEN) xentrace: p0 mfn 47f50a offset 129
+LT [316.239174] xl-dmesg| (XEN) xentrace: p1 mfn 472412 offset 2177
+LT [316.239184] xl-dmesg| (XEN) xentrace: p2 mfn 47ec12 offset 4225
+LT [316.239193] xl-dmesg| (XEN) xentrace: p3 mfn 47e412 offset 6273
+LT [316.239202] xl-dmesg| (XEN) xentrace: p4 mfn 47dc12 offset 8321
+LT [316.239211] xl-dmesg| (XEN) xentrace: p5 mfn 47d412 offset 10369
+LT [316.239228] xl-dmesg| (XEN) xentrace: p6 mfn 47cc12 offset 12417
+LT [316.239237] xl-dmesg| (XEN) xentrace: p7 mfn 47c412 offset 14465
+LT [316.239246] xl-dmesg| (XEN) xentrace: initialised
+LT [316.239256] xl-dmesg| (XEN) HVM d1v0 save: CPU
+LT [316.239265] xl-dmesg| (XEN) HVM d1v1 save: CPU
+LT [316.239282] xl-dmesg| (XEN) HVM d1 save: PIC
+LT [316.239302] xl-dmesg| (XEN) HVM d1 save: IOAPIC
+LT [316.239320] xl-dmesg| (XEN) HVM d1v0 save: LAPIC
+LT [316.239338] xl-dmesg| (XEN) HVM d1v1 save: LAPIC
+LT [316.239350] xl-dmesg| (XEN) HVM d1v0 save: LAPIC_REGS
+LT [316.239360] xl-dmesg| (XEN) HVM d1v1 save: LAPIC_REGS
+LT [316.239370] xl-dmesg| (XEN) HVM d1 save: PCI_IRQ
+LT [316.239379] xl-dmesg| (XEN) HVM d1 save: ISA_IRQ
+LT [316.239389] xl-dmesg| (XEN) HVM d1 save: PCI_LINK
+LT [316.239398] xl-dmesg| (XEN) HVM d1 save: PIT
+LT [316.239428] xl-dmesg| (XEN) HVM d1 save: RTC
+LT [316.239443] xl-dmesg| (XEN) HVM d1 save: HPET
+LT [316.239453] xl-dmesg| (XEN) HVM d1 save: PMTIMER
+LT [316.239463] xl-dmesg| (XEN) HVM d1v0 save: MTRR
+LT [316.239473] xl-dmesg| (XEN) HVM d1v1 save: MTRR
+LT [316.239483] xl-dmesg| (XEN) HVM d1 save: VIRIDIAN_DOMAIN
+LT [316.239493] xl-dmesg| (XEN) HVM d1v0 save: CPU_XSAVE
+LT [316.239502] xl-dmesg| (XEN) HVM d1v1 save: CPU_XSAVE
+LT [316.239511] xl-dmesg| (XEN) HVM d1v0 save: VIRIDIAN_VCPU
+LT [316.239521] xl-dmesg| (XEN) HVM d1v1 save: VIRIDIAN_VCPU
+LT [316.239531] xl-dmesg| (XEN) HVM d1v0 save: VMCE_VCPU
+LT [316.239540] xl-dmesg| (XEN) HVM d1v1 save: VMCE_VCPU
+LT [316.239550] xl-dmesg| (XEN) HVM d1v0 save: TSC_ADJUST
+LT [316.239560] xl-dmesg| (XEN) HVM d1v1 save: TSC_ADJUST
+LT [316.240250] xl-dmesg| (XEN) HVM d1v0 save: CPU_MSR
+LT [316.240250] xl-dmesg| (XEN) HVM d1v1 save: CPU_MSR
+LT [316.240250] xl-dmesg| (XEN) HVM restore d1: MTRR 0
+LT [316.240250] xl-dmesg| (XEN) HVM restore d1: MTRR 1
+LT [316.240250] xl-dmesg| (XEN) HVM restore d1: CPU 0
+LT [316.240250] xl-dmesg| (XEN) d1v0: upcall vector f3
+LT [316.240250] xl-dmesg| (XEN) /srv/qubes-lab/runs/lending.QfgOPc8i/xen/xen/xen/arch/x86/hvm/svm/svm.c:1844:d1v0 RDMSR 0x00000087 unimplemented
+LT [316.240250] xl-dmesg| (XEN) d1v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain
+LT [316.240250] xl-dmesg| (XEN) domain_crash called from /srv/qubes-lab/runs/lending.QfgOPc8i/xen/xen/xen/arch/x86/mm/mem_lending.c:982
+LT [316.240250] xl-dmesg| (XEN) Domain 1 (vcpu#0) crashed on cpu#0:
+LT [316.240250] xl-dmesg| (XEN) ----[ Xen-4.23-unstable  x86_64  debug=y  Not tainted ]----
+LT [316.240250] xl-dmesg| (XEN) CPU:    0
+LT [316.240250] xl-dmesg| (XEN) RIP:    0033:[<0000000000401920>]
+LT [316.240250] xl-dmesg| (XEN) RFLAGS: 0000000000000206   CONTEXT: hvm guest (d1v0)
+LT [316.240250] xl-dmesg| (XEN) rax: 0000000000000000   rbx: 00007ffdaa6c4c30   rcx: 000000000045df97
+LT [316.240250] xl-dmesg| (XEN) rdx: 00007ffdaa6c4c30   rsi: 0000000000000000   rdi: 0000000000000000
+LT [316.240250] xl-dmesg| (XEN) rbp: 000000000000001a   rsp: 00007ffdaa6c4be0   r8:  0000000000000000
+LT [316.240250] xl-dmesg| (XEN) r9:  0000000000000000   r10: 00007ffdaa6c4c30   r11: 0000000000000202
+LT [316.240250] xl-dmesg| (XEN) r12: 00007047f291b000   r13: 00007ffdaa6c4cc0   r14: 00007047f291a018
+LT [316.240250] xl-dmesg| (XEN) r15: 00007047f2919020   cr0: 0000000080050033   cr4: 0000000000750ef0
+LT [316.240250] xl-dmesg| (XEN) cr3: 000000000698a000   cr2: 00000000004a501b
+LT [316.240250] xl-dmesg| (XEN) fsb: 00000000394e5400   gsb: 0000000000000000   gss: ffff8880bb1d5000
+LT [316.240250] xl-dmesg| (XEN) ds: 0000   es: 0000   fs: 0000   gs: 0000   ss: 002b   cs: 0033
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: CPU
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: CPU
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: PIC
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: IOAPIC
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: LAPIC
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: LAPIC
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: LAPIC_REGS
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: LAPIC_REGS
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: PCI_IRQ
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: ISA_IRQ
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: PCI_LINK
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: PIT
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: RTC
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: HPET
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: PMTIMER
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: MTRR
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: MTRR
+LT [316.240250] xl-dmesg| (XEN) HVM d2 save: VIRIDIAN_DOMAIN
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: CPU_XSAVE
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: CPU_XSAVE
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: VIRIDIAN_VCPU
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: VIRIDIAN_VCPU
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: VMCE_VCPU
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: VMCE_VCPU
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: TSC_ADJUST
+LT [316.240250] xl-dmesg| (XEN) HVM d2v1 save: TSC_ADJUST
+LT [316.240250] xl-dmesg| (XEN) HVM d2v0 save: CPU_MSR
+LT [316.240263] xl-dmesg| (XEN) HVM d2v1 save: CPU_MSR
+LT [316.240274] xl-dmesg| (XEN) HVM restore d2: MTRR 0
+LT [316.240284] xl-dmesg| (XEN) HVM restore d2: MTRR 1
+LT [316.240294] xl-dmesg| (XEN) HVM restore d2: CPU 0
+LT [316.240305] xl-dmesg| (XEN) d2v0: upcall vector f3
+LT [316.240315] xl-dmesg| (XEN) /srv/qubes-lab/runs/lending.QfgOPc8i/xen/xen/xen/arch/x86/hvm/svm/svm.c:1844:d2v0 RDMSR 0x00000087 unimplemented
+LT [316.240325] xl-dmesg| (XEN) uart interrupt taking more than 4ms, switched to polling
+LT [326.879629] $ xl destroy 2 -> exit 0
+LT [326.879676] | libxl: error: libxl_device.c:1202:device_backend_callback: Domain 2:unable to remove device with path /local/domain/0/backend/virtio/2/0 - rc -9
+LT [326.879682] | libxl: error: libxl_domain.c:1537:devices_destroy_cb: Domain 2:libxl__devices_destroy failed
+LT [326.879734] CHECK teardown xl destroy while slots are lent and the lending fd is open -> exit 0 PASS
+LT [326.928045] $ xl list -> exit 0
+LT [326.928045] xl list: (null)                                       2     0     2     --p--d       6.2
+LT [326.928045] CHECK teardown the domain stays listed (dying) while the lending fd is open: state --p--d PASS
+LT [326.964731] $ xenstore-exists /local/domain/2 -> exit 1
+LT [326.964817] teardown /local/domain/2 absent after xl destroy
+LT [326.964832] MARK lendtest: revoke-after-death
+LT [326.964915] CHECK teardown revoke of slot A after death (MADV_DONTNEED) returns -> 0 PASS
+LT [326.964950] CHECK teardown revoke of slot B after death (MADV_DONTNEED) returns -> 0 PASS
+LT [326.964977] LEND_SLOT DELETE slot=2 -> 0 0
+LT [326.964983] CHECK teardown DELETE slot 2 after death -> 0 (revoke -ESRCH counts as done) PASS
+LT [326.965042] LEND_SLOT ADD slot=7 gfn=0x100010 nr=1 flags=0 uaddr=0x7f18f130a000 (lend-A) -> -3 ESRCH
+LT [326.965063] CHECK teardown ADD on the dead window -> ESRCH (want ESRCH) PASS
+LT [327.001889] $ xl dmesg -> exit 0
+LT [327.002140] CHECK teardown no warning, assertion or crash in xl dmesg since xl destroy PASS
+LT [327.055686] $ xl list -> exit 0
+LT [327.055790] xl list: (null)                                       2     0     2     --p--d       6.2
+LT [327.055815] CHECK teardown still dying after the revokes, before the fd is closed: state --p--d PASS
+LT [327.057825] MARK lendtest: closed
+LT [327.089054] $ xl list -> exit 0
+LT [327.089054] xl list: domain 2 not listed
+LT [327.089054] CHECK teardown the domain is gone from xl list after the lending fd is closed PASS
+LT [327.129249] $ xenstore-exists /local/domain/2 -> exit 1
+LT [327.129370] CHECK teardown /local/domain/2 is gone from XenStore PASS
+LT [327.173157] $ xl dmesg -> exit 0
+LT [327.173382] guest lines: a good=3 bad=0, b good=3 bad=0
+LT [327.173397] RESULT PASS (16 checks, 0 failed)

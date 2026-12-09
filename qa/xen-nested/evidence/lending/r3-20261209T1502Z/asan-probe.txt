@@ -1,0 +1,58 @@
+# command: 'timeout' '120' './vm-ssh.sh' '/root/lend/lendtest' 'asan-probe'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T15:12:00Z
+LT [19.083664] asan-probe: writing to a 16-byte heap block after free()
+=================================================================
+==476==ERROR: AddressSanitizer: heap-use-after-free on address 0x502000000010 at pc 0x55c065af042d bp 0x7ffca3c376c0 sp 0x7ffca3c376b8
+WRITE of size 1 at 0x502000000010 thread T0
+    #0 0x55c065af042c in main /srv/qubes-lab/runs/lending.QfgOPc8i/nested/lender/lendtest.c:1437
+    #1 0x7f37f35f6ca7  (/lib/x86_64-linux-gnu/libc.so.6+0x29ca7) (BuildId: e907bd205d03af51e2d0b55c81ba97353bd2e3f5)
+    #2 0x7f37f35f6d64 in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x29d64) (BuildId: e907bd205d03af51e2d0b55c81ba97353bd2e3f5)
+    #3 0x55c0659d3430 in _start (/root/lend/lendtest+0x16430) (BuildId: b8ba5972c162aa3d7c018ac996567f27d053c427)
+
+0x502000000010 is located 0 bytes inside of 16-byte region [0x502000000010,0x502000000020)
+freed by thread T0 here:
+    #0 0x55c065a8e0e8 in free.part.0 (/root/lend/lendtest+0xd10e8) (BuildId: b8ba5972c162aa3d7c018ac996567f27d053c427)
+    #1 0x55c065af03cf in main /srv/qubes-lab/runs/lending.QfgOPc8i/nested/lender/lendtest.c:1436
+    #2 0x7f37f35f6ca7  (/lib/x86_64-linux-gnu/libc.so.6+0x29ca7) (BuildId: e907bd205d03af51e2d0b55c81ba97353bd2e3f5)
+
+previously allocated by thread T0 here:
+    #0 0x55c065a8f447 in malloc (/root/lend/lendtest+0xd2447) (BuildId: b8ba5972c162aa3d7c018ac996567f27d053c427)
+    #1 0x55c065af03ab in main /srv/qubes-lab/runs/lending.QfgOPc8i/nested/lender/lendtest.c:1434
+    #2 0x7f37f35f6ca7  (/lib/x86_64-linux-gnu/libc.so.6+0x29ca7) (BuildId: e907bd205d03af51e2d0b55c81ba97353bd2e3f5)
+
+SUMMARY: AddressSanitizer: heap-use-after-free /srv/qubes-lab/runs/lending.QfgOPc8i/nested/lender/lendtest.c:1437 in main
+Shadow bytes around the buggy address:
+  0x501ffffffd80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501ffffffe00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501ffffffe80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501fffffff00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501fffffff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=>0x502000000000: fa fa[fd]fd fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000080: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000100: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000180: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000200: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000280: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==476==ABORTING
+# finished: 2026-12-09T15:12:00Z
+# exit=1

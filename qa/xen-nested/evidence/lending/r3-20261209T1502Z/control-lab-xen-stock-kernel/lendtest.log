@@ -1,0 +1,13 @@
+LT [47.829912] lendtest control dom1 (lend-ctl2), pid 707, CPU affinity 0
+LT [47.832977] console log /var/log/xen/console/guest-lend-ctl2.log opened
+LT [47.860755] $ xenstore-read /local/domain/0/backend/virtio/1/0/shm_base -> exit 0
+LT [47.860810] | 0x100000000
+LT [47.903772] $ xenstore-read /local/domain/0/backend/virtio/1/0/shm_size -> exit 0
+LT [47.903823] | 0x40000000
+LT [47.903886] CHECK window from XenStore: shm_base 0x100000000 shm_size 0x40000000 -> first gfn 0x100000 nr 0x40000 (lendread's lend.base is 0x100000000) PASS
+LT [47.903976] control LEND_OPEN on a fd restricted to dom1 -> -25 ENOTTY
+LT [47.903995] control LEND_SLOT on the privcmd fd -> -25 ENOTTY
+LT [47.904066] CHECK control IOCTL_PRIVCMD_LEND_OPEN on the stock kernel -> ENOTTY (want ENOTTY) PASS
+LT [47.904073] CHECK control IOCTL_PRIVCMD_LEND_SLOT on the stock kernel -> ENOTTY (want ENOTTY) PASS
+LT [47.904146] guest lines: a good=0 bad=0, b good=0 bad=0
+LT [47.904153] RESULT PASS (3 checks, 0 failed)

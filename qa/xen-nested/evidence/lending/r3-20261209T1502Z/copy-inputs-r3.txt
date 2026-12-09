@@ -1,0 +1,75 @@
+# command: 'scripts/copy-inputs-r3.sh'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T15:02:05Z
+--- xen round 3 (debug=y), branch lending at 4de49e4944dc9d17f983ae4d2c7702280830f449
+OK a58f7d70a589f86483c647b857c268b0e054a9e0056ece5aa07899cd4c572b8e  inputs/xen-r3/xen.gz  <- xen/art/debug-y/xen.gz
+OK 476e57ecd055ea01777f62b82308ea469d887da28dc8987ab1db4931681c8aff  inputs/xen-r3/xen-syms  <- xen/art/debug-y/xen-syms
+OK 68e188c9efee9adc1d4f98273bb59fa19d59f3c018ffc61c2f0a0f733dcb403d  inputs/xen-r3/xen  <- xen/art/debug-y/xen
+OK 4b11c86d87dca3c3846e2310518354d2ec8ddeaba5a8d461a6b47b1415f268a8  inputs/xen-r3/config  <- xen/art/debug-y/config
+gunzip(xen.gz) == xen
+xen-syms build ID: 4f54da2ec60db41a3465a8e233db845324719421 (want 4f54da2ec60db41a3465a8e233db845324719421)
+xen build ID:      4f54da2ec60db41a3465a8e233db845324719421
+changeset strings in xen: git:4de49e4944 
+CONFIG_HVM=y
+CONFIG_MEM_LENDING=y
+CONFIG_IOREQ_SERVER=y
+CONFIG_TRACEBUFFER=y
+CONFIG_DEBUG=y
+--- privcmd round 3, release 7.4.0-rc6-privcmd-lending-gde92b31720a6 (lending-r3 = de92b31720a6628c2a275dbb89212c2134835c94)
+OK b90516d9bfe2858e0193efbba82e69310d5e029b62003606961f7afea54be40a  inputs/privcmd-r3/bzImage-7.4.0-rc6-privcmd-lending-gde92b31720a6  <- privcmd/art/bzImage-7.4.0-rc6-privcmd-lending-gde92b31720a6
+OK 8efce02230df8258240a0b9bb60831d96a5495eb8cd4d6add8f18cd9f6da9d6c  inputs/privcmd-r3/modules-7.4.0-rc6-privcmd-lending-gde92b31720a6.tar.xz  <- privcmd/art/modules-7.4.0-rc6-privcmd-lending-gde92b31720a6.tar.xz
+OK 3e3c630f4ad3e7702b9a227da06d908f6c9882523b4908cedf8c05626d777245  inputs/privcmd-r3/config-7.4.0-rc6-privcmd-lending-gde92b31720a6  <- privcmd/art/config-7.4.0-rc6-privcmd-lending-gde92b31720a6
+OK f6e560b20c8c44176f7983cdcc6889a6380b12a38e7097da1f05bf302939c53a  inputs/privcmd-r3/System.map-7.4.0-rc6-privcmd-lending-gde92b31720a6  <- privcmd/art/System.map-7.4.0-rc6-privcmd-lending-gde92b31720a6
+OK 0c4d1115fa351f644a6ff0d23b043a26c7b08c94831bc97d6ee2f21f37b9275e  inputs/privcmd-r3/BUILD-INFO  <- privcmd/art/BUILD-INFO
+--- privcmd kernel config: options the test bed and the tests need
+CONFIG_XEN_PV=y
+CONFIG_XEN_DOM0=y
+CONFIG_HVC_XEN=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_ZSTD=y
+CONFIG_EXT4_FS=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_XEN_DEV_EVTCHN=m
+CONFIG_XEN_GNTDEV=m
+CONFIG_XEN_PRIVCMD=m
+CONFIG_XEN_PRIVCMD_LEND=y
+CONFIG_XENFS=m
+CONFIG_SWAP=y
+CONFIG_COMPACTION=y
+CONFIG_MIGRATION=y
+CONFIG_MEMFD_CREATE=y
+CONFIG_FTRACE=y
+CONFIG_EVENT_TRACING=y
+CONFIG_MMU_NOTIFIER=y
+CONFIG_HMM_MIRROR=y
+config equals round 2's (as privcmd/HANDOFF.md says)
+--- modules tarball
+module files: 21
+lib/modules/7.4.0-rc6-privcmd-lending-gde92b31720a6/kernel/drivers/xen/xen-evtchn.ko
+lib/modules/7.4.0-rc6-privcmd-lending-gde92b31720a6/kernel/drivers/xen/xen-gntdev.ko
+lib/modules/7.4.0-rc6-privcmd-lending-gde92b31720a6/kernel/drivers/xen/xen-privcmd.ko
+lib/modules/7.4.0-rc6-privcmd-lending-gde92b31720a6/kernel/drivers/xen/xenfs/
+lib/modules/7.4.0-rc6-privcmd-lending-gde92b31720a6/kernel/drivers/xen/xenfs/xenfs.ko
+kernelrelease 7.4.0-rc6-privcmd-lending-gde92b31720a6
+source de92b31720a6628c2a275dbb89212c2134835c94 (branch lending; linux master b83b037f934ea2bca81cc159e11e6814bb435ac7 + 3 commits)
+config x86_64_defconfig + art/dom0.config, then olddefconfig
+vmlinux     Build ID: b72cac9e1dd30dc9576e4537cfba601a70583e37
+vmlinux sha256 4c8e784bfdc1c7bac880c7e0cb6ad12f09f597337ecd1540294089dd4514c9e5
+xen-privcmd.ko     Build ID: f3079f3e64f88365ee83b2a8cc76cfee1eeddc18
+xen-privcmd.ko (unstripped, build tree) sha256 18bd5ea3db8a12c202857d9fcb63a3b0ac4c530d02aa00c3ae61056346a84c02
+modules: 21 .ko files, stripped (INSTALL_MOD_STRIP=1), depmod run by modules_install: yes
+--- UAPI header: lendtest's copy equals lending-r3's include/uapi/xen/privcmd.h
+lending-r3 3767f9a6b0f3e4ebd2fadf845ac4d804b802f89fa86afbecf0bee055da58c9f3, lender/uapi-src 3767f9a6b0f3e4ebd2fadf845ac4d804b802f89fa86afbecf0bee055da58c9f3
+--- tools-r3: built from libxl round 3, unchanged since
+tools source:      xen-r3 5b6baa52f2e4fee4359c6168468456e144606faf tree 927f7561cd032c1dda375da22c21aa174a11df20 (staging 2886b63d + libxl lane round 3)
+libxl lane lending: 5b6baa52f2e4fee4359c6168468456e144606faf tree 927f7561cd032c1dda375da22c21aa174a11df20
+libxl/HANDOFF.md lines naming the head and tree: 3
+libxl/HANDOFF.md's binary sums are of the libxl lane's own Fedora 41 build (/usr/lib64): libxenlight 57f72e5ece1585a7d2fe15dfc68623208a2043534274ff2f429a70e3b0685add; a Debian-path build cannot equal them byte for byte
+tools-r3/dist equals tools-r3/dist-SHA256SUMS.txt (315 files)
+tools-dist.tar.gz 351bc172c6f09badc2c07ce2ca5f99f7b3e79282e5a5400b05933df9d1f3bd43
+inputs/SHA256SUMS-r3: 10 files
+COPY INPUTS R3 PASS
+# finished: 2026-12-09T15:02:05Z
+# exit=0

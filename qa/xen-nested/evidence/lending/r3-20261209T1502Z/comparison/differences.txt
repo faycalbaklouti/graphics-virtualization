@@ -1,0 +1,79 @@
+A = evidence/r2-20261209T1150Z
+B = evidence/lending/r3-20261209T1502Z
+
+=== RESULT DIFFERS: 0
+
+=== ONLY IN A: 0
+
+=== ONLY IN B: 0
+
+=== values differ: 23
+--- main/lendtest
+A: LT [35.008240] CHECK step4 pswpout rose by 831 PASS
+B: LT [37.417378] CHECK step4 pswpout rose by 747 PASS
+--- main/lendtest
+A: LT [37.899125] CHECK step4 the re-faulted page has a different frame: pfn 0x12bda6 -> 0x107ddb PASS
+B: LT [39.766044] CHECK step4 the re-faulted page has a different frame: pfn 0x109b39 -> 0x10a214 PASS
+--- main/lendtest
+A: LT [43.643290] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 421 us, mean 200 us PASS
+B: LT [123.282211] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 11188 us, mean 1828 us PASS
+--- main/lendtest
+A: LT [50.023280] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 912836 us PASS
+B: LT [233.056594] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 71725 us PASS
+--- main/lendtest
+A: LT [54.753283] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 3053334 us PASS
+B: LT [273.550082] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 81924 us PASS
+--- main/lendtest
+A: LT [57.757833] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 21) PASS
+B: LT [276.484355] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 20) PASS
+--- main/lendtest
+A: LT [60.761878] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 24) PASS
+B: LT [279.482240] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 23) PASS
+--- main/lendtest
+A: LT [62.764415] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 26) PASS
+B: LT [281.482150] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 25) PASS
+--- main/lendtest
+A: LT [63.851035] CHECK fail no guest line after the one in flight (last seq 26, at delete 26) PASS
+B: LT [282.700079] CHECK fail no guest line after the one in flight (last seq 25, at delete 25) PASS
+--- main/lendtrace
+A: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [901548.0], 'span_us': 912863.0, 'xen_revoke_us': 900697.954871605, 'xen_steps_mean_us': [14063.0, 7.2, 0.3, 2.9]}) PASS
+B: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [42548.0], 'span_us': 71796.0, 'xen_revoke_us': 41238.45574011583, 'xen_steps_mean_us': [532.7, 107.2, 0.3, 4.2]}) PASS
+--- main/lendtrace
+A: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2441817, 'frame_after': 2589220, 'changed': True}]) PASS
+B: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2581702, 'frame_after': 2579947, 'changed': True}]) PASS
+--- main-timing-2/lendtest
+A: LT [135.533219] CHECK step4 pswpout rose by 517 PASS
+B: LT [36.659420] CHECK step4 pswpout rose by 477 PASS
+--- main-timing-2/lendtest
+A: LT [138.431224] CHECK step4 the re-faulted page has a different frame: pfn 0x10903e -> 0x108dc3 PASS
+B: LT [38.995582] CHECK step4 the re-faulted page has a different frame: pfn 0x10c99a -> 0x10b992 PASS
+--- main-timing-2/lendtest
+A: LT [144.336112] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 69163 us, mean 738 us PASS
+B: LT [70.860699] CHECK order MADV_DONTNEED on each of the 128 slots in turn (one invalidate each): slowest 51089 us, mean 796 us PASS
+--- main-timing-2/lendtest
+A: LT [150.573479] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 960784 us PASS
+B: LT [85.582720] CHECK slot64 MADV_DONTNEED over the fully faulted-in 64 MiB slot returned in 1416170 us PASS
+--- main-timing-2/lendtest
+A: LT [155.298288] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 3104054 us PASS
+B: LT [113.646049] CHECK slot64 DELETE of the fully faulted-in 64 MiB slot returned in 373043 us PASS
+--- main-timing-2/lendtest
+A: LT [158.303680] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 22) PASS
+B: LT [116.279297] CHECK neg guest words unchanged after the refused ioctls: 3 more guest lines, all words as expected (last seq 21) PASS
+--- main-timing-2/lendtest
+A: LT [161.307533] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 25) PASS
+B: LT [119.283304] CHECK neg guest words unchanged after the foreign maps: 3 more guest lines, all words as expected (last seq 24) PASS
+--- main-timing-2/lendtest
+A: LT [163.309611] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 27) PASS
+B: LT [121.284100] CHECK step5 guest still correct before the last step: 2 more guest lines, all words as expected (last seq 26) PASS
+--- main-timing-2/lendtest
+A: LT [164.398512] CHECK fail Xen crashed the borrower: "(XEN) d1v1 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain" PASS
+B: LT [122.453268] CHECK fail Xen crashed the borrower: "(XEN) d1v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain" PASS
+--- main-timing-2/lendtest
+A: LT [164.398554] CHECK fail no guest line after the one in flight (last seq 27, at delete 27) PASS
+B: LT [122.453320] CHECK fail no guest line after the one in flight (last seq 26, at delete 26) PASS
+--- main-timing-2/lendtrace
+A: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [949556.0], 'span_us': 960816.0, 'xen_revoke_us': 948795.628951827, 'xen_steps_mean_us': [14814.2, 7.5, 0.2, 2.9]}) PASS
+B: CHECK 64 MiB slot revoke: one invalidate covering 16384 frames ({'revokes': 64, 'frames': 16384, 'classes': {'full': 64}, 'invalidate_us': [1388351.0], 'span_us': 1416234.0, 'xen_revoke_us': 1386469.123908808, 'xen_steps_mean_us': [21297.2, 361.7, 0.3, 4.3]}) PASS
+--- main-timing-2/lendtrace
+A: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2584513, 'frame_after': 2585148, 'changed': True}]) PASS
+B: CHECK movement: the word-A frame after the pageout differs from the one before ([{'revoked': True, 'epoch': 2, 'frame_before': 2569829, 'frame_after': 2573933, 'changed': True}]) PASS
