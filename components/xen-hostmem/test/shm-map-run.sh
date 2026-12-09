@@ -17,6 +17,8 @@ mkdir -p "$out"
 user=$(stat -c %U "$work/.owner")
 name=shmtest-$mode-${run//[^A-Za-z0-9-]/-}
 console=/var/log/xen/console/guest-$name.log
+# Qubes dom0 runs xenconsoled with --timestamp=all, which puts "[date time] " before each line.
+ts='^(\[[^]]*\] )?'
 gfn=0x400000
 domid=
 tester=
@@ -63,13 +65,13 @@ rm -f "$console"
 xl create "$out/guest.cfg" > "$out/xl-create.log" 2>&1
 domid=$(xl domid "$name")
 [[ $domid =~ ^[1-9][0-9]*$ ]]
-for _ in $(seq 1 150); do grep -q '^SHMTEST_BOOT' "$console" 2> /dev/null && break; sleep 0.2; done
+for _ in $(seq 1 150); do grep -qE "${ts}SHMTEST_BOOT" "$console" 2> /dev/null && break; sleep 0.2; done
 
 if [ "$mode" = normal ]; then
     "$work/art/shm-map-test" "$domid" "$gfn" 2 6 > "$out/map-test.txt" 2>&1 || true
     for _ in $(seq 1 120); do
         xl list | awk 'NR > 1 {print $1}' | grep -Fxq "$name" || break
-        grep -q '^SHMTEST_DONE' "$console" 2> /dev/null && break
+        grep -qE "${ts}SHMTEST_DONE" "$console" 2> /dev/null && break
         sleep 0.5
     done
 else
@@ -84,5 +86,6 @@ else
 fi
 sleep 1
 xl dmesg | tail -n 40 > "$out/xl-dmesg-tail.txt" 2>&1 || true
-grep -hE '^(SHMTEST_|STEP |PATTERN |destroyed |DONE)' "$console" "$out/map-test.txt" > "$out/summary.txt" 2> /dev/null || true
+{ sed -E 's/^\[[^]]*\] //' "$console"; cat "$out/map-test.txt"; } 2> /dev/null |
+    grep -E '^(SHMTEST_|STEP |PATTERN |destroyed |DONE)' > "$out/summary.txt" || true
 cat "$out/summary.txt"

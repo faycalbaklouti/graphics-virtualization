@@ -1,0 +1,27 @@
+SHMTEST_BOOT gfn=0x400000 addr=0x400000000 kernel=7.4.0-rc4-next-20261127-virtgpu-guest
+SHMTEST_READ 0 02:16:00 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF
+SHMTEST_READ 1 02:16:01 0x5845534D4D415031 0x5845534D4D415030
+SHMTEST_READ 2 02:16:02 0x5845534D4D415031 0x5845534D4D415030
+PATTERN tag=5845534d4d415031 first_words=5845534d4d415031 5845534d4d415030
+STEP map-unaligned-offset rc=-1 errno=EINVAL
+STEP unmap-nothing-mapped rc=-1 errno=ENOENT
+STEP map rc=0 errno=0
+STEP map-overlapping rc=-1 errno=EBUSY
+STEP map-readonly-memfd rc=-1 errno=EACCES
+STEP unmap-readonly-memfd rc=-1 errno=ENOENT
+STEP map-write-sealed rc=-1 errno=EPERM
+STEP unmap-write-sealed rc=-1 errno=ENOENT
+STEP map-future-write-sealed rc=-1 errno=EPERM
+STEP unmap-future-write-sealed rc=-1 errno=ENOENT
+STEP unmap-with-fd rc=-1 errno=EINVAL
+STEP remap-after-unmap-with-fd rc=-1 errno=EBUSY
+STEP map-second-fd rc=0 errno=0
+STEP restrict-with-foreign-map rc=-1 errno=EBUSY
+STEP unmap-second-fd rc=0 errno=0
+destroyed d2 while mapped at 02:16:02
+PATTERN tag=5845534d4d415032 first_words=5845534d4d415032 5845534d4d415033
+STEP rollback-keeps-other-fd rc=-1 errno=ESRCH
+PATTERN tag=5845534d4d415032 first_words=5845534d4d415032 5845534d4d415033
+STEP unmap rc=0 errno=0
+DONE
+RUNNER mode=destroy-mapped status=0
