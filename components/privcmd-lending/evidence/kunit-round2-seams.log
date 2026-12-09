@@ -1,0 +1,73 @@
+# tree linux-r2 at 6ced75c76b17e230059535e64cd789a539e8301f; changed files:  M drivers/xen/privcmd-lend-test.c  M drivers/xen/privcmd-lend.c 
++ ./tools/testing/kunit/kunit.py run --kunitconfig=drivers/xen --arch=x86_64 --build_dir=../build/kunit-r2 --jobs=6
+[12:12:16] Configuring KUnit Kernel ...
+[12:12:16] Building KUnit Kernel ...
+Populating config with:
+$ make ARCH=x86_64 O=../build/kunit-r2 olddefconfig
+Building with:
+$ make all compile_commands.json scripts_gdb ARCH=x86_64 O=../build/kunit-r2 --jobs=6
+[12:13:27] Starting KUnit Kernel (1/1)...
+[12:13:27] ============================================================
+Running tests with:
+$ qemu-system-x86_64 -nodefaults -m 1024 -kernel ../build/kunit-r2/arch/x86/boot/bzImage -append 'kunit.enable=1 console=ttyS0 kunit_shutdown=reboot' -no-reboot -nographic -accel kvm -accel hvf -accel tcg -serial stdio -bios qboot.rom
+[12:13:28] ============== xen_privcmd_lend (25 subtests) ==============
+[12:13:28] [PASSED] lend_test_uapi_layout
+[12:13:28] [PASSED] lend_test_ioctl_dispatch
+[12:13:28] [PASSED] lend_test_open_checks
+[12:13:28] [PASSED] lend_test_open_order
+[12:13:28]     # lend_test_bind_close: EXPECTATION FAILED at drivers/xen/privcmd-lend-test.c:814
+[12:13:28]     Expected fake_count(f, REC_CLOSE) == cases[i].closed, but
+[12:13:28]         fake_count(f, REC_CLOSE) == 1 (0x1)
+[12:13:28]         cases[i].closed == 0 (0x0)
+[12:13:28] case 1
+[12:13:28]     # lend_test_bind_close: EXPECTATION FAILED at drivers/xen/privcmd-lend-test.c:814
+[12:13:28]     Expected fake_count(f, REC_CLOSE) == cases[i].closed, but
+[12:13:28]         fake_count(f, REC_CLOSE) == 1 (0x1)
+[12:13:28]         cases[i].closed == 0 (0x0)
+[12:13:28] case 2
+[12:13:28]     # lend_test_bind_close: EXPECTATION FAILED at drivers/xen/privcmd-lend-test.c:816
+[12:13:28]     Expected f->port.status == cases[i].status, but
+[12:13:28]         f->port.status == 0 (0x0)
+[12:13:28]         cases[i].status == 2 (0x2)
+[12:13:28] case 2
+[12:13:28]     # lend_test_bind_close: EXPECTATION FAILED at drivers/xen/privcmd-lend-test.c:814
+[12:13:28]     Expected fake_count(f, REC_CLOSE) == cases[i].closed, but
+[12:13:28]         fake_count(f, REC_CLOSE) == 1 (0x1)
+[12:13:28]         cases[i].closed == 0 (0x0)
+[12:13:28] case 3
+[12:13:28]     # lend_test_bind_close: EXPECTATION FAILED at drivers/xen/privcmd-lend-test.c:816
+[12:13:28]     Expected f->port.status == cases[i].status, but
+[12:13:28]         f->port.status == 0 (0x0)
+[12:13:28]         cases[i].status == 2 (0x2)
+[12:13:28] case 3
+[12:13:28] [FAILED] lend_test_bind_close
+[12:13:28] [PASSED] lend_test_lookup_rcu
+[12:13:28] [PASSED] lend_test_pv_map
+[12:13:28] [PASSED] lend_test_slot_checks
+[12:13:28] [PASSED] lend_test_wrong_mm
+[12:13:28] [PASSED] lend_test_add_unwind
+[12:13:28] [PASSED] lend_test_install_invalidate_revoke
+[12:13:28] [PASSED] lend_test_revoke_batches
+[12:13:28] [PASSED] lend_test_revoke_errors
+[12:13:28] [PASSED] lend_test_revoke_contract
+[12:13:28] [PASSED] lend_test_stale_sequence
+[12:13:28] [PASSED] lend_test_classify_locked
+[12:13:28] [PASSED] lend_test_nonblockable
+[12:13:28] [PASSED] lend_test_fault_policy
+[12:13:28] [PASSED] lend_test_cache_class
+[12:13:28] [PASSED] lend_test_pmd_leaf
+[12:13:28] [PASSED] lend_test_pfnmap_admission
+[12:13:28] [PASSED] lend_test_pfnmap_fixup
+[12:13:28] [PASSED] lend_test_read_required
+[12:13:28] [PASSED] lend_test_refusal_trace
+[12:13:28] [PASSED] lend_test_claim_reply
+[12:13:28]     # module: xen_privcmd
+[12:13:28] # xen_privcmd_lend: pass:24 fail:1 skip:0 total:25
+[12:13:28] # Totals: pass:24 fail:1 skip:0 total:25
+[12:13:28] ================ [FAILED] xen_privcmd_lend =================
+[12:13:28] ============================================================
+[12:13:28] Testing complete. Ran 25 tests: passed: 24, failed: 1
+[12:13:28] Elapsed time: 71.944s total, 0.001s configuring, 70.927s building, 0.634s running
+
+exit=1
+vmlinux sha256 d5c7fc49500ecb9e31eb18b1265b56f1b2ec6439e0e68ca03bda08855ee63409

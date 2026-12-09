@@ -1,0 +1,29 @@
+# HEAD de92b31720a6628c2a275dbb89212c2134835c94; config /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend/.config: CONFIG_PREEMPTION=y CONFIG_XEN_PV=y
++ make -s -j6 O=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend drivers/xen/privcmd-lend.o (fix as committed)
+exit=0
+fixed .o sha256 0223126c34c18bcea200a0ca43b24534c1d9d170c0f17b9d9c4620ab77cc159d  /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend/drivers/xen/privcmd-lend.o
++ git diff -U0 -- drivers/xen/privcmd-lend.c   (mutant M15: brackets removed, line numbers kept)
+diff --git a/drivers/xen/privcmd-lend.c b/drivers/xen/privcmd-lend.c
+index 9031de6f6..7ab642419 100644
+--- a/drivers/xen/privcmd-lend.c
++++ b/drivers/xen/privcmd-lend.c
+@@ -209 +209 @@ static int lend_dm_op_preemptible(domid_t domid, struct lend_dm_op *op)
+-	xen_preemptible_hcall_begin();
++	do { } while (0);
+@@ -211 +211 @@ static int lend_dm_op_preemptible(domid_t domid, struct lend_dm_op *op)
+-	xen_preemptible_hcall_end();
++	do { } while (0);
+@@ -347 +347 @@ static int lend_map_ioreq_page(struct privcmd_lend *lend)
+-	xen_preemptible_hcall_begin();
++	do { } while (0);
+@@ -349 +349 @@ static int lend_map_ioreq_page(struct privcmd_lend *lend)
+-	xen_preemptible_hcall_end();
++	do { } while (0);
++ make -s -j6 O=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend drivers/xen/privcmd-lend.o (mutant)
+exit=0
+mutant .o sha256 0223126c34c18bcea200a0ca43b24534c1d9d170c0f17b9d9c4620ab77cc159d  /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend/drivers/xen/privcmd-lend.o
+restored: 0 diff lines
++ diff <(objdump -d fixed) <(objdump -d mutant)
+diff exit=0 (0 = identical code)
+instructions compared: 4564
+rebuilt fixed object: exit=0

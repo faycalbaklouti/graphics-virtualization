@@ -1,0 +1,58 @@
+# HEAD de92b31720a6628c2a275dbb89212c2134835c94
+# before:
+04e3fb4ba31483a19d5db58b1cb3cefc866712bb412555d26edcbcadf15be99a  vmlinux
+e0b0a54315a4ee6baa6c741303cc4fb2995b59b9ceaf7fc63a5a10911a25cd20  arch/x86/boot/bzImage
+18bd5ea3db8a12c202857d9fcb63a3b0ac4c530d02aa00c3ae61056346a84c02  drivers/xen/xen-privcmd.ko
++ make -j6 O=build/lend bzImage modules
+make[1]: Entering directory '/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend'
+  UPD     include/generated/compile.h
+  DESCEND objtool
+  CC      init/version.o
+  AR      init/built-in.a
+  CC [M]  drivers/xen/privcmd-lend.o
+  LD [M]  drivers/xen/xen-privcmd.o
+  AR      built-in.a
+  AR      built-in-fixup.a
+  COPY    vmlinux.a
+  LD      vmlinux.o
+  MODPOST Module.symvers
+  LD [M]  drivers/xen/xen-privcmd.ko
+  UPD     include/generated/utsversion.h
+  CC      init/version-timestamp.o
+  KSYMS   .tmp_vmlinux0.kallsyms.S
+  AS      .tmp_vmlinux0.kallsyms.o
+  LD      .tmp_vmlinux1
+  KSYMS   .tmp_vmlinux1.kallsyms.S
+  AS      .tmp_vmlinux1.kallsyms.o
+  LD      .tmp_vmlinux2
+  KSYMS   .tmp_vmlinux2.kallsyms.S
+  AS      .tmp_vmlinux2.kallsyms.o
+  LD      vmlinux.unstripped
+  SYSMAP  System.map
+  SORTTAB vmlinux.unstripped
+  OBJCOPY vmlinux
+  GEN     modules.builtin.modinfo
+  GEN     modules.builtin
+  CC      arch/x86/boot/version.o
+  VOFFSET arch/x86/boot/compressed/../voffset.h
+  OBJCOPY arch/x86/boot/compressed/vmlinux.bin
+  RELOCS  arch/x86/boot/compressed/vmlinux.relocs
+  CC      arch/x86/boot/compressed/kaslr.o
+  GZIP    arch/x86/boot/compressed/vmlinux.bin.gz
+  CC      arch/x86/boot/compressed/misc.o
+  MKPIGGY arch/x86/boot/compressed/piggy.S
+  AS      arch/x86/boot/compressed/piggy.o
+  LD      arch/x86/boot/compressed/vmlinux
+  ZOFFSET arch/x86/boot/zoffset.h
+  OBJCOPY arch/x86/boot/vmlinux.bin
+  AS      arch/x86/boot/header.o
+  LD      arch/x86/boot/setup.elf
+  OBJCOPY arch/x86/boot/setup.bin
+  BUILD   arch/x86/boot/bzImage
+Kernel: arch/x86/boot/bzImage is ready  (#12)
+make[1]: Leaving directory '/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend'
+exit=0
+# after:
+4c8e784bfdc1c7bac880c7e0cb6ad12f09f597337ecd1540294089dd4514c9e5  vmlinux
+b90516d9bfe2858e0193efbba82e69310d5e029b62003606961f7afea54be40a  arch/x86/boot/bzImage
+18bd5ea3db8a12c202857d9fcb63a3b0ac4c530d02aa00c3ae61056346a84c02  drivers/xen/xen-privcmd.ko

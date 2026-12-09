@@ -1,0 +1,23 @@
+tree 46f821995f434333bac1bd837c447b782c35c25c
++ gcc -m64 -ffreestanding -fsyntax-only -Wall -Wextra -Werror -I /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/compat/hdr-x86_64/usr/include -I shim layout.c
+exit=0
++ gcc -m32 -ffreestanding -fsyntax-only -Wall -Wextra -Werror -I /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/compat/hdr-i386/usr/include -I shim layout.c
+exit=0
+# negative control: __aligned_u64 replaced by __u64 in a copy of the i386 header
+0
++ gcc -m32 -ffreestanding -fsyntax-only -Wall -Wextra -Werror -I /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/compat/hdr-i386-bad/usr/include -I shim layout.c
+layout.c:6:18: error: static assertion failed: "_Alignof(struct privcmd_lend_open) == 8"
+    6 | #define CHECK(x) _Static_assert(x, #x)
+      |                  ^~~~~~~~~~~~~~
+layout.c:8:1: note: in expansion of macro 'CHECK'
+    8 | CHECK(_Alignof(struct privcmd_lend_open) == 8);
+      | ^~~~~
+layout.c:6:18: error: static assertion failed: "_Alignof(struct privcmd_lend_slot) == 8"
+    6 | #define CHECK(x) _Static_assert(x, #x)
+      |                  ^~~~~~~~~~~~~~
+layout.c:15:1: note: in expansion of macro 'CHECK'
+   15 | CHECK(_Alignof(struct privcmd_lend_slot) == 8);
+      | ^~~~~
+exit=1
++ gcc -m64 -ffreestanding -fsyntax-only -Wall -Wextra -Werror -I /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/compat/hdr-i386-bad/usr/include -I shim layout.c
+exit=0

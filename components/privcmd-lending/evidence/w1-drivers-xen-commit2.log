@@ -1,0 +1,112 @@
+# tree linux at 7a3a82474d2e959e6f5d7e73c2f2df0a11d61470 xen/privcmd: add memory lending; objects of drivers/xen removed first
++ (cd /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux && make -j6 O=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend W=1 CONFIG_WERROR= drivers/xen/)
+make[1]: Entering directory '/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend'
+  SYNC    include/config/auto.conf
+  UPD     include/generated/compile.h
+  HOSTCC  arch/x86/tools/relocs_32.o
+  HOSTCC  arch/x86/tools/relocs_64.o
+  DESCEND objtool
+  HOSTCC  arch/x86/tools/relocs_common.o
+  HOSTCC  arch/x86/tools/vdso2c
+  UPD     include/config/kernel.release
+  HOSTCC  scripts/selinux/mdp/mdp
+  HOSTCC  scripts/gen_init_cpio
+  HOSTCC  scripts/kallsyms.o
+  HOSTLD  arch/x86/tools/relocs
+  HOSTCC  scripts/kallsyms-sysmap.o
+  HOSTCC  scripts/elf-parse.o
+  UPD     include/generated/utsrelease.h
+  HOSTCC  scripts/sorttable.o
+  HOSTCC  scripts/asn1_compiler
+  HOSTCC  scripts/tracepoint-update.o
+  HOSTLD  scripts/kallsyms
+  HOSTLD  scripts/tracepoint-update
+  HOSTLD  scripts/sorttable
+  HOSTCC  scripts/mod/mk_elfconfig
+  CC      scripts/mod/empty.o
+  CC      scripts/mod/devicetable-offsets.s
+  MKELF   scripts/mod/elfconfig.h
+  HOSTCC  scripts/mod/modpost.o
+  HOSTCC  scripts/mod/file2alias.o
+  HOSTCC  scripts/mod/sumversion.o
+  HOSTCC  scripts/mod/symsearch.o
+  HOSTLD  scripts/mod/modpost
+  CC      kernel/bounds.s
+  CC      arch/x86/kernel/asm-offsets.s
+  CC      kernel/sched/rq-offsets.s
+  CALL    /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux/scripts/checksyscalls.sh 
+  CC      drivers/xen/cpu_hotplug.o
+  CC      drivers/xen/grant-table.o
+  CC      drivers/xen/features.o
+  CC      drivers/xen/balloon.o
+  CC      drivers/xen/manage.o
+  CC      drivers/xen/time.o
+  CC      drivers/xen/mem-reservation.o
+  CC      drivers/xen/xlate_mmu.o
+/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux/drivers/xen/manage.c: In function 'shutdown_event':
+/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux/drivers/xen/manage.c:357:60: warning: '%s' directive output may be truncated writing up to 95 bytes into a region of size 12 [-Wformat-truncation=]
+  357 |                 snprintf(node, FEATURE_PATH_SIZE, "feature-%s",
+      |                                                            ^~
+In function 'setup_shutdown_watcher',
+    inlined from 'shutdown_event' at /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux/drivers/xen/manage.c:389:2:
+/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux/drivers/xen/manage.c:357:17: note: 'snprintf' output between 9 and 104 bytes into a destination of size 20
+  357 |                 snprintf(node, FEATURE_PATH_SIZE, "feature-%s",
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  358 |                          shutdown_handlers[idx].command);
+      |                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  CC      drivers/xen/events/events_base.o
+  CC      drivers/xen/events/events_2l.o
+  CC      drivers/xen/xenbus/xenbus_client.o
+  CC      drivers/xen/xenbus/xenbus_comms.o
+  CC      drivers/xen/events/events_fifo.o
+  CC      drivers/xen/pci.o
+  CC      drivers/xen/xenbus/xenbus_xs.o
+  CC      drivers/xen/xenbus/xenbus_probe.o
+  CC      drivers/xen/dbgp.o
+  CC      drivers/xen/xenbus/xenbus_probe_backend.o
+  AR      drivers/xen/events/built-in.a
+  CC      drivers/xen/acpi.o
+  CC      drivers/xen/xen-acpi-pad.o
+  CC      drivers/xen/pcpu.o
+  CC      drivers/xen/biomerge.o
+  CC      drivers/xen/xen-balloon.o
+  CC      drivers/xen/xenbus/xenbus_dev_frontend.o
+  CC      drivers/xen/sys-hypervisor.o
+  CC      drivers/xen/platform-pci.o
+  CC      drivers/xen/xenbus/xenbus_dev_backend.o
+  CC      drivers/xen/swiotlb-xen.o
+  CC      drivers/xen/mcelog.o
+  CC      drivers/xen/xenbus/xenbus_probe_frontend.o
+  CC      drivers/xen/efi.o
+  AR      drivers/xen/xen-pciback/built-in.a
+  CC [M]  drivers/xen/xen-pciback/pci_stub.o
+  CC      drivers/xen/unpopulated-alloc.o
+  CC [M]  drivers/xen/xen-pciback/pciback_ops.o
+  CC      drivers/xen/grant-dma-ops.o
+  AR      drivers/xen/xenbus/built-in.a
+  CC [M]  drivers/xen/xen-pciback/xenbus.o
+  CC [M]  drivers/xen/xen-pciback/conf_space.o
+  CC [M]  drivers/xen/evtchn.o
+  CC [M]  drivers/xen/xen-pciback/conf_space_header.o
+  CC [M]  drivers/xen/xen-pciback/conf_space_capability.o
+  CC [M]  drivers/xen/xen-pciback/conf_space_quirks.o
+  CC [M]  drivers/xen/gntdev.o
+  CC [M]  drivers/xen/xen-pciback/vpci.o
+  CC [M]  drivers/xen/gntalloc.o
+  CC [M]  drivers/xen/xen-pciback/passthrough.o
+  CC [M]  drivers/xen/privcmd.o
+  CC [M]  drivers/xen/privcmd-buf.o
+  CC [M]  drivers/xen/privcmd-lend.o
+  CC [M]  drivers/xen/xen-acpi-processor.o
+  CC [M]  drivers/xen/xenfs/super.o
+  LD [M]  drivers/xen/xen-pciback/xen-pciback.o
+  LD [M]  drivers/xen/xen-evtchn.o
+  LD [M]  drivers/xen/xen-gntdev.o
+  CC [M]  drivers/xen/xenfs/xenstored.o
+  LD [M]  drivers/xen/xen-gntalloc.o
+  CC [M]  drivers/xen/xenfs/xensyms.o
+  AR      drivers/xen/built-in.a
+  LD [M]  drivers/xen/xenfs/xenfs.o
+  LD [M]  drivers/xen/xen-privcmd.o
+make[1]: Leaving directory '/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/lend'
+exit=0

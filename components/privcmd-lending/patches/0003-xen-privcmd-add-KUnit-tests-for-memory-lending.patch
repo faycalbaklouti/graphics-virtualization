@@ -1,0 +1,1925 @@
+From de92b31720a6628c2a275dbb89212c2134835c94 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:11:37 +0000
+Subject: [PATCH 3/3] xen/privcmd: add KUnit tests for memory lending
+
+Test the memory lending argument checks, the order of the hypercalls
+made to open and to close a window, and the ordering of lending and
+revocation against the core MM: frames are revoked before an
+invalidation returns, a frame whose resolution raced with an
+invalidation is neither classified nor lent, a non-blockable
+invalidation that returns false has no side effect, and a slot that
+cannot be added is never seen by a fault.  Test the cache type taken
+from the lender's mapping, also from a PMD leaf, which VM_PFNMAP
+mappings can be lent, and that a driver which never maps a usable PTE
+fails the access instead of having it retried forever.  Test how
+revocation errors are taken, and that an event channel that cannot be
+bound to an IRQ is closed exactly once.
+
+KUnit static stubs replace the hypercalls, the mapping of the ioreq
+page, the event channel binding and the work queue by a recording test
+double, so the tests run without Xen.  Slots are backed by shared
+anonymous memory of the test's own mm, or by VM_PFNMAP mappings of a
+test device file, and the invalidations come from the core MM.
+
+Run with:
+
+  ./tools/testing/kunit/kunit.py run --arch=x86_64 \
+	--kunitconfig=drivers/xen
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ drivers/xen/.kunitconfig        |   14 +
+ drivers/xen/Kconfig             |   11 +
+ drivers/xen/privcmd-lend-test.c | 1691 +++++++++++++++++++++++++++++++
+ drivers/xen/privcmd-lend.c      |   34 +
+ 4 files changed, 1750 insertions(+)
+ create mode 100644 drivers/xen/.kunitconfig
+ create mode 100644 drivers/xen/privcmd-lend-test.c
+
+diff --git a/drivers/xen/.kunitconfig b/drivers/xen/.kunitconfig
+new file mode 100644
+index 000000000..41af599ad
+--- /dev/null
++++ b/drivers/xen/.kunitconfig
+@@ -0,0 +1,14 @@
++CONFIG_KUNIT=y
++CONFIG_HYPERVISOR_GUEST=y
++CONFIG_PARAVIRT=y
++CONFIG_XEN=y
++CONFIG_XEN_PV=y
++CONFIG_XEN_PRIVCMD=y
++CONFIG_XEN_PRIVCMD_LEND=y
++CONFIG_XEN_PRIVCMD_LEND_KUNIT_TEST=y
++CONFIG_TRANSPARENT_HUGEPAGE=y
++CONFIG_DEBUG_KERNEL=y
++CONFIG_PROVE_LOCKING=y
++CONFIG_DEBUG_ATOMIC_SLEEP=y
++CONFIG_KASAN=y
++CONFIG_UBSAN=y
+diff --git a/drivers/xen/Kconfig b/drivers/xen/Kconfig
+index c4022a0d3..d31351c5e 100644
+--- a/drivers/xen/Kconfig
++++ b/drivers/xen/Kconfig
+@@ -292,6 +292,17 @@ config XEN_PRIVCMD_LEND
+ 
+ 	  If in doubt, say N.
+ 
++config XEN_PRIVCMD_LEND_KUNIT_TEST
++	bool "KUnit tests for Xen memory lending" if !KUNIT_ALL_TESTS
++	depends on XEN_PRIVCMD_LEND && XEN_PRIVCMD=y && KUNIT=y
++	default KUNIT_ALL_TESTS
++	help
++	  Tests of the memory lending argument checks and of its ordering
++	  against the core MM.  The hypercalls are replaced by a test
++	  double, so the tests run without Xen.
++
++	  If unsure, say N.
++
+ config XEN_ACPI_PROCESSOR
+ 	tristate "Xen ACPI processor"
+ 	depends on XEN && XEN_DOM0 && X86 && ACPI_PROCESSOR && CPU_FREQ
+diff --git a/drivers/xen/privcmd-lend-test.c b/drivers/xen/privcmd-lend-test.c
+new file mode 100644
+index 000000000..f899a87b7
+--- /dev/null
++++ b/drivers/xen/privcmd-lend-test.c
+@@ -0,0 +1,1691 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * KUnit tests for memory lending.
++ *
++ * Every hypercall is replaced by a recording test double, so these tests
++ * check the argument checks of the driver and its ordering against the core
++ * MM, never Xen.  Slots are backed by shared anonymous (shmem) mappings in
++ * the test's own mm, or by VM_PFNMAP mappings of a test device file, and
++ * invalidations come from the real core MM.
++ */
++
++#include <kunit/test.h>
++#include <linux/huge_mm.h>
++#include <linux/kthread.h>
++#include <linux/mman.h>
++#include <asm/apicdef.h>
++#include <asm/set_memory.h>
++
++#define TEST_DOM	5
++#define TEST_SERVER	7
++#define TEST_GFN	0x100000
++#define TEST_FRAMES	1024
++#define TEST_PORT	100
++#define TEST_LOCAL_PORT	40
++
++enum lend_rec_kind {
++	REC_NR_VCPUS,
++	REC_CREATE,
++	REC_ACQUIRE,
++	REC_RANGE_MAP,
++	REC_ENABLE,
++	REC_BIND,
++	REC_MAP,
++	REC_REVOKE,
++	REC_RANGE_UNMAP,
++	REC_DESTROY,
++	REC_RELEASE,
++	REC_QUEUE,
++	REC_REPLY,
++	REC_SHUTDOWN,
++	REC_CLOSE,
++};
++
++struct lend_rec {
++	enum lend_rec_kind kind;
++	u64 a;
++	u64 b;
++};
++
++struct lend_fake {
++	struct lend_rec rec[512];
++	unsigned int nr;
++	unsigned int nr_vcpus;
++	u32 fail_op;
++	int fail_rc;
++	u64 epoch;
++	u64 last_frame;
++	struct lend_slot *slot;
++	unsigned long seq;
++	unsigned int resolves;
++	bool invalidate_first_resolve;
++	bool stale_map;
++	/* Refuse to enable a server before every port is bound, as Xen. */
++	bool xen_enable_rule;
++	/* A fault worker's reply while ADD stores the slot. */
++	u32 add_reply;
++	unsigned int stale_classifies;
++	struct mmu_update mmu;
++	domid_t mmu_dom;
++	unsigned int mmu_updates;
++	unsigned long cache_pfn;
++	enum page_cache_mode cache;
++	char reason[32];
++	/* The local event channel port of lend_test_bind_close(). */
++	struct evtchn_status port;
++	int bind_irq;
++	bool bind_irq_closes;
++	domid_t reuse_dom;
++	evtchn_port_t reuse_port;
++};
++
++static struct lend_fake *fake(void)
++{
++	return kunit_get_current_test()->priv;
++}
++
++static void fake_record(enum lend_rec_kind kind, u64 a, u64 b)
++{
++	struct lend_fake *f = fake();
++
++	if (!WARN_ON(f->nr == ARRAY_SIZE(f->rec)))
++		f->rec[f->nr++] = (struct lend_rec){ kind, a, b };
++}
++
++static int fake_find(struct lend_fake *f, enum lend_rec_kind kind, int from)
++{
++	int i;
++
++	for (i = from; i < f->nr; i++)
++		if (f->rec[i].kind == kind)
++			return i;
++	return -1;
++}
++
++static unsigned int fake_count(struct lend_fake *f, enum lend_rec_kind kind)
++{
++	unsigned int i, n = 0;
++
++	for (i = 0; i < f->nr; i++)
++		n += f->rec[i].kind == kind;
++	return n;
++}
++
++static int fake_dm_op(domid_t domid, struct lend_dm_op *op)
++{
++	struct kunit *test = kunit_get_current_test();
++	struct lend_fake *f = test->priv;
++
++	KUNIT_EXPECT_EQ(test, domid, TEST_DOM);
++	KUNIT_EXPECT_EQ(test, op->pad, 0);
++	switch (op->op) {
++	case XEN_DMOP_nr_vcpus:
++		op->u.nr_vcpus.vcpus = f->nr_vcpus;
++		fake_record(REC_NR_VCPUS, f->nr_vcpus, 0);
++		break;
++	case XEN_DMOP_create_ioreq_server:
++		fake_record(REC_CREATE, op->u.create.flags,
++			    op->u.create.handle_bufioreq);
++		op->u.create.id = TEST_SERVER;
++		break;
++	case XEN_DMOP_map_io_range_to_ioreq_server:
++	case XEN_DMOP_unmap_io_range_from_ioreq_server:
++		KUNIT_EXPECT_EQ(test, op->u.range.id, TEST_SERVER);
++		KUNIT_EXPECT_EQ(test, op->u.range.type, XEN_DMOP_IO_RANGE_LEND);
++		fake_record(op->op == XEN_DMOP_map_io_range_to_ioreq_server ?
++			    REC_RANGE_MAP : REC_RANGE_UNMAP,
++			    op->u.range.start, op->u.range.end);
++		break;
++	case XEN_DMOP_set_ioreq_server_state:
++		KUNIT_EXPECT_EQ(test, op->u.state.id, TEST_SERVER);
++		fake_record(REC_ENABLE, op->u.state.enabled, 0);
++		if (f->xen_enable_rule && op->u.state.enabled &&
++		    fake_count(f, REC_BIND) < f->nr_vcpus)
++			return -EBUSY;
++		break;
++	case XEN_DMOP_destroy_ioreq_server:
++		KUNIT_EXPECT_EQ(test, op->u.destroy.id, TEST_SERVER);
++		fake_record(REC_DESTROY, 0, 0);
++		break;
++	case XEN_DMOP_lend_revoke:
++		KUNIT_EXPECT_EQ(test, op->u.revoke.id, TEST_SERVER);
++		KUNIT_EXPECT_GE(test, op->u.revoke.nr, 1);
++		KUNIT_EXPECT_LE(test, op->u.revoke.nr, 256);
++		fake_record(REC_REVOKE, op->u.revoke.first_gfn,
++			    op->u.revoke.nr);
++		op->u.revoke.epoch = ++f->epoch;
++		break;
++	case XEN_DMOP_remote_shutdown:
++		fake_record(REC_SHUTDOWN, op->u.shutdown.reason, 0);
++		break;
++	default:
++		KUNIT_FAIL(test, "unexpected dm_op %u", op->op);
++		return -EOPNOTSUPP;
++	}
++	if (op->op == f->fail_op)
++		return f->fail_rc ?: -EIO;
++	return 0;
++}
++
++static int fake_map(struct privcmd_lend *lend, u64 gfn, xen_ulong_t frame,
++		    u16 flags)
++{
++	struct lend_fake *f = fake();
++
++	if (f->slot && mmu_interval_check_retry(&f->slot->notifier, f->seq))
++		f->stale_map = true;
++	f->last_frame = frame;
++	fake_record(REC_MAP, gfn, flags);
++	return 0;
++}
++
++#ifdef CONFIG_XEN_PV
++static int fake_mmu_update(struct mmu_update *u, domid_t domid)
++{
++	struct lend_fake *f = fake();
++
++	f->mmu = *u;
++	f->mmu_dom = domid;
++	f->mmu_updates++;
++	return 0;
++}
++#endif
++
++static int fake_map_ioreq_page(struct privcmd_lend *lend)
++{
++	unsigned int i;
++
++	lend->ioreq_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	if (!lend->ioreq_page)
++		return -ENOMEM;
++	lend->ioreq = page_address(lend->ioreq_page);
++	for (i = 0; i < lend->nr_vcpus; i++)
++		lend->ioreq[i].vp_eport = TEST_PORT + i;
++	fake_record(REC_ACQUIRE, lend->server, 0);
++	return 0;
++}
++
++static void fake_unmap_ioreq_page(struct privcmd_lend *lend)
++{
++	fake_record(REC_RELEASE, lend->server, 0);
++	__free_page(lend->ioreq_page);
++}
++
++static int fake_bind_vcpu(struct lend_vcpu *v, evtchn_port_t remote_port)
++{
++	fake_record(REC_BIND, v->id, remote_port);
++	return 0;
++}
++
++/*
++ * Xen's event channel operations on the one local port that
++ * lend_test_bind_close() binds.
++ */
++static int fake_evtchn_op(int cmd, void *arg)
++{
++	struct kunit *test = kunit_get_current_test();
++	struct lend_fake *f = test->priv;
++	struct evtchn_bind_interdomain *bind = arg;
++	struct evtchn_status *status = arg;
++	struct evtchn_close *close = arg;
++
++	switch (cmd) {
++	case EVTCHNOP_bind_interdomain:
++		KUNIT_EXPECT_EQ(test, bind->remote_dom, TEST_DOM);
++		KUNIT_EXPECT_EQ(test, bind->remote_port, TEST_PORT);
++		KUNIT_EXPECT_EQ(test, f->port.status, EVTCHNSTAT_closed);
++		f->port.status = EVTCHNSTAT_interdomain;
++		f->port.u.interdomain.dom = bind->remote_dom;
++		f->port.u.interdomain.port = bind->remote_port;
++		bind->local_port = TEST_LOCAL_PORT;
++		return 0;
++	case EVTCHNOP_status:
++		KUNIT_EXPECT_EQ(test, status->dom, DOMID_SELF);
++		KUNIT_EXPECT_EQ(test, status->port, TEST_LOCAL_PORT);
++		status->status = f->port.status;
++		status->u = f->port.u;
++		return 0;
++	case EVTCHNOP_close:
++		KUNIT_EXPECT_EQ(test, close->port, TEST_LOCAL_PORT);
++		fake_record(REC_CLOSE, close->port, f->port.status);
++		f->port.status = EVTCHNSTAT_closed;
++		return 0;
++	}
++	KUNIT_FAIL(test, "unexpected event channel op %d", cmd);
++	return -EOPNOTSUPP;
++}
++
++/*
++ * bind_evtchn_to_irqhandler_lateeoi(): returns @bind_irq.  An error closes
++ * the port first if @bind_irq_closes, as the event channel code does once
++ * it attached the port to an IRQ; another user may then bind the port
++ * number again, to @reuse_port of @reuse_dom.
++ */
++static int fake_bind_irq(struct lend_vcpu *v, evtchn_port_t port)
++{
++	struct kunit *test = kunit_get_current_test();
++	struct lend_fake *f = test->priv;
++
++	KUNIT_EXPECT_EQ(test, port, TEST_LOCAL_PORT);
++	if (f->bind_irq < 0 && f->bind_irq_closes) {
++		f->port.status = EVTCHNSTAT_closed;
++		if (f->reuse_dom) {
++			f->port.status = EVTCHNSTAT_interdomain;
++			f->port.u.interdomain.dom = f->reuse_dom;
++			f->port.u.interdomain.port = f->reuse_port;
++		}
++	}
++	return f->bind_irq;
++}
++
++static void fake_queue(struct lend_vcpu *v)
++{
++	fake_record(REC_QUEUE, v->id, v->gfn);
++}
++
++static void fake_notify(struct lend_vcpu *v)
++{
++	fake_record(REC_REPLY, v->id, v->lend->ioreq[v->id].data);
++}
++
++/* Runs the real resolver, then lets the core MM invalidate the result. */
++static int fake_resolve(struct lend_slot *slot, unsigned long addr,
++			bool write, unsigned long seq, struct lend_frame *frame)
++{
++	struct kunit *test = kunit_get_current_test();
++	struct lend_fake *f = test->priv;
++	int rc;
++
++	kunit_deactivate_static_stub(test, lend_resolve);
++	rc = lend_resolve(slot, addr, write, seq, frame);
++	kunit_activate_static_stub(test, lend_resolve, fake_resolve);
++	f->slot = slot;
++	f->seq = seq;
++	if (!f->resolves++ && f->invalidate_first_resolve)
++		KUNIT_EXPECT_EQ(test, do_madvise(slot->notifier.mm, addr,
++						 PAGE_SIZE, MADV_DONTNEED), 0);
++	return rc;
++}
++
++/*
++ * Classifies a frame only while it is still mapped: under slot->lock, with
++ * the sequence of its resolution unchanged.  Anywhere else the core MM may
++ * free the frame first, which this double lets happen; the frame then reads
++ * as invalid, as a PV P2M entry does once the balloon driver took the page.
++ * Under slot->lock it allocates nothing: it removes itself, once, and runs
++ * lend_classify().
++ */
++static int fake_classify(struct lend_frame *frame, bool write)
++{
++	struct kunit *test = kunit_get_current_test();
++	struct lend_fake *f = test->priv;
++	struct lend_slot *slot = f->slot;
++
++	if (!mutex_is_locked(&slot->lock)) {
++		f->stale_classifies++;
++		KUNIT_EXPECT_EQ(test, do_madvise(slot->notifier.mm, slot->uaddr,
++						 PAGE_SIZE, MADV_DONTNEED), 0);
++		return -EFAULT;
++	}
++	if (mmu_interval_check_retry(&slot->notifier, f->seq)) {
++		f->stale_classifies++;
++		return -EFAULT;
++	}
++	kunit_deactivate_static_stub(test, lend_classify);
++	return lend_classify(frame, write);
++}
++
++/* A RAM frame mapped with the cache type the test asks for. */
++static int fake_resolve_cache(struct lend_slot *slot, unsigned long addr,
++			      bool write, unsigned long seq,
++			      struct lend_frame *frame)
++{
++	struct lend_fake *f = fake();
++
++	memset(frame, 0, sizeof(*frame));
++	frame->pfn = f->cache_pfn;
++	frame->prot = __pgprot(cachemode2protval(f->cache));
++	return 0;
++}
++
++/* A fault worker that runs while ADD stores the slot. */
++static void fake_fault_during_add(struct privcmd_lend *lend,
++				  struct lend_slot *slot)
++{
++	fake()->add_reply = lend_fault(lend, slot->gfn, false);
++}
++
++static int fake_slot_index_fails(struct privcmd_lend *lend,
++				 struct lend_slot *slot)
++{
++	fake_fault_during_add(lend, slot);
++	return -ENOMEM;
++}
++
++static int fake_slot_publish_fails(struct privcmd_lend *lend,
++				   struct lend_slot *slot)
++{
++	fake_fault_during_add(lend, slot);
++	return -ENOMEM;
++}
++
++static int lend_test_init(struct kunit *test)
++{
++	struct lend_fake *f = kunit_kzalloc(test, sizeof(*f), GFP_KERNEL);
++
++	if (!f)
++		return -ENOMEM;
++	f->nr_vcpus = 2;
++	test->priv = f;
++	kunit_activate_static_stub(test, lend_dm_op, fake_dm_op);
++	kunit_activate_static_stub(test, lend_hyp_map, fake_map);
++	kunit_activate_static_stub(test, lend_map_ioreq_page,
++				   fake_map_ioreq_page);
++	kunit_activate_static_stub(test, lend_unmap_ioreq_page,
++				   fake_unmap_ioreq_page);
++	kunit_activate_static_stub(test, lend_bind_vcpu, fake_bind_vcpu);
++	kunit_activate_static_stub(test, lend_queue, fake_queue);
++	kunit_activate_static_stub(test, lend_notify, fake_notify);
++	return 0;
++}
++
++KUNIT_DEFINE_ACTION_WRAPPER(lend_test_destroy, lend_destroy,
++			    struct privcmd_lend *);
++
++static struct privcmd_lend *lend_test_open(struct kunit *test)
++{
++	struct privcmd_lend_open arg = {
++		.dom = TEST_DOM,
++		.first_gfn = TEST_GFN,
++		.nr = TEST_FRAMES,
++	};
++	struct privcmd_lend *lend = lend_create(TEST_DOM, &arg);
++
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, lend);
++	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
++							lend_test_destroy,
++							lend), 0);
++	return lend;
++}
++
++static unsigned long lend_test_mmap(struct kunit *test, unsigned long pages,
++				    unsigned long prot, unsigned long flags)
++{
++	unsigned long addr = kunit_vm_mmap(test, NULL, 0, pages * PAGE_SIZE,
++					   prot, flags, 0);
++
++	KUNIT_ASSERT_NE(test, addr, 0);
++	return addr;
++}
++
++static int lend_test_slot(struct privcmd_lend *lend, u32 op, u32 id,
++			  u32 flags, u64 gfn, u64 nr, unsigned long addr)
++{
++	struct privcmd_lend_slot arg = {
++		.op = op,
++		.slot = id,
++		.flags = flags,
++		.gfn = gfn,
++		.nr = nr,
++		.userspace_addr = addr,
++	};
++
++	return lend_slot_ctl(lend, &arg);
++}
++
++#define RW		(PROT_READ | PROT_WRITE)
++#define SHARED		(MAP_SHARED | MAP_ANONYMOUS)
++#define ADD		PRIVCMD_LEND_SLOT_ADD
++#define DEL		PRIVCMD_LEND_SLOT_DELETE
++
++/*
++ * A device file whose mappings are VM_PFNMAP, as a GPU driver's: .fault maps
++ * frames of @pages unless @no_pte, .pfn_mkwrite makes a PTE writable unless
++ * @read_only, and .huge_fault maps all of @pages as one PMD leaf when they
++ * are a PMD.  @faults counts the calls, @remote those for another mm.
++ */
++struct lend_test_dev {
++	struct file *file;
++	struct page *pages;
++	unsigned int order;
++	bool no_pte;
++	bool read_only;
++	unsigned int faults;
++	unsigned int remote;
++	struct vm_special_mapping special;
++};
++
++static struct lend_test_dev *lend_test_dev_of(struct vm_fault *vmf)
++{
++	struct lend_test_dev *dev = vmf->vma->vm_file->private_data;
++
++	dev->faults++;
++	if (vmf->flags & FAULT_FLAG_REMOTE)
++		dev->remote++;
++	return dev;
++}
++
++static vm_fault_t lend_test_dev_fault(struct vm_fault *vmf)
++{
++	struct lend_test_dev *dev = lend_test_dev_of(vmf);
++
++	if (dev->no_pte)
++		return VM_FAULT_NOPAGE;
++	if (vmf->pgoff >= 1UL << dev->order)
++		return VM_FAULT_SIGBUS;
++	return vmf_insert_pfn(vmf->vma, vmf->address,
++			      page_to_pfn(dev->pages) + vmf->pgoff);
++}
++
++static vm_fault_t lend_test_dev_huge_fault(struct vm_fault *vmf,
++					   unsigned int order)
++{
++	struct lend_test_dev *dev = vmf->vma->vm_file->private_data;
++	unsigned long addr = vmf->address & PMD_MASK;
++
++	if (!IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE) || order != PMD_ORDER ||
++	    dev->order != PMD_ORDER || addr < vmf->vma->vm_start ||
++	    addr + PMD_SIZE > vmf->vma->vm_end)
++		return VM_FAULT_FALLBACK;
++	lend_test_dev_of(vmf);
++	return vmf_insert_pfn_pmd(vmf, page_to_pfn(dev->pages),
++				  vmf->flags & FAULT_FLAG_WRITE);
++}
++
++static vm_fault_t lend_test_dev_mkwrite(struct vm_fault *vmf)
++{
++	return lend_test_dev_of(vmf)->read_only ? VM_FAULT_NOPAGE : 0;
++}
++
++static const struct vm_operations_struct lend_test_dev_vm_ops = {
++	.fault = lend_test_dev_fault,
++	.huge_fault = lend_test_dev_huge_fault,
++	.pfn_mkwrite = lend_test_dev_mkwrite,
++};
++
++static int lend_test_dev_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	/* A private VM_PFNMAP mapping must not be copied on write. */
++	if (!(vma->vm_flags & VM_SHARED))
++		vm_flags_clear(vma, VM_MAYWRITE);
++	vm_flags_set(vma, VM_PFNMAP | VM_IO | VM_DONTEXPAND | VM_DONTDUMP);
++	vma->vm_ops = &lend_test_dev_vm_ops;
++	return 0;
++}
++
++static const struct file_operations lend_test_dev_fops = {
++	.mmap = lend_test_dev_mmap,
++};
++
++static void lend_test_dev_free(void *data)
++{
++	struct lend_test_dev *dev = data;
++
++	set_memory_wb((unsigned long)page_address(dev->pages), 1 << dev->order);
++	__free_pages(dev->pages, dev->order);
++}
++
++KUNIT_DEFINE_ACTION_WRAPPER(lend_test_fput, fput, struct file *);
++
++static struct lend_test_dev *lend_test_dev(struct kunit *test,
++					   unsigned int order, bool wc)
++{
++	struct lend_test_dev *dev = kunit_kzalloc(test, sizeof(*dev),
++						  GFP_KERNEL);
++	struct file *file;
++
++	KUNIT_ASSERT_NOT_NULL(test, dev);
++	dev->order = order;
++	dev->pages = alloc_pages(GFP_KERNEL | __GFP_ZERO, order);
++	KUNIT_ASSERT_NOT_NULL(test, dev->pages);
++	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
++							lend_test_dev_free,
++							dev), 0);
++	/* The memory type of RAM pages, as TTM sets it for WC buffers. */
++	if (wc)
++		KUNIT_ASSERT_EQ(test, set_memory_wc((unsigned long)
++						    page_address(dev->pages),
++						    1 << order), 0);
++	file = anon_inode_getfile("[lend-test-dev]", &lend_test_dev_fops, dev,
++				  O_RDWR);
++	KUNIT_ASSERT_FALSE(test, IS_ERR(file));
++	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, lend_test_fput,
++							file), 0);
++	dev->file = file;
++	return dev;
++}
++
++static unsigned long lend_test_dev_mmap_range(struct kunit *test,
++					      struct lend_test_dev *dev,
++					      unsigned long len,
++					      unsigned long prot,
++					      unsigned long flags)
++{
++	unsigned long addr = kunit_vm_mmap(test, dev->file, 0, len, prot, flags,
++					   0);
++
++	KUNIT_ASSERT_NE(test, addr, 0);
++	return addr;
++}
++
++static vm_fault_t lend_test_special_fault(const struct vm_special_mapping *sm,
++					  struct vm_area_struct *vma,
++					  struct vm_fault *vmf)
++{
++	const struct lend_test_dev *dev =
++		container_of_const(sm, struct lend_test_dev, special);
++
++	return vmf_insert_pfn(vma, vmf->address, page_to_pfn(dev->pages));
++}
++
++/* A VM_PFNMAP mapping without a file, as the vDSO's [vvar_vclock]. */
++static unsigned long lend_test_special(struct kunit *test,
++				       struct lend_test_dev *dev,
++				       vm_flags_t shared)
++{
++	unsigned long addr = lend_test_mmap(test, 1, PROT_NONE,
++					    MAP_PRIVATE | MAP_ANONYMOUS);
++	struct vm_area_struct *vma;
++
++	dev->special.name = "[lend-test-special]";
++	dev->special.fault = lend_test_special_fault;
++	KUNIT_ASSERT_EQ(test, vm_munmap(addr, PAGE_SIZE), 0);
++	mmap_write_lock(current->mm);
++	vma = _install_special_mapping(current->mm, addr, PAGE_SIZE,
++				       VM_READ | VM_MAYREAD | VM_IO |
++				       VM_DONTDUMP | VM_PFNMAP | shared,
++				       &dev->special);
++	mmap_write_unlock(current->mm);
++	KUNIT_ASSERT_FALSE(test, IS_ERR(vma));
++	return addr;
++}
++
++static void lend_test_uapi_layout(struct kunit *test)
++{
++	KUNIT_EXPECT_EQ(test, sizeof(struct privcmd_lend_open), 24);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_open, dom), 0);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_open, flags), 2);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_open, reserved), 4);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_open, first_gfn), 8);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_open, nr), 16);
++
++	KUNIT_EXPECT_EQ(test, sizeof(struct privcmd_lend_slot), 40);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_slot, op), 0);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_slot, slot), 4);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_slot, flags), 8);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_slot, reserved), 12);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_slot, gfn), 16);
++	KUNIT_EXPECT_EQ(test, offsetof(struct privcmd_lend_slot, nr), 24);
++	KUNIT_EXPECT_EQ(test,
++			offsetof(struct privcmd_lend_slot, userspace_addr), 32);
++
++	KUNIT_EXPECT_EQ(test, IOCTL_PRIVCMD_LEND_OPEN, 0x4018500b);
++	KUNIT_EXPECT_EQ(test, IOCTL_PRIVCMD_LEND_SLOT, 0x4028500c);
++
++	KUNIT_EXPECT_EQ(test, sizeof(struct xen_dm_op_create_ioreq_server), 6);
++	KUNIT_EXPECT_EQ(test,
++			offsetof(struct xen_dm_op_create_ioreq_server, flags), 1);
++	KUNIT_EXPECT_EQ(test,
++			offsetof(struct xen_dm_op_create_ioreq_server, id), 4);
++	KUNIT_EXPECT_EQ(test, sizeof(struct xen_dm_op_ioreq_server_range), 24);
++	KUNIT_EXPECT_EQ(test, sizeof(struct xen_dm_op_lend_revoke), 24);
++	KUNIT_EXPECT_EQ(test, offsetof(struct xen_dm_op_lend_revoke, nr), 4);
++	KUNIT_EXPECT_EQ(test,
++			offsetof(struct xen_dm_op_lend_revoke, first_gfn), 8);
++	KUNIT_EXPECT_EQ(test, offsetof(struct xen_dm_op_lend_revoke, epoch), 16);
++	KUNIT_EXPECT_EQ(test,
++			offsetof(struct xen_add_to_physmap_range, lend_flags), 6);
++	KUNIT_EXPECT_EQ(test, sizeof(struct xen_add_to_physmap_range), 32);
++	KUNIT_EXPECT_EQ(test, offsetof(struct lend_dm_op, u), 8);
++	KUNIT_EXPECT_EQ(test, sizeof(struct ioreq), 32);
++}
++
++static long lend_test_ioctl(struct file *file, unsigned int cmd,
++			    unsigned long arg)
++{
++	return xen_privcmd_fops.unlocked_ioctl(file, cmd, arg);
++}
++
++static void lend_test_ioctl_dispatch(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend_open arg = {
++		.dom = TEST_DOM,
++		.first_gfn = TEST_GFN,
++		.nr = TEST_FRAMES,
++	};
++	unsigned long uarg = lend_test_mmap(test, 1, RW, SHARED);
++	unsigned long udom = uarg + PAGE_SIZE / 2;
++	domid_t dom = TEST_DOM + 1;
++	struct file *file = kunit_kzalloc(test, sizeof(*file), GFP_KERNEL);
++
++	KUNIT_ASSERT_NOT_NULL(test, file);
++	KUNIT_ASSERT_EQ(test, copy_to_user((void __user *)uarg, &arg,
++					   sizeof(arg)), 0);
++	KUNIT_ASSERT_EQ(test, copy_to_user((void __user *)udom, &dom,
++					   sizeof(dom)), 0);
++	KUNIT_ASSERT_EQ(test, xen_privcmd_fops.open(NULL, file), 0);
++
++	/* privcmd passes the request on, unrestricted or restricted. */
++	KUNIT_EXPECT_EQ(test, lend_test_ioctl(file, IOCTL_PRIVCMD_LEND_OPEN,
++					      uarg), -EPERM);
++	KUNIT_EXPECT_EQ(test, lend_test_ioctl(file, IOCTL_PRIVCMD_RESTRICT,
++					      udom), 0);
++	KUNIT_EXPECT_EQ(test, lend_test_ioctl(file, IOCTL_PRIVCMD_LEND_OPEN,
++					      uarg), -EPERM);
++	KUNIT_EXPECT_EQ(test, f->nr, 0);
++	xen_privcmd_fops.release(NULL, file);
++}
++
++static void lend_test_open_checks(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend_open arg = {
++		.dom = TEST_DOM,
++		.first_gfn = TEST_GFN,
++		.nr = TEST_FRAMES,
++	};
++	struct privcmd_lend_open bad;
++
++	/* The privcmd file must be restricted, and to this domain. */
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(DOMID_INVALID, &arg)), -EPERM);
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM + 1, &arg)), -EPERM);
++
++	bad = arg;
++	bad.dom = 0;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(0, &bad)), -EINVAL);
++	bad.dom = DOMID_SELF;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(DOMID_SELF, &bad)), -EINVAL);
++	bad = arg;
++	bad.flags = 1;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &bad)), -EINVAL);
++	bad = arg;
++	bad.reserved = 1;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &bad)), -EINVAL);
++	bad = arg;
++	bad.nr = 0;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &bad)), -EINVAL);
++	bad.nr = LEND_MAX_FRAMES + 1;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &bad)), -EINVAL);
++	bad = arg;
++	bad.first_gfn = U64_MAX;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &bad)), -EINVAL);
++	KUNIT_EXPECT_EQ(test, f->nr, 0);
++
++	f->nr_vcpus = LEND_MAX_VCPUS + 1;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &arg)), -EOPNOTSUPP);
++	KUNIT_EXPECT_EQ(test, f->nr, 1);
++}
++
++static void lend_test_open_order(struct kunit *test)
++{
++	/* Xen publishes the ports when the page is acquired. */
++	static const enum lend_rec_kind open[] = {
++		REC_NR_VCPUS, REC_CREATE, REC_ACQUIRE, REC_BIND, REC_BIND,
++		REC_RANGE_MAP, REC_ENABLE,
++	};
++	static const enum lend_rec_kind close[] = {
++		REC_RANGE_UNMAP, REC_DESTROY, REC_RELEASE,
++	};
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend_open arg = {
++		.dom = TEST_DOM,
++		.first_gfn = TEST_GFN,
++		.nr = TEST_FRAMES,
++	};
++	struct privcmd_lend *lend;
++	unsigned int i;
++
++	f->xen_enable_rule = true;
++	lend = lend_test_open(test);
++	KUNIT_ASSERT_EQ(test, f->nr, ARRAY_SIZE(open));
++	for (i = 0; i < ARRAY_SIZE(open); i++)
++		KUNIT_EXPECT_EQ(test, f->rec[i].kind, open[i]);
++	KUNIT_EXPECT_EQ(test, f->rec[1].a, XEN_DMOP_IOREQ_SERVER_LENDING);
++	KUNIT_EXPECT_EQ(test, f->rec[1].b, 0);
++	KUNIT_EXPECT_EQ(test, f->rec[3].b, TEST_PORT);
++	KUNIT_EXPECT_EQ(test, f->rec[4].b, TEST_PORT + 1);
++	KUNIT_EXPECT_EQ(test, f->rec[5].a, TEST_GFN);
++	KUNIT_EXPECT_EQ(test, f->rec[5].b, TEST_GFN + TEST_FRAMES - 1);
++	KUNIT_EXPECT_EQ(test, f->rec[6].a, 1);
++
++	f->nr = 0;
++	kunit_release_action(test, lend_test_destroy, lend);
++	KUNIT_ASSERT_EQ(test, f->nr, ARRAY_SIZE(close));
++	for (i = 0; i < ARRAY_SIZE(close); i++)
++		KUNIT_EXPECT_EQ(test, f->rec[i].kind, close[i]);
++
++	/* A failure after the window was registered unwinds in reverse. */
++	f->nr = 0;
++	f->fail_op = XEN_DMOP_set_ioreq_server_state;
++	KUNIT_EXPECT_EQ(test, PTR_ERR(lend_create(TEST_DOM, &arg)), -EIO);
++	KUNIT_ASSERT_EQ(test, f->nr, ARRAY_SIZE(open) + ARRAY_SIZE(close));
++	KUNIT_EXPECT_EQ(test, f->rec[ARRAY_SIZE(open) - 1].kind, REC_ENABLE);
++	for (i = 0; i < ARRAY_SIZE(close); i++)
++		KUNIT_EXPECT_EQ(test, f->rec[ARRAY_SIZE(open) + i].kind,
++				close[i]);
++}
++
++/*
++ * A port that could not be bound to an IRQ is closed exactly once: by the
++ * event channel code if it attached the port to an IRQ first (a failed port
++ * setup or request_irq()), else by privcmd (a port number it cannot track,
++ * no IRQ descriptor).  A port that the event channel code closed may
++ * already belong to another user.
++ */
++static void lend_test_bind_close(struct kunit *test)
++{
++	static const struct {
++		bool closes;
++		domid_t reuse_dom;
++		evtchn_port_t reuse_port;
++		unsigned int closed;
++		u32 status;
++	} cases[] = {
++		/* No IRQ descriptor: the port is still bound. */
++		{ false, 0, 0, 1, EVTCHNSTAT_closed },
++		/* request_irq() failed and closed the port... */
++		{ true, 0, 0, 0, EVTCHNSTAT_closed },
++		/* ...whose number another user then got. */
++		{ true, TEST_DOM + 1, TEST_PORT, 0, EVTCHNSTAT_interdomain },
++		{ true, TEST_DOM, TEST_PORT + 1, 0, EVTCHNSTAT_interdomain },
++	};
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = kunit_kzalloc(test, sizeof(*lend),
++						  GFP_KERNEL);
++	struct lend_vcpu v = { .irq = -1 };
++	unsigned int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, lend);
++	lend->domid = TEST_DOM;
++	v.lend = lend;
++	kunit_deactivate_static_stub(test, lend_bind_vcpu);
++	kunit_activate_static_stub(test, lend_evtchn_op, fake_evtchn_op);
++	kunit_activate_static_stub(test, lend_bind_irq, fake_bind_irq);
++
++	f->bind_irq = -ENOMEM;
++	for (i = 0; i < ARRAY_SIZE(cases); i++) {
++		f->nr = 0;
++		f->port.status = EVTCHNSTAT_closed;
++		f->bind_irq_closes = cases[i].closes;
++		f->reuse_dom = cases[i].reuse_dom;
++		f->reuse_port = cases[i].reuse_port;
++		KUNIT_EXPECT_EQ(test, lend_bind_vcpu(&v, TEST_PORT), -ENOMEM);
++		KUNIT_EXPECT_EQ_MSG(test, fake_count(f, REC_CLOSE),
++				    cases[i].closed, "case %u", i);
++		KUNIT_EXPECT_EQ_MSG(test, f->port.status, cases[i].status,
++				    "case %u", i);
++		KUNIT_EXPECT_EQ(test, v.irq, -1);
++	}
++
++	/* Bound: privcmd keeps the port and the IRQ. */
++	f->nr = 0;
++	f->port.status = EVTCHNSTAT_closed;
++	f->bind_irq = 42;
++	KUNIT_EXPECT_EQ(test, lend_bind_vcpu(&v, TEST_PORT), 0);
++	KUNIT_EXPECT_EQ(test, v.port, TEST_LOCAL_PORT);
++	KUNIT_EXPECT_EQ(test, v.irq, 42);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_CLOSE), 0);
++}
++
++static void lend_test_lookup_rcu(struct kunit *test)
++{
++	struct privcmd_lend *lend = lend_test_open(test);
++
++	/* lend_fault() reads the tree without lend->lock. */
++	KUNIT_EXPECT_TRUE(test, mt_in_rcu(&lend->gfns));
++}
++
++static void lend_test_free_page(void *page)
++{
++	__free_page(page);
++}
++
++static struct page *lend_test_page(struct kunit *test)
++{
++	struct page *page = alloc_page(GFP_KERNEL);
++
++	KUNIT_ASSERT_NOT_NULL(test, page);
++	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
++							lend_test_free_page,
++							page), 0);
++	return page;
++}
++
++#ifdef CONFIG_XEN_PV
++static void lend_test_pv_map(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = kunit_kzalloc(test, sizeof(*lend),
++						  GFP_KERNEL);
++	const xen_pfn_t mfn = 0x12345;
++	unsigned int level;
++	unsigned long va;
++	pte_t *ptep;
++
++	KUNIT_ASSERT_NOT_NULL(test, lend);
++	lend->domid = TEST_DOM;
++	lend->ioreq_page = lend_test_page(test);
++	/* A PV domain's linear map has 4 KiB PTEs; this kernel's may not. */
++	va = (unsigned long)page_address(lend->ioreq_page);
++	KUNIT_ASSERT_EQ(test, set_memory_4k(va, 1), 0);
++	ptep = lookup_address(va, &level);
++	KUNIT_ASSERT_EQ(test, level, PG_LEVEL_4K);
++
++	kunit_activate_static_stub(test, lend_mmu_update, fake_mmu_update);
++	KUNIT_EXPECT_EQ(test, lend_pv_map(lend, mfn), 0);
++	KUNIT_ASSERT_EQ(test, f->mmu_updates, 1);
++	/* A machine frame of the domain's page, not one of its GFNs. */
++	KUNIT_EXPECT_EQ(test, f->mmu.ptr & (sizeof(pte_t) - 1),
++			MMU_PT_UPDATE_NO_TRANSLATE);
++	KUNIT_EXPECT_EQ(test, f->mmu.ptr & ~(u64)(sizeof(pte_t) - 1),
++			arbitrary_virt_to_machine(ptep).maddr);
++	KUNIT_EXPECT_EQ(test, f->mmu.val, pte_val_ma(mfn_pte(mfn, PAGE_KERNEL)));
++	KUNIT_EXPECT_EQ(test, f->mmu_dom, TEST_DOM);
++}
++#endif
++
++static void lend_test_slot_checks(struct kunit *test)
++{
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 8, RW, SHARED);
++	unsigned long priv = lend_test_mmap(test, 2, RW,
++					    MAP_PRIVATE | MAP_ANONYMOUS);
++	unsigned long ro = lend_test_mmap(test, 2, PROT_READ, SHARED);
++	unsigned long next = shm + 4 * PAGE_SIZE;
++
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 4, shm),
++			0);
++	/* Overlapping frames, and a slot ID in use. */
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN + 3, 2,
++					     next), -EEXIST);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN + 8, 2,
++					     next), -EEXIST);
++	/* Misaligned, outside the window, or beyond the VMA. */
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN + 8, 2,
++					     next + 1), -EINVAL);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0,
++					     TEST_GFN + TEST_FRAMES - 1, 2,
++					     next), -EINVAL);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN - 1, 2,
++					     next), -EINVAL);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN + 8, 8,
++					     next), -EINVAL);
++	/* Unknown flags, reserved fields, operations and slot IDs. */
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 2, TEST_GFN + 8, 2,
++					     next), -EINVAL);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, 0, 1, 0, TEST_GFN + 8, 2,
++					     next), -EINVAL);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, LEND_MAX_SLOTS, 0,
++					     TEST_GFN + 8, 2, next), -EINVAL);
++	/* Private memory cannot be lent, nor read-only memory writable. */
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN + 8, 2,
++					     priv), -EOPNOTSUPP);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, PRIVCMD_LEND_F_WRITE,
++					     TEST_GFN + 8, 2, ro), -EACCES);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN + 8, 2,
++					     ro), 0);
++
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, DEL, 2, 0, 0, 0, 0), -ENOENT);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, DEL, 0, 0, TEST_GFN, 0, 0),
++			-EINVAL);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, DEL, 0, 0, 0, 0, 0), 0);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, DEL, 0, 0, 0, 0, 0), -ENOENT);
++	/* The frames of a deleted slot can be added again. */
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 3, 0, TEST_GFN + 3, 2,
++					     next), 0);
++}
++
++static void lend_test_wrong_mm(struct kunit *test)
++{
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 4, RW, SHARED);
++	struct mm_struct *mm = current->mm, *other;
++	int add, del;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 2, shm),
++			0);
++
++	other = mm_alloc();
++	KUNIT_ASSERT_NOT_NULL(test, other);
++	kthread_unuse_mm(mm);
++	kthread_use_mm(other);
++	add = lend_test_slot(lend, ADD, 1, 0, TEST_GFN + 2, 2,
++			     shm + 2 * PAGE_SIZE);
++	del = lend_test_slot(lend, DEL, 0, 0, 0, 0, 0);
++	kthread_unuse_mm(other);
++	kthread_use_mm(mm);
++	mmput(other);
++
++	KUNIT_EXPECT_EQ(test, add, -EPERM);
++	KUNIT_EXPECT_EQ(test, del, -EPERM);
++	KUNIT_EXPECT_NOT_NULL(test, xa_load(&lend->slots, 0));
++}
++
++static void lend_test_install_invalidate_revoke(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 4, RW, SHARED);
++	struct lend_slot *slot;
++	int map, revoke, remap;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, PRIVCMD_LEND_F_WRITE,
++					     TEST_GFN, 4, shm), 0);
++	slot = xa_load(&lend->slots, 0);
++	f->nr = 0;
++
++	/* A read fault lends the frame read-only. */
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 1, false),
++			IOREQ_FAULT_RETRY);
++	map = fake_find(f, REC_MAP, 0);
++	KUNIT_ASSERT_GE(test, map, 0);
++	KUNIT_EXPECT_EQ(test, f->rec[map].a, TEST_GFN + 1);
++	KUNIT_EXPECT_EQ(test, f->rec[map].b, XEN_LEND_F_CACHE_WB);
++	KUNIT_EXPECT_TRUE(test, test_bit(1, slot->resident));
++
++	/* The core MM zaps the page: Xen revoked it before madvise returns. */
++	KUNIT_ASSERT_EQ(test, do_madvise(current->mm, shm, 4 * PAGE_SIZE,
++					 MADV_DONTNEED), 0);
++	revoke = fake_find(f, REC_REVOKE, map);
++	KUNIT_ASSERT_GT(test, revoke, map);
++	KUNIT_EXPECT_EQ(test, f->rec[revoke].a, TEST_GFN + 1);
++	KUNIT_EXPECT_EQ(test, f->rec[revoke].b, 1);
++	KUNIT_EXPECT_FALSE(test, test_bit(1, slot->resident));
++
++	/* A write fault lends it again, writable. */
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 1, true),
++			IOREQ_FAULT_RETRY);
++	remap = fake_find(f, REC_MAP, revoke);
++	KUNIT_ASSERT_GT(test, remap, revoke);
++	KUNIT_EXPECT_EQ(test, f->rec[remap].b,
++			XEN_LEND_F_CACHE_WB | XEN_LEND_F_WRITABLE);
++	KUNIT_EXPECT_TRUE(test, test_bit(1, slot->rw));
++
++	/* Upgrading a read-only frame revokes it before lending it again. */
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 2, false),
++			IOREQ_FAULT_RETRY);
++	f->nr = 0;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 2, true),
++			IOREQ_FAULT_RETRY);
++	KUNIT_ASSERT_EQ(test, f->nr, 2);
++	KUNIT_EXPECT_EQ(test, f->rec[0].kind, REC_REVOKE);
++	KUNIT_EXPECT_EQ(test, f->rec[1].kind, REC_MAP);
++	KUNIT_EXPECT_EQ(test, f->rec[1].a, TEST_GFN + 2);
++
++	/* Deleting the slot revokes what it lent before it returns. */
++	f->nr = 0;
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, DEL, 0, 0, 0, 0, 0), 0);
++	KUNIT_ASSERT_EQ(test, f->nr, 1);
++	KUNIT_EXPECT_EQ(test, f->rec[0].kind, REC_REVOKE);
++	KUNIT_EXPECT_EQ(test, f->rec[0].a, TEST_GFN + 1);
++	KUNIT_EXPECT_EQ(test, f->rec[0].b, 2);
++}
++
++static void lend_test_revoke_batches(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long pages = 300;
++	unsigned long shm = lend_test_mmap(test, pages, RW, SHARED);
++	struct lend_slot *slot;
++	unsigned long i;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, pages,
++					     shm), 0);
++	slot = xa_load(&lend->slots, 0);
++	for (i = 0; i < pages; i++)
++		KUNIT_ASSERT_EQ(test, lend_fault(lend, TEST_GFN + i, false),
++				IOREQ_FAULT_RETRY);
++	f->nr = 0;
++
++	/* A blockable invalidation revokes in batches of at most 256. */
++	KUNIT_ASSERT_EQ(test, do_madvise(current->mm, shm, pages * PAGE_SIZE,
++					 MADV_DONTNEED), 0);
++	KUNIT_ASSERT_EQ(test, f->nr, 2);
++	KUNIT_EXPECT_EQ(test, f->rec[0].a, TEST_GFN);
++	KUNIT_EXPECT_EQ(test, f->rec[0].b, 256);
++	KUNIT_EXPECT_EQ(test, f->rec[1].a, TEST_GFN + 256);
++	KUNIT_EXPECT_EQ(test, f->rec[1].b, pages - 256);
++	KUNIT_EXPECT_TRUE(test, bitmap_empty(slot->resident, pages));
++}
++
++static void lend_test_stale_sequence(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 2, RW, SHARED);
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 2, shm),
++			0);
++	f->nr = 0;
++	f->invalidate_first_resolve = true;
++	kunit_activate_static_stub(test, lend_resolve, fake_resolve);
++
++	/* The first resolution is invalidated before it is installed. */
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++	kunit_deactivate_static_stub(test, lend_resolve);
++	KUNIT_EXPECT_EQ(test, f->resolves, 2);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 1);
++	KUNIT_EXPECT_FALSE(test, f->stale_map);
++}
++
++static void lend_test_nonblockable(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long pages = 2 * LEND_REVOKE_BATCH;
++	unsigned long shm = lend_test_mmap(test, pages, RW, SHARED);
++	struct mmu_notifier_range range = {
++		.mm = current->mm,
++		.start = shm,
++		.end = shm + pages * PAGE_SIZE,
++		.event = MMU_NOTIFY_CLEAR,
++	};
++	struct lend_slot *slot;
++	unsigned long seq;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, pages,
++					     shm), 0);
++	slot = xa_load(&lend->slots, 0);
++	KUNIT_ASSERT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++	KUNIT_ASSERT_EQ(test, lend_fault(lend, TEST_GFN + LEND_REVOKE_BATCH,
++					 false), IOREQ_FAULT_RETRY);
++	seq = READ_ONCE(slot->notifier.invalidate_seq);
++	f->nr = 0;
++
++	/* A contended lock, or more than one batch: no side effect. */
++	mutex_lock(&slot->lock);
++	KUNIT_EXPECT_FALSE(test, lend_invalidate(&slot->notifier, &range,
++						 seq + 2));
++	mutex_unlock(&slot->lock);
++	KUNIT_EXPECT_FALSE(test, lend_invalidate(&slot->notifier, &range,
++						 seq + 2));
++	KUNIT_EXPECT_EQ(test, f->nr, 0);
++	KUNIT_EXPECT_EQ(test, READ_ONCE(slot->notifier.invalidate_seq), seq);
++	KUNIT_EXPECT_TRUE(test, test_bit(0, slot->resident));
++	KUNIT_EXPECT_TRUE(test, test_bit(LEND_REVOKE_BATCH, slot->resident));
++
++	/* One batch: revoked by one hypercall. */
++	range.end = shm + LEND_REVOKE_BATCH * PAGE_SIZE;
++	KUNIT_EXPECT_TRUE(test, lend_invalidate(&slot->notifier, &range,
++						seq + 2));
++	KUNIT_ASSERT_EQ(test, f->nr, 1);
++	KUNIT_EXPECT_EQ(test, f->rec[0].kind, REC_REVOKE);
++	KUNIT_EXPECT_EQ(test, f->rec[0].a, TEST_GFN);
++	KUNIT_EXPECT_EQ(test, f->rec[0].b, 1);
++	KUNIT_EXPECT_FALSE(test, test_bit(0, slot->resident));
++	KUNIT_EXPECT_TRUE(test, test_bit(LEND_REVOKE_BATCH, slot->resident));
++	KUNIT_EXPECT_EQ(test, READ_ONCE(slot->notifier.invalidate_seq), seq + 2);
++}
++
++static void lend_test_fault_policy(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 4, RW, SHARED);
++	struct lend_slot *slot;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 4, shm),
++			0);
++	slot = xa_load(&lend->slots, 0);
++	f->nr = 0;
++
++	/* Writes to a read-only slot and accesses outside every slot fail. */
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, true),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 4, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 0);
++
++	/* Unmapping the memory revokes its frames and fails them for good. */
++	KUNIT_ASSERT_EQ(test, lend_fault(lend, TEST_GFN + 2, false),
++			IOREQ_FAULT_RETRY);
++	KUNIT_ASSERT_EQ(test, vm_munmap(shm, 4 * PAGE_SIZE), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REVOKE), 1);
++	KUNIT_EXPECT_TRUE(test, test_bit(2, slot->lost));
++
++	/* New memory at the same address is not the memory of the slot. */
++	KUNIT_ASSERT_EQ(test, kunit_vm_mmap(test, NULL, shm, 4 * PAGE_SIZE, RW,
++					    SHARED | MAP_FIXED, 0), shm);
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 2, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 1);
++}
++
++static void lend_test_claim_reply(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 1, RW, SHARED);
++	struct lend_vcpu *v = &lend->vcpus[1];
++	struct ioreq *req = &lend->ioreq[1];
++	int queue, map, reply;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 1, shm),
++			0);
++	f->nr = 0;
++	req->addr = ((u64)TEST_GFN << XEN_PAGE_SHIFT) | 0x123;
++	req->dir = IOREQ_READ;
++	req->type = IOREQ_TYPE_FAULT;
++	req->count = 1;
++	req->state = STATE_IOREQ_READY;
++
++	KUNIT_EXPECT_TRUE(test, lend_claim(v));
++	KUNIT_EXPECT_EQ(test, (unsigned int)req->state, STATE_IOREQ_INPROCESS);
++	KUNIT_EXPECT_FALSE(test, lend_claim(v));
++	queue = fake_find(f, REC_QUEUE, 0);
++	KUNIT_ASSERT_EQ(test, queue, 0);
++	KUNIT_EXPECT_EQ(test, f->rec[queue].b, TEST_GFN);
++
++	/* The worker, run here so that the test double stays in place. */
++	lend_fault_work(&v->work);
++	KUNIT_EXPECT_EQ(test, (unsigned int)req->state, STATE_IORESP_READY);
++	KUNIT_EXPECT_EQ(test, req->data, IOREQ_FAULT_RETRY);
++	map = fake_find(f, REC_MAP, queue);
++	reply = fake_find(f, REC_REPLY, queue);
++	KUNIT_EXPECT_GT(test, map, queue);
++	KUNIT_EXPECT_GT(test, reply, map);
++	KUNIT_EXPECT_EQ(test, f->rec[reply].a, 1);
++
++	/* Other requests are answered at once, without a worker. */
++	f->nr = 0;
++	req->type = IOREQ_TYPE_INVALIDATE;
++	req->state = STATE_IOREQ_READY;
++	KUNIT_EXPECT_TRUE(test, lend_claim(v));
++	KUNIT_EXPECT_EQ(test, (unsigned int)req->state, STATE_IORESP_READY);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_QUEUE), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REPLY), 1);
++}
++
++static void lend_test_add_unwind(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 2, RW, SHARED);
++
++	f->nr = 0;
++	/* Indexing the slot fails: no worker ever found it. */
++	kunit_activate_static_stub(test, lend_slot_index,
++				   fake_slot_index_fails);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 2, shm),
++			-ENOMEM);
++	kunit_deactivate_static_stub(test, lend_slot_index);
++	KUNIT_EXPECT_EQ(test, f->add_reply, IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 0);
++	KUNIT_EXPECT_NULL(test, mtree_load(&lend->gfns, TEST_GFN));
++	KUNIT_EXPECT_NULL(test, xa_load(&lend->slots, 0));
++
++	/* Publishing it fails: nor here, and its ID is free again. */
++	f->add_reply = 0;
++	kunit_activate_static_stub(test, lend_slot_publish,
++				   fake_slot_publish_fails);
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 2, shm),
++			-ENOMEM);
++	kunit_deactivate_static_stub(test, lend_slot_publish);
++	KUNIT_EXPECT_EQ(test, f->add_reply, IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 0);
++	KUNIT_EXPECT_NULL(test, mtree_load(&lend->gfns, TEST_GFN));
++	KUNIT_EXPECT_NULL(test, xa_load(&lend->slots, 0));
++
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 2, shm),
++			0);
++}
++
++static void lend_test_cache_class(struct kunit *test)
++{
++	static const struct {
++		enum page_cache_mode mode;
++		int rc;
++		u16 flags;
++	} modes[] = {
++		{ _PAGE_CACHE_MODE_WB, 0, XEN_LEND_F_CACHE_WB },
++		{ _PAGE_CACHE_MODE_WC, 0, XEN_LEND_F_CACHE_WC },
++		{ _PAGE_CACHE_MODE_UC_MINUS, 0, XEN_LEND_F_CACHE_UC },
++		{ _PAGE_CACHE_MODE_UC, 0, XEN_LEND_F_CACHE_UC },
++		{ _PAGE_CACHE_MODE_WT, -EOPNOTSUPP, 0 },
++		{ _PAGE_CACHE_MODE_WP, -EOPNOTSUPP, 0 },
++	};
++	/* A frame of system RAM, and the local APIC's MMIO frame. */
++	const unsigned long pfns[] = {
++		page_to_pfn(lend_test_page(test)),
++		APIC_DEFAULT_PHYS_BASE >> PAGE_SHIFT,
++	};
++	struct lend_frame frame;
++	unsigned int i, kind, write;
++	int rc;
++
++	for (kind = 0; kind < ARRAY_SIZE(pfns); kind++) {
++		for (i = 0; i < ARRAY_SIZE(modes); i++) {
++			for (write = 0; write < 2; write++) {
++				frame = (struct lend_frame){
++					.pfn = pfns[kind],
++					.prot = __pgprot(cachemode2protval(modes[i].mode)),
++				};
++				rc = lend_classify(&frame, write);
++				KUNIT_EXPECT_EQ_MSG(test, rc, modes[i].rc,
++						    "%s mode %d", kind ? "MMIO" : "RAM",
++						    modes[i].mode);
++				if (rc || modes[i].rc)
++					continue;
++				KUNIT_EXPECT_EQ_MSG(test, frame.flags,
++						    modes[i].flags |
++						    (write ? XEN_LEND_F_WRITABLE : 0),
++						    "%s mode %d", kind ? "MMIO" : "RAM",
++						    modes[i].mode);
++				KUNIT_EXPECT_EQ(test, frame.iomem, kind == 1);
++				KUNIT_EXPECT_EQ(test, frame.xen_frame, pfns[kind]);
++			}
++		}
++	}
++
++	/* shmem is RAM, mapped write-back; nothing else. */
++	frame = (struct lend_frame){
++		.pfn = pfns[0], .prot = PAGE_KERNEL, .shmem = true,
++	};
++	KUNIT_EXPECT_EQ(test, lend_classify(&frame, false), 0);
++	KUNIT_EXPECT_EQ(test, frame.flags, XEN_LEND_F_CACHE_WB);
++	frame = (struct lend_frame){
++		.pfn = pfns[1], .prot = PAGE_KERNEL, .shmem = true,
++	};
++	KUNIT_EXPECT_EQ(test, lend_classify(&frame, false), -EFAULT);
++}
++
++static void lend_test_pmd_leaf(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	struct follow_pfnmap_args args = {};
++	struct lend_test_dev *dev;
++	unsigned long base;
++	int map, rc;
++
++	if (!IS_ENABLED(CONFIG_TRANSPARENT_HUGEPAGE))
++		kunit_skip(test, "PMD leaves need CONFIG_TRANSPARENT_HUGEPAGE");
++	dev = lend_test_dev(test, PMD_ORDER, true);
++	base = ALIGN(lend_test_dev_mmap_range(test, dev, 2 * PMD_SIZE,
++					      PROT_READ, MAP_SHARED),
++		     PMD_SIZE);
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN,
++					     PTRS_PER_PMD, base), 0);
++	f->nr = 0;
++
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 3, false),
++			IOREQ_FAULT_RETRY);
++	map = fake_find(f, REC_MAP, 0);
++	KUNIT_ASSERT_GE(test, map, 0);
++	KUNIT_EXPECT_EQ(test, f->rec[map].b, XEN_LEND_F_CACHE_WC);
++	KUNIT_EXPECT_EQ(test, f->last_frame, page_to_pfn(dev->pages) + 3);
++
++	/* It was a WC PMD leaf: PAT in bit 12, PSE in bit 7. */
++	mmap_read_lock(current->mm);
++	args.vma = vma_lookup(current->mm, base);
++	args.address = base + 3 * PAGE_SIZE;
++	rc = follow_pfnmap_start(&args);
++	if (!rc)
++		follow_pfnmap_end(&args);
++	mmap_read_unlock(current->mm);
++	KUNIT_ASSERT_EQ(test, rc, 0);
++	KUNIT_EXPECT_EQ(test, args.addr_mask, PMD_MASK);
++	KUNIT_EXPECT_TRUE(test, pgprot_val(args.pgprot) & _PAGE_PSE);
++	KUNIT_EXPECT_EQ(test, dev->faults, 1);
++}
++
++static void lend_test_pfnmap_admission(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	struct lend_test_dev *dev = lend_test_dev(test, 0, false);
++	unsigned long addr[] = {
++		lend_test_dev_mmap_range(test, dev, PAGE_SIZE, PROT_READ,
++					 MAP_SHARED),
++		lend_test_dev_mmap_range(test, dev, PAGE_SIZE, PROT_READ,
++					 MAP_PRIVATE),
++		lend_test_special(test, dev, 0),
++		lend_test_special(test, dev, VM_SHARED | VM_MAYSHARE),
++	};
++	struct lend_slot slot = { .nr = 1, .pfnmap = true };
++	unsigned int i;
++	int rc;
++
++	f->nr = 0;
++	/* Only the shared mapping of the device file is lent. */
++	for (i = 0; i < ARRAY_SIZE(addr); i++)
++		KUNIT_EXPECT_EQ_MSG(test, lend_test_slot(lend, ADD, i, 0,
++							 TEST_GFN + i, 1,
++							 addr[i]),
++				    i ? -EOPNOTSUPP : 0, "mapping %u", i);
++	for (i = 0; i < ARRAY_SIZE(addr); i++)
++		KUNIT_EXPECT_EQ_MSG(test, lend_fault(lend, TEST_GFN + i, false),
++				    i ? IOREQ_FAULT_FAIL : IOREQ_FAULT_RETRY,
++				    "mapping %u", i);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 1);
++
++	/* Found at a slot's address on a fault, the others fail it too. */
++	for (i = 0; i < ARRAY_SIZE(addr); i++) {
++		slot.uaddr = addr[i];
++		mmap_read_lock(current->mm);
++		rc = lend_check_vma(&slot, vma_lookup(current->mm, addr[i]),
++				    false);
++		mmap_read_unlock(current->mm);
++		KUNIT_EXPECT_EQ_MSG(test, rc, i ? -EFAULT : 0, "mapping %u", i);
++	}
++}
++
++static void lend_test_pfnmap_fixup(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	struct lend_test_dev *dev = lend_test_dev(test, 2, false);
++	unsigned long addr = lend_test_dev_mmap_range(test, dev, 4 * PAGE_SIZE,
++						      RW, MAP_SHARED);
++	int map;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, PRIVCMD_LEND_F_WRITE,
++					     TEST_GFN, 4, addr), 0);
++	f->nr = 0;
++
++	/* The driver maps the frame on a fault for the worker, a remote one. */
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 1);
++	KUNIT_EXPECT_EQ(test, f->last_frame, page_to_pfn(dev->pages));
++	KUNIT_EXPECT_EQ(test, dev->faults, 1);
++	KUNIT_EXPECT_EQ(test, dev->remote, dev->faults);
++
++	/* A driver that maps nothing: the access fails after a few faults. */
++	dev->no_pte = true;
++	dev->faults = 0;
++	dev->remote = 0;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 1, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_GE(test, dev->faults, 1);
++	KUNIT_EXPECT_LE(test, dev->faults, 3);
++
++	/* A driver that keeps the PTE read-only: a write fails the same way. */
++	dev->no_pte = false;
++	dev->read_only = true;
++	dev->faults = 0;
++	dev->remote = 0;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 2, true),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_GE(test, dev->faults, 1);
++	KUNIT_EXPECT_LE(test, dev->faults, 3);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 1);
++
++	/* Once the driver makes the PTE writable, the frame is lent so. */
++	dev->read_only = false;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 2, true),
++			IOREQ_FAULT_RETRY);
++	map = fake_find(f, REC_MAP, 1);
++	KUNIT_ASSERT_GT(test, map, 0);
++	KUNIT_EXPECT_EQ(test, f->rec[map].b,
++			XEN_LEND_F_CACHE_WB | XEN_LEND_F_WRITABLE);
++	KUNIT_EXPECT_EQ(test, dev->remote, dev->faults);
++}
++
++static void lend_test_classify_locked(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 1, RW, SHARED);
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, 1, shm),
++			0);
++	f->nr = 0;
++	f->slot = xa_load(&lend->slots, 0);
++	/* The core MM frees the page right after it was looked up. */
++	f->invalidate_first_resolve = true;
++	kunit_activate_static_stub(test, lend_resolve, fake_resolve);
++	kunit_activate_static_stub(test, lend_classify, fake_classify);
++
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++	kunit_deactivate_static_stub(test, lend_resolve);
++	KUNIT_EXPECT_EQ(test, f->stale_classifies, 0);
++	KUNIT_EXPECT_EQ(test, f->resolves, 2);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 1);
++	KUNIT_EXPECT_FALSE(test, f->stale_map);
++}
++
++static void lend_test_read_required(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	struct lend_test_dev *dev = lend_test_dev(test, 0, false);
++	unsigned long addr = lend_test_dev_mmap_range(test, dev, PAGE_SIZE, RW,
++						      MAP_SHARED);
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, PRIVCMD_LEND_F_WRITE,
++					     TEST_GFN, 1, addr), 0);
++	f->nr = 0;
++	/* The VMA as mprotect(PROT_WRITE) leaves it: writable, unreadable. */
++	mmap_write_lock(current->mm);
++	vm_flags_clear(vma_lookup(current->mm, addr), VM_READ);
++	mmap_write_unlock(current->mm);
++
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, true),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_MAP), 0);
++}
++
++static void lend_test_revoke_errors(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *gone = lend_test_open(test);
++	struct privcmd_lend *odd = lend_test_open(test);
++	unsigned long shm = lend_test_mmap(test, 2, RW, SHARED);
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(gone, ADD, 0, 0, TEST_GFN, 1, shm),
++			0);
++	KUNIT_ASSERT_EQ(test, lend_test_slot(odd, ADD, 0, 0, TEST_GFN, 1,
++					     shm + PAGE_SIZE), 0);
++	KUNIT_ASSERT_EQ(test, lend_fault(gone, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++	KUNIT_ASSERT_EQ(test, lend_fault(odd, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++	f->fail_op = XEN_DMOP_lend_revoke;
++
++	/* -ESRCH: Xen has torn the window of a dying domain down. */
++	f->fail_rc = -ESRCH;
++	f->nr = 0;
++	KUNIT_EXPECT_EQ(test, lend_test_slot(gone, DEL, 0, 0, 0, 0, 0), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REVOKE), 1);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_SHUTDOWN), 0);
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(gone->dead));
++
++	/* Any other error may leave the frame lent: the domain is stopped. */
++	f->fail_rc = -ENOENT;
++	f->nr = 0;
++	KUNIT_EXPECT_EQ(test, lend_test_slot(odd, DEL, 0, 0, 0, 0, 0), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REVOKE), 1);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_SHUTDOWN), 1);
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(odd->dead));
++	f->fail_op = 0;
++}
++
++/*
++ * The revocation contract privcmd relies on, as Xen's dm_op.h states it:
++ * until Xen has torn the window of a dying domain down, XEN_DMOP_lend_revoke
++ * revokes as usual and returns 0, so later invalidations are revoked too;
++ * -ESRCH means that the teardown is complete and ends the window; any other
++ * error may leave a frame lent and stops the domain.
++ */
++static void lend_test_revoke_contract(struct kunit *test)
++{
++	static const int errors[] = { -ENOENT, -EINVAL, -EBUSY, -EIO };
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	unsigned long pages = 300;
++	unsigned long shm = lend_test_mmap(test, pages + ARRAY_SIZE(errors),
++					   RW, SHARED);
++	struct privcmd_lend *odd;
++	struct lend_slot *slot;
++	unsigned long addr, i;
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, 0, TEST_GFN, pages,
++					     shm), 0);
++	slot = xa_load(&lend->slots, 0);
++	for (i = 0; i < pages; i++)
++		KUNIT_ASSERT_EQ(test, lend_fault(lend, TEST_GFN + i, false),
++				IOREQ_FAULT_RETRY);
++
++	/* 0, also while Xen tears a dying domain down: the window stays. */
++	f->nr = 0;
++	KUNIT_ASSERT_EQ(test, do_madvise(current->mm, shm, PAGE_SIZE,
++					 MADV_DONTNEED), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REVOKE), 1);
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(lend->dead));
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_RETRY);
++
++	/* Later invalidations are revoked through Xen as well. */
++	f->nr = 0;
++	KUNIT_ASSERT_EQ(test, do_madvise(current->mm, shm + PAGE_SIZE,
++					 (pages - 1) * PAGE_SIZE,
++					 MADV_DONTNEED), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REVOKE), 2);
++	KUNIT_EXPECT_EQ(test, bitmap_weight(slot->resident, pages), 1);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_SHUTDOWN), 0);
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(lend->dead));
++
++	/* -ESRCH: the teardown is complete, which ends the window. */
++	f->fail_op = XEN_DMOP_lend_revoke;
++	f->fail_rc = -ESRCH;
++	f->nr = 0;
++	KUNIT_ASSERT_EQ(test, do_madvise(current->mm, shm, PAGE_SIZE,
++					 MADV_DONTNEED), 0);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_REVOKE), 1);
++	KUNIT_EXPECT_EQ(test, fake_count(f, REC_SHUTDOWN), 0);
++	KUNIT_EXPECT_TRUE(test, bitmap_empty(slot->resident, pages));
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(lend->dead));
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 1, false),
++			IOREQ_FAULT_FAIL);
++	addr = shm + pages * PAGE_SIZE;
++	KUNIT_EXPECT_EQ(test, lend_test_slot(lend, ADD, 1, 0, TEST_GFN + pages,
++					     1, addr), -ESRCH);
++
++	/* Any other error may leave the frame lent: the domain is stopped. */
++	for (i = 0; i < ARRAY_SIZE(errors); i++) {
++		addr = shm + (pages + i) * PAGE_SIZE;
++		f->fail_op = 0;
++		odd = lend_test_open(test);
++		KUNIT_ASSERT_EQ(test, lend_test_slot(odd, ADD, 0, 0, TEST_GFN,
++						     1, addr), 0);
++		KUNIT_ASSERT_EQ(test, lend_fault(odd, TEST_GFN, false),
++				IOREQ_FAULT_RETRY);
++		f->fail_op = XEN_DMOP_lend_revoke;
++		f->fail_rc = errors[i];
++		f->nr = 0;
++		KUNIT_ASSERT_EQ(test, do_madvise(current->mm, addr, PAGE_SIZE,
++						 MADV_DONTNEED), 0);
++		KUNIT_EXPECT_EQ_MSG(test, fake_count(f, REC_REVOKE), 1,
++				    "error %d", errors[i]);
++		KUNIT_EXPECT_EQ_MSG(test, fake_count(f, REC_SHUTDOWN), 1,
++				    "error %d", errors[i]);
++		KUNIT_EXPECT_TRUE_MSG(test, READ_ONCE(odd->dead), "error %d",
++				      errors[i]);
++	}
++	f->fail_op = 0;
++}
++
++static void lend_test_probe(void *data, u64 window, u64 gen, u64 gfn,
++			    bool write, bool iomem, u64 frame, int rc,
++			    const char *reason)
++{
++	struct lend_fake *f = data;
++
++	strscpy(f->reason, reason, sizeof(f->reason));
++}
++
++static void lend_test_unprobe(void *data)
++{
++	unregister_trace_privcmd_lend_resolve(lend_test_probe, data);
++	tracepoint_synchronize_unregister();
++}
++
++static void lend_test_refusal_trace(struct kunit *test)
++{
++	struct lend_fake *f = test->priv;
++	struct privcmd_lend *lend = lend_test_open(test);
++	struct lend_test_dev *dev = lend_test_dev(test, 1, false);
++	unsigned long addr = lend_test_dev_mmap_range(test, dev, 2 * PAGE_SIZE,
++						      RW, MAP_SHARED);
++
++	KUNIT_ASSERT_EQ(test, lend_test_slot(lend, ADD, 0, PRIVCMD_LEND_F_WRITE,
++					     TEST_GFN, 2, addr), 0);
++	KUNIT_ASSERT_EQ(test, register_trace_privcmd_lend_resolve(lend_test_probe,
++								  f), 0);
++	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test, lend_test_unprobe,
++							f), 0);
++
++	dev->no_pte = true;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_STREQ(test, f->reason, "no-pte");
++	dev->no_pte = false;
++	dev->read_only = true;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 1, true),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_STREQ(test, f->reason, "read-only-pte");
++	dev->read_only = false;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN + 1, true),
++			IOREQ_FAULT_RETRY);
++	KUNIT_EXPECT_STREQ(test, f->reason, "none");
++
++	/* Write-through and write-protected PTEs have no Xen cache type. */
++	f->cache_pfn = page_to_pfn(dev->pages);
++	kunit_activate_static_stub(test, lend_resolve, fake_resolve_cache);
++	f->cache = _PAGE_CACHE_MODE_WT;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_STREQ(test, f->reason, "cache-wt");
++	f->cache = _PAGE_CACHE_MODE_WP;
++	KUNIT_EXPECT_EQ(test, lend_fault(lend, TEST_GFN, false),
++			IOREQ_FAULT_FAIL);
++	KUNIT_EXPECT_STREQ(test, f->reason, "cache-wp");
++	kunit_deactivate_static_stub(test, lend_resolve);
++}
++
++static struct kunit_case lend_test_cases[] = {
++	KUNIT_CASE(lend_test_uapi_layout),
++	KUNIT_CASE(lend_test_ioctl_dispatch),
++	KUNIT_CASE(lend_test_open_checks),
++	KUNIT_CASE(lend_test_open_order),
++	KUNIT_CASE(lend_test_bind_close),
++	KUNIT_CASE(lend_test_lookup_rcu),
++#ifdef CONFIG_XEN_PV
++	KUNIT_CASE(lend_test_pv_map),
++#endif
++	KUNIT_CASE(lend_test_slot_checks),
++	KUNIT_CASE(lend_test_wrong_mm),
++	KUNIT_CASE(lend_test_add_unwind),
++	KUNIT_CASE(lend_test_install_invalidate_revoke),
++	KUNIT_CASE(lend_test_revoke_batches),
++	KUNIT_CASE(lend_test_revoke_errors),
++	KUNIT_CASE(lend_test_revoke_contract),
++	KUNIT_CASE(lend_test_stale_sequence),
++	KUNIT_CASE(lend_test_classify_locked),
++	KUNIT_CASE(lend_test_nonblockable),
++	KUNIT_CASE(lend_test_fault_policy),
++	KUNIT_CASE(lend_test_cache_class),
++	KUNIT_CASE(lend_test_pmd_leaf),
++	KUNIT_CASE(lend_test_pfnmap_admission),
++	KUNIT_CASE(lend_test_pfnmap_fixup),
++	KUNIT_CASE(lend_test_read_required),
++	KUNIT_CASE(lend_test_refusal_trace),
++	KUNIT_CASE(lend_test_claim_reply),
++	{}
++};
++
++static struct kunit_suite lend_test_suite = {
++	.name = "xen_privcmd_lend",
++	.init = lend_test_init,
++	.test_cases = lend_test_cases,
++};
++
++kunit_test_suite(lend_test_suite);
+diff --git a/drivers/xen/privcmd-lend.c b/drivers/xen/privcmd-lend.c
+index 91626fb28..9031de6f6 100644
+--- a/drivers/xen/privcmd-lend.c
++++ b/drivers/xen/privcmd-lend.c
+@@ -48,6 +48,8 @@
+ #include <linux/workqueue.h>
+ #include <linux/xarray.h>
+ 
++#include <kunit/static_stub.h>
++
+ #include <asm/xen/hypercall.h>
+ #include <asm/xen/hypervisor.h>
+ #include <asm/xen/page.h>
+@@ -189,6 +191,8 @@ static int lend_dm_op(domid_t domid, struct lend_dm_op *op)
+ {
+ 	struct xen_dm_op_buf buf;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_dm_op, domid, op);
++
+ 	set_xen_guest_handle(buf.h, op);
+ 	buf.size = sizeof(*op);
+ 	return HYPERVISOR_dm_op(domid, 1, &buf);
+@@ -221,6 +225,8 @@ static int lend_hyp_map(struct privcmd_lend *lend, u64 gfn,
+ 	int err = 0;
+ 	int rc;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_hyp_map, lend, gfn, frame, flags);
++
+ 	set_xen_guest_handle(xatp.idxs, &frame);
+ 	set_xen_guest_handle(xatp.gpfns, &gpfn);
+ 	set_xen_guest_handle(xatp.errs, &err);
+@@ -267,6 +273,8 @@ static void lend_quarantine(struct privcmd_lend *lend, int rc)
+ #ifdef CONFIG_XEN_PV
+ static int lend_mmu_update(struct mmu_update *u, domid_t domid)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_mmu_update, u, domid);
++
+ 	return HYPERVISOR_mmu_update(u, 1, NULL, domid);
+ }
+ 
+@@ -323,6 +331,8 @@ static int lend_map_ioreq_page(struct privcmd_lend *lend)
+ 	xen_pfn_t frame = 0;
+ 	int rc;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_map_ioreq_page, lend);
++
+ 	rc = xen_alloc_unpopulated_pages(1, &lend->ioreq_page);
+ 	if (rc)
+ 		return rc;
+@@ -355,6 +365,8 @@ static void lend_unmap_ioreq_page(struct privcmd_lend *lend)
+ 	};
+ 	int rc;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_unmap_ioreq_page, lend);
++
+ 	if (xen_pv_domain()) {
+ 		rc = lend_pv_unmap(lend);
+ 	} else {
+@@ -371,6 +383,8 @@ static void lend_unmap_ioreq_page(struct privcmd_lend *lend)
+ 
+ static void lend_notify(struct lend_vcpu *v)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_notify, v);
++
+ 	notify_remote_via_evtchn(v->port);
+ 	xen_irq_lateeoi(v->irq, 0);
+ }
+@@ -389,6 +403,8 @@ static void lend_reply(struct lend_vcpu *v, u32 reply)
+ 
+ static void lend_queue(struct lend_vcpu *v)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_queue, v);
++
+ 	queue_work(v->lend->wq, &v->work);
+ }
+ 
+@@ -433,11 +449,15 @@ static irqreturn_t lend_interrupt(int irq, void *dev_id)
+ 
+ static int lend_evtchn_op(int cmd, void *arg)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_evtchn_op, cmd, arg);
++
+ 	return HYPERVISOR_event_channel_op(cmd, arg);
+ }
+ 
+ static int lend_bind_irq(struct lend_vcpu *v, evtchn_port_t port)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_bind_irq, v, port);
++
+ 	return bind_evtchn_to_irqhandler_lateeoi(port, lend_interrupt, 0,
+ 						 "privcmd-lend", v);
+ }
+@@ -478,6 +498,8 @@ static int lend_bind_vcpu(struct lend_vcpu *v, evtchn_port_t remote_port)
+ 	};
+ 	int irq, rc;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_bind_vcpu, v, remote_port);
++
+ 	rc = lend_evtchn_op(EVTCHNOP_bind_interdomain, &bind);
+ 	if (rc)
+ 		return rc;
+@@ -628,6 +650,8 @@ static int lend_classify(struct lend_frame *f, bool write)
+ 	unsigned long cache = pgprot_val(f->prot) & _PAGE_CACHE_MASK;
+ 	unsigned long mfn;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_classify, f, write);
++
+ 	if (is_zero_pfn(f->pfn))
+ 		return -EFAULT;
+ 
+@@ -681,6 +705,8 @@ static int lend_resolve(struct lend_slot *slot, unsigned long addr,
+ 	struct vm_area_struct *vma;
+ 	int rc;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(lend_resolve, slot, addr, write, seq, frame);
++
+ 	memset(frame, 0, sizeof(*frame));
+ 	mmap_read_lock(mm);
+ 	vma = vma_lookup(mm, addr);
+@@ -943,12 +969,16 @@ static void lend_slot_kill(struct lend_slot *slot)
+ /* Only slot changes, under lend->lock, look slots up by ID. */
+ static int lend_slot_index(struct privcmd_lend *lend, struct lend_slot *slot)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_slot_index, lend, slot);
++
+ 	return xa_insert(&lend->slots, slot->id, slot, GFP_KERNEL);
+ }
+ 
+ /* From here on, fault workers can find the slot. */
+ static int lend_slot_publish(struct privcmd_lend *lend, struct lend_slot *slot)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(lend_slot_publish, lend, slot);
++
+ 	return mtree_store_range(&lend->gfns, slot->gfn,
+ 				 slot->gfn + slot->nr - 1, slot, GFP_KERNEL);
+ }
+@@ -1324,3 +1354,7 @@ long privcmd_lend_open(domid_t restriction, void __user *udata)
+ 	fd_install(fd, file);
+ 	return fd;
+ }
++
++#if IS_ENABLED(CONFIG_XEN_PRIVCMD_LEND_KUNIT_TEST)
++#include "privcmd-lend-test.c"
++#endif
+-- 
+2.52.0
+

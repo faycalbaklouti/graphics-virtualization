@@ -1,0 +1,14 @@
+# negative control at de92b31720a6628c2a275dbb89212c2134835c94: drop __user from the ioctl argument cast
+diff --git a/drivers/xen/privcmd-lend.c b/drivers/xen/privcmd-lend.c
+index 9031de6f6..c62efe980 100644
+--- a/drivers/xen/privcmd-lend.c
++++ b/drivers/xen/privcmd-lend.c
+@@ -1314 +1314 @@ static long lend_ioctl(struct file *file, unsigned int cmd, unsigned long data)
+-	if (copy_from_user(&arg, (void __user *)data, sizeof(arg)))
++	if (copy_from_user(&arg, (void *)data, sizeof(arg)))
++ make -j6 O=build/sparse-lend C=1 drivers/xen/
+  CHECK   drivers/xen/privcmd-lend.c
+/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/linux/drivers/xen/privcmd-lend.c:1314:35: warning: incorrect type in argument 2 (different address spaces)
+# restored (0 diff lines); + make -j6 O=build/sparse-lend C=1 drivers/xen/
+  CHECK   drivers/xen/privcmd-lend.c
+grep exit=0 (CHECK line without a warning: rebuilt, no warning)

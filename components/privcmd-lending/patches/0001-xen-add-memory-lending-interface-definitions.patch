@@ -1,0 +1,342 @@
+From 20243117089e8e1af741c48de1bae72f43fb7b89 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:11:37 +0000
+Subject: [PATCH 1/3] xen: add memory lending interface definitions
+
+Add the definitions of the proposed Xen memory lending interface to the
+interface headers, as the Xen series that proposes it defines them:
+
+- XEN_DMOP_IOREQ_SERVER_LENDING, a flag of XEN_DMOP_create_ioreq_server
+  in its former padding, creates a memory lending IOREQ server;
+- XEN_DMOP_IO_RANGE_LEND registers the lending window of that server;
+- XENMAPSPACE_lend lends a frame into the window, with the XEN_LEND_F_*
+  flags in the new lend_flags member of struct xen_add_to_physmap_range;
+- XEN_DMOP_lend_revoke revokes lent frames;
+- IOREQ_TYPE_FAULT with the IOREQ_FAULT_* replies reports an access to a
+  frame of the window that is not lent.
+
+Also add the existing dm_op definitions that a kernel user of the
+interface needs: creating, setting up and destroying an IOREQ server,
+reading the number of vCPUs of a domain and shutting a domain down.
+
+The text is Xen's, with leading spaces turned into tabs, the structure
+typedefs left out and uint64_aligned_t spelt uint64_t.  The layouts of
+struct xen_dm_op_create_ioreq_server and struct xen_add_to_physmap_range
+do not change.  The numbers are a draft that Xen has not allocated.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ include/xen/interface/hvm/dm_op.h | 199 ++++++++++++++++++++++++++++++
+ include/xen/interface/hvm/ioreq.h |  20 +++
+ include/xen/interface/memory.h    |  40 +++++-
+ 3 files changed, 258 insertions(+), 1 deletion(-)
+
+diff --git a/include/xen/interface/hvm/dm_op.h b/include/xen/interface/hvm/dm_op.h
+index 08d972f87..045ccb9bd 100644
+--- a/include/xen/interface/hvm/dm_op.h
++++ b/include/xen/interface/hvm/dm_op.h
+@@ -6,6 +6,205 @@
+ #ifndef __XEN_PUBLIC_HVM_DM_OP_H__
+ #define __XEN_PUBLIC_HVM_DM_OP_H__
+ 
++typedef uint16_t ioservid_t;
++
++/*
++ * XEN_DMOP_create_ioreq_server: Instantiate a new IOREQ Server for a
++ *                               secondary emulator.
++ *
++ * The <id> handed back is unique for target domain. The valur of
++ * <handle_bufioreq> should be one of HVM_IOREQSRV_BUFIOREQ_* defined in
++ * hvm_op.h. If the value is HVM_IOREQSRV_BUFIOREQ_OFF then  the buffered
++ * ioreq ring will not be allocated and hence all emulation requests to
++ * this server will be synchronous.
++ *
++ * If <flags> contains XEN_DMOP_IOREQ_SERVER_LENDING the server is a memory
++ * lending server (see docs/designs/memory-lending.md).  It must be
++ * unbuffered.  It never receives port I/O, MMIO, PCI config space or
++ * broadcast requests; it carries at most one lending window, registered
++ * with XEN_DMOP_IO_RANGE_LEND, and receives IOREQ_TYPE_FAULT requests for
++ * it.  XEN_DMOP_get_ioreq_server_info is refused for it, and only one
++ * acquisition of its ioreq page with XENMEM_acquire_resource succeeds: one
++ * which fails, for example because the frame could not be copied out, can
++ * be retried.  A size query reports one frame for it, and destroying it
++ * fails with -EBUSY while an acquisition of its page is under way.
++ *
++ * A lending server is set up in this order:
++ *  1. create it;
++ *  2. acquire its ioreq page (XENMEM_resource_ioreq_server_frame_ioreq(0)),
++ *     which puts every vCPU's event channel port into the vp_eport field of
++ *     its slot.  This fails with -EBUSY until every vCPU of the domain
++ *     exists;
++ *  3. bind every vp_eport;
++ *  4. register the window with XEN_DMOP_map_io_range_to_ioreq_server and
++ *     XEN_DMOP_IO_RANGE_LEND;
++ *  5. enable it with XEN_DMOP_set_ioreq_server_state.  This fails with
++ *     -EBUSY until the page has been acquired and every vp_eport is bound,
++ *     so that a fault request always reaches the emulator.
++ *
++ * Once the target domain is dying, creating a lending server, acquiring the
++ * ioreq page of a server, enabling or disabling a server and mapping a
++ * XEN_DMOP_IO_RANGE_LEND range fail with -ESRCH before a server is looked
++ * up.  Xen then tears the window down itself.  Until it has done so,
++ * unmapping a XEN_DMOP_IO_RANGE_LEND range, XEN_DMOP_lend_revoke and
++ * XEN_DMOP_destroy_ioreq_server work as usual; afterwards they fail with
++ * -ESRCH (destroy for a lending server, or for a server which is gone),
++ * which then means that nothing lent into the domain can be reached.
++ */
++#define XEN_DMOP_create_ioreq_server 1
++
++struct xen_dm_op_create_ioreq_server {
++	/* IN - should server handle buffered ioreqs */
++	uint8_t handle_bufioreq;
++	/* IN - XEN_DMOP_IOREQ_SERVER_* */
++	uint8_t flags;
++#define XEN_DMOP_IOREQ_SERVER_LENDING (1u << 0)
++	uint8_t pad[2];
++	/* OUT - server id */
++	ioservid_t id;
++};
++
++/*
++ * XEN_DMOP_map_io_range_to_ioreq_server: Register an I/O range for
++ *                                        emulation by the client of
++ *                                        IOREQ Server <id>.
++ * XEN_DMOP_unmap_io_range_from_ioreq_server: Deregister an I/O range
++ *                                            previously registered for
++ *                                            emulation by the client of
++ *                                            IOREQ Server <id>.
++ *
++ * There are three types of I/O that can be emulated: port I/O, memory
++ * accesses and PCI config space accesses. The <type> field denotes which
++ * type of range* the <start> and <end> (inclusive) fields are specifying.
++ * PCI config space ranges are specified by segment/bus/device/function
++ * values which should be encoded using the DMOP_PCI_SBDF helper macro
++ * below.
++ *
++ * NOTE: unless an emulation request falls entirely within a range mapped
++ * by a secondary emulator, it will not be passed to that emulator.
++ *
++ * A fourth type, XEN_DMOP_IO_RANGE_LEND, is valid only for a memory lending
++ * server (XEN_DMOP_IOREQ_SERVER_LENDING), and only for that type.  <start>
++ * and <end> (inclusive) are then guest frame numbers, not addresses, naming
++ * the server's lending window.  The window must be unpopulated, at most 1GiB
++ * large and below the domain's physical address width, and it may overlap
++ * neither a range of any IOREQ Server nor an MMIO range emulated by Xen.  A
++ * server carries at most one window and a domain at most one window.
++ * Mapping the window replaces every frame in it by an absent lent entry;
++ * accesses to such frames are sent to the server as IOREQ_TYPE_FAULT
++ * requests.  Unmapping the window revokes every frame lent into it, with the
++ * ordering of XEN_DMOP_lend_revoke, and returns the range to its former
++ * unpopulated state.  Both operations may be preempted; the continuation is
++ * handled by Xen.
++ */
++#define XEN_DMOP_map_io_range_to_ioreq_server 3
++#define XEN_DMOP_unmap_io_range_from_ioreq_server 4
++
++struct xen_dm_op_ioreq_server_range {
++	/* IN - server id */
++	ioservid_t id;
++	uint16_t pad;
++	/* IN - type of range */
++	uint32_t type;
++# define XEN_DMOP_IO_RANGE_PORT   0 /* I/O port range */
++# define XEN_DMOP_IO_RANGE_MEMORY 1 /* MMIO range */
++# define XEN_DMOP_IO_RANGE_PCI    2 /* PCI segment/bus/dev/func range */
++# define XEN_DMOP_IO_RANGE_LEND   3 /* Lending window (frame numbers) */
++	/* IN - inclusive start and end of range */
++	uint64_t start, end;
++};
++
++/*
++ * XEN_DMOP_set_ioreq_server_state: Enable or disable the IOREQ Server <id>
++ *
++ * The IOREQ Server will not be passed any emulation requests until it is
++ * in the enabled state.
++ * Note that the contents of the ioreq_gfn and bufioreq_gfn (see
++ * XEN_DMOP_get_ioreq_server_info) are not meaningful until the IOREQ Server
++ * is in the enabled state.
++ */
++#define XEN_DMOP_set_ioreq_server_state 5
++
++struct xen_dm_op_set_ioreq_server_state {
++	/* IN - server id */
++	ioservid_t id;
++	/* IN - enabled? */
++	uint8_t enabled;
++	uint8_t pad;
++};
++
++/*
++ * XEN_DMOP_destroy_ioreq_server: Destroy the IOREQ Server <id>.
++ *
++ * Any registered I/O ranges will be automatically deregistered.
++ */
++#define XEN_DMOP_destroy_ioreq_server 6
++
++struct xen_dm_op_destroy_ioreq_server {
++	/* IN - server id */
++	ioservid_t id;
++	uint16_t pad;
++};
++
++/*
++ * XEN_DMOP_remote_shutdown : Declare a shutdown for another domain
++ *                            Identical to SCHEDOP_remote_shutdown
++ */
++#define XEN_DMOP_remote_shutdown 16
++
++struct xen_dm_op_remote_shutdown {
++	uint32_t reason;       /* SHUTDOWN_* => enum sched_shutdown_reason */
++						   /* (Other reason values are not blocked) */
++};
++
++/*
++ * XEN_DMOP_nr_vcpus: Query the number of vCPUs a domain has.
++ *
++ * This is the number of vcpu objects allocated in Xen for the domain, and is
++ * fixed from creation time.  This bound is applicable to e.g. the vcpuid
++ * parameter of XEN_DMOP_inject_event, or number of struct ioreq objects
++ * mapped via XENMEM_acquire_resource.
++ */
++#define XEN_DMOP_nr_vcpus 20
++
++struct xen_dm_op_nr_vcpus {
++	uint32_t vcpus; /* OUT */
++};
++
++/*
++ * XEN_DMOP_lend_revoke: Revoke frames lent into the lending window of
++ *                       memory lending server <id>.
++ *
++ * Every frame lent into [<first_gfn>, <first_gfn> + <nr>) is replaced by an
++ * absent entry.  The range must lie inside the window.  Frames that are
++ * already absent are skipped, so the operation is idempotent.  The work is
++ * done in chunks of at most 256 frames.  For each chunk the entries are
++ * cleared, then every cached translation of them is invalidated on all CPUs,
++ * and only then are the references to the frames dropped.  The hypercall
++ * returns after the last chunk has completed.  <first_gfn> and <nr> are
++ * updated as chunks complete, so that a preempted call continues where it
++ * stopped.  <epoch> returns the window's revoke epoch of the last chunk, the
++ * value recorded in the TRC_MEM_LEND_* trace records.
++ *
++ * Only the server's emulator may revoke.  Apart from the XSM check made for
++ * every XEN_DMOP call, no lending-specific permission check is made, so that
++ * revocation of an existing window cannot be refused.
++ */
++#define XEN_DMOP_lend_revoke 21
++
++struct xen_dm_op_lend_revoke {
++	/* IN - server id */
++	ioservid_t id;
++	/* IN - must be zero */
++	uint16_t pad;
++	/* IN/OUT - number of frames left to revoke */
++	uint32_t nr;
++	/* IN/OUT - next frame to revoke */
++	uint64_t first_gfn;
++	/* OUT - revoke epoch of the last chunk */
++	uint64_t epoch;
++};
++
+ struct xen_dm_op_buf {
+ 	GUEST_HANDLE(void) h;
+ 	xen_ulong_t size;
+diff --git a/include/xen/interface/hvm/ioreq.h b/include/xen/interface/hvm/ioreq.h
+index b02cfeae7..a9f5f779e 100644
+--- a/include/xen/interface/hvm/ioreq.h
++++ b/include/xen/interface/hvm/ioreq.h
+@@ -20,6 +20,26 @@
+ #define IOREQ_TYPE_PCI_CONFIG   2
+ #define IOREQ_TYPE_TIMEOFFSET   7
+ #define IOREQ_TYPE_INVALIDATE   8 /* mapcache */
++#define IOREQ_TYPE_FAULT        9 /* memory lending fault */
++
++/*
++ * IOREQ_TYPE_FAULT is sent to a memory lending server (see
++ * XEN_DMOP_IOREQ_SERVER_LENDING in hvm/dm_op.h) when the target reads or
++ * writes a frame of the server's lending window that is absent, or writes a
++ * frame lent read-only.  <addr> is the faulting guest physical address,
++ * <dir> the access (IOREQ_READ or IOREQ_WRITE), <size> is 0, <count> 1,
++ * <data_is_ptr> and <df> 0.  The vCPU waits until the server answers by
++ * writing one of the IOREQ_FAULT_* values to <data>:
++ *  - IOREQ_FAULT_RETRY: the access is executed again by the hardware.
++ *    Nothing is emulated and the instruction pointer does not move.
++ *  - IOREQ_FAULT_FAIL, IOREQ_FAULT_INVALID or any other value: the target is
++ *    crashed.  A reply that is lost or left zero therefore fails closed.
++ * Instruction fetches and page-table walks that fault in a lending window
++ * are not forwarded; they crash the target.
++ */
++#define IOREQ_FAULT_INVALID     0
++#define IOREQ_FAULT_RETRY       1
++#define IOREQ_FAULT_FAIL        2
+ 
+ /*
+  * VMExit dispatcher should cooperate with instruction decoder to
+diff --git a/include/xen/interface/memory.h b/include/xen/interface/memory.h
+index 1a371a825..033c911bc 100644
+--- a/include/xen/interface/memory.h
++++ b/include/xen/interface/memory.h
+@@ -162,6 +162,8 @@ DEFINE_GUEST_HANDLE_STRUCT(xen_machphys_mapping_t);
+ 				    * XENMEM_add_to_physmap_range only.
+ 				    */
+ #define XENMAPSPACE_dev_mmio     5 /* device mmio region */
++#define XENMAPSPACE_lend         6 /* frame lent by the caller, x86 only,
++				    * XENMEM_add_to_physmap_batch only. */
+ 
+ /*
+  * Sets the GPFN at which a particular page appears in the specified guest's
+@@ -199,7 +201,10 @@ struct xen_add_to_physmap_range {
+ 
+     /* Number of pages to go through */
+     uint16_t size;
+-    domid_t foreign_domid; /* IFF gmfn_foreign */
++	union {
++		domid_t foreign_domid; /* IFF gmfn_foreign */
++		uint16_t lend_flags;   /* lend, XEN_LEND_F_* */
++	};
+ 
+     /* Indexes into space being mapped. */
+     GUEST_HANDLE(xen_ulong_t) idxs;
+@@ -214,6 +219,39 @@ struct xen_add_to_physmap_range {
+ };
+ DEFINE_GUEST_HANDLE_STRUCT(xen_add_to_physmap_range);
+ 
++/*
++ * XENMAPSPACE_lend: lend frames of the calling domain (the lender) to the
++ * translated domain <domid> (the borrower), revocably.
++ *
++ * <gpfns> name frames inside the lending window of a memory lending IOREQ
++ * Server for <domid> (XEN_DMOP_IOREQ_SERVER_LENDING in hvm/dm_op.h), and the
++ * caller must be that server's emulator.  <idxs> name frames of the lender:
++ * MFNs if the lender is PV, GFNs of its own physmap if it is translated.  A
++ * frame owned by the lender is lent as RAM, and Xen holds a reference to it,
++ * plus a writable type reference for a writable frame of a PV lender, until
++ * it is revoked.  Any other frame is lent as MMIO, which only the hardware
++ * domain may do, and only for frames it may access that are neither RAM nor
++ * read-only MMIO.  A borrower frame must be absent: a lent frame is never
++ * replaced.  Lent frames are never executable, and they are absent to the
++ * borrower's hypercalls, to grant operations, to foreign mappings and to the
++ * IOMMU.  Frames are taken back with XEN_DMOP_lend_revoke.
++ *
++ * XEN_LEND_F_CACHE_* is the frame's memory type in the borrower: RAM may be
++ * lent write-back (the default), write-combining or uncachable, MMIO only
++ * write-combining or uncachable.  Lend a frame with the type its other
++ * mappings use, e.g. a write-combining TTM buffer write-combining.  The
++ * borrower's PAT can make a write-combining frame uncachable, but nothing it
++ * does makes a frame lent write-combining or uncachable cacheable.  On Intel
++ * the borrower's PAT is ignored for write-back and uncachable frames.
++ *
++ * Once the borrower is dying, every frame fails with -ESRCH.
++ */
++#define XEN_LEND_F_WRITABLE     (1u << 0)  /* else read-only */
++#define XEN_LEND_F_CACHE_MASK   (3u << 1)  /* 3 is rejected */
++#define XEN_LEND_F_CACHE_WB     (0u << 1)
++#define XEN_LEND_F_CACHE_WC     (1u << 1)
++#define XEN_LEND_F_CACHE_UC     (2u << 1)
++
+ /*
+  * Returns the pseudo-physical memory map as it was when the domain
+  * was started (specified by XENMEM_set_memory_map).
+-- 
+2.52.0
+
