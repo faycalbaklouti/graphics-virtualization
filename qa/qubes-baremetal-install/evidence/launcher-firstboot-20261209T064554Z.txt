@@ -1,0 +1,19 @@
+# Published copy of the install lane's launcher-firstboot-20261209T064554Z.txt (sha256 a576ac5e058982ba7b840f77623e63e5f9e917c7ef9adf4b0dd0d680ebb9e4bc): build host names and lab-only addresses are replaced by <...> placeholders (loopback 1); nothing else is changed.
+# launcher firstboot started 2026-12-09T06:45:54Z
+TARGET-CHECK OK
+target_dev=/dev/nvme0n1
+target_link=/dev/disk/by-id/nvme-SAMSUNG_MZVL2512HCJQ-00B07_<serial>
+target_model=SAMSUNG MZVL2512HCJQ-00B07 size_bytes=512110190592 logical_block=512 physical_block=512
+target_partitions=nvme0n1p1 nvme0n1p2 nvme0n1p3 nvme0n1p4 nvme0n1p5
+other_nvme=/dev/nvme1n1 
+md_member_disks=/dev/nvme1n1 
+iso_fs=/dev/md3 iso_disks=/dev/nvme1n1 
+udev quarantine: pid 1098830 holds LOCK_EX on /dev/nvme0n1
+qemu command (serial redacted):
+qemu-system-x86_64 -name lending-install-firstboot -no-user-config -nodefaults -machine q35,accel=kvm -cpu host -smp 8 -m 16G -global ICH9-LPC.disable_s3=1 -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,unit=1,file=/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/OVMF_VARS.fd -drive file=/dev/disk/by-id/nvme-SAMSUNG_MZVL2512HCJQ-00B07_<serial>,format=raw,if=none,id=t,cache=none -device nvme,drive=t,serial=qubestarget,logical_block_size=512,physical_block_size=512 -vga std -display none -chardev socket,id=ser0,path=/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/serial-firstboot.sock,server=on,wait=off,logfile=/srv/qubes-lab/runs/lending.QfgOPc8i/install/logs/serial-firstboot.log,logappend=on -serial chardev:ser0 -qmp unix:/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/qmp-firstboot.sock,server=on,wait=off -pidfile /srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/qemu-firstboot.pid -run-with user=debian -nic user,model=igb,hostfwd=tcp:<loopback>:22422-:22
+files QEMU (pid 1243438) holds open, block devices and images:
+      1 /dev/nvme0n1
+      1 /srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/OVMF_VARS.fd
+      1 /usr/share/OVMF/OVMF_CODE_4M.fd
+process user after setup: debian
+qemu exited rc=0 at 2026-12-09T08:00:19Z

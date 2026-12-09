@@ -1,0 +1,51 @@
+# Published copy of the install lane's firstboot-why-services-disabled.txt (sha256 df71ea80c79db3d902c4e362e35871b5bc2503cf2bd0475203a6bbf04b2ce6db): build host names and lab-only addresses are replaced by <...> placeholders (build-host-alias 1, qemu-network 1, loopback 1); nothing else is changed.
+# why NetworkManager and sshd were disabled at first boot, and initial-setup state (over dom0 SSH)
+# date: 2026-12-09T07:53:18Z
+# transport: ssh -J <build-host> -p 22422 root@<loopback> (QEMU hostfwd on the build host's loopback), lab key qubes-gpu-host-ed25519
+# IPv4 addresses other than loopback and QEMU's user-mode <qemu-user-network> are replaced by <ipv4>
+
+$ cat /etc/machine-id | wc -c; journalctl -b 0 -o short-monotonic --no-pager | grep -iE 'preset|first boot|machine-id' | head -20
+33
+[    6.730108] dom0 systemd[1]: systemd-firstboot.service - First Boot Wizard was skipped because of an unmet condition check (ConditionFirstBoot=yes).
+[    6.730152] dom0 systemd[1]: first-boot-complete.target - First Boot Complete was skipped because of an unmet condition check (ConditionFirstBoot=yes).
+[    6.755376] dom0 systemd[1]: systemd-machine-id-commit.service - Save Transient machine-id to Disk was skipped because of an unmet condition check (ConditionPathIsMountPoint=/etc/machine-id).
+# exit status: 0
+
+$ grep -rHn -iE 'sshd|NetworkManager|^disable \*|^enable \*' /usr/lib/systemd/system-preset/ /etc/systemd/system-preset/ 2>/dev/null
+/usr/lib/systemd/system-preset/99-qubes-default-disable.preset:1:disable *
+# exit status: 2
+
+$ grep -n -iE 'ext_pillar|qvm_features|state.highstate|qubesctl|template' /var/log/initial-setup.log 2>/dev/null | head -20; ls -la /var/log/initial-setup* /var/log/qubes/ 2>&1 | head -30
+ls: cannot access '/var/log/initial-setup*': No such file or directory
+/var/log/qubes/:
+total 16
+drwxrws---  2 root qubes 4096 Dec  9 07:28 .
+drwxr-xr-x 14 root root  4096 Dec  9 07:35 ..
+-rw-rw----  1 user qubes 3867 Dec  9 07:28 qrexec.fedora-44-xfce.log
+-rw-rw-r--  1 user qubes   39 Dec  9 07:28 qubesdb.fedora-44-xfce.log
+# exit status: 0
+
+$ ls -la /etc/sudoers.d/; grep -rHn -v '^#' /etc/sudoers.d/ 2>/dev/null | grep -v ':$' | head
+total 16
+drwxr-x---   2 root root 4096 Dec  9 06:40 .
+drwxr-xr-x 112 root root 4096 Dec  9 07:46 ..
+-r--r-----   1 root root 1376 Aug 31 00:00 qubes
+-rw-------   1 root root  628 Mar 21  2026 qubes-input-trigger
+/etc/sudoers.d/qubes-input-trigger:5:user ALL=(root) NOPASSWD:/bin/systemctl --no-block start qubes-input-sender-keyboard@event[0-9].service
+/etc/sudoers.d/qubes-input-trigger:6:user ALL=(root) NOPASSWD:/bin/systemctl --no-block start qubes-input-sender-mouse@event[0-9].service
+/etc/sudoers.d/qubes-input-trigger:7:user ALL=(root) NOPASSWD:/bin/systemctl --no-block start qubes-input-sender-tablet@event[0-9].service
+/etc/sudoers.d/qubes-input-trigger:8:user ALL=(root) NOPASSWD:/bin/systemctl --no-block start qubes-input-sender-keyboard-mouse@event[0-9].service
+/etc/sudoers.d/qubes:1:%qubes ALL=(ALL) NOPASSWD: ALL
+/etc/sudoers.d/qubes:31:Defaults    !requiretty
+# exit status: 0
+
+$ systemctl cat initial-setup.service | grep -E 'Condition|ExecStart|TTYPath'; cat /etc/sysconfig/initial-setup 2>&1
+ConditionKernelCommandLine=!rd.live.image
+ExecStartPre=/bin/kill -SIGRTMIN+21 1
+ExecStartPre=-/bin/plymouth quit
+ExecStart=/usr/libexec/initial-setup/run-initial-setup
+ExecStartPost=/bin/kill -SIGRTMIN+20 1
+TTYPath=/dev/tty7
+cat: /etc/sysconfig/initial-setup: No such file or directory
+# exit status: 1
+

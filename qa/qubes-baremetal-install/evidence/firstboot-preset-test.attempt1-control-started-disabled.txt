@@ -1,0 +1,26 @@
+# lab preset test: what the vendor presets do to NetworkManager and sshd, before and after the lab preset file
+# date: 2026-12-09T07:56:05Z
+
+$ bash -s <<script (disable both; systemctl preset; is-enabled; write 10-lab-mgmt-network.preset; systemctl preset; is-enabled)>
+## 1. vendor presets only (no lab preset file yet)
+(no /etc/systemd/system-preset)
+Removed '/etc/systemd/system/dbus-org.freedesktop.nm-dispatcher.service'.
+Removed '/etc/systemd/system/multi-user.target.wants/NetworkManager.service'.
+Removed '/etc/systemd/system/multi-user.target.wants/sshd.service'.
+Removed '/etc/systemd/system/network-online.target.wants/NetworkManager-wait-online.service'.
+is-enabled after preset: NetworkManager=disabled sshd=disabled
+## 2. with /etc/systemd/system-preset/10-lab-mgmt-network.preset
+# LAB deviation (lending install lane, 2026-12-09): keep the dom0 management network and SSH enabled.
+# The Qubes vendor preset 99-qubes-default-disable.preset ("disable *") disabled both after the
+# kickstart %post had enabled them. This file takes precedence whenever presets are applied.
+enable NetworkManager.service
+enable sshd.service
+Created symlink '/etc/systemd/system/multi-user.target.wants/NetworkManager.service' → '/usr/lib/systemd/system/NetworkManager.service'.
+Created symlink '/etc/systemd/system/dbus-org.freedesktop.nm-dispatcher.service' → '/usr/lib/systemd/system/NetworkManager-dispatcher.service'.
+Created symlink '/etc/systemd/system/network-online.target.wants/NetworkManager-wait-online.service' → '/usr/lib/systemd/system/NetworkManager-wait-online.service'.
+Created symlink '/etc/systemd/system/multi-user.target.wants/sshd.service' → '/usr/lib/systemd/system/sshd.service'.
+is-enabled after preset: NetworkManager=enabled sshd=enabled
+active
+active
+# exit status: 0
+

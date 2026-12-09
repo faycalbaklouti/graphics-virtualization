@@ -1,0 +1,23 @@
+# lab preset test, run 2: the vendor presets disable NetworkManager and sshd from enabled; the lab preset file enables them
+# date: 2026-12-09T07:56:36Z
+# run 1 (firstboot-preset-test.attempt1-control-started-disabled.txt) started its control from disabled, so it could not show the vendor preset acting
+
+$ bash -s <<script (a: set the lab file aside, enable both; b: preset; c: restore the lab file, preset; d: preset again)>
+## a. lab preset file set aside; both services enabled
+is-enabled: NetworkManager=enabled sshd=enabled
+## b. systemctl preset with the vendor presets only
+Removed '/etc/systemd/system/multi-user.target.wants/NetworkManager.service'.
+Removed '/etc/systemd/system/multi-user.target.wants/sshd.service'.
+is-enabled: NetworkManager=disabled sshd=disabled
+## c. lab preset file restored; systemctl preset from disabled
+10-lab-mgmt-network.preset
+Created symlink '/etc/systemd/system/multi-user.target.wants/NetworkManager.service' → '/usr/lib/systemd/system/NetworkManager.service'.
+Created symlink '/etc/systemd/system/multi-user.target.wants/sshd.service' → '/usr/lib/systemd/system/sshd.service'.
+is-enabled: NetworkManager=enabled sshd=enabled
+## d. systemctl preset again from enabled
+is-enabled: NetworkManager=enabled sshd=enabled
+lab preset file in place
+active
+active
+# exit status: 0
+

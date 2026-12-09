@@ -1,0 +1,82 @@
+# static check: scriptlets and triggers of every RPM on the Qubes R4.3.2 ISO (/Packages) plus the lab openssh-server RPM
+# command: xorriso -osirrox on -indev <ISO> -extract /Packages <scratch>; rpm -qp --nosignature --scripts --triggers --filetriggers <each rpm> | grep -nE <pattern>
+# date: 2026-12-09T08:05:40Z; rpm files: 1384 (ISO) + 1 (lab repo); tools image localhost/lending-install-tools
+# this reads package metadata, not the installed system; the installed set is a subset (see logs/serial-install.log 'Installing' lines)
+
+## positive control: packages whose scriptlets or triggers mention systemctl (must be non-zero)
+packages: 37
+
+## NVRAM writers: efibootmgr, bootctl, efivar, efi-updatevar
+== xen-hypervisor-4.19.5-2.fc41.x86_64
+3:EFI_DIR=$(efibootmgr -v 2>/dev/null | awk '
+
+## shim / fallback loader packages on the ISO
+no shim package on the ISO
+## efibootmgr in the installed set (installer log)
+Installing efibootmgr.x86_64
+Installing fwupd-efi.x86_64
+Installing fwupd-plugin-uefi-capsule-data.x86_64
+Installing fwupd-qubes-dom0.noarch
+Installing fwupd.x86_64
+
+## full scriptlets of xen-hypervisor (the only RPM naming an NVRAM tool); 2026-12-09T08:07:21Z
+# command: rpm -qp --nosignature --scripts --triggers xen-hypervisor-4.19.5-2.fc41.x86_64.rpm
+postinstall scriptlet (using /bin/sh):
+XEN_EFI_VERSION=$(echo 4.19.5 | sed -e 's/rc./rc/')
+EFI_DIR=$(efibootmgr -v 2>/dev/null | awk '
+      /^BootCurrent:/ { current=$2; }
+      /^Boot....\* / {
+          if ("Boot" current "*" == $1) {
+              sub(".*File\\(", "");
+              sub("\\\\xen.efi\\).*", "");
+              gsub("\\\\", "/");
+              print;
+          }
+      }')
+# FAT (on ESP) does not support symlinks
+# override the file on purpose
+if [ -n "${EFI_DIR}" -a -d "/boot/efi${EFI_DIR}" ]; then
+  cp -pf /boot/efi/EFI/qubes/xen-$XEN_EFI_VERSION.efi /boot/efi${EFI_DIR}/xen.efi
+else
+  cp -pf /boot/efi/EFI/qubes/xen-$XEN_EFI_VERSION.efi /boot/efi/EFI/qubes/xen.efi
+fi
+
+if [ -f /boot/efi/EFI/qubes/xen.cfg ]; then
+    if ! grep -q smt=off /boot/efi/EFI/qubes/xen.cfg; then
+        sed -i -e 's:^options=.*:\0 smt=off:' /boot/efi/EFI/qubes/xen.cfg
+    fi
+    if ! grep -q gnttab_max_frames /boot/efi/EFI/qubes/xen.cfg; then
+        sed -i -e 's:^options=.*:\0 gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096:' /boot/efi/EFI/qubes/xen.cfg
+    fi
+fi
+
+if [ -f /etc/default/grub ]; then
+    if ! grep -q smt=off /etc/default/grub; then
+        echo 'GRUB_CMDLINE_XEN_DEFAULT="$GRUB_CMDLINE_XEN_DEFAULT smt=off"' >> /etc/default/grub
+        grub2-mkconfig -o /boot/grub2/grub.cfg
+    fi
+    if ! grep -q gnttab_max_frames /etc/default/grub; then
+        echo 'GRUB_CMDLINE_XEN_DEFAULT="$GRUB_CMDLINE_XEN_DEFAULT gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096"' >> /etc/default/grub
+        grub2-mkconfig -o /boot/grub2/grub.cfg
+    fi
+fi
+
+if [ $1 == 1 -a -f /sbin/grub2-mkconfig ]; then
+  if [ -f /boot/grub2/grub.cfg ]; then
+    /sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
+  fi
+  if [ -f /boot/efi/EFI/qubes/grub.cfg ] && \
+        ! grep -q "configfile" /boot/efi/EFI/qubes/grub.cfg; then
+    /sbin/grub2-mkconfig -o /boot/efi/EFI/qubes/grub.cfg
+  fi
+fi
+postuninstall scriptlet (using /bin/sh):
+if [ -f /sbin/grub2-mkconfig ]; then
+  if [ -f /boot/grub2/grub.cfg ]; then
+    /sbin/grub2-mkconfig -o /boot/grub2/grub.cfg
+  fi
+  if [ -f /boot/efi/EFI/qubes/grub.cfg ] && \
+        ! grep -q "configfile" /boot/efi/EFI/qubes/grub.cfg; then
+    /sbin/grub2-mkconfig -o /boot/efi/EFI/qubes/grub.cfg
+  fi
+fi

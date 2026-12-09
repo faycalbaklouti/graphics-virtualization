@@ -1,0 +1,51 @@
+# Published copy of the install lane's firstboot-dom0-checks.attempt1-ssh-banner-timeout.txt (sha256 0a7c23951e5dc88ad81f671dd0bbfbd57195673d24adc5d9fa0a2c1873ea46c0): build host names and lab-only addresses are replaced by <...> placeholders (build-host-alias 1, loopback 1); nothing else is changed.
+# install lane first-boot dom0 checks, run by the orchestrator after the lane stopped on a provider refusal
+# date: 2026-12-09T07:20:08.402Z
+# transport: ssh -J <build-host> -p 22422 root@<loopback> (QEMU hostfwd on the build host's loopback), lab key
+
+$ cat /etc/qubes-release; uname -r
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ systemctl is-active qubesd sshd NetworkManager lightdm; systemctl is-enabled initial-setup.service 2>&1; systemctl is-active initial-setup.service 2>&1
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ qvm-ls --raw-data --fields NAME,CLASS,STATE,TEMPLATE,NETVM
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ qubes-prefs updatevm; qubes-prefs default_template; qubes-prefs clockvm; qubes-prefs default_netvm
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ qvm-template list --installed 2>&1 | head -20
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ rpm -q xen-hypervisor kernel kernel-latest qubes-core-dom0 qubes-core-dom0-linux 2>&1
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ xl info | grep -E '^(xen_version|xen_changeset|xen_commandline|total_memory|nr_cpus)'
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ ip -4 -o addr show scope global | awk '{print $2, $4}'; ss -ltn 'sport = :22' | tail -n +2
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+$ ls /boot/efi/EFI; ls /boot/efi/EFI/qubes; test -e /boot/efi/EFI/BOOT && echo 'EFI/BOOT present' || echo 'no EFI/BOOT'; cat /proc/cmdline
+[stderr] Connection timed out during banner exchange
+Connection to UNKNOWN port 65535 timed out
+# exit status: 255
+
+# dom0 host key as pinned in the orchestrator's known_hosts (compare on the bare-metal boot):

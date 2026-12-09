@@ -1,0 +1,151 @@
+# Published copy of the install lane's firstboot-dom0-checks.txt (sha256 d40c4eaace3d71ca3bbfcf05569f5ff56f8896ff848d14365ef70a2f54b46585): build host names and lab-only addresses are replaced by <...> placeholders (build-host-alias 1, qemu-network 1, qemu-address 2, loopback 1, any-address 2); nothing else is changed.
+# install lane first-boot dom0 checks after NetworkManager and sshd were enabled (over dom0 SSH)
+# date: 2026-12-09T07:53:01Z
+# transport: ssh -J <build-host> -p 22422 root@<loopback> (QEMU hostfwd on the build host's loopback), lab key qubes-gpu-host-ed25519
+# IPv4 addresses other than loopback and QEMU's user-mode <qemu-user-network> are replaced by <ipv4>
+
+$ cat /etc/qubes-release; uname -r; uptime
+Qubes release 4.3.2 (R4.3)
+6.18.51-1.qubes.fc41.x86_64
+ 07:53:02 up  1:06,  5 users,  load average: 0.02, 0.04, 0.08
+# exit status: 0
+
+$ systemctl is-enabled NetworkManager.service sshd.service lightdm.service initial-setup.service 2>&1; systemctl is-active NetworkManager.service sshd.service qubesd.service lightdm.service initial-setup.service 2>&1
+enabled
+enabled
+enabled
+disabled
+active
+active
+active
+active
+inactive
+# exit status: 0
+
+$ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device; ip -4 -o addr show scope global; ss -ltn 'sport = :22'
+enp0s2:ethernet:connected:lab-wired-dhcp
+lo:loopback:connected (externally):lo
+2: enp0s2    inet <qemu-guest-address>/24 brd <qemu-broadcast> scope global dynamic noprefixroute enp0s2\       valid_lft 86011sec preferred_lft 86011sec
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+LISTEN 0      128          <any-address>:22        <any-address>:*   
+LISTEN 0      128             [::]:22           [::]:*   
+# exit status: 0
+
+$ readlink -f /sys/class/net/enp0s2/device/driver; modinfo -n igb e1000e; lspci -nn | grep -i ethernet
+/sys/bus/pci/drivers/igb
+/lib/modules/6.18.51-1.qubes.fc41.x86_64/kernel/drivers/net/ethernet/intel/igb/igb.ko
+/lib/modules/6.18.51-1.qubes.fc41.x86_64/kernel/drivers/net/ethernet/intel/e1000e/e1000e.ko
+00:02.0 Ethernet controller [0200]: Intel Corporation 82576 Gigabit Network Connection [8086:10c9] (rev 01)
+# exit status: 0
+
+$ qvm-ls --raw-data --fields NAME,CLASS,STATE,TEMPLATE,NETVM
+dom0|AdminVM|Running|-|-
+fedora-44-xfce|TemplateVM|Halted|-|-
+# exit status: 0
+
+$ qvm-template list --installed 2>&1 | head -20; rpm -qa 'qubes-template-*'
+Installed Templates
+fedora-44-xfce  0:4.3.0-202609140233  @commandline
+# exit status: 0
+
+$ qubes-prefs 2>&1
+check_updates_vm          D  True
+clockvm                   D  None
+default_audiovm           D  dom0
+default_dispvm            D  None
+default_guivm             D  dom0
+default_kernel            -  6.18.51-1.fc41
+default_netvm             D  None
+default_pool              -  vm-pool
+default_pool_kernel       -  linux-kernel
+default_pool_private      D  vm-pool
+default_pool_root         D  vm-pool
+default_pool_volatile     D  vm-pool
+default_qrexec_timeout    D  60
+default_shutdown_timeout  D  60
+default_template          -  fedora-44-xfce
+management_dispvm         D  None
+stats_interval            D  3
+updatevm                  D  None
+# exit status: 0
+
+$ rpm -q xen-hypervisor kernel qubes-core-dom0
+xen-hypervisor-4.19.5-2.fc41.x86_64
+kernel-6.18.51-1.qubes.fc41.x86_64
+qubes-core-dom0-4.3.51-1.fc41.noarch
+# exit status: 0
+
+$ xl info
+host                   : dom0
+release                : 6.18.51-1.qubes.fc41.x86_64
+version                : #1 SMP PREEMPT_DYNAMIC Sat Sep 12 20:19:12 UTC 2026
+machine                : x86_64
+nr_cpus                : 8
+max_cpu_id             : 7
+nr_nodes               : 1
+cores_per_socket       : 8
+threads_per_core       : 1
+cpu_mhz                : 3792.868
+hw_caps                : 178bf3ff:f7f83203:2e500800:000003f7:0000000f:f1bf07ab:18405f4e:00000000
+virt_caps              : pv hvm hap gnttab-v1
+total_memory           : 16379
+free_memory            : 12134
+sharing_freed_memory   : 0
+sharing_used_memory    : 0
+outstanding_claims     : 0
+free_cpus              : 0
+xen_major              : 4
+xen_minor              : 19
+xen_extra              : .5
+xen_version            : 4.19.5
+xen_caps               : xen-3.0-x86_64 hvm-3.0-x86_32 hvm-3.0-x86_32p hvm-3.0-x86_64 
+xen_scheduler          : credit2
+xen_pagesize           : 4096
+platform_params        : virt_start=0xffff800000000000
+xen_changeset          : 
+xen_commandline        : placeholder console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 no-real-mode edd=off
+cc_compiler            : gcc (GCC) 14.3.1 20251022 (Red Hat 14.3.1-4)
+cc_compile_by          : mockbuild
+cc_compile_domain      : [unknown]
+cc_compile_date        : Tue Jul 28 12:15:40 UTC 2026
+build_id               : afe38a9c2949165caa0bb373225b912a7a815fea
+xend_config_format     : 4
+# exit status: 0
+
+$ cat /proc/cmdline
+placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0
+# exit status: 0
+
+$ ls -la /boot/efi /boot/efi/EFI /boot/efi/EFI/*
+/boot/efi:
+total 12
+drwx------  3 root root 4096 Jan  1  1970 .
+dr-xr-xr-x. 5 root root 4096 Dec  9 06:44 ..
+drwx------  4 root root 4096 Dec  9 06:44 EFI
+
+/boot/efi/EFI:
+total 16
+drwx------ 4 root root 4096 Dec  9 06:44 .
+drwx------ 3 root root 4096 Jan  1  1970 ..
+drwx------ 2 root root 4096 Jul 19  2024 fedora
+drwx------ 2 root root 4096 Dec  9 06:41 qubes
+
+/boot/efi/EFI/fedora:
+total 8
+drwx------ 2 root root 4096 Jul 19  2024 .
+drwx------ 4 root root 4096 Dec  9 06:44 ..
+
+/boot/efi/EFI/qubes:
+total 30696
+drwx------ 2 root root     4096 Dec  9 06:41 .
+drwx------ 4 root root     4096 Dec  9 06:44 ..
+-rwx------ 1 root root      144 Dec  9 06:42 grub.cfg
+-rwx------ 1 root root     7701 Dec  9 06:41 grub.cfg.rpmsave
+-rwx------ 1 root root  2588144 Jun 16 00:00 grubx64.efi
+-rwx------ 1 root root 28823262 Jul 28 00:00 xen-4.19.5.efi
+# exit status: 0
+
+$ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+256 SHA256:6CN/LeAgwjL01y9uiGvJ1c3xvnhFitLpsOA9Gc21GYs no comment (ED25519)
+# exit status: 0
+

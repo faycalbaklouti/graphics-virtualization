@@ -1,0 +1,21 @@
+# command: sudo tools/offline-check.sh
+# date: 2026-12-09T08:01:53Z
+# target (selected by serial): /dev/nvme0n1
+## sfdisk --dump /dev/nvme0n1
+label: gpt
+label-id: 6B6704A7-DAB8-4C4D-96CB-1EA851720CD1
+device: /dev/nvme0n1
+unit: sectors
+first-lba: 34
+last-lba: 1000215182
+sector-size: 512
+
+/dev/nvme0n1p1 : start=        2048, size=     1228800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=4916BBD1-675A-4554-990E-8696CF13B5D7, name="EFI System Partition"
+/dev/nvme0n1p2 : start=     1230848, size=     2097152, type=BC13C2FF-59E6-4262-A352-B275FD6F7172, uuid=8AB55B47-EE5E-45DF-8527-63CA54454E4F
+/dev/nvme0n1p3 : start=     3328000, size=   996886528, type=E6D6D379-F507-44C2-A23C-238F2A3DF928, uuid=5FE879AF-DAC5-40B5-BA66-0596189543B0
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+    assert len(p) == 1, "expected exactly one partition of type " + sys.argv[1]
+           ^^^^^^^^^^^
+AssertionError: expected exactly one partition of type 0FC63DAF-8483-4772-8E79-3D69D8477DE4
+# exit: 1

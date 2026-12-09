@@ -1,0 +1,40 @@
+# Published copy of the install lane's firstboot-update-lab.txt (sha256 68dfee7ad7b2dfcf2a9f32ea58b718bf7029a31756fee5c178c4c62760180014): build host names and lab-only addresses are replaced by <...> placeholders (build-host-alias 1, qemu-network 1, loopback 1); nothing else is changed.
+# UpdateVM update-lab: created on the default Fedora template with no netvm and set as qubes-prefs updatevm, then started once (over dom0 SSH)
+# date: 2026-12-09T07:56:37Z
+# transport: ssh -J <build-host> -p 22422 root@<loopback> (QEMU hostfwd on the build host's loopback), lab key qubes-gpu-host-ed25519
+# IPv4 addresses other than loopback and QEMU's user-mode <qemu-user-network> are replaced by <ipv4>
+
+$ qvm-create --class AppVM --template fedora-44-xfce --label gray update-lab 2>&1
+# exit status: 0
+
+$ qvm-prefs update-lab netvm '' 2>&1; qubes-prefs updatevm update-lab 2>&1
+# exit status: 0
+
+$ echo template=$(qvm-prefs update-lab template) netvm=$(qvm-prefs update-lab netvm) virt_mode=$(qvm-prefs update-lab virt_mode); echo updatevm=$(qubes-prefs updatevm)
+template=fedora-44-xfce netvm= virt_mode=pvh
+updatevm=update-lab
+# exit status: 0
+
+$ qvm-ls --raw-data --fields NAME,CLASS,STATE,TEMPLATE,NETVM
+dom0|AdminVM|Running|-|-
+fedora-44-xfce|TemplateVM|Halted|-|-
+update-lab|AppVM|Halted|fedora-44-xfce|-
+# exit status: 0
+
+$ time timeout 400 qvm-start update-lab 2>&1
+[stderr] 
+[stderr] real	0m8.177s
+[stderr] user	0m0.064s
+[stderr] sys	0m0.026s
+# exit status: 0
+
+$ timeout 120 qvm-run -p --no-gui update-lab 'uname -r; head -1 /etc/fedora-release; echo global-ipv4-addresses=$(ip -4 -o addr show scope global | wc -l)' 2>&1
+6.18.51-1.qubes.fc41.x86_64
+Fedora release 44 (Forty Four)
+global-ipv4-addresses=0
+# exit status: 0
+
+$ timeout 180 qvm-shutdown --wait update-lab 2>&1; qvm-ls --raw-data --fields NAME,STATE update-lab
+update-lab|Halted
+# exit status: 0
+

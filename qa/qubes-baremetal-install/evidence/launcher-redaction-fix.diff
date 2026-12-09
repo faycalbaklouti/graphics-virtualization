@@ -1,0 +1,35 @@
+# Published copy of the install lane's launcher-redaction-fix.diff (sha256 53202d091294e8e66c3d59838eb11fb5e4d6effad11514edd181f8568f1560e8): build host names and lab-only addresses are replaced by <...> placeholders (loopback 1); nothing else is changed.
+--- /tmp/lending-install-launch-qemu.sh.orig.2269606	2026-12-09 06:27:33.156493310 +0000
++++ launch-qemu.sh	2026-12-09 07:58:56.922213489 +0000
+@@ -6,7 +6,8 @@
+ # udev quarantine lock is held, opens only the disk selected by serial, and drops QEMU to user
+ # debian after setup. No network listener is opened to the world: serial and QMP are unix sockets
+ # in vm/ (0700, root-owned sockets); the first boot forwards dom0 SSH to <loopback> only.
+-# The serial number never reaches a file: logged text passes through a redaction filter.
++# The serial number never reaches a file: logged text passes through a redaction filter. QEMU's own
++# -drive argument still names the by-id link, so the serial is in QEMU's argv while it runs.
+ set -euo pipefail
+ PHASE=${1:-}
+ case "$PHASE" in install|firstboot) ;; *) echo "usage: $0 install|firstboot"; exit 2 ;; esac
+@@ -22,7 +23,9 @@
+ rec=$EV/launcher-$PHASE-$ts.txt
+ serial=$(tr -d '[:space:]' < "$RUN/recovery/TARGET_SERIAL")
+ [ -n "$serial" ]
+-redact() { sed -e "s/$serial/<serial>/g"; }
++# The filter reads the serial from the file itself, so the serial is never in a process's argv
++# (ps); a sed -e "s/<serial>/..." filter exposed it for the whole QEMU run.
++redact() { SERIAL_FILE="$RUN/recovery/TARGET_SERIAL" perl -pe 'BEGIN { open(my $f, "<", $ENV{SERIAL_FILE}) or die "TARGET_SERIAL: $!"; local $/; ($s = <$f>) =~ s/\s+//g; die "empty TARGET_SERIAL\n" unless length $s; $| = 1 } s/\Q$s\E/<serial>/g'; }
+ log() { printf '%s\n' "$*" | redact | tee -a "$rec"; }
+ install -o debian -g debian -m 0644 /dev/null "$rec"
+ 
+--- /tmp/lending-install-target-check.sh.orig.2269606	2026-12-09 06:03:20.522143376 +0000
++++ target-check.sh	2026-12-09 07:58:56.922316943 +0000
+@@ -62,7 +62,7 @@
+ model=$(tr -s ' ' < /sys/block/"$name"/device/model | sed 's/ *$//')
+ echo "TARGET-CHECK OK"
+ echo "target_dev=$dev"
+-echo "target_link=/dev/disk/by-id/${link#/dev/disk/by-id/}" | sed "s/_${serial}\$/_<serial>/"
++echo "target_link=${link%_"$serial"}_<serial>"  # parameter expansion: no process gets the serial
+ echo "target_model=$model size_bytes=$size logical_block=$lbs physical_block=$pbs"
+ echo "target_partitions=${parts[*]:-none}"
+ echo "other_nvme=$other"

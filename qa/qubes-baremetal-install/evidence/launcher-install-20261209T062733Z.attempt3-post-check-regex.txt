@@ -1,0 +1,19 @@
+# launcher install started 2026-12-09T06:27:33Z
+TARGET-CHECK OK
+target_dev=/dev/nvme0n1
+target_link=/dev/disk/by-id/nvme-SAMSUNG_MZVL2512HCJQ-00B07_<serial>
+target_model=SAMSUNG MZVL2512HCJQ-00B07 size_bytes=512110190592 logical_block=512 physical_block=512
+target_partitions=nvme0n1p1 nvme0n1p2 nvme0n1p3 nvme0n1p4 nvme0n1p5
+other_nvme=/dev/nvme1n1 
+md_member_disks=/dev/nvme1n1 
+iso_fs=/dev/md3 iso_disks=/dev/nvme1n1 
+udev quarantine: pid 1098830 holds LOCK_EX on /dev/nvme0n1
+qemu command (serial redacted):
+qemu-system-x86_64 -name lending-install-install -no-user-config -nodefaults -machine q35,accel=kvm -cpu host -smp 8 -m 16G -global ICH9-LPC.disable_s3=1 -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,unit=1,file=/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/OVMF_VARS.fd -drive file=/dev/disk/by-id/nvme-SAMSUNG_MZVL2512HCJQ-00B07_<serial>,format=raw,if=none,id=t,cache=none -device nvme,drive=t,serial=qubestarget,logical_block_size=512,physical_block_size=512 -vga std -display none -chardev socket,id=ser0,path=/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/serial-install.sock,server=on,wait=off,logfile=/srv/qubes-lab/runs/lending.QfgOPc8i/install/logs/serial-install.log,logappend=on -serial chardev:ser0 -qmp unix:/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/qmp-install.sock,server=on,wait=off -pidfile /srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/qemu-install.pid -run-with user=debian -drive file=/srv/qubes-lab/qubes-iso/Qubes-R4.3.2-x86_64.iso,format=raw,if=none,id=cd,media=cdrom,readonly=on -device ide-cd,drive=cd,bus=ide.1,bootindex=2 -drive file=/srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/oemdrv.img,format=raw,if=none,id=ks,readonly=on -device virtio-blk-pci,drive=ks,bootindex=1 -nic user,model=igb
+files QEMU (pid 1134442) holds open, block devices and images:
+      1 /dev/nvme0n1
+      1 /srv/qubes-lab/qubes-iso/Qubes-R4.3.2-x86_64.iso
+      1 /srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/OVMF_VARS.fd
+      1 /srv/qubes-lab/runs/lending.QfgOPc8i/install/vm/oemdrv.img
+      1 /usr/share/OVMF/OVMF_CODE_4M.fd
+process user after setup: debian

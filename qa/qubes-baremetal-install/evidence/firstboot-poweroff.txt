@@ -1,0 +1,25 @@
+# Published copy of the install lane's firstboot-poweroff.txt (sha256 77ef22ed5235863e75c41595dc4fd60e0b23abb55cc37ea4e80d147c57edf69a): build host names and lab-only addresses are replaced by <...> placeholders (build-host-name 4); nothing else is changed.
+# first-boot VM shutdown record
+# date: 2026-12-09T08:01:53Z
+# dom0 'systemctl poweroff' was sent over dom0 SSH at 2026-12-09T08:00:07Z
+$ tail -n 3 evidence/launcher-firstboot-20261209T064554Z.txt
+      1 /usr/share/OVMF/OVMF_CODE_4M.fd
+process user after setup: debian
+qemu exited rc=0 at 2026-12-09T08:00:19Z
+$ journalctl -u lending-install-qemu-firstboot.service --no-pager -o short-iso | tail -n 4
+2026-12-09T08:00:19+00:00 <build-host> launch-qemu.sh[1243340]: /srv/qubes-lab/runs/lending.QfgOPc8i/install/tools/launch-qemu.sh: line 103: syntax error near unexpected token `then'
+2026-12-09T08:00:19+00:00 <build-host> systemd[1]: lending-install-qemu-firstboot.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+2026-12-09T08:00:19+00:00 <build-host> systemd[1]: lending-install-qemu-firstboot.service: Failed with result 'exit-code'.
+2026-12-09T08:00:19+00:00 <build-host> systemd[1]: lending-install-qemu-firstboot.service: Consumed 16min 40.045s CPU time, 16.1G memory peak.
+$ pgrep -fa "lending-install-firstboot" (expect nothing)
+no first-boot QEMU process
+$ last console lines of logs/serial-firstboot.log
+[  145.951207] systemd-shutdown[1]: Cannot finalize remaining DM devices, continuing.
+[  145.975462] systemd-shutdown[1]: Successfully changed into root pivot.
+[  145.977854] systemd-shutdown[1]: Returning to initrd...
+[  146.770192] reboot: Power down
+(XEN) Preparing system for ACPI S5 state.
+(XEN) Entering ACPI S5 state.
+$ systemctl is-active lending-install-disklock.service; lock holder
+active
+1: FLOCK  ADVISORY  WRITE 1098830 00:09:223 0 EOF

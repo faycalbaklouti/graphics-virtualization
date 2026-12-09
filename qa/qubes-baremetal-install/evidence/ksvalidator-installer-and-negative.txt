@@ -1,0 +1,21 @@
+# command: podman run --rm --network=none -v vm/oemdrv-stage:/ks:ro localhost/lending-install-tools ksvalidator -v F41 /ks/ks.cfg   (installer copy with the real hash; output redacted)
+# date: 2026-12-09T06:37:15Z
+
+Checking kickstart file /ks/ks.cfg
+
+# exit: 0
+
+# negative control: the published file with an invalid reqpart option must fail
+1
+The following problem occurred on line 15 of the kickstart file:
+
+unrecognized arguments: --no-such-option
+
+
+Checking kickstart file /tmp/bad.cfg
+
+# exit: 1 (non-zero expected)
+
+# the installer copy differs from the published copy only in the hash:
+identical apart from the password field
+1

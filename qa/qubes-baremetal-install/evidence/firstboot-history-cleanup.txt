@@ -1,0 +1,24 @@
+# dom0 history cleanup after the password leak on hvc0 (orchestrator serial tool, runs 1 and 2)
+# date: 2026-12-09T07:55:20Z
+# the leaked value was sent to dom0 only on stdin and is not shown
+
+$ python3 -c <history scan: remove lines holding the leaked value or any 8-character piece of it>
+## before
+/home/user/.bash_history: 5 lines, 0 containing the leaked password or an 8-character piece of it
+/root/.bash_history: 30 lines, 2 containing the leaked password or an 8-character piece of it
+## after
+/home/user/.bash_history: 5 lines, 0 containing the leaked password or an 8-character piece of it
+/root/.bash_history: 28 lines, 0 containing the leaked password or an 8-character piece of it
+# exit status: 0
+
+$ python3 -c <count journal lines holding the leaked value or any 8-character piece of it>
+journal lines: 5334 lines with the leaked value or an 8-character piece of it: 0
+# exit status: 0
+
+# rescan after the reboot, 2026-12-09T07:59:47Z
+$ python3 -c <history rescan after the reboot: lines holding the leaked value or any 8-character piece of it>
+## after
+/home/user/.bash_history: 5 lines, 0 containing the leaked password or an 8-character piece of it
+/root/.bash_history: 28 lines, 0 containing the leaked password or an 8-character piece of it
+# exit status: 0
+

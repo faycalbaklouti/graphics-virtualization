@@ -1,0 +1,121 @@
+# command: sudo tools/offline-check.sh   (run 2, after accepting the XBOOTLDR type for /boot)
+# date: 2026-12-09T08:03:47Z
+# target (selected by serial): /dev/nvme0n1
+## sfdisk --dump /dev/nvme0n1
+label: gpt
+label-id: 6B6704A7-DAB8-4C4D-96CB-1EA851720CD1
+device: /dev/nvme0n1
+unit: sectors
+first-lba: 34
+last-lba: 1000215182
+sector-size: 512
+
+/dev/nvme0n1p1 : start=        2048, size=     1228800, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=4916BBD1-675A-4554-990E-8696CF13B5D7, name="EFI System Partition"
+/dev/nvme0n1p2 : start=     1230848, size=     2097152, type=BC13C2FF-59E6-4262-A352-B275FD6F7172, uuid=8AB55B47-EE5E-45DF-8527-63CA54454E4F
+/dev/nvme0n1p3 : start=     3328000, size=   996886528, type=E6D6D379-F507-44C2-A23C-238F2A3DF928, uuid=5FE879AF-DAC5-40B5-BA66-0596189543B0
+## ESP = /dev/nvme0n1p1 start=2048 size=1228800 sectors; /boot = /dev/nvme0n1p2 start=1230848 size=2097152 sectors
+## filesystem probes of the copies
+UUID=7731-4AA2
+VERSION=FAT32
+TYPE=vfat
+UUID=10c820db-a072-43bc-ab7c-aa096caf1628
+TYPE=ext4
+## ESP tree
+ Volume in drive : has no label
+ Volume Serial Number is 7731-4AA2
+Directory for ::/
+
+EFI          <DIR>     2026-12-09   6:44 
+        1 file                    0 bytes
+
+Directory for ::/EFI
+
+.            <DIR>     2026-12-09   6:39 
+..           <DIR>     2026-12-09   6:39 
+fedora       <DIR>     2024-07-19   0:00 
+qubes        <DIR>     2026-12-09   6:41 
+        4 files                   0 bytes
+
+Directory for ::/EFI/fedora
+
+.            <DIR>     2026-12-09   6:39 
+..           <DIR>     2026-12-09   6:39 
+        2 files                   0 bytes
+
+Directory for ::/EFI/qubes
+
+.            <DIR>     2026-12-09   6:39 
+..           <DIR>     2026-12-09   6:39 
+grub     cfg       144 2026-12-09   6:42 
+XEN-41~2 EFI  28823262 2026-07-28   0:00  xen-4.19.5.efi
+grubx64  efi   2588144 2026-06-16   0:00 
+GRUBCF~1 RPM      7701 2026-12-09   6:41  grub.cfg.rpmsave
+        6 files          31 419 251 bytes
+
+Total files listed:
+       13 files          31 419 251 bytes
+                        596 459 520 bytes free
+
+### ESP EFI/qubes/grub.cfg
+search --no-floppy --fs-uuid --set=dev 10c820db-a072-43bc-ab7c-aa096caf1628
+set prefix=($dev)/grub2
+
+export $prefix
+configfile $prefix/grub.cfg
+## /boot listing
+      2   40555 (2)      0      0    4096  9-Dec-2026 06:44 .
+      2   40555 (2)      0      0    4096  9-Dec-2026 06:44 ..
+     11   40700 (2)      0      0   16384  9-Dec-2026 06:38 lost+found
+     13   40755 (2)      0      0    4096  9-Dec-2026 06:38 efi
+   8193   40700 (2)      0      0    4096  9-Dec-2026 08:00 grub2
+     15  100644 (1)      0      0   1123969 28-Jul-2026 00:00 xen-4.19.5.gz
+     14  100644 (1)      0      0    3807 28-Jul-2026 00:00 xen-4.19.5.config
+     21  100644 (1)      0      0   293442 12-Sep-2026 00:00 config-6.18.51-1.qubes.fc41.x86_64
+     22  100644 (1)      0      0   216694 12-Sep-2026 00:00 symvers-6.18.51-1.qubes.fc41.x86_64.gz
+     23  100644 (1)      0      0   13582848 12-Sep-2026 00:00 vmlinuz-6.18.51-1.qubes.fc41.x86_64
+     26  100600 (1)      0      0   235354435  9-Dec-2026 06:44 initramfs-6.18.51-1.qubes.fc41.x86_64.img
+     20  100644 (1)      0      0   11047942 12-Sep-2026 00:00 System.map-6.18.51-1.qubes.fc41.x86_64
+
+## /boot/grub2/grub.cfg: search, multiboot2 and module2 lines
+17:   set default="${next_entry}"
+22:   set default="${saved_entry}"
+64:  set timeout_style=menu
+65:  set timeout=5
+69:  set timeout=5
+91:    set default=1
+125:    set timeout_style=menu
+126:    set timeout=60
+132:      set timeout_style=menu
+133:      set timeout=0
+135:      set timeout_style=hidden
+136:      set timeout=1
+145:    set timeout_style=menu
+146:    set timeout="${menu_show_once_timeout}"
+154:menuentry 'Qubes, with Xen hypervisor' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-simple-/dev/mapper/qubes_dom0-root' {
+157:	search --no-floppy --fs-uuid --set=root 10c820db-a072-43bc-ab7c-aa096caf1628
+164:	insmod multiboot2
+165:	multiboot2	/xen-4.19.5.gz placeholder  console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 ${xen_rm_opts}
+167:	module2	/vmlinuz-6.18.51-1.qubes.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 
+169:	insmod multiboot2
+170:	module2	--nounzip   /initramfs-6.18.51-1.qubes.fc41.x86_64.img
+177:			search --no-floppy --fs-uuid --set=root 10c820db-a072-43bc-ab7c-aa096caf1628
+184:			insmod multiboot2
+185:			multiboot2	/xen-4.19.5.gz placeholder  console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 ${xen_rm_opts}
+187:			module2	/vmlinuz-6.18.51-1.qubes.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 
+189:			insmod multiboot2
+190:			module2	--nounzip   /initramfs-6.18.51-1.qubes.fc41.x86_64.img
+## checks
+PASS ESP holds \EFI\qubes\grubx64.efi
+PASS ESP has no \EFI\BOOT\ fallback loader and no fbx64.efi
+PASS ESP grub.cfg finds /boot by UUID 10c820db-a072-43bc-ab7c-aa096caf1628
+PASS Xen line carries console=com1 com1=115200,8n1
+PASS dom0 line carries console=hvc0
+PASS no console=none, rhgb or quiet on boot lines
+## stale kernel partition view of /dev/nvme0n1 (what udev will probe when the quarantine lock is released)
+nvme0n1p1 start=2048 size=1046528 probe: TYPE=vfat 
+nvme0n1p2 start=1048576 size=2097152 probe: 
+nvme0n1p3 start=3145728 size=996016128 probe: 
+nvme0n1p4 start=999161856 size=1048576 probe: 
+nvme0n1p5 start=1000211120 size=4063 probe: 
+OFFLINE CHECK PASS
+# exit: 0

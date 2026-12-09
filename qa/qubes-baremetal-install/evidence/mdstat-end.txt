@@ -1,0 +1,25 @@
+# command: cat /proc/mdstat; diff against evidence/mdstat-start.txt (2026-12-09T05:05:03Z)
+# date: 2026-12-09T08:01:53Z
+Personalities : [raid0] [raid1] [raid4] [raid5] [raid6] [raid10] 
+md2 : active raid1 nvme1n1p2[1]
+      1046528 blocks super 1.2 [2/1] [_U]
+      bitmap: 1/1 pages [4KB], 65536KB chunk
+
+md3 : active raid1 nvme1n1p3[1]
+      497875968 blocks super 1.2 [2/1] [_U]
+      bitmap: 4/4 pages [16KB], 65536KB chunk
+
+md1 : active raid1 nvme1n1p1[1]
+      523200 blocks [2/1] [_U]
+      bitmap: 1/1 pages [4KB], 65536KB chunk
+
+unused devices: <none>
+## diff (start vs now; no output means unchanged)
+# diff exit: 0
+## mounts and swap now
+Filename				Type		Size		Used		Priority
+/srv/swapfile                           file		33554428	55268		-1
+/dev/nvme1n1p4                          partition	524284		62452		-1
+/ /dev/md3
+/boot /dev/md2
+/boot/efi /dev/md1

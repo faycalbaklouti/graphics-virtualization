@@ -1,0 +1,4 @@
+# Lane tools: kickstart validation (pykickstart), FAT image edits (mtools),
+# RPM unpacking (rpm2cpio/cpio/zstd) and a local repo (createrepo_c).
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False pykickstart mtools cpio zstd createrepo_c dosfstools && dnf clean all

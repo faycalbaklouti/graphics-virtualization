@@ -1,0 +1,84 @@
+# Published copy of the install lane's reboot-dom0-checks.txt (sha256 60d26b5f0331a5143c5eea8568f005d56e16b56e3838e1451ab8acb98dcc6cf6): build host names and lab-only addresses are replaced by <...> placeholders (build-host-alias 1, qemu-network 1, qemu-address 5, loopback 1, any-address 2); nothing else is changed.
+# dom0 checks after one reboot inside the QEMU VM: network, SSH and Qubes state must come up from boot without manual steps (over dom0 SSH)
+# date: 2026-12-09T07:59:31Z
+# transport: ssh -J <build-host> -p 22422 root@<loopback> (QEMU hostfwd on the build host's loopback), lab key qubes-gpu-host-ed25519
+# IPv4 addresses other than loopback and QEMU's user-mode <qemu-user-network> are replaced by <ipv4>
+
+$ cat /proc/sys/kernel/random/boot_id; journalctl --list-boots --no-pager; uptime
+f056932f-eb10-4c82-a10d-fd2dca808ca8
+IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY
+ -1 63105b36837b47e087dbca18a289d4a4 Wed 2026-12-09 06:46:04 UTC Wed 2026-12-09 07:57:40 UTC
+  0 f056932feb104c82a10dfd2dca808ca8 Wed 2026-12-09 07:57:52 UTC Wed 2026-12-09 07:59:32 UTC
+ 07:59:32 up 1 min,  4 users,  load average: 0.10, 0.07, 0.02
+# exit status: 0
+
+$ systemctl is-enabled NetworkManager.service sshd.service initial-setup.service lightdm.service 2>&1; systemctl is-active NetworkManager.service sshd.service qubesd.service lightdm.service initial-setup.service 2>&1
+enabled
+enabled
+disabled
+enabled
+active
+active
+active
+active
+inactive
+# exit status: 0
+
+$ nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device; ip -4 -o addr show scope global; ss -ltn 'sport = :22'
+enp0s2:ethernet:connected:lab-wired-dhcp
+lo:loopback:connected (externally):lo
+2: enp0s2    inet <qemu-guest-address>/24 brd <qemu-broadcast> scope global dynamic noprefixroute enp0s2\       valid_lft 86302sec preferred_lft 86302sec
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port
+LISTEN 0      128          <any-address>:22        <any-address>:*   
+LISTEN 0      128             [::]:22           [::]:*   
+# exit status: 0
+
+$ journalctl -b 0 -u NetworkManager --no-pager -o short-monotonic | grep -iE 'dhcp4 .*state changed|activation: successful|policy: set' | head -8
+[    6.500348] dom0 NetworkManager[1249]: <info>  [1796803076.9471] device (lo): Activation: successful, device activated.
+[    6.973821] dom0 NetworkManager[1249]: <info>  [1796803077.4206] dhcp4 (enp0s2): state changed new lease, address=<qemu-guest-address>, acd pending
+[    7.156487] dom0 NetworkManager[1249]: <info>  [1796803077.6032] dhcp4 (enp0s2): state changed new lease, address=<qemu-guest-address>
+[    7.158298] dom0 NetworkManager[1249]: <info>  [1796803077.6051] policy: set 'lab-wired-dhcp' (enp0s2) as default for IPv4 routing and DNS
+[    7.185058] dom0 NetworkManager[1249]: <info>  [1796803077.6318] device (enp0s2): Activation: successful, device activated.
+[    8.276220] dom0 NetworkManager[1249]: <info>  [1796803078.7230] policy: set 'lab-wired-dhcp' (enp0s2) as default for IPv6 routing and DNS
+# exit status: 0
+
+$ journalctl -b 0 -u sshd --no-pager -o short-monotonic | tail -n 3; journalctl -b 0 -u initial-setup --no-pager -o short-monotonic | tail -n 3
+[  105.821230] dom0 sshd-session[2397]: pam_unix(sshd:session): session closed for user root
+[  106.826360] dom0 sshd-session[2440]: Accepted publickey for root from <qemu-host-address> port 51544 ssh2: ED25519 SHA256:OtQQ+dbWL3ENiZA+7T5tkk36Ik5ebqk98itudmG9Tlw
+[  106.877609] dom0 sshd-session[2440]: pam_unix(sshd:session): session opened for user root(uid=0) by root(uid=0)
+-- No entries --
+# exit status: 0
+
+$ loginctl list-sessions --no-legend
+ 1 1000 user seat0 1731 user          tty1 no -
+11    0 root -     2481 user          -    no -
+ 2 1000 user -     1746 manager       -    no -
+ 6    0 root -     2257 manager-early -    no -
+# exit status: 0
+
+$ qvm-ls --raw-data --fields NAME,CLASS,STATE,TEMPLATE,NETVM; echo updatevm=$(qubes-prefs updatevm) default_template=$(qubes-prefs default_template)
+dom0|AdminVM|Running|-|-
+fedora-44-xfce|TemplateVM|Halted|-|-
+update-lab|AppVM|Halted|fedora-44-xfce|-
+updatevm=update-lab default_template=fedora-44-xfce
+# exit status: 0
+
+$ cat /etc/systemd/system-preset/10-lab-mgmt-network.preset
+# LAB deviation (lending install lane, 2026-12-09): keep the dom0 management network and SSH enabled.
+# The Qubes vendor preset 99-qubes-default-disable.preset ("disable *") disabled both after the
+# kickstart %post had enabled them. This file takes precedence whenever presets are applied.
+enable NetworkManager.service
+enable sshd.service
+# exit status: 0
+
+$ cat /proc/cmdline; xl info | grep -E '^(xen_version|xen_commandline)'
+placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0
+xen_version            : 4.19.5
+xen_commandline        : placeholder console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 no-real-mode edd=off
+# exit status: 0
+
+$ systemd-analyze 2>&1 | head -2
+Startup finished in 1.385s (kernel) + 2.545s (initrd) + 3.633s (userspace) = 7.565s 
+graphical.target reached after 3.606s in userspace.
+# exit status: 0
+

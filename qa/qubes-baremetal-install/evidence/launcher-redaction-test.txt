@@ -1,0 +1,23 @@
+# test: count processes whose argv contains the target serial while each redaction filter runs (counts only)
+# date: 2026-12-09T08:01:53Z
+baseline (no filter running): 1
+old_redact output: qemu: file=/dev/disk/by-id/nvme-X_<serial>,format=raw
+old_redact: processes whose argv contains the serial while it runs: 2
+redact output: qemu: file=/dev/disk/by-id/nvme-X_<serial>,format=raw
+redact: processes whose argv contains the serial while it runs: 1
+
+# run 2, 2026-12-09T08:04:26Z: no QEMU and no other process holds the serial in its argv
+baseline (no filter running): 1
+old_redact: processes whose argv contains the serial while it runs: 2
+TARGET_SERIAL: No such file or directory at -e line 1.
+BEGIN failed--compilation aborted at -e line 1.
+redact: processes whose argv contains the serial while it runs: 1
+
+# note on run 2: its harness did not set RUN, so the new filter exited at once (TARGET_SERIAL: No such file); its 'redact' line is not a measurement
+# note on runs 1 and 2: the baseline of 1 was the harness's own output filter, a sed with the serial in its argv
+# run 3, 2026-12-09T08:05:39Z: RUN set as in the launcher; the harness filters nothing while counting
+baseline (no filter running): 0
+old_redact output: qemu: file=/dev/disk/by-id/nvme-X_<serial>,format=raw
+old_redact: processes whose argv contains the serial while it runs: 1
+redact output: qemu: file=/dev/disk/by-id/nvme-X_<serial>,format=raw
+redact: processes whose argv contains the serial while it runs: 0
