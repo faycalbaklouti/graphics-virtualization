@@ -1,0 +1,48 @@
+# tree linux at 6a28b5578e0d5816eccb53aa6f02277c9ae71bdd; changed files: 
++ ./tools/testing/kunit/kunit.py run --kunitconfig=drivers/xen --arch=x86_64 --build_dir=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/r4-kunit --jobs=6
+[14:55:07] Configuring KUnit Kernel ...
+Generating .config ...
+Populating config with:
+$ make ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/r4-kunit olddefconfig
+[14:55:11] Building KUnit Kernel ...
+Populating config with:
+$ make ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/r4-kunit olddefconfig
+Building with:
+$ make all compile_commands.json scripts_gdb ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/r4-kunit --jobs=6
+[14:57:39] Starting KUnit Kernel (1/1)...
+[14:57:39] ============================================================
+Running tests with:
+$ qemu-system-x86_64 -nodefaults -m 1024 -kernel /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/build/r4-kunit/arch/x86/boot/bzImage -append 'kunit.enable=1 console=ttyS0 kunit_shutdown=reboot' -no-reboot -nographic -accel kvm -accel hvf -accel tcg -serial stdio -bios qboot.rom
+[14:57:40] ============== xen_privcmd_lend (25 subtests) ==============
+[14:57:40] [PASSED] lend_test_uapi_layout
+[14:57:40] [PASSED] lend_test_ioctl_dispatch
+[14:57:40] [PASSED] lend_test_open_checks
+[14:57:40] [PASSED] lend_test_open_order
+[14:57:40] [PASSED] lend_test_bind_close
+[14:57:40] [PASSED] lend_test_lookup_rcu
+[14:57:40] [PASSED] lend_test_pv_map
+[14:57:40] [PASSED] lend_test_slot_checks
+[14:57:40] [PASSED] lend_test_wrong_mm
+[14:57:40] [PASSED] lend_test_add_unwind
+[14:57:40] [PASSED] lend_test_install_invalidate_revoke
+[14:57:40] [PASSED] lend_test_revoke_batches
+[14:57:40] [PASSED] lend_test_revoke_errors
+[14:57:40] [PASSED] lend_test_revoke_contract
+[14:57:40] [PASSED] lend_test_stale_sequence
+[14:57:40] [PASSED] lend_test_classify_locked
+[14:57:40] [PASSED] lend_test_nonblockable
+[14:57:40] [PASSED] lend_test_fault_policy
+[14:57:40] [PASSED] lend_test_cache_class
+[14:57:40] [PASSED] lend_test_pmd_leaf
+[14:57:40] [PASSED] lend_test_pfnmap_admission
+[14:57:40] [PASSED] lend_test_pfnmap_fixup
+[14:57:40] [PASSED] lend_test_read_required
+[14:57:40] [PASSED] lend_test_refusal_trace
+[14:57:40] [PASSED] lend_test_claim_reply
+[14:57:40] ================ [PASSED] xen_privcmd_lend =================
+[14:57:40] ============================================================
+[14:57:40] Testing complete. Ran 25 tests: passed: 25
+[14:57:40] Elapsed time: 152.631s total, 3.706s configuring, 147.657s building, 0.896s running
+
+exit_status=0
+# bzImage sha256 bb5425c6e26508a778aafd6439ce029bd16e22b190b10deff407a6cbf08df406

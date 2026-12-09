@@ -1,8 +1,15 @@
-# Linux privcmd: memory lending (round 3)
+# Linux privcmd: memory lending (round 4)
 
-**Outcome:** three patches on Linux master `b83b037f` (7.4-rc6) let a dom0 process lend memory that the kernel may move or free, such as a memfd or the CPU mapping of a device buffer, to a Xen guest without pinning it. Round 3 is the final round of this pass. It was built and tested **without a hypervisor**: KUnit runs the real driver with test doubles for every hypercall, 25 of 25 tests pass, and 19 one-change mutants are each killed by the test named for them. The last independent review (Gemini, direct route) accepted round 3 with one minor open risk. Nothing here ran in Qubes or on bare metal.
+**Outcome:** three patches on Linux master `b83b037f` (7.4-rc6) let a dom0 process lend memory that the kernel may move or free, such as a memfd or the CPU mapping of a device buffer, to a Xen guest without pinning it. Round 4 is the final round. It changes only the KUnit test: patches 1 and 2 are byte-identical to round 3, and the shipped code is unchanged. The series was built and tested **without a hypervisor**: KUnit runs the real driver with test doubles for every hypercall, and 25 of 25 tests pass. Round 3's code, which round 4 ships unchanged, also ran in nested Xen inside KVM with the Xen lending series round 3, except for the one failure path that round 3 changed. The last independent review (Gemini, direct route) accepted round 3 with one minor open risk; round 4 had no review of its own. Nothing here ran in Qubes or on bare metal.
 
-The [lane's handoff](HANDOFF.md) has every check with its command line. The patches are in [`patches/`](patches/), the evidence in [`evidence/`](evidence/).
+The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every check with its command line; its newest section, Round 4 (`receipt.tar.xz: HANDOFF.md`, section "Round 4 (2026-12-09)"), comes first. The patches are in [`patches/`](patches/) (round 3's in `receipt.tar.xz: patches-round3/`), the files that the round-4 results cite in [`evidence/`](evidence/), and round 4's scripts in `receipt.tar.xz: scratch/`.
+
+## Round 4: the test fix
+
+- **What changed.** Only the KUnit test patch, `0003`. At its end, `lend_test_pfnmap_admission()` now unmaps its two special mappings with `vm_munmap()`: 1 file changed, 7 insertions, in `drivers/xen/privcmd-lend-test.c` ([orchestrator's check](evidence/orchestrator/verify-privcmd-r4.out)). Patches `0001` and `0002` are byte-identical to round 3 ([`export.log`](evidence/r4/export.log)).
+- **Why.** The two special mappings use a descriptor inside the test's device structure, which KUnit frees at cleanup. KUnit could free it before the test thread's address space was torn down, and closing the mappings then read freed memory. On 1 of 26 plain boots of the merged gntdev and privcmd KUnit suite, KASAN reported a slab-use-after-free in `special_mapping_close` on that object. The R4.3 kernel lane saw it; the handoff (`receipt.tar.xz: HANDOFF.md`, section "Round 4 (2026-12-09)") quotes the finding, and that lane's own records are not published yet. A lab-only harness that forces this order made KASAN report it on every boot of round 3: 5 of 5.
+- **After the fix.** Under the same harness, round 4 gave no report on any of its 5 boots: 0 of 5. Its 20 plain boots gave none either. Round 4 without the two `vm_munmap()` calls gave the report again on all 5 boots.
+- **The shipped code is unchanged.** `drivers/xen/` built with the dom0 kernel's config for round 3 and for round 4 gives 58 objects, all identical after `objcopy --strip-debug` ([`art-objects-compare.txt`](evidence/r4/art-objects-compare.txt), [`art-objects-verify.txt`](evidence/r4/art-objects-verify.txt)). The kernel under [Builds](#builds), built from round 3, therefore carries round 4's shipped code.
 
 ## What the series does
 
@@ -60,7 +67,29 @@ struct privcmd_lend_slot {
 - `IOCTL_PRIVCMD_LEND_SLOT` is valid only on that descriptor. `PRIVCMD_LEND_SLOT_ADD` creates slot `slot`, which backs the `nr` window frames at `gfn` with the `nr` pages at `userspace_addr`. Frames are lent read-only unless `flags` contains `PRIVCMD_LEND_F_WRITE`. `PRIVCMD_LEND_SLOT_DELETE` removes the slot; its other fields must be 0.
 - The header has 0 changed lines since round 1 ([`grep-forbidden-apis.txt`](evidence/grep-forbidden-apis.txt)), so round 1's layout check still applies: both structs have the same layout for x86_64 and i386 callers, and a copy of the i386 header with `__u64` instead of `__aligned_u64` fails it ([`uapi-compat-layout.log`](evidence/uapi-compat-layout.log)).
 
-## Results (final head `de92b31720a6`)
+## Results of round 4 (final head `6a28b5578e0d`)
+
+| Check | Result | Evidence |
+|---|---|---|
+| KUnit at the final head: `kunit.py run --kunitconfig=drivers/xen --arch=x86_64`, x86_64 QEMU with KVM; `PROVE_LOCKING`, `KASAN`, `UBSAN`, `UBSAN_BOOL` and `DEBUG_ATOMIC_SLEEP` from `drivers/xen/.kunitconfig` | exit 0, 25 of 25, 0 report lines | [`kunit-r4.log`](evidence/r4/kunit-r4.log), [`kunit-r4.raw.log`](evidence/r4/kunit-r4.raw.log), [`kunit-r4-debug-options.txt`](evidence/r4/kunit-r4-debug-options.txt) |
+| 20 plain boots of that kernel (`kunit.py exec`) | all 20: exit 0, 25 of 25, 0 report lines, 0 KASAN reports | `receipt.tar.xz: evidence/r4/plain/`, [`summary.tsv`](evidence/r4/summary.tsv) |
+| Forced-order harness, round 3 | all 5 boots: one KASAN "slab-use-after-free in special_mapping_close", attributed to `lend_test_pfnmap_admission`; 18 delayed teardowns per boot, so the harness acted. KUnit still reports 25 of 25, because the report comes during the harness's final pause | `receipt.tar.xz: evidence/r4/harness/` `r3-boot-1` to `r3-boot-5`, [`summary.tsv`](evidence/r4/summary.tsv) |
+| Forced-order harness, round 4 | all 5 boots: 25 of 25, 0 report lines, 0 KASAN reports, 18 delayed teardowns per boot | `receipt.tar.xz: evidence/r4/harness/` `r4-boot-1` to `r4-boot-5` |
+| Mutant: round 4 without the two `vm_munmap()` calls, on the harness kernel | killed on all 5 boots by the named check: each boot has one KASAN report that `kasan-attr.py` attributes to `lend_test_pfnmap_admission`. `kunit.py` exits 0 with 25 of 25 on every boot, so no exit status killed it | `receipt.tar.xz: evidence/r4/mutant-munmap.diff`, `receipt.tar.xz: evidence/r4/harness/` `mut-boot-1` to `mut-boot-5` |
+| The attribution check can fail | `receipt.tar.xz: scratch/r4/kasan-attr.py` exits 0 on the natural failure and on a forced-order report, 1 on a clean harness log and on a wrong test name, 2 on an empty log | [`kasan-attr-selftest.txt`](evidence/r4/kasan-attr-selftest.txt) |
+| The report pattern matches reports | 15 of 15 report samples match; 0 of 6 banner lines match | [`reports-selftest.txt`](evidence/r4/reports-selftest.txt) |
+| The shipped code is unchanged | 58 objects, 0 differ, 0 `objcopy` failures; a control pair of two different objects compares as different | [`art-objects-compare.txt`](evidence/r4/art-objects-compare.txt), [`art-objects-verify.txt`](evidence/r4/art-objects-verify.txt) |
+| The exported patches are the tested code | `0001` and `0002` byte-identical to round 3; `git am` of the three patches onto `b83b037f9` gives the tree of the branch (`93bf503999d0`), with the same author and message for every commit | [`export.log`](evidence/r4/export.log) |
+| `checkpatch.pl --strict` | the same findings as round 3: 1 error per patch, the missing `Signed-off-by`; 0 errors with `--no-signoff` | [`checkpatch-0001.log`](evidence/r4/checkpatch-0001.log) to [`checkpatch-0003-nosignoff.log`](evidence/r4/checkpatch-0003-nosignoff.log) |
+| The orchestrator's own check | patch sums 3 OK; `0001` and `0002` byte-identical to round 3; round 3 to round 4: 1 file changed, 7 insertions; the patches apply and give the lane's tree (`6a28b5578e0d`); the 8 mirrored interface constants are the same in Xen round 3 (`4de49e4944dc`); KUnit 25 of 25 plain and with `slab_debug=P`, 0 console problem lines; the lane's forced-order logs recounted: 5, 0 and 5 reports for round 3, round 4 and the mutant | [`verify-privcmd-r4.out`](evidence/orchestrator/verify-privcmd-r4.out), script `receipt.tar.xz: evidence/orchestrator/verify-privcmd-r4.sh` |
+
+The orchestrator's output ends with three lines about the R4.3 kernel package's copy of patch 3. Those packages are not part of this component; a later pass publishes them.
+
+**The forced-order harness** (`receipt.tar.xz: scratch/r4/setup.sh`; the diffs it applies are `receipt.tar.xz: evidence/r4/harness-linux-r4h-r3.diff`, `-r4.diff` (`receipt.tar.xz: evidence/r4/harness-linux-r4h-r4.diff`) and `-mut.diff` (`receipt.tar.xz: evidence/r4/harness-linux-r4h-mut.diff`)) is lab-only fault injection in throwaway trees, not part of the series. A KUnit test thread that has an mm sleeps 200 ms in `exit_mm()` after KUnit's wait for it has ended and before `mmput()`, so KUnit's cleanup always runs first. KUnit then pauses 3 s before shutdown, so that the delayed teardowns happen while the kernel is up. Each part prints a `lab-harness:` line when it acts.
+
+Not rerun in round 4, because the driver, the headers and the UAPI are byte-identical to round 3: sparse, W=1, the full build, the mirror check and round 3's 19 mutants (handoff, round 4, "Not done, and why"). Their round-3 results follow.
+
+## Results of round 3 (head `de92b31720a6`)
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -82,7 +111,8 @@ struct privcmd_lend_slot {
 
 ## What this does not show
 
-- No Xen run of round 3 is recorded here, and no boot of its kernel. The round-3 changes (the port-close fix, the contract comments and the re-synced Xen interface) were checked only against test doubles and by reading `drivers/xen/events/events_base.c` and Xen round 2. `EVTCHNOP_status` on a real port, the failure paths inside `events_base.c` and `-ESRCH` from a torn-down guest never ran.
+- Round 4 ran only under KUnit, in QEMU with KVM and without a hypervisor. Its shipped code is round 3's.
+- Round 3 ran in nested Xen inside a KVM VM on the AMD build host, with the Xen lending series round 3: [qa/xen-nested, round-3 rerun](../../qa/xen-nested/README.md#round-3-rerun-run-r3-20261209t1502z). That is not Qubes and not bare metal. The round-3 module ran every lending path of that matrix, and after `xl destroy` its revokes and slot deletions got `-ESRCH` and counted as done. The one path that round 3 changed, closing the port after its event channel failed to bind to an IRQ, has not run: nothing in that run makes a binding fail. So `EVTCHNOP_status` on a real port and the failure paths inside `drivers/xen/events/events_base.c` are still checked only against test doubles and by reading.
 - Round 2 of this series (`6ced75c76b17`) ran end to end in nested Xen inside KVM on the AMD build host, not in Qubes: [qa/xen-nested](../../qa/xen-nested/README.md).
 - Nothing ran in Qubes or on bare metal, and no GPU driver's memory has been lent.
 - `lend_test_revoke_contract` cannot fail on round 2, because privcmd's revoke handling did not change. Mutants M17-M20 show that it can fail.
@@ -91,7 +121,7 @@ struct privcmd_lend_slot {
 
 ## Reviews
 
-All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the [ledger excerpt](evidence/reviews/review-ledger-excerpt.md) records. No Fable review was run: the provider refused Fable reviews of this subject twice, and they are not retried (ledger, line 5).
+All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the [ledger excerpt](evidence/reviews/review-ledger-excerpt.md) records. No Fable review exists: the provider's safeguards stopped Fable reviews of this subject twice, so they are recorded as incomplete and are not retried (ledger, line 5).
 
 | Round | Task | Scope | Verdict | Findings | Outcome | Review |
 |---|---|---|---|---|---|---|
@@ -99,6 +129,8 @@ All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the [l
 | 1 | `st_01a259bf` | Xen interface and lifetimes slice | REJECT | 9 (5 BLOCKER) | fixed in round 2; the Xen-side items went to the Xen lane | [`review-round1-xen.md`](evidence/reviews/review-round1-xen.md) |
 | 2 | `st_01a25a19` | whole series | REJECT | 2: 1 BLOCKER (Xen reported `-ESRCH` before its teardown had finished), 1 MINOR (the port closed twice when binding it to an IRQ failed) | BLOCKER fixed in Xen round 2 (`6f214c921f09`); MINOR fixed in round 3 with the new test `lend_test_bind_close` | [`review-round2.md`](evidence/reviews/review-round2.md) |
 | 3 | `st_01a25ac1` | whole series, with Xen round 2 | ACCEPT | 1 MINOR (the race below) | accepted as a documented open risk | [`review-round3.md`](evidence/reviews/review-round3.md) |
+
+Round 4 changes only the test and had no review of its own.
 
 ## Open risks
 
@@ -110,11 +142,13 @@ All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the [l
 - privcmd relies on Xen returning `-ESRCH` for a dying guest only after its teardown, and `-EBUSY` for enabling a server before all its ports are bound; both are in Xen round 2.
 - The `frame` field of the `privcmd_lend_resolve` tracepoint is the machine frame (PV) or the guest's own frame number: salt it before publishing a trace.
 
-These are the open risks of the [handoff](HANDOFF.md) ("Open risks (round 3)" and round 2's section 8), with the review's race added.
+- **Round 4's residual.** A test that fails an assertion while its special mappings are being created can still leave one behind. That happens only in a test that has already failed; it cannot affect a passing run.
+
+These are the open risks of the handoff (`receipt.tar.xz: HANDOFF.md`) ("Open risks" of rounds 4 and 3, and round 2's section 8), with the review's race added.
 
 ## Builds
 
-The PV dom0 kernel for nested testing, built from the final head with `x86_64_defconfig` plus [`dom0.config`](dom0.config), then `olddefconfig`; `CONFIG_XEN_PRIVCMD=m`, `CONFIG_XEN_PRIVCMD_LEND=y`, KUnit off. The binaries are not published; they are named by SHA-256 ([`art-SHA256SUMS.txt`](evidence/art-SHA256SUMS.txt), [`art-BUILD-INFO.txt`](evidence/art-BUILD-INFO.txt)):
+The PV dom0 kernel for nested testing, built from round 3's head (`de92b31720a6`) with `x86_64_defconfig` plus [`dom0.config`](dom0.config), then `olddefconfig`; `CONFIG_XEN_PRIVCMD=m`, `CONFIG_XEN_PRIVCMD_LEND=y`, KUnit off. The binaries are not published; they are named by SHA-256 ([`art-SHA256SUMS.txt`](evidence/art-SHA256SUMS.txt), [`art-BUILD-INFO.txt`](evidence/art-BUILD-INFO.txt)):
 
 | File | SHA-256 | Build ID |
 |---|---|---|
@@ -122,6 +156,8 @@ The PV dom0 kernel for nested testing, built from the final head with `x86_64_de
 | `modules-7.4.0-rc6-privcmd-lending-gde92b31720a6.tar.xz` (21 modules) | `8efce02230df8258240a0b9bb60831d96a5495eb8cd4d6add8f18cd9f6da9d6c` | `xen-privcmd.ko` `f3079f3e64f88365ee83b2a8cc76cfee1eeddc18` |
 | `config-7.4.0-rc6-privcmd-lending-gde92b31720a6` | `3e3c630f4ad3e7702b9a227da06d908f6c9882523b4908cedf8c05626d777245` | |
 | `System.map-7.4.0-rc6-privcmd-lending-gde92b31720a6` | `f6e560b20c8c44176f7983cdcc6889a6380b12a38e7097da1f05bf302939c53a` | |
+
+It was not rebuilt for round 4. Round 4 changes only `drivers/xen/privcmd-lend-test.c`, which this config does not build (`# CONFIG_KUNIT is not set`), and the 58 objects of `drivers/xen/` are identical for both rounds ([`art-objects-compare.txt`](evidence/r4/art-objects-compare.txt)). The release string names round 3's commit.
 
 ## Reproduce
 
@@ -133,13 +169,24 @@ git am ../components/privcmd-lending/patches/000[123]-*.patch
 ./tools/testing/kunit/kunit.py run --kunitconfig=drivers/xen --arch=x86_64
 ```
 
-The lane ran the same command in its build container with `--build_dir=../build/kunit --jobs=6` ([`kunit-final.log`](evidence/kunit-final.log), first lines).
+The lane ran the same command in its build container with `--build_dir=../build/kunit --jobs=6` ([`kunit-final.log`](evidence/kunit-final.log), first lines). Round 4's KUnit run used the same command ([`kunit-r4.log`](evidence/r4/kunit-r4.log), second line).
 
 ## Source pins
 
 | | |
 |---|---|
 | Linux | master `b83b037f934ea2bca81cc159e11e6814bb435ac7` (7.4-rc6, committed 2026-12-08; [`export-reproduces-branch.txt`](evidence/export-reproduces-branch.txt)) |
-| Series | `20243117089e8e1af741c48de1bae72f43fb7b89` (patch 1), `7a3a82474d2e959e6f5d7e73c2f2df0a11d61470` (patch 2), `de92b31720a6628c2a275dbb89212c2134835c94` (patch 3), branch `lending` in the lane's clone, not pushed |
-| Xen interface source | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263` (not published in this pass) |
+| Series, round 4 | `20243117089e8e1af741c48de1bae72f43fb7b89` (patch 1), `7a3a82474d2e959e6f5d7e73c2f2df0a11d61470` (patch 2), `6a28b5578e0d5816eccb53aa6f02277c9ae71bdd` (patch 3), branch `lending` in the lane's clone, not pushed |
+| Series, round 3 | patch 3 `de92b31720a6628c2a275dbb89212c2134835c94`, kept as branch `lending-r3`; its patches are in `receipt.tar.xz: patches-round3/` |
+| Xen interface source | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263`; the orchestrator's round-4 check finds the 8 mirrored constants the same in Xen round 3 (`4de49e4944dc`), published in [components/xen-lending](../xen-lending/README.md) |
 | Patch SHA-256 | [`patches/SHA256SUMS`](patches/SHA256SUMS) |
+
+## Receipt
+
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds round 3's patches (`patches-round3/`); the lane's handoff, updated for round 4 (`HANDOFF.md`), and its published round-3 version (`HANDOFF-round3.md`); round 4's scripts (`scratch/`), its mutation diff, the orchestrator's check script and round 4's other records. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir receipt && tar -xJf receipt.tar.xz -C receipt
+(cd receipt && sha256sum -c ../receipt.SHA256SUMS)
+```

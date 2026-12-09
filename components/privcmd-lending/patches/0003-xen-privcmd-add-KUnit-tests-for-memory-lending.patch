@@ -1,4 +1,4 @@
-From de92b31720a6628c2a275dbb89212c2134835c94 Mon Sep 17 00:00:00 2001
+From 6a28b5578e0d5816eccb53aa6f02277c9ae71bdd Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 12:11:37 +0000
 Subject: [PATCH 3/3] xen/privcmd: add KUnit tests for memory lending
@@ -31,9 +31,9 @@ Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 ---
  drivers/xen/.kunitconfig        |   14 +
  drivers/xen/Kconfig             |   11 +
- drivers/xen/privcmd-lend-test.c | 1691 +++++++++++++++++++++++++++++++
+ drivers/xen/privcmd-lend-test.c | 1698 +++++++++++++++++++++++++++++++
  drivers/xen/privcmd-lend.c      |   34 +
- 4 files changed, 1750 insertions(+)
+ 4 files changed, 1757 insertions(+)
  create mode 100644 drivers/xen/.kunitconfig
  create mode 100644 drivers/xen/privcmd-lend-test.c
 
@@ -81,10 +81,10 @@ index c4022a0d3..d31351c5e 100644
  	depends on XEN && XEN_DOM0 && X86 && ACPI_PROCESSOR && CPU_FREQ
 diff --git a/drivers/xen/privcmd-lend-test.c b/drivers/xen/privcmd-lend-test.c
 new file mode 100644
-index 000000000..f899a87b7
+index 000000000..19f8284b8
 --- /dev/null
 +++ b/drivers/xen/privcmd-lend-test.c
-@@ -0,0 +1,1691 @@
+@@ -0,0 +1,1698 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * KUnit tests for memory lending.
@@ -1459,6 +1459,13 @@ index 000000000..f899a87b7
 +		mmap_read_unlock(current->mm);
 +		KUNIT_EXPECT_EQ_MSG(test, rc, i ? -EFAULT : 0, "mapping %u", i);
 +	}
++
++	/*
++	 * The special mappings use dev->special, which KUnit frees at cleanup;
++	 * the test thread's mm can be torn down later, so unmap them here.
++	 */
++	KUNIT_EXPECT_EQ(test, vm_munmap(addr[2], PAGE_SIZE), 0);
++	KUNIT_EXPECT_EQ(test, vm_munmap(addr[3], PAGE_SIZE), 0);
 +}
 +
 +static void lend_test_pfnmap_fixup(struct kunit *test)

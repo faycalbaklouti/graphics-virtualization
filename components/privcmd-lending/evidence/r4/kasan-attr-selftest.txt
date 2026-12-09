@@ -1,0 +1,18 @@
+positive, natural failure:
+report 1: slab-use-after-free in special_mapping_close; allocated in lend_test_dev <- lend_test_pfnmap_admission
+KASAN reports: 1; attributed to lend_test_pfnmap_admission: 1
+exit=0 (expected 0)
+positive, forced order:
+report 1: slab-use-after-free in special_mapping_close; allocated in lend_test_dev <- lend_test_pfnmap_admission
+KASAN reports: 1; attributed to lend_test_pfnmap_admission: 1
+exit=0 (expected 0)
+negative, forced order, gntdev tests only:
+KASAN reports: 0; attributed to lend_test_pfnmap_admission: 0
+exit=1 (expected 1)
+negative, other attribution:
+report 1: slab-use-after-free in special_mapping_close; allocated in lend_test_dev <- lend_test_pfnmap_admission
+KASAN reports: 1; attributed to lend_test_wrong_mm: 0
+exit=1 (expected 1)
+invalid, empty log:
+/tmp/kasan-attr-empty-1300690.log: no KUnit result line
+exit=2 (expected 2)

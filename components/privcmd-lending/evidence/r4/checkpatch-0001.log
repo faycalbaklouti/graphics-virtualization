@@ -1,0 +1,101 @@
++ scripts/checkpatch.pl --strict /srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/patches/0001-xen-add-memory-lending-interface-definitions.patch
+WARNING: Non-standard signature: Co-authored-by:
+#27: 
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+
+CHECK: Prefer kernel type 'u16' over 'uint16_t'
+#42: FILE: include/xen/interface/hvm/dm_op.h:9:
++typedef uint16_t ioservid_t;
+
+CHECK: Prefer kernel type 'u8' over 'uint8_t'
+#91: FILE: include/xen/interface/hvm/dm_op.h:58:
++	uint8_t handle_bufioreq;
+
+CHECK: Prefer kernel type 'u8' over 'uint8_t'
+#93: FILE: include/xen/interface/hvm/dm_op.h:60:
++	uint8_t flags;
+
+CHECK: Prefer using the BIT macro
+#94: FILE: include/xen/interface/hvm/dm_op.h:61:
++#define XEN_DMOP_IOREQ_SERVER_LENDING (1u << 0)
+
+CHECK: Prefer kernel type 'u8' over 'uint8_t'
+#95: FILE: include/xen/interface/hvm/dm_op.h:62:
++	uint8_t pad[2];
+
+CHECK: Prefer kernel type 'u16' over 'uint16_t'
+#139: FILE: include/xen/interface/hvm/dm_op.h:106:
++	uint16_t pad;
+
+CHECK: Prefer kernel type 'u32' over 'uint32_t'
+#141: FILE: include/xen/interface/hvm/dm_op.h:108:
++	uint32_t type;
+
+CHECK: Prefer kernel type 'u64' over 'uint64_t'
+#147: FILE: include/xen/interface/hvm/dm_op.h:114:
++	uint64_t start, end;
+
+CHECK: Prefer kernel type 'u8' over 'uint8_t'
+#165: FILE: include/xen/interface/hvm/dm_op.h:132:
++	uint8_t enabled;
+
+CHECK: Prefer kernel type 'u8' over 'uint8_t'
+#166: FILE: include/xen/interface/hvm/dm_op.h:133:
++	uint8_t pad;
+
+CHECK: Prefer kernel type 'u16' over 'uint16_t'
+#179: FILE: include/xen/interface/hvm/dm_op.h:146:
++	uint16_t pad;
+
+CHECK: Prefer kernel type 'u32' over 'uint32_t'
+#189: FILE: include/xen/interface/hvm/dm_op.h:156:
++	uint32_t reason;       /* SHUTDOWN_* => enum sched_shutdown_reason */
+
+CHECK: Prefer kernel type 'u32' over 'uint32_t'
+#204: FILE: include/xen/interface/hvm/dm_op.h:171:
++	uint32_t vcpus; /* OUT */
+
+CHECK: Prefer kernel type 'u16' over 'uint16_t'
+#232: FILE: include/xen/interface/hvm/dm_op.h:199:
++	uint16_t pad;
+
+CHECK: Prefer kernel type 'u32' over 'uint32_t'
+#234: FILE: include/xen/interface/hvm/dm_op.h:201:
++	uint32_t nr;
+
+CHECK: Prefer kernel type 'u64' over 'uint64_t'
+#236: FILE: include/xen/interface/hvm/dm_op.h:203:
++	uint64_t first_gfn;
+
+CHECK: Prefer kernel type 'u64' over 'uint64_t'
+#238: FILE: include/xen/interface/hvm/dm_op.h:205:
++	uint64_t epoch;
+
+WARNING: Block comments use a trailing */ on a separate line
+#284: FILE: include/xen/interface/memory.h:166:
++				    * XENMEM_add_to_physmap_batch only. */
+
+CHECK: Prefer kernel type 'u16' over 'uint16_t'
+#295: FILE: include/xen/interface/memory.h:206:
++		uint16_t lend_flags;   /* lend, XEN_LEND_F_* */
+
+CHECK: Prefer using the BIT macro
+#331: FILE: include/xen/interface/memory.h:249:
++#define XEN_LEND_F_WRITABLE     (1u << 0)  /* else read-only */
+
+CHECK: Prefer using the BIT macro
+#334: FILE: include/xen/interface/memory.h:252:
++#define XEN_LEND_F_CACHE_WC     (1u << 1)
+
+ERROR: Missing Signed-off-by: line(s)
+
+total: 1 errors, 2 warnings, 20 checks, 289 lines checked
+
+NOTE: For some of the reported defects, checkpatch may be able to
+      mechanically convert to the typical style using --fix or --fix-inplace.
+
+/srv/qubes-lab/runs/lending.QfgOPc8i/privcmd/patches/0001-xen-add-memory-lending-interface-definitions.patch has style problems, please review.
+
+NOTE: If any of the errors are false positives, please report
+      them to the maintainer, see CHECKPATCH in MAINTAINERS.
+exit_status=1
