@@ -41,10 +41,40 @@ Every change is opt-in. Without `shm_size`, libxl, the frontend and the guest be
 
 Each run directory holds `versions.txt` with the running Xen version and the hashes of the privcmd module, the guest kernel, the guest ramdisk and the test binary.
 
+## On Qubes R4.3: Xen 4.19.6 and dom0 kernel 6.18.51
+
+The hypervisor and privcmd patches are ported to the versions that Qubes R4.3 ships. The changes are the same; only the code around them differs.
+
+| Piece | Base | Patch | What differs from the patch above |
+|---|---|---|---|
+| Xen hypervisor | Xen 4.19.6 with the Qubes R4.3 patches (`qubes-vmm-xen` `v4.19.6-6`), commit `1e04cd7c`, the base of [xen-pvh-layout](../xen-pvh-layout/) | [`xen/4.19.6/0001`](xen/4.19.6/0001-x86-p2m-let-a-domain-map-its-own-frames-into-a-domain.patch) | Two hunks of `p2m_add_foreign()` were rewritten by hand. On 4.19.6 that function also keeps a reference to the page it replaces and looks the slot up with `get_gfn_unshare()`. The `DOMID_SELF` path is unchanged, and the path for other domains keeps 4.19.6's code. |
+| Linux privcmd | Linux 6.18.51. `qubes-linux-kernel` `v6.18.51-1` does not patch these files, and the imported files have the blob IDs of `v6.18.51` | [`linux/6.18.51/0001`](linux/6.18.51/0001-xen-privcmd-map-memory-into-a-domain-the-caller-controls.patch) | Three allocations use 6.18's `kvcalloc()` and `kvzalloc(struct_size())` instead of 7.x's `kvzalloc_objs()` and `kvzalloc_flex()`. |
+
+Both were built in Fedora 41, the R4.3 dom0 build root:
+- The hypervisor was built the way `xen.spec` builds it: `qubes-vmm-xen`'s `config` copied to `xen/.config`, then `make xen`. The build prints the same three linker warnings as the unpatched base.
+- The module was built out of tree against the signed `kernel-devel-6.18.51-1.qubes.fc41` (key `7F3FADA4`) with the kernel's own GCC 14.3.1. `W=1` printed no warnings.
+
+The test ran in a Qubes R4.3.2 dom0 installed from the ISO (toolstack Xen 4.19.5-2, kernel 6.18.51-1), nested under KVM on an Intel host. For each row, the dom0 was booted once into the hypervisor named:
+- **Module loading.** The dom0's initramfs carries its own copy of privcmd and loads it early (4.6 s into boot in these runs), so the patched module was loaded from a separate initramfs. Each run checked which module was loaded: taint `OE` marks the out-of-tree one.
+- **Runner change.** Qubes' `xenconsoled` puts a timestamp before every console line, and the runner now accepts it.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Stock Qubes: Xen 4.19.5-2 and its privcmd | No such ioctl: `ENOTTY` for the unaligned map, the unmap and the map. The guest read all ones 40 times out of 40 | [`evidence/20261209T0203Z-qubes-stock-privcmd`](evidence/20261209T0203Z-qubes-stock-privcmd/shmtest-normal/summary.txt) |
+| Stock Xen 4.19.5-2 with the patched privcmd | privcmd's own checks answer (`EINVAL` for the unaligned offset, `ENOENT` for the unmap of nothing), and Xen refuses `DOMID_SELF`: `STEP map rc=-1 errno=ESRCH`. The guest read all ones 40 times out of 40 | [`evidence/20261209T0218Z-qubes-stock-xen`](evidence/20261209T0218Z-qubes-stock-xen/shmtest-normal/summary.txt) |
+| Both patches | `STEP map rc=0`. The guest read all ones once before the map, the pattern 5 times, the rewritten pattern 12 times, and all ones 22 times after `STEP unmap rc=0`. Every request that must fail failed with the error listed in the table above, and the rewritten pattern stayed for the 6 reads after the rollback probe | [`evidence/20261209T0213Z-qubes-shm-normal`](evidence/20261209T0213Z-qubes-shm-normal/shmtest-normal/summary.txt) |
+| Guest destroyed while mapped | `destroyed d2 while mapped`. A map attempted after that failed with `ESRCH`, the final unmap returned 0, Xen's log tail has no error line, and the runner's cleanup check passed | [`evidence/20261209T0215Z-qubes-shm-destroy-mapped`](evidence/20261209T0215Z-qubes-shm-destroy-mapped/shmtest-destroy-mapped/summary.txt) |
+
+Limits of these runs:
+- **Mixed 4.19 versions.** The hypervisor is 4.19.6, while the lab's toolstack stayed at the ISO's 4.19.5-2: the lab has no network to update it.
+- **Not packaged.** The module is out of tree and unsigned, and neither piece is packaged as an RPM yet.
+- **No qube involved.** `xl` created the guests; no qube, GPU or frontend took part.
+- **Not reviewed separately.** The test binary is the same source built for Fedora 41 (SHA-256 `9a7de6df...`). The ports were not reviewed separately.
+
 ## What this does not show
 
-- **Not Qubes.** `xl` created the guests; there is no qubesd, no libvirt and no `qvm-features` here.
-- **One host.** One AMD Ryzen 7 9700X with its integrated Radeon GPU, a PV dom0, and AMD's nested paging. Intel's EPT was not tested.
+- **Not a qube.** `xl` created the guests, on Debian and in the Qubes dom0 alike; qubesd, libvirt and `qvm-features` take no part, and the Qubes runs had no GPU.
+- **One GPU host.** The GPU frame ran on one AMD Ryzen 7 9700X with its integrated Radeon GPU, a PV dom0, and AMD's nested paging. Intel's EPT was exercised only by the map test in the nested Qubes lab, not on bare metal.
 - **Writable only.** Xen has no read-only foreign entry, so every mapping is writable by the guest. privcmd refuses buffers the caller cannot write, and the frontend refuses `SHMEM_MAP` requests without the writable flag.
 - **Revoke can fail.** If Xen cannot remove a page, privcmd keeps the pages pinned and reports the error, so the guest never sees freed memory. The pages are then leaked until a later unmap or the file's release succeeds.
 - **No fault after Revoke.** The guest reads all ones from a revoked frame; it does not fault into the backend.
@@ -77,6 +107,8 @@ Fable (`architect`) was stopped by Anthropic's safeguards on its first request; 
 |---|---|
 | Xen | Debian source `xen 4.20.4+63-g7abfd2bce2-0+deb13u1`, imported as commit `2d31398ba99e75fcae6631f09b78c7f3c5635ea0`. Patch commit `90cd7672ea28664fadb562b3fd4ec1fc9929d01a`, SHA-256 `501701d21f74dccb0893ab42c49a1baf973fb904a12bf201698d9cacab598ecb`. Built from the identical tree `6f8fdfd` as `4.20.5-pre-shm5`, `xen.gz` SHA-256 `38b83a628b9e1722...` |
 | Linux | Debian `linux 7.3.4-1~bpo13+1`, `drivers/xen` and the Xen headers, imported as commit `e41c203c217c7b9edcca2306552e7f7a9bd710f6`. Patch commit `6ad721ac565faf420d69d5a88cb00a25f9ac73c1`, SHA-256 `36ba22185edcc6500ed4c715fc09b65e5f693a50df27f3558120bb102d5a7095`. Module built out of tree against `7.3.4+deb13-amd64`: SHA-256 `e53f2dd4249ecb2b...`, GNU build ID `aff6668ba5e1a2f640927e1d9ae6bf15b0620e88`, which is the build ID the running kernel reported for the loaded module |
+| Xen, Qubes R4.3 | Base `1e04cd7ccb8bca71a2567819dd846018e61970b5` (Xen 4.19.6 with the patches of `qubes-vmm-xen` `v4.19.6-6`). Patch commit `471bead54d3b17c7f96711132c0b08378233535b`, SHA-256 `ddc29584914eeb270839de18c2133f1996bd3f2e3ea5de6d1a056521596ccfd2`. Built with `qubes-vmm-xen`'s `config` as `4.19.6-shm`: `xen.gz` SHA-256 `55b366370952ba51...`, build ID `3152e19198721637d2a02f7ed643e226a6cbedc3`, which is the changeset `xl info` reported (`git:471bead5`). The unpatched base built the same way: `xen.gz` SHA-256 `8e6db3aac2c08972...` |
+| Linux, Qubes R4.3 | `drivers/xen/{Kconfig,Makefile,privcmd.c,privcmd-buf.c,privcmd.h}` and `include/uapi/xen/privcmd.h` of `v6.18.51`, imported as commit `3cdc2278672c9e723215589112e3b396ef956579`. Patch commit `aa19402c19ffae459443511d28f942688a002b09`, SHA-256 `3ef22c9d49a30a28f54bd8e66cc819bcf747d7fba2968528b72d6a121c3a6de9`. Module built against `kernel-devel-6.18.51-1.qubes.fc41`: SHA-256 `f3b85099670e6ebd...`, build ID `e4d9f7fd29159a2d7067b0ea2e6ef1e55438544b` |
 | xen-vhost-frontend | Base `8b7313426250af12d702176cc0cd0daac93b271c` = [QubesOS `3c14c57`](https://github.com/QubesOS/xen-vhost-frontend/tree/3c14c57b16212d9c722d40b24cc9ad788ed2be03) plus xen-events 0001 to 0006. Patches 0001 to 0003 are commits `b4839593a062`, `8398041ae38b` and `c43ed5fdba55`, SHA-256 `2a264991...`, `025ca989...`, `f5f4750b...`. `cargo test`: 15 passed (7 at the base). Each of 27 one-line mutations of the new code turned one of the 8 new tests red, and the source was restored after each (`builds/frontend-mutations-summary.tsv` in the receipt). The live binary adds [xen-routing](../xen-routing/) (`8f23f56a85ea`, 18 tests passed) and is `fd6d41cd9ef3fa32...`; a fresh release build reproduces it |
 | vhost-user-frontend | [`valpackett/vhost` `800061f7496f3792a3bf6f3f1be6622192216899`](https://github.com/valpackett/vhost/tree/800061f7496f3792a3bf6f3f1be6622192216899), branch `val/luuuukvzunpo`, the revision upstream's `Cargo.lock` pins. Patches 0001 to 0004 SHA-256 `7b1694f4...`, `3c21a26f...`, `0b9a6b71...`, `791528f0...` |
 | libxl | Patch 0002 in [xen-pvh-layout](../xen-pvh-layout/README.md#patch-0002-a-shared-memory-window). The live runs used its port to Debian's Xen 4.20, patch SHA-256 `eac1d197a26e6371...`, built as `libxenlight.so.4.20.0` `61acaca539663f73...` |
