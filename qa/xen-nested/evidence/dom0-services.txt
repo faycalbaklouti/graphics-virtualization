@@ -1,0 +1,38 @@
+# command: '/srv/qubes-lab/runs/lending.QfgOPc8i/nested/vm-ssh.sh' 'systemctl is-active xenstored.service xenconsoled.service xen-init-dom0.service xendomains.service xen-watchdog.service vport-sshd.service; systemctl --failed --no-legend; echo "--- swap"; swapon --show; free -m; echo "--- xen devices and modules"; ls -l /dev/xen; lsmod | grep -E "^xen|^xenfs"; echo "--- listening sockets"; ss -lntu; echo "--- root password field"; getent shadow root | cut -d: -f2'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T07:38:08Z
+active
+active
+active
+active
+active
+active
+--- swap
+NAME      TYPE      SIZE USED PRIO
+/dev/vda2 partition   4G   0B   -2
+               total        used        free      shared  buff/cache   available
+Mem:            5911         170        5735           0          77        5740
+Swap:           4095           0        4095
+--- xen devices and modules
+total 0
+crw------- 1 root root 10, 266 Dec  9 07:36 evtchn
+crw------- 1 root root 10, 268 Dec  9 07:36 gntalloc
+crw------- 1 root root 10, 267 Dec  9 07:36 gntdev
+crw------- 1 root root 10, 265 Dec  9 07:36 hypercall
+crw------- 1 root root 10, 264 Dec  9 07:36 privcmd
+crw------- 1 root root 10, 258 Dec  9 07:36 xenbus
+crw------- 1 root root 10, 259 Dec  9 07:36 xenbus_backend
+xen_pciback           102400  0
+xen_netback            81920  0
+xen_blkback            57344  0
+xen_gntalloc           20480  0
+xen_gntdev             32768  2
+xen_evtchn             12288  1
+xenfs                  12288  1
+xen_privcmd            28672  16 xenfs
+--- listening sockets
+Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port
+--- root password field
+!
+# finished: 2026-12-09T07:38:08Z
+# exit=0

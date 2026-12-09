@@ -1,0 +1,13 @@
+#!/bin/bash
+# Usage: rec FILE CMD [ARG...]
+# Runs CMD and writes FILE: the exact command line, the start time, stdout and
+# stderr interleaved as produced, and the exit status as the last line.
+set -uo pipefail
+file=$1
+shift
+exec 3>"$file"
+printf '# command: %s\n# cwd: %s\n# started: %s\n' "${*@Q}" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&3
+"$@" >&3 2>&3
+rc=$?
+printf '# finished: %s\n# exit=%d\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >&3
+exit "$rc"

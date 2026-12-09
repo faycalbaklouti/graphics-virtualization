@@ -1,0 +1,34 @@
+# command: 'xen-build/source-check.sh'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T07:11:56Z
+hypervisor tree xen-hv HEAD: 2886b63d36d2f51884bd70c3d6af10740657988f
+tools tree xen HEAD:         dedf8c3055209a6a2f4f27c09db476e00889aeff (tools/libxl: Give x86 PVH virtio devices a shared memory window)
+tools tree xen HEAD^{tree}:  acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2 (libxl HANDOFF.md tree: acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2)
+--- git -C xen-hv status --porcelain (must be empty before the build)
+--- git -C xen log --oneline 2886b63d36d2f51884bd70c3d6af10740657988f..HEAD
+dedf8c3055 tools/libxl: Give x86 PVH virtio devices a shared memory window
+3982b0a7b8 tools/libxl: Set up virtio-mmio devices for x86 PVH guests
+--- git -C xen diff 2886b63d36d2f51884bd70c3d6af10740657988f --stat -- xen/   (must be empty)
+--- git -C xen diff 2886b63d36d2f51884bd70c3d6af10740657988f --stat
+ docs/man/xl.cfg.5.pod.in                  |  18 +++
+ tools/golang/xenlight/helpers.gen.go      |   4 +
+ tools/golang/xenlight/types.gen.go        |   2 +
+ tools/include/libxl.h                     |  26 ++++
+ tools/libs/light/libxl_device.c           |   4 +
+ tools/libs/light/libxl_internal.h         |   3 +
+ tools/libs/light/libxl_types.idl          |   7 +-
+ tools/libs/light/libxl_types_internal.idl |   1 +
+ tools/libs/light/libxl_virtio.c           |  63 +++++++++-
+ tools/libs/light/libxl_x86.c              | 196 +++++++++++++++++++++++++++++-
+ tools/xl/xl_parse.c                       |  18 +++
+ 11 files changed, 336 insertions(+), 6 deletions(-)
+--- exported libxl patches (copied from the libxl lane) and the lane's series-sha256.txt
+0cd8b4197294c24525e66077def563c8b59678af8eca23020bee9facee402830  0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch
+fb05dcde06cded71a3025800e4619a963bd76e703185a0dce0d5f28ffef7ca0f  0002-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch
+0cd8b4197294c24525e66077def563c8b59678af8eca23020bee9facee402830  0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch
+fb05dcde06cded71a3025800e4619a963bd76e703185a0dce0d5f28ffef7ca0f  0002-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch
+--- tree from applying the exported patches to 2886b63d36d2f51884bd70c3d6af10740657988f with a scratch index
+patched tree: acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2
+SOURCE CHECK PASS
+# finished: 2026-12-09T07:11:56Z
+# exit=0

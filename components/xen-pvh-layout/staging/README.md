@@ -57,7 +57,7 @@ A gateway route does not count as the required direct review, so the next round 
 
 ## What this does not show
 
-- No Xen host ran and no domain was created. The window is reserved address space only; nothing was lent into it. The lending hypervisor and dom0 kernel are separate series.
+- No Xen host ran this round, and no domain was created. Round 1 of the tools did run in the [nested test bed](../../../qa/xen-nested/README.md) on unpatched staging: a PVH borrower got its 1 GiB window in its memory map and in XenStore. The window is reserved address space only; nothing was lent into it. The lending hypervisor and dom0 kernel are separate series.
 - Arm was not built.
 - 0001 has no check or mutant: `domcreate_launch_dm()` runs only after a domain is built, which the harness does not reach.
 - The save, suspend, Remus and restore checks stop at the first call that would change state. They show that the refusal comes first, not that a whole save or restore works.

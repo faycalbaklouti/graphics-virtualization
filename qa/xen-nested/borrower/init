@@ -1,0 +1,19 @@
+#!/bin/busybox sh
+# nested-prep borrower init: print the memory map on the console, then idle.
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+echo "BORROWER-INIT start kernel=$(uname -r)"
+echo "BORROWER-IOMEM-BEGIN"
+cat /proc/iomem
+echo "BORROWER-IOMEM-END"
+echo "BORROWER-MEMMAP-BEGIN"
+for e in $(ls /sys/firmware/memmap | sort -n); do
+	m=/sys/firmware/memmap/$e
+	echo "memmap $e start=$(cat "$m/start") end=$(cat "$m/end") type=$(cat "$m/type")"
+done
+echo "BORROWER-MEMMAP-END"
+echo "BORROWER-INIT-DONE"
+while :; do sleep 3600; done
