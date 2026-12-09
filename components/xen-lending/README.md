@@ -1,0 +1,168 @@
+# Xen: memory lending (round 3)
+
+**Outcome:** eight patches on Xen staging `2886b63d` let a domain that runs a guest's device model lend frames of its own memory into a window of that guest's physical address space, and take them back at any time, without pinning them. Round 3 is the final round of this series. It was built and tested **without booting it**: a harness links the real hypervisor objects, puts test doubles around them, and runs as a Linux process and inside a small KVM guest. Round 2 of the series also ran end to end in [nested Xen inside KVM](../../qa/xen-nested/README.md). Nothing ran in Qubes or on bare metal.
+
+The [lane's handoff](HANDOFF.md) has every check with its command and evidence path; its paths are relative to the lane's directory on the build host ([Files](#files) says where they are here). The patches are in [`patches/`](patches/), the harness in [`harness/`](harness/), the evidence in [`evidence/`](evidence/).
+
+## What the series does
+
+A GPU driver moves its memory between VRAM and system RAM, and the kernel writes back and reclaims pages of shared files. Such memory cannot be shared with a guest through grants, because the grantee decides when a grant mapping goes away. Linux lets the owner take the memory back with MMU notifiers: KVM then removes the guest's mapping and faults the memory back in on the next access. This series gives Xen the same primitive ([cover letter](patches/0000-cover-letter.patch)).
+
+- **Lending window.** The lender, a domain with device-model rights over an HVM or PVH guest (the borrower), creates a private lending IOREQ Server and registers one window: a range of the borrower's physical address space with nothing in it.
+- **Lent frames.** The lender maps frames of its own memory into the window. Each entry gets a new p2m type: `p2m_lent_ro` (16) or `p2m_lent_rw` (17), each also write-combining (19, 20) or uncachable (21, 22), and `p2m_lent_absent` (18) for a window frame with nothing lent. Only the borrower's CPU instructions reach a lent frame. It is absent to Xen's frame lookups, and so to hypercall buffers, grants, foreign mappings and resource acquisition, and to emulation, software page walks and the IOMMU.
+- **Faults.** When the borrower touches a window frame with nothing lent, Xen sends the fault to the lender as an `IOREQ_TYPE_FAULT` request through the lending server. The lender lends a frame and replies RETRY, and the borrower repeats the access in hardware. Any other reply crashes the borrower.
+- **Revoke.** The lender can take frames back at any time with `XEN_DMOP_lend_revoke`; window teardown uses the same path. Xen clears the entries, completes the TLB flush on every CPU, drops its page references, and only then returns: the order XSA-535 requires. It works in chunks of at most 256 frames, with one flush per chunk.
+
+| Patch | Subject | Adds |
+|---|---|---|
+| [`0001`](patches/0001-xen-public-memory-lending-interface.patch) | xen/public: memory lending interface | the public interface and the design document `docs/designs/memory-lending.md`; no functional change |
+| [`0002`](patches/0002-xsm-add-a-mem_lending-hook.patch) | xsm: add a mem_lending hook | the XSM hook and the FLASK permission |
+| [`0003`](patches/0003-x86-p2m-introduce-memory-lending-types.patch) | x86/p2m: introduce memory lending types | the lent p2m types, absent to everything but CPU instructions |
+| [`0004`](patches/0004-x86-hvm-memory-lending-servers-and-lending-windows.patch) | x86/hvm: memory lending servers and lending windows | creation, admission checks and teardown of lending servers and windows |
+| [`0005`](patches/0005-x86-mm-revoke-frames-lent-into-a-lending-window.patch) | x86/mm: revoke frames lent into a lending window | revocation, also used by window teardown |
+| [`0006`](patches/0006-x86-mm-lend-frames-with-XENMAPSPACE_lend.patch) | x86/mm: lend frames with XENMAPSPACE_lend | lending frames |
+| [`0007`](patches/0007-x86-hvm-forward-faults-on-lending-windows-to-the-len.patch) | x86/hvm: forward faults on lending windows to the lender | fault forwarding, and server teardown with requests in flight |
+| [`0008`](patches/0008-xen-trace-trace-memory-lending.patch) | xen/trace: trace memory lending | trace records |
+
+## Interface
+
+The numbers are a draft: Xen has not allocated them. The public headers and the design document are in [patch 0001](patches/0001-xen-public-memory-lending-interface.patch).
+
+| Interface | What it does | Number |
+|---|---|---|
+| `XEN_DMOP_create_ioreq_server` with the flag `XEN_DMOP_IOREQ_SERVER_LENDING` in its former `pad[0]` | creates a private lending IOREQ Server; it must be unbuffered | `1u << 0` |
+| `XEN_DMOP_map_io_range_to_ioreq_server` with the type `XEN_DMOP_IO_RANGE_LEND` | registers the window, as inclusive borrower frame numbers; unmapping it tears the window down | 3 |
+| `XENMEM_add_to_physmap_batch` with the space `XENMAPSPACE_lend`, flags `XEN_LEND_F_WRITABLE` and `XEN_LEND_F_CACHE_MASK` | lends frames into the window | 6 |
+| `XEN_DMOP_lend_revoke` | revokes a range of the window | 21 |
+| `IOREQ_TYPE_FAULT`, replies `IOREQ_FAULT_INVALID`, `IOREQ_FAULT_RETRY`, `IOREQ_FAULT_FAIL` | forwards a fault to the lender | 9; 0, 1, 2 |
+| XSM hook `xsm_mem_lending()`, FLASK permission `hvm:lend` | requires device-model rights over the borrower; refuses a borrower that is itself the lender's device model (default policy) or that holds any `domain`, `domain2`, `hvm` or `shadow` permission over the lender (FLASK) | - |
+| Trace records `TRC_MEM_LEND_*` | window open and close, map, each revoke step, faults | `TRC_MEM` + 32 to 41 |
+
+The p2m types (16 to 22) are internal to Xen, not interface.
+
+## Results (final head `4de49e4944dc`)
+
+The harness ([`harness/`](harness/)) links the real `p2m-pt.o`, `p2m-ept.o`, `p2m.o`, `hap.o`, `mem_lending.o`, `ioreq.o` and `memory.o` of the tree under test and drives them through their real entry points. Everything else they call is a test double, labelled `TEST DOUBLE` in [`env.c`](harness/env.c). It runs twice: as a Linux process, and with each group of checks in its own small KVM guest, because some of the real code reads Xen's direct map and machine-to-phys table, which a process cannot map. 11 groups need the guest and are skipped in the process run. These are not Xen boots.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Harness, final debug=y objects | `RESULT: PASS (0 failing groups, 11 skipped)` as a process, 485 checks; `RESULT: PASS (0 failing groups, KVM guest)`, 606 checks | [`r3/harness-final-y.log`](evidence/r3/harness-final-y.log), [`harness-check-counts.txt`](evidence/harness-check-counts.txt) |
+| Harness, final objects of the full configuration | PASS in both runs; 485 and 609 checks | [`r3/harness-final-full.log`](evidence/r3/harness-final-full.log), [`harness-check-counts.txt`](evidence/harness-check-counts.txt) |
+| Failing controls: the same harness on the objects of earlier heads | round 3 before the GR9 change (`31a688c036`): 2 failing groups in each run; round 2 (`6f214c921f09`): 7 and 8 failing groups (debug=y), 6 and 7 (full); round 1: 25 and 33 | [`r3/final-status.txt`](evidence/r3/final-status.txt), [`r3/harness-r3a-y.log`](evidence/r3/harness-r3a-y.log), [`r3/harness-r2-y.log`](evidence/r3/harness-r2-y.log), [`r3/harness-r1-y.log`](evidence/r3/harness-r1-y.log) |
+| Mutants: round 2's 35 (5 of them ported to the GR9 code) and round 3's 11 | 46 of 46 killed by a named check (43 on debug=y objects, 3 on full objects) | [`r3/mutants-kills.txt`](evidence/r3/mutants-kills.txt), [`r3/mutants-summary.txt`](evidence/r3/mutants-summary.txt) |
+| Cost of a revoke, counted instead of timed (group `COST.`) | one p2m lookup per frame in the range (64 of 64), one p2m update per lent frame (4 of 4), one p2m write lock and one TLB flush per 256-frame chunk; it passes on round 2 as on round 3, and the two mutants that add per-frame work (`cost-lookup`, `cost-update`) are killed | [`r3/harness-final-y.log`](evidence/r3/harness-final-y.log), [`r3/harness-r2-y.log`](evidence/r3/harness-r2-y.log), [`r3/mutants-kills.txt`](evidence/r3/mutants-kills.txt) |
+| Builds: debug=y, debug=n and the full configuration (XSM and FLASK, memory sharing, paging, altp2m) | exit 0, 0 warnings each | [`build/lend-status.txt`](evidence/build/lend-status.txt), the empty `build/lend-debug-*.warnings`, [`r3/final-status.txt`](evidence/r3/final-status.txt) |
+| No new warning against staging | `RESULT: no new warning` | [`build/warnings-diff.txt`](evidence/build/warnings-diff.txt) |
+| Every commit builds on its own, debug=y and debug=n | 16 of 16 clean | [`build/per-commit.log`](evidence/build/per-commit.log), [`r3/final-status.txt`](evidence/r3/final-status.txt) |
+| Lending compiled out; HVM compiled out | exit 0, 0 warnings, no `mem_lending.o` | [`r3/final-status.txt`](evidence/r3/final-status.txt) |
+| arm64: defconfig and with IOREQ and XSM, base and lending | 4 builds, exit 0, 0 warnings | [`r3/arm64-summary.txt`](evidence/r3/arm64-summary.txt) |
+| Public struct layouts, -m64 and -m32, with negative controls | `RESULT: PASS` | [`layout-r3/layout.log`](evidence/layout-r3/layout.log) |
+| Trace decode | `RESULT: PASS` | [`trace/trace-decode.log`](evidence/trace/trace-decode.log) |
+| Tools: `tools/include`, the FLASK policy, xenalyze | 4 steps exit 0 | [`tools/tools-lending.log`](evidence/tools/tools-lending.log) |
+| The exported patches are the tested code | `git am` on staging gives the tree of `4de49e4944dc` (`4c1588bd38212b2b27635eb63b54154f42d481ee`) | [`series-apply.log`](evidence/series-apply.log) |
+
+## The orchestrator's independent check
+
+The orchestrator repeated the key steps in its own directory, from the exported patches: [`verify-xen-r3.sh`](evidence/orchestrator/verify-xen-r3.sh), its output [`verify-xen-r3.out`](evidence/orchestrator/verify-xen-r3.out) (ends `# exit=0`) and its mutants [`verify-xen-r3.mutants`](evidence/orchestrator/verify-xen-r3.mutants).
+
+| Check | Result |
+|---|---|
+| Patch checksums | 9 OK, 0 not OK |
+| `git am` of patches 0001-0008 on a fresh clone of staging `2886b63d` | applied; the tree equals the lane's head `4de49e4944dc` |
+| debug=y build | exit 0, 0 warnings, `mem_lending.o` built |
+| Harness on these objects | `RESULT: PASS (0 failing groups, 11 skipped)` as a process; `RESULT: PASS (0 failing groups, KVM guest)` |
+| Three one-line mutants, each rebuilt and run | each killed by a named check: `gr9-lending-always` by "GR9, ordinary server, dying: acquire its page" (got -3, want 0); `rr2-apic-allowed` by "RR2: a window over the default xAPIC page, APICs at base 0" (got 0, want -16); `r1-esrch-when-dying` by "dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND" and "dying, before teardown: XEN_DMOP_lend_revoke" (got -3, want -2) |
+| The tree after the mutants | restored, 0 dirty entries |
+
+## What this does not show
+
+- Nothing ran on bare metal or in Qubes, and round 3 was not booted by this lane.
+- The harness is a model of the hypervisor around its real objects. Its second mode is a KVM guest, not Xen.
+- The FLASK fixes have no test: the harness cannot link FLASK, and Qubes uses the default XSM policy, not FLASK. The full configuration compiles `flask/hooks.c` with 0 warnings; that is all.
+- Revoke timing has not been measured meaningfully. In the nested test bed, Xen runs inside KVM, and the host's KVM decides how long a revoke takes: in one 0.75 s stall it made the revoking CPU take 55 000 nested page-fault exits at Xen's write of a p2m leaf, and the same build ranged over a factor of 6-40 from run to run ([handoff, round 3](HANDOFF.md#the-revoke-slowdown-is-not-a-hypervisor-regression)). On bare metal no hypervisor runs under Xen; the bare-metal timing check (S07) has not run.
+- No GPU memory has been lent.
+
+## Reviews
+
+Every completed review ran on the direct Gemini route (`google/gemini-4-carbon`), as the [ledger excerpt](evidence/reviews/review-ledger-excerpt.md) records. The table quotes each verdict and finding title; the full reviews are not published. Fable (`anthropic/claude-fable-5-2`) reviews of this subject were stopped by the provider's safeguards and stay incomplete; they were not retried.
+
+| Round | Task | Scope | Verdict | Findings | Outcome |
+|---|---|---|---|---|---|
+| design | `st_01a25930` | the Xen design | REJECT | 12 (8 BLOCKER) | taken into the lanes' plan before round 1 (amendments A1-A10, A17, A18; the plan is not published) |
+| 1, lane | `st_01a259a3` | whole series, Fable | incomplete: refused by the provider | none | not retried |
+| 1, lane | `st_01a259a2` | whole series | incomplete: connection reset after 22 min | none | relaunched as `st_01a259bc` |
+| 1, lane | `st_01a259bc` | items 1-6, on `457e5371bb` | findings | 11 (F1-F3, G1-G8) | 9 fixed (7 build-only), G4 kept, G7 fails closed; G4 and G7 fixed in round 2 |
+| 1 | `st_01a25a0a` | `b8c34285628a`, p2m slice | REJECT | 5: F1 BLOCKER "On AMD NPT, `p2m_pt_get_entry()` reports `p2m_mmio_dm` instead of `p2m_lent_absent` for every unmapped window leaf"; F2 BLOCKER "On AMD NPT, `p2m_pt_get_entry()` returns `INVALID_MFN` for all present lent leaves"; F3 BLOCKER "`P2M_INVALID_MFN_TYPES` omits `P2M_LENT_WC_TYPES \| P2M_LENT_UC_TYPES`"; F4 MAJOR "Unlocked `p2m_lend_overlaps()` in `xenmem_add_to_physmap_one()` ..."; F5 MINOR "Lending setup/control operations ... do not check `d->is_dying` before server lookup" | all five fixed in round 2, each with a check that fails on round 1 and a mutant ([handoff, round 2](HANDOFF.md#findings-fix-check-mutant)) |
+| 1 | `st_01a25a14` | `b8c34285628a`, revoke slice | REJECT | 4: F1 BLOCKER "... return `-ESRCH` on `d->is_dying` before `mem_lending_domain_teardown()` has revoked, flushed, or released lent frames"; F2 BLOCKER "`XEN_DMOP_destroy_ioreq_server` self-inflicts an infinite `-ERESTART` hypercall continuation loop ..."; F3 MAJOR "`mem_lending_window_unmap()` tears down the window without failing in-flight `IOREQ_TYPE_FAULT` requests ..."; F4 MINOR "`ioreq_server_get_frame()` sets `s->lend_acquired = true` irreversibly before `do_acquire_resource()` finishes ..." | fixed in round 2 as R1-R4, each with a check and a mutant |
+| 2, lane | `st_01a25a6a` | whole series | findings | 9 | 8 fixed, 1 kept as an open risk ([handoff, round 2](HANDOFF.md#own-gemini-review-of-round-2)) |
+| 2 | `st_01a25a9f` | `6f214c921f09`, both slices | ACCEPT-WITH-FIXES | 3: F1 MAJOR "Under FLASK policies, destroying a lender domain from its own borrower (`XEN_DOMCTL_destroydomain`) acquires `current->domain->ioreq_server.lock` and calls `domain_pause(current->domain)` ..."; F2 MINOR "`lend_overlaps_internal_mmio()` checks only each vCPU's current `vlapic_base_address()` instead of `APIC_DEFAULT_PHYS_BASE` ..."; F3 MINOR "`mem_lending_domain_teardown(d)` drops `d->ioreq_server.lock` after tearing down `d`'s incoming window before setting `d->arch.hvm.lend_torn_down = true` ..." | fixed in round 3 as RR1-RR3, each with a check that fails on round 2 and a mutant ([handoff, round 3](HANDOFF.md#re-review-findings-review-series-xen-r2md-accept-with-fixes-fix-check-mutant)) |
+| 3, lane | `st_01a25ae4` | the round-3 changes, on `31a688c036` | findings | 5 (GE1-GE5) | the three FLASK findings fixed, without a test; GE3 kept as an open risk; GE5 (documentation) fixed ([handoff, round 3](HANDOFF.md#own-gemini-review-of-round-3)) |
+| 3 | `st_01a25b3f` | `4de49e4944dc`, the round-3 changes | **ACCEPT** | 1: MINOR "`ioreq_server_destroy()` keys the post-reap `-ESRCH` reply off sticky per-domain `mem_lending_had_window(d)` ..." | kept as documented behaviour (below); the orchestrator read the code: existing ordinary servers are unaffected |
+
+## Documented behaviour and open risks
+
+**Documented behaviour** (round-3 review, MINOR, kept): after a dying domain's lending teardown, destroying an IOREQ Server id that no longer exists returns `-ESRCH` instead of `-ENOENT` if the domain had a lending window. Ordinary servers that exist, and domains that never had a window, get what stock Xen returns ([handoff, GR9](HANDOFF.md#gr9-closed-f5-r1-and-the-size-query-scoped-to-lending-orchestrator-decision)).
+
+Open risks, from the handoff ([round 3](HANDOFF.md#not-done-open-risks-round-3), [round 2](HANDOFF.md#not-covered-open-risks-round-2), [round 1](HANDOFF.md#open-risks)):
+
+- A target or policy change made after a window exists is not re-checked: a later `XEN_DOMCTL_set_target`, FLASK relabel, boolean change or policy load can create the relation that window setup refuses (lane review GE3, kept). The same mutual-pause hazard exists upstream for ordinary IOREQ Servers.
+- With lending compiled out, 33 functions still differ in code from staging outside GR9's paths ([`r3/lending-off-vs-staging.txt`](evidence/r3/lending-off-vs-staging.txt)).
+- A borrower that destroys its own lender relies on the destroy domctl holding the borrower's `hypercall_deadlock_mutex`; debug builds assert it. A future caller outside a domctl would need `domain_pause_except_self()`.
+- Windows over the default xAPIC page are refused even for a borrower that moved its APIC away for good. Qubes windows sit above guest RAM, far from that page.
+- The `COST.` group counts the NPT path only; EPT runs the same loop but is not counted.
+- A vCPU whose retried access succeeded, and which later faults in that range after the window has gone, is crashed (round 2, R3). Closing this exactly needs the retried instruction to be seen retiring.
+- While the borrower starts dying, acquire, set state, window registration and `XENMAPSPACE_lend` can pass their unlocked dying check and then return `-ENOENT` or `-EBUSY` instead of `-ESRCH`, or lend into a window that Xen's teardown revokes. Nothing is leaked (round 2, GR6).
+- For 32-bit PV callers, a failure of the last copy to the guest after the page was marked acquired is not covered (round 2, R4). 32-bit PV lenders are not a target.
+- `p2m_add_foreign()`'s recheck is not exercised (round 2).
+- Lookups are masked after the first read in `p2m_get_gfn_type_access()`; the two re-reads are safe only because a fork or a sharing domain cannot be a borrower (round 1).
+- When the lender dies, the window is torn down and requests in flight fail, but the private server object stays until the borrower dies (round 1).
+- The log-dirty, sharing and paging checks are not atomic with window setup; that combination is not exercised (round 1).
+- A machine check on a lent frame is handled for the lender; the borrower's entry stays until revoke or teardown. Not tested (round 1).
+- Save, restore and migration of a borrower are not designed for (round 1).
+- `CONFIG_MEM_LENDING` defaults to `y` in this lab; upstream will likely want `n` or `EXPERT`. FLASK policies without `hvm:lend` deny lending (round 1).
+
+## Builds
+
+Built from the final head; the binaries are not published.
+
+| File | SHA-256 | Build ID |
+|---|---|---|
+| `debug-y/xen.gz` | `a58f7d70a589f86483c647b857c268b0e054a9e0056ece5aa07899cd4c572b8e` | `4f54da2ec60db41a3465a8e233db845324719421` |
+| `debug-y/xen-syms` | `476e57ecd055ea01777f62b82308ea469d887da28dc8987ab1db4931681c8aff` | `4f54da2ec60db41a3465a8e233db845324719421` |
+| `debug-n/xen.gz` | `bfd61f3ef68ec7cf2e47f69c344a8cf44520628a8f7cb73fcab1ac7c3399b2b0` | `921a830d664534cfc4b166a8cbc8c9d6f6faa5b4` |
+| `debug-n/xen-syms` | `3da73bbb9c973072a57635344d85a5bec05c15e60e26c66e7ee87a7ffbe81a93` | `921a830d664534cfc4b166a8cbc8c9d6f6faa5b4` |
+
+All sums and build IDs: [`art-SHA256SUMS-and-build-ids.txt`](evidence/art-SHA256SUMS-and-build-ids.txt).
+
+## Reproduce
+
+```sh
+git clone https://github.com/xen-project/xen.git
+cd xen
+git checkout 2886b63d36d2f51884bd70c3d6af10740657988f
+git am ../components/xen-lending/patches/000[1-8]-*.patch
+B=$PWD/../build-y && mkdir -p "$B"
+printf 'CONFIG_DEBUG=y\n' > "$B/.config"
+make -C xen O="$B" olddefconfig
+make -C xen O="$B" -j12
+```
+
+Then `bash build.sh "$B" - final-y` in [`harness/`](harness/) builds the harness against that tree's objects and runs it as a process and in the KVM guest, which needs `/dev/kvm`. [`build.sh`](harness/build.sh) sets `L` to the lane's directory on its line 7 and writes into `$L/work/tests/harness/out-<label>`: copy `harness/` to `<dir>/work/tests/harness/` and set `L=<dir>` first.
+
+## Files
+
+- [`patches/`](patches/): the cover letter and patches 0001-0008 from `git format-patch`, with the lane's [`series-sha256.txt`](patches/series-sha256.txt).
+- [`harness/`](harness/): the harness sources, the handoff's `work/tests/harness/`. Their version `363227f126c24718` (the first 16 hex digits of the sha256 over the sources, printed in every harness log) is the same for the published files.
+- [`evidence/`](evidence/): the lane's round-3 records at the lane's own paths, so the handoff's `evidence/...` paths resolve here: `r3/` (harness logs of the final head and of the failing controls, mutant tables, status files), `layout-r3/`, `build/` (warning lists, status files, per-commit builds), `trace/trace-decode.log`, `tools/tools-lending.log` and `series-apply.log`; `art-SHA256SUMS-and-build-ids.txt` is the lane's `art/SHA256SUMS-and-build-ids.txt`. The orchestrator's check is in [`evidence/orchestrator/`](evidence/orchestrator/).
+- Made by the publication pass: [`evidence/harness-check-counts.txt`](evidence/harness-check-counts.txt) and [`evidence/reviews/review-ledger-excerpt.md`](evidence/reviews/review-ledger-excerpt.md).
+- Left out: the lane's `evidence/layout/`, which another lane's rerun overwrote (its `CORRECTION.txt` says so); round 3's layout result is [`evidence/layout-r3/`](evidence/layout-r3/).
+- Also left out: the per-mutant diffs and logs, the full build logs, the nested timing runs and every binary. [`SHA256SUMS`](SHA256SUMS) lists every published file except this README.
+
+## Source pins
+
+| | |
+|---|---|
+| Xen | staging `2886b63d36d2f51884bd70c3d6af10740657988f` (https://github.com/xen-project/xen, committed 2026-12-08, read 2026-12-09) |
+| Series, round 3 | `bb62c783bc07bae17ea69d4dec79bb3787d1d4e0` (patch 1), `7446cc64764a1554d22fe5f3e8e3ad67e314e61e` (2), `996dde13637952ba96e533d36fd54fe21f04f28b` (3), `8e99f83a80f9eaeeb7f5218031299486adf7b45b` (4), `788620051fa2edbfb5d6828e82d8b230608a464f` (5), `37476d5802f3c78531ca7d52c032410757725fd3` (6), `52844f6a1fca77a57d987a040de022d3ea7bc89b` (7), `4de49e4944dc9d17f983ae4d2c7702280830f449` (8); branch `lending` in the lane's clone, not pushed; read 2026-12-09 |
+| Round 2 | `6f214c921f09e14b8f42fd46215a6937b4def263` (branch `lending-r2`, not published) |
+| Patch SHA-256 | [`patches/series-sha256.txt`](patches/series-sha256.txt) |

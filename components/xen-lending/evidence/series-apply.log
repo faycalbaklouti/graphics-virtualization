@@ -1,0 +1,24 @@
+$ (cd patches && sha256sum -c series-sha256.txt)
+0000-cover-letter.patch: OK
+0001-xen-public-memory-lending-interface.patch: OK
+0002-xsm-add-a-mem_lending-hook.patch: OK
+0003-x86-p2m-introduce-memory-lending-types.patch: OK
+0004-x86-hvm-memory-lending-servers-and-lending-windows.patch: OK
+0005-x86-mm-revoke-frames-lent-into-a-lending-window.patch: OK
+0006-x86-mm-lend-frames-with-XENMAPSPACE_lend.patch: OK
+0007-x86-hvm-forward-faults-on-lending-windows-to-the-len.patch: OK
+0008-xen-trace-trace-memory-lending.patch: OK
+# exit=0
+$ git am patches/000[1-8]-*.patch   (on 2886b63d36d2, Xen staging)
+# exit=0
+# tree of the applied series: 4c1588bd38212b2b27635eb63b54154f42d481ee
+# tree of branch lending:     4c1588bd38212b2b27635eb63b54154f42d481ee
+# RESULT: identical trees
+13fad2124c xen/trace: trace memory lending
+bc06454f7c x86/hvm: forward faults on lending windows to the lender
+eb9d6bb113 x86/mm: lend frames with XENMAPSPACE_lend
+521f5bc851 x86/mm: revoke frames lent into a lending window
+d0996a6fc0 x86/hvm: memory lending servers and lending windows
+25b8e910cf x86/p2m: introduce memory lending types
+88e346e995 xsm: add a mem_lending hook
+ba0c1c8726 xen/public: memory lending interface

@@ -1,0 +1,47 @@
+f1-absent-type         KILLED   failing   7; by: NPT absent type 18: get_entry type
+f2-raw-mfn             KILLED   failing  22; by: NPT MMIO type 19: get_entry frame
+f3-invalid-mfn-types   KILLED   failing  64; by: EPT MMIO type 19: get_entry frame
+f3-assert              KILLED   failing   1; by: NPT encoder asserts on lent type 17 without a frame
+f4-recheck             KILLED   failing   1; by: the page stays mapped where it was (p2m_ram_rw)
+f5-get-frame           KILLED   failing   1; by: dying: acquire the page
+f5-set-state           KILLED   failing   1; by: dying: enable the server
+r1-revoke              KILLED   failing   8; by: EPT, dying, before teardown: page references put
+r1-unmap               KILLED   failing   1; by: dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND
+r1-destroy             KILLED   failing   4; by: dying, before teardown: destroy ioreq server
+r1-flag                KILLED   failing   5; by: dying borrower: XEN_DMOP_lend_revoke
+r2-runnable            KILLED   failing   3; by: destroy completes
+r3-unmap-quiesce       KILLED   failing   2; by: unmap: the request in flight is answered
+r3-retry-window        KILLED   failing   6; by: RETRY after unmap: no retry
+r3-retry-record        KILLED   failing   4; by: the retried access after another fault: crashed
+r4-claim               KILLED   failing   3; by: acquire again
+r4-frames              KILLED   failing   1; by: size query: frames of a lending server
+r4-abort               KILLED   failing   2; by: acquire again
+gf1-gate-npt           KILLED   failing   2; by: NPT set_entry on a window frame, not lending
+gf1-gate-ept           KILLED   failing   2; by: EPT set_entry on a window frame, not lending
+gf2-altp2m             KILLED   failing   2; by: altp2m borrower: map a window
+gf3-dying              KILLED   failing   2; by: borrower dies during registration: map a window
+g2-access              KILLED   failing   1; by: lend MMIO the lender maps read-only
+g5-suspended           KILLED   failing   2; by: stale suspended: lending completion
+g8-audit               KILLED   failing   1; by: p2m audit: no mismatch                                     crashed  FAIL
+gf1-fork               KILLED   failing   1; by: a fork as borrower: map a window
+g1-xsm                 KILLED   failing   1; by: XSM asked to allow a mapping
+gr1-flag-dying         KILLED   failing   1; by: failed creation: IOREQ Server lock taken by teardown
+gr2-retry-clear        KILLED   failing   2; by: the retried access after another fault: crashed
+gr3-vcpu0              KILLED   failing   1; by: no vCPU 0: map a window
+gr4-shutdown           KILLED   failing   1; by: destroy, borrower shutting down, completes
+gr5-acquiring          KILLED   failing   1; by: destroy during the acquisition
+gr6-create             KILLED   failing   2; by: create while the borrower starts dying
+gr7-self               KILLED   failing   1; by: refused before the IOREQ Server lock
+gr8-lockless           KILLED   failing   2; by: move a page where a window was seen without the lock
+rr1-trylock            KILLED   failing   4; by: RR1, lock busy: the destroy is restarted
+rr1-sync               KILLED   failing   3; by: RR1: the current domain or vCPU is not paused
+rr1-xsm                KILLED   failing   1; by: RR1: a borrower which is its lender's DM: map a window
+rr2-xapic              KILLED   failing   1; by: RR2: a window over the default xAPIC page, APICs at base 0
+rr3-flag               KILLED   failing   1; by: RR3: the lender's unmap as the borrower's lock is released
+cost-lookup            KILLED   failing   1; by: cost: p2m entry lookups, one per frame
+cost-update            KILLED   failing   1; by: cost: p2m entry updates, one per lent frame
+gr9-f5-get-frame       KILLED   failing   1; by: GR9, ordinary server, dying: acquire its page
+gr9-f5-set-state       KILLED   failing   1; by: GR9, ordinary server, dying: enable it
+gr9-r1-gone            KILLED   failing   2; by: GR9, ordinary server, dying: destroy it again
+gr9-had-window         KILLED   failing   1; by: GR9, had a window: destroy the server which is gone
+RESULT: 46 of 46 mutants killed by a named check

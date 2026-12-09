@@ -1,0 +1,181 @@
+== mut-cost-lookup-harness.log
+  [user] COST. a revocation, counted instead of timed: 1: cost: p2m entry lookups, one per frame
+  [kvm] COST. a revocation, counted instead of timed: 1: cost: p2m entry lookups, one per frame
+== mut-cost-update-harness.log
+  [user] COST. a revocation, counted instead of timed: 1: cost: p2m entry updates, one per lent frame
+  [kvm] COST. a revocation, counted instead of timed: 1: cost: p2m entry updates, one per lent frame
+== mut-f1-absent-type-harness.log
+  [user] F1-F3. NPT round trips through p2m_set_entry and get_entry: 2: NPT absent type 18: get_entry type; NPT absent type 18: lookup type
+  [user] GF1. NPT set_entry refuses window frames: 1: the window frame stays absent
+  [user] G8. the p2m audit skips lent entries: 2: NPT: lend RAM frame 0; NPT: lend RAM frame 1
+  [user] COST. a revocation, counted instead of timed: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+  [kvm] F1-F3. NPT round trips through p2m_set_entry and get_entry: 2: NPT absent type 18: get_entry type; NPT absent type 18: lookup type
+  [kvm] R1. NPT revoke on a dying borrower before teardown: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+  [kvm] F2. NPT reference balance: map, revoke, unmap: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+  [kvm] F2. NPT reference balance: borrower death: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+  [kvm] F2. NPT reference balance: lender death: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+  [kvm] GF1. NPT set_entry refuses window frames: 1: the window frame stays absent
+  [kvm] G8. the p2m audit skips lent entries: 2: NPT: lend RAM frame 0; NPT: lend RAM frame 1
+  [kvm] RR1. reference balance after the borrower destroyed its lender: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+  [kvm] COST. a revocation, counted instead of timed: 4: NPT: lend RAM frame 0; NPT: lend RAM frame 1; NPT: lend RAM frame 2 ...
+== mut-f2-raw-mfn-harness.log
+  [user] F1-F3. NPT round trips through p2m_set_entry and get_entry: 10: NPT RAM type 16: get_entry frame; NPT RAM type 17: get_entry frame; NPT RAM type 19: get_entry frame ...
+  [kvm] F1-F3. NPT round trips through p2m_set_entry and get_entry: 10: NPT RAM type 16: get_entry frame; NPT RAM type 17: get_entry frame; NPT RAM type 19: get_entry frame ...
+  [kvm] R1. NPT revoke on a dying borrower before teardown: 2: NPT, dying, before teardown: page references put; NPT, dying, before teardown: type references put
+  [kvm] F2. NPT reference balance: map, revoke, unmap: 4: revoke: page references put; revoke: type references put; NPT, after unmap: page references put ...
+  [kvm] F2. NPT reference balance: borrower death: 2: NPT, after borrower death: page references put; NPT, after borrower death: type references put
+  [kvm] F2. NPT reference balance: lender death: 2: NPT, after lender death: page references put; NPT, after lender death: type references put
+  [kvm] RR1. reference balance after the borrower destroyed its lender: 2: NPT, the borrower destroyed its lender: page references put; NPT, the borrower destroyed its lender: type references put
+== mut-f3-assert-harness.log
+  [user] F3. NPT encoder: present lent type without a frame: 1: NPT encoder asserts on lent type 17 without a frame
+  [kvm] F3. NPT encoder: present lent type without a frame: 1: NPT encoder asserts on lent type 17 without a frame
+== mut-f3-invalid-mfn-types-harness.log
+  [user] F1-F3. NPT round trips through p2m_set_entry and get_entry: 34: NPT MMIO type 19: get_entry type; NPT MMIO type 19: get_entry frame; NPT MMIO type 19: lookup type ...
+  [user] F1-F3. EPT round trips through p2m_set_entry and get_entry: 30: EPT MMIO type 19: get_entry type; EPT MMIO type 19: get_entry frame; EPT MMIO type 19: lookup type ...
+  [kvm] F1-F3. NPT round trips through p2m_set_entry and get_entry: 34: NPT MMIO type 19: get_entry type; NPT MMIO type 19: get_entry frame; NPT MMIO type 19: lookup type ...
+  [kvm] F1-F3. EPT round trips through p2m_set_entry and get_entry: 30: EPT MMIO type 19: get_entry type; EPT MMIO type 19: get_entry frame; EPT MMIO type 19: lookup type ...
+== mut-f4-recheck-harness.log
+  [kvm] F4. a window registered after the unlocked check: 1: the page stays mapped where it was (p2m_ram_rw)
+== mut-f5-get-frame-harness.log
+  [user] F5. acquire and enable on a dying borrower: 1: dying: acquire the page
+  [kvm] F5. acquire and enable on a dying borrower: 1: dying: acquire the page
+== mut-f5-set-state-harness.log
+  [user] F5. acquire and enable on a dying borrower: 1: dying: enable the server
+  [kvm] F5. acquire and enable on a dying borrower: 1: dying: enable the server
+== mut-g1-xsm-harness.log
+  [user] G1. XSM is asked for a mapping of read-only MMIO: 1: XSM asked to allow a mapping
+  [kvm] G1. XSM is asked for a mapping of read-only MMIO: 1: XSM asked to allow a mapping
+== mut-g2-access-harness.log
+  [user] G2. a translated lender needs full access to its MMIO: 1: lend MMIO the lender maps read-only
+  [kvm] G2. a translated lender needs full access to its MMIO: 1: lend MMIO the lender maps read-only
+== mut-g5-suspended-harness.log
+  [user] G5. a stale suspended flag: 2: stale suspended: the vCPU waits for it; stale suspended: lending completion
+  [kvm] G5. a stale suspended flag: 2: stale suspended: the vCPU waits for it; stale suspended: lending completion
+== mut-g8-audit-harness.log
+  [user] G8. the p2m audit skips lent entries: 2: CRASH: signal 11 at rip 0x408aa0, address 0xffff828000200400; p2m audit: no mismatch                                     crashed  FAIL
+  [kvm] G8. the p2m audit skips lent entries: 2: CRASH: exception 6, error 0, at rip 0x40824f, cr2 0; p2m audit: no mismatch                                     crashed  FAIL
+== mut-gf1-fork-harness.log
+  [user] GF1. a fork cannot borrow: 1: a fork as borrower: map a window
+  [kvm] GF1. a fork cannot borrow: 1: a fork as borrower: map a window
+== mut-gf1-gate-ept-harness.log
+  [user] GF1. EPT set_entry refuses window frames: 2: EPT set_entry on a window frame, not lending; the window frame stays absent
+  [kvm] GF1. EPT set_entry refuses window frames: 2: EPT set_entry on a window frame, not lending; the window frame stays absent
+== mut-gf1-gate-npt-harness.log
+  [user] GF1. NPT set_entry refuses window frames: 2: NPT set_entry on a window frame, not lending; the window frame stays absent
+  [kvm] GF1. NPT set_entry refuses window frames: 2: NPT set_entry on a window frame, not lending; the window frame stays absent
+== mut-gf2-altp2m-harness.log
+  [user] GF2. an altp2m borrower is refused: 2: altp2m borrower: map a window; altp2m borrower: no window
+  [kvm] GF2. an altp2m borrower is refused: 2: altp2m borrower: map a window; altp2m borrower: no window
+== mut-gf3-dying-harness.log
+  [user] GF3. registration racing the borrower's death: 2: borrower dies during registration: map a window; borrower dies during registration: no window
+  [kvm] GF3. registration racing the borrower's death: 2: borrower dies during registration: map a window; borrower dies during registration: no window
+== mut-gr1-flag-dying-harness.log
+  [user] GR1. teardown after a failed domain_create(): 1: failed creation: IOREQ Server lock taken by teardown
+  [kvm] GR1. teardown after a failed domain_create(): 1: failed creation: IOREQ Server lock taken by teardown
+== mut-gr2-retry-clear-harness.log
+  [user] GR2. a fault elsewhere keeps the retry record: 2: the retried access after another fault: lending code; the retried access after another fault: crashed
+  [kvm] GR2. a fault elsewhere keeps the retry record: 2: the retried access after another fault: lending code; the retried access after another fault: crashed
+== mut-gr3-vcpu0-harness.log
+  [user] GR3. a window needs vCPU 0: 1: no vCPU 0: map a window
+  [kvm] GR3. a window needs vCPU 0: 1: no vCPU 0: map a window
+== mut-gr4-shutdown-harness.log
+  [user] GR4. destroy with a borrower shutting down: 1: destroy, borrower shutting down, completes
+  [kvm] GR4. destroy with a borrower shutting down: 1: destroy, borrower shutting down, completes
+== mut-gr5-acquiring-harness.log
+  [user] GR5. no destroy during an acquisition: 1: destroy during the acquisition
+  [kvm] GR5. no destroy during an acquisition: 1: destroy during the acquisition
+== mut-gr6-create-harness.log
+  [user] GR6. a lending server created as the borrower dies: 2: create while the borrower starts dying; no server created on the dying borrower
+  [kvm] GR6. a lending server created as the borrower dies: 2: create while the borrower starts dying; no server created on the dying borrower
+== mut-gr7-self-harness.log
+  [kvm] GR7. a borrower lending into its own window: 1: refused before the IOREQ Server lock
+== mut-gr8-lockless-harness.log
+  [kvm] GR8. a window seen only without the p2m lock: 2: move a page where a window was seen without the lock; the page is at its destination (p2m_ram_rw)
+== mut-gr9-f5-get-frame-harness.log
+  [user] GR9. an ordinary server on a dying domain: 1: GR9, ordinary server, dying: acquire its page
+  [kvm] GR9. an ordinary server on a dying domain: 1: GR9, ordinary server, dying: acquire its page
+== mut-gr9-f5-set-state-harness.log
+  [user] GR9. an ordinary server on a dying domain: 1: GR9, ordinary server, dying: enable it
+  [kvm] GR9. an ordinary server on a dying domain: 1: GR9, ordinary server, dying: enable it
+== mut-gr9-had-window-harness.log
+  [user] GR9. a domain which had a lending window: 1: GR9, had a window: destroy the server which is gone
+  [kvm] GR9. a domain which had a lending window: 1: GR9, had a window: destroy the server which is gone
+== mut-gr9-r1-gone-harness.log
+  [user] 2. dying borrower, after Xen's teardown: 1: dying borrower: destroy ioreq server
+  [user] GR9. an ordinary server on a dying domain: 1: GR9, ordinary server, dying: destroy it again
+  [kvm] 2. dying borrower, after Xen's teardown: 1: dying borrower: destroy ioreq server
+  [kvm] GR9. an ordinary server on a dying domain: 1: GR9, ordinary server, dying: destroy it again
+== mut-r1-destroy-harness.log
+  [user] 2. dying borrower, after Xen's teardown: 1: dying borrower: destroy ioreq server
+  [user] R1. dying borrower before Xen's teardown: no -ESRCH: 1: dying, before teardown: destroy ioreq server
+  [user] GR9. an ordinary server on a dying domain: 2: GR9, ordinary server, dying: destroy it; GR9, ordinary server, dying: destroy it again
+  [kvm] 2. dying borrower, after Xen's teardown: 1: dying borrower: destroy ioreq server
+  [kvm] R1. dying borrower before Xen's teardown: no -ESRCH: 1: dying, before teardown: destroy ioreq server
+  [kvm] GR9. an ordinary server on a dying domain: 2: GR9, ordinary server, dying: destroy it; GR9, ordinary server, dying: destroy it again
+== mut-r1-flag-harness.log
+  [user] 2. dying borrower, after Xen's teardown: 2: dying borrower: unmap XEN_DMOP_IO_RANGE_LEND; dying borrower: XEN_DMOP_lend_revoke
+  [user] R1. dying borrower without a window: 2: R1, no window, after teardown: revoke; R1, no window, after teardown: destroy
+  [user] GR9. a domain which had a lending window: 1: GR9, had a window: destroy the server which is gone
+  [kvm] 2. dying borrower, after Xen's teardown: 2: dying borrower: unmap XEN_DMOP_IO_RANGE_LEND; dying borrower: XEN_DMOP_lend_revoke
+  [kvm] R1. dying borrower without a window: 2: R1, no window, after teardown: revoke; R1, no window, after teardown: destroy
+  [kvm] GR9. a domain which had a lending window: 1: GR9, had a window: destroy the server which is gone
+== mut-r1-revoke-harness.log
+  [user] R1. dying borrower before Xen's teardown: no -ESRCH: 1: dying, before teardown: XEN_DMOP_lend_revoke
+  [kvm] R1. dying borrower before Xen's teardown: no -ESRCH: 1: dying, before teardown: XEN_DMOP_lend_revoke
+  [kvm] R1. NPT revoke on a dying borrower before teardown: 8: dying, before teardown: revoke the window; dying, before teardown: frame revoked; dying, before teardown: the revoke flushed ...
+  [kvm] R1. EPT revoke on a dying borrower before teardown: 8: dying, before teardown: revoke the window; dying, before teardown: frame revoked; dying, before teardown: the revoke flushed ...
+== mut-r1-unmap-harness.log
+  [user] R1. dying borrower before Xen's teardown: no -ESRCH: 1: dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND
+  [kvm] R1. dying borrower before Xen's teardown: no -ESRCH: 1: dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND
+== mut-r2-runnable-harness.log
+  [user] R2. destroy after FAIL crashed the borrower: 1: destroy completes
+  [user] R2. destroy with a paused borrower: 1: destroy, borrower paused, completes
+  [user] GR4. destroy with a borrower shutting down: 1: destroy, borrower shutting down, completes
+  [kvm] R2. destroy after FAIL crashed the borrower: 1: destroy completes
+  [kvm] R2. destroy with a paused borrower: 1: destroy, borrower paused, completes
+  [kvm] GR4. destroy with a borrower shutting down: 1: destroy, borrower shutting down, completes
+== mut-r3-retry-record-harness.log
+  [user] R3. access retried after its window went: 2: the retried access faults: lending code; the retried access: the borrower crashed
+  [user] GR2. a fault elsewhere keeps the retry record: 2: the retried access after another fault: lending code; the retried access after another fault: crashed
+  [kvm] R3. access retried after its window went: 2: the retried access faults: lending code; the retried access: the borrower crashed
+  [kvm] GR2. a fault elsewhere keeps the retry record: 2: the retried access after another fault: lending code; the retried access after another fault: crashed
+== mut-r3-retry-window-harness.log
+  [user] R3. RETRY picked up after unmap: 2: RETRY after unmap: no retry; RETRY after unmap: the borrower crashed
+  [user] R3. access retried after its window went: 2: the retried access faults: lending code; the retried access: the borrower crashed
+  [user] GR2. a fault elsewhere keeps the retry record: 2: the retried access after another fault: lending code; the retried access after another fault: crashed
+  [kvm] R3. RETRY picked up after unmap: 2: RETRY after unmap: no retry; RETRY after unmap: the borrower crashed
+  [kvm] R3. access retried after its window went: 2: the retried access faults: lending code; the retried access: the borrower crashed
+  [kvm] GR2. a fault elsewhere keeps the retry record: 2: the retried access after another fault: lending code; the retried access after another fault: crashed
+== mut-r3-unmap-quiesce-harness.log
+  [user] R3. unmap fails requests in flight: 2: unmap: the request in flight is answered; unmap: with FAIL
+  [kvm] R3. unmap fails requests in flight: 2: unmap: the request in flight is answered; unmap: with FAIL
+== mut-r4-abort-harness.log
+  [user] R4. acquisition of a lending server's page: 2: acquire, copy-out fails; acquire again
+  [kvm] R4. acquisition of a lending server's page: 2: acquire, copy-out fails; acquire again
+== mut-r4-claim-harness.log
+  [user] R4. acquisition of a lending server's page: 2: acquire, copy-out fails; acquire again
+  [user] GR5. no destroy during an acquisition: 1: destroy during the acquisition
+  [kvm] R4. acquisition of a lending server's page: 2: acquire, copy-out fails; acquire again
+  [kvm] GR5. no destroy during an acquisition: 1: destroy during the acquisition
+== mut-r4-frames-harness.log
+  [user] R4. acquisition of a lending server's page: 1: size query: frames of a lending server
+  [kvm] R4. acquisition of a lending server's page: 1: size query: frames of a lending server
+== mut-rr1-sync-harness.log
+  [user] RR1. the borrower destroys its lender: 3: RR1: the current domain or vCPU is not paused; RR1: its other vCPU is paused; RR1: and unpaused
+  [kvm] RR1. the borrower destroys its lender: 3: RR1: the current domain or vCPU is not paused; RR1: its other vCPU is paused; RR1: and unpaused
+  [kvm] RR1. reference balance after the borrower destroyed its lender: 3: RR1: the current domain or vCPU is not paused; RR1: its other vCPU is paused; RR1: and unpaused
+== mut-rr1-trylock-harness.log
+  [user] RR1. the borrower destroys its lender: 1: RR1: its own IOREQ Server lock is only tried
+  [user] RR1. the borrower destroys its lender, lock busy: 3: RR1, lock busy: the destroy is restarted; RR1, lock busy: nothing is paused; RR1, lock busy: the window stays
+  [kvm] RR1. the borrower destroys its lender: 1: RR1: its own IOREQ Server lock is only tried
+  [kvm] RR1. the borrower destroys its lender, lock busy: 3: RR1, lock busy: the destroy is restarted; RR1, lock busy: nothing is paused; RR1, lock busy: the window stays
+  [kvm] RR1. reference balance after the borrower destroyed its lender: 1: RR1: its own IOREQ Server lock is only tried
+== mut-rr1-xsm-harness.log
+  [user] RR1. a borrower which is its lender's device model: 1: RR1: a borrower which is its lender's DM: map a window
+  [kvm] RR1. a borrower which is its lender's device model: 1: RR1: a borrower which is its lender's DM: map a window
+== mut-rr2-xapic-harness.log
+  [user] RR2. a window over the default xAPIC page: 1: RR2: a window over the default xAPIC page, APICs at base 0
+  [kvm] RR2. a window over the default xAPIC page: 1: RR2: a window over the default xAPIC page, APICs at base 0
+== mut-rr3-flag-harness.log
+  [user] RR3. unmap as Xen's teardown releases the lock: 1: RR3: the lender's unmap as the borrower's lock is released
+  [kvm] RR3. unmap as Xen's teardown releases the lock: 1: RR3: the lender's unmap as the borrower's lock is released

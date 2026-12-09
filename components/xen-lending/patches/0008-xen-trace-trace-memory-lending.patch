@@ -1,0 +1,415 @@
+From 4de49e4944dc9d17f983ae4d2c7702280830f449 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:55:14 +0000
+Subject: [PATCH 8/8] xen/trace: trace memory lending
+
+Revocation is only correct if, for every chunk, the entries are cleared,
+then every CPU's translations are invalidated, then the references are
+dropped, then the call returns.  Make that order observable, together
+with the rest of the life cycle, through the trace buffer.
+
+Add TRC_MEM_LEND_* events, recorded with TSC timestamps:
+
+- OPEN and CLOSE bracket a window, CLOSE with the reason;
+- MAP records a lent frame, its kind and flags;
+- REVOKE_BEGIN and REVOKE_END bracket a revoke chunk.  A chunk which
+  cleared entries also records LEAF_CLEAR after the last entry was
+  cleared, FLUSH_DONE after p2m_tlb_flush_sync() returned and REF_PUT
+  before the first reference is dropped;
+- FAULT and FAULT_DONE record a request to the lender and its reply,
+  matched by a per-window request number.
+
+Each record names the window by the low word of its incarnation number.
+Revoke records carry the window's revoke epoch, which
+XEN_DMOP_lend_revoke returns, so that the lender can tag its own records
+with it.  public/trace.h documents the payloads, and xenalyze decodes
+them.  tools/xentrace/formats no longer exists, so xenalyze is the
+decoder.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/designs/memory-lending.md      | 18 ++++++
+ tools/xentrace/xenalyze.c           | 99 +++++++++++++++++++++++++++++
+ xen/arch/x86/include/asm/hvm/vcpu.h |  2 +
+ xen/arch/x86/mm/mem_lending.c       | 49 +++++++++++++-
+ xen/include/public/trace.h          | 31 +++++++++
+ 5 files changed, 198 insertions(+), 1 deletion(-)
+
+diff --git a/docs/designs/memory-lending.md b/docs/designs/memory-lending.md
+index 75a7251dc4..290d9e2e25 100644
+--- a/docs/designs/memory-lending.md
++++ b/docs/designs/memory-lending.md
+@@ -230,6 +230,24 @@ learns that a borrower is gone from `-ESRCH`, which revoking, unmapping
+ and destroying return only once Xen has torn the borrower's window down
+ itself.
+ 
++## Tracing
++
++Xen records the lending life cycle in its trace buffer as `TRC_MEM_LEND_*`
++events (see `public/trace.h` for the payloads), with TSC timestamps.
++`xenalyze --dump-all` prints them by name.  Every record names the window by
++the low word of its incarnation number.
++
++* `OPEN` and `CLOSE` (with the reason) bracket the life of a window.
++* `MAP` records each lent frame, its kind and flags.
++* A revoke chunk records `REVOKE_BEGIN` and `REVOKE_END` with its epoch.  If
++  it cleared at least one entry, it records in between `LEAF_CLEAR` after the
++  last entry was cleared, `FLUSH_DONE` after the synchronous flush returned
++  and `REF_PUT` before the first reference is dropped, so that the order
++  clear, flush, release, return can be checked from the trace for every
++  epoch.  `XEN_DMOP_lend_revoke` returns the same epoch to the lender.
++* `FAULT` records a request sent to the lender and `FAULT_DONE` the reply,
++  matched by a request number.
++
+ ## Exclusions
+ 
+ A window is refused for a borrower that is not HAP-enabled, was created
+diff --git a/tools/xentrace/xenalyze.c b/tools/xentrace/xenalyze.c
+index 439066e352..a20af0d420 100644
+--- a/tools/xentrace/xenalyze.c
++++ b/tools/xentrace/xenalyze.c
+@@ -1568,6 +1568,16 @@ enum {
+     MEM_POD_POPULATE = 16,
+     MEM_POD_ZERO_RECLAIM,
+     MEM_POD_SUPERPAGE_SPLINTER,
++    MEM_LEND_OPEN = 32,
++    MEM_LEND_CLOSE,
++    MEM_LEND_MAP,
++    MEM_LEND_REVOKE_BEGIN,
++    MEM_LEND_LEAF_CLEAR,
++    MEM_LEND_FLUSH_DONE,
++    MEM_LEND_REF_PUT,
++    MEM_LEND_REVOKE_END,
++    MEM_LEND_FAULT,
++    MEM_LEND_FAULT_DONE,
+     MEM_MAX
+ };
+ 
+@@ -1580,6 +1590,16 @@ const char *mem_name[MEM_MAX] = {
+     [MEM_POD_POPULATE]           = "pod-populate",
+     [MEM_POD_ZERO_RECLAIM]       = "pod-zero-reclaim",
+     [MEM_POD_SUPERPAGE_SPLINTER] = "pod-superpage-splinter",
++    [MEM_LEND_OPEN]              = "lend-open",
++    [MEM_LEND_CLOSE]             = "lend-close",
++    [MEM_LEND_MAP]               = "lend-map",
++    [MEM_LEND_REVOKE_BEGIN]      = "lend-revoke-begin",
++    [MEM_LEND_LEAF_CLEAR]        = "lend-leaf-clear",
++    [MEM_LEND_FLUSH_DONE]        = "lend-flush-done",
++    [MEM_LEND_REF_PUT]           = "lend-ref-put",
++    [MEM_LEND_REVOKE_END]        = "lend-revoke-end",
++    [MEM_LEND_FAULT]             = "lend-fault",
++    [MEM_LEND_FAULT_DONE]        = "lend-fault-done",
+ };
+ 
+ /* Per-unit information. */
+@@ -8360,6 +8380,82 @@ void mem_decrease_reservation_process(struct pcpu_info *p)
+     }
+ }
+ 
++/* Memory lending records: 32-bit words, 64-bit values low word first. */
++void mem_lend_process(struct pcpu_info *p)
++{
++    static const unsigned int words[MEM_MAX] = {
++        [MEM_LEND_OPEN]         = 5,
++        [MEM_LEND_CLOSE]        = 2,
++        [MEM_LEND_MAP]          = 7,
++        [MEM_LEND_REVOKE_BEGIN] = 6,
++        [MEM_LEND_LEAF_CLEAR]   = 5,
++        [MEM_LEND_FLUSH_DONE]   = 3,
++        [MEM_LEND_REF_PUT]      = 4,
++        [MEM_LEND_REVOKE_END]   = 4,
++        [MEM_LEND_FAULT]        = 7,
++        [MEM_LEND_FAULT_DONE]   = 3,
++    };
++    struct record_info *ri = &p->ri;
++    const uint32_t *w = ri->d;
++    int minor = ri->evt.minor;
++
++#define W64(i) (((uint64_t)w[(i) + 1] << 32) | w[i])
++
++    if ( !opt.dump_all )
++        return;
++
++    if ( ri->extra_words != words[minor] )
++    {
++        dump_generic(stdout, ri);
++        return;
++    }
++
++    printf(" %s %s", ri->dump_header, mem_name[minor]);
++
++    switch ( minor )
++    {
++    case MEM_LEND_OPEN:
++        printf(" d%u lease %u gfn %"PRIx64" nr %u\n",
++               w[0], w[1], W64(2), w[4]);
++        break;
++    case MEM_LEND_CLOSE:
++        printf(" lease %u reason %u\n", w[0], w[1]);
++        break;
++    case MEM_LEND_MAP:
++        printf(" lease %u gfn %"PRIx64" frame %"PRIx64" kind %u flags %#x"
++               " generation %u\n",
++               w[0], W64(1), W64(3), w[5] & 0xff, w[5] >> 8, w[6]);
++        break;
++    case MEM_LEND_REVOKE_BEGIN:
++        printf(" lease %u epoch %"PRIu64" gfn %"PRIx64" nr %u\n",
++               w[0], W64(1), W64(3), w[5]);
++        break;
++    case MEM_LEND_LEAF_CLEAR:
++        printf(" lease %u epoch %"PRIu64" last gfn %"PRIx64"\n",
++               w[0], W64(1), W64(3));
++        break;
++    case MEM_LEND_FLUSH_DONE:
++        printf(" lease %u epoch %"PRIu64"\n", w[0], W64(1));
++        break;
++    case MEM_LEND_REF_PUT:
++        printf(" lease %u epoch %"PRIu64" count %u\n", w[0], W64(1), w[3]);
++        break;
++    case MEM_LEND_REVOKE_END:
++        printf(" lease %u epoch %"PRIu64" rc %d\n",
++               w[0], W64(1), (int32_t)w[3]);
++        break;
++    case MEM_LEND_FAULT:
++        printf(" lease %u gfn %"PRIx64" %s vcpu %u request %"PRIu64"\n",
++               w[0], W64(1), w[3] ? "write" : "read", w[4], W64(5));
++        break;
++    case MEM_LEND_FAULT_DONE:
++        printf(" request %"PRIu64" reply %u\n", W64(0), w[2]);
++        break;
++    }
++
++#undef W64
++}
++
+ void mem_process(struct pcpu_info *p) {
+     struct record_info *ri = &p->ri;
+     struct {
+@@ -8390,6 +8486,9 @@ void mem_process(struct pcpu_info *p) {
+     case MEM_POD_SUPERPAGE_SPLINTER:
+         mem_pod_superpage_splinter_process(p);
+         break;
++    case MEM_LEND_OPEN ... MEM_LEND_FAULT_DONE:
++        mem_lend_process(p);
++        break;
+     default:
+         if(opt.dump_all) {
+             dump_generic(stdout, ri);
+diff --git a/xen/arch/x86/include/asm/hvm/vcpu.h b/xen/arch/x86/include/asm/hvm/vcpu.h
+index f3c33cdeaa..fd0ef003d8 100644
+--- a/xen/arch/x86/include/asm/hvm/vcpu.h
++++ b/xen/arch/x86/include/asm/hvm/vcpu.h
+@@ -177,6 +177,8 @@ struct hvm_vcpu {
+ #endif
+ 
+ #ifdef CONFIG_MEM_LENDING
++    /* Number of the lending fault request in flight, for tracing. */
++    uint64_t             lend_request;
+     /* Retrying an access the lender asked to retry, in [gfn, gfn + nr). */
+     bool                 lend_retry;
+     unsigned long        lend_retry_gfn, lend_retry_nr;
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index db42119e25..7cc647507e 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -18,6 +18,7 @@
+ #include <xen/mem_lending.h>
+ #include <xen/sched.h>
+ #include <xen/spinlock.h>
++#include <xen/trace.h>
+ #include <xen/vm_event.h>
+ #include <xen/xmalloc.h>
+ #include <xsm/xsm.h>
+@@ -72,12 +73,16 @@ struct lend_window {
+     unsigned long filled;       /* frames which hold a lending type */
+     unsigned long revoked;      /* teardown: frames revoked so far */
+     uint64_t epoch;             /* revoke epoch */
++    uint64_t requests;          /* fault requests sent */
+ 
+     /* Frames of the current revoke chunk, released after the flush. */
+     mfn_t retire_mfn[LEND_CHUNK];
+     DECLARE_BITMAP(retire_rw, LEND_CHUNK);
+ };
+ 
++/* 64-bit trace payload: low word first. */
++#define LEND_TRC64(x) (uint32_t)(x), (uint32_t)((uint64_t)(x) >> 32)
++
+ static LIST_HEAD(lend_windows);
+ static DEFINE_SPINLOCK(lend_lock);
+ static uint64_t lend_next_id;
+@@ -229,6 +234,9 @@ static int lend_window_fill(struct lend_window *w)
+     w->state = LEND_OPEN;
+     spin_unlock(&w->lock);
+ 
++    TRACE_TIME(TRC_MEM_LEND_OPEN, w->borrower->domain_id, (uint32_t)w->id,
++               LEND_TRC64(w->first_gfn), w->nr);
++
+     return 0;
+ }
+ 
+@@ -275,6 +283,7 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+ {
+     struct p2m_domain *p2m = p2m_get_hostp2m(w->borrower);
+     unsigned int i, cleared = 0;
++    unsigned long last = 0;
+     int rc = 0;
+ 
+     ASSERT(spin_is_locked(&w->lock));
+@@ -282,6 +291,9 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+ 
+     *epoch = ++w->epoch;
+ 
++    TRACE_TIME(TRC_MEM_LEND_REVOKE_BEGIN, (uint32_t)w->id, LEND_TRC64(*epoch),
++               LEND_TRC64(gfn), nr);
++
+     p2m_lock(p2m);
+     p2m->lend.updating = true;
+ 
+@@ -307,10 +319,15 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+         else
+             __clear_bit(cleared, w->retire_rw);
+         cleared++;
++        last = gfn + i;
+     }
+ 
+     p2m->lend.updating = false;
+ 
++    if ( cleared )
++        TRACE_TIME(TRC_MEM_LEND_LEAF_CLEAR, (uint32_t)w->id,
++                   LEND_TRC64(*epoch), LEND_TRC64(last));
++
+     /*
+      * Lent entries are always present (they cannot have their access
+      * changed), so clearing one must have asked for a flush.  Without that
+@@ -324,10 +341,18 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+     }
+ 
+     if ( cleared )
++    {
+         p2m_tlb_flush_sync(p2m);
++        TRACE_TIME(TRC_MEM_LEND_FLUSH_DONE, (uint32_t)w->id,
++                   LEND_TRC64(*epoch));
++    }
+ 
+     p2m_unlock(p2m);
+ 
++    if ( cleared )
++        TRACE_TIME(TRC_MEM_LEND_REF_PUT, (uint32_t)w->id, LEND_TRC64(*epoch),
++                   cleared);
++
+     for ( i = 0; i < cleared; i++ )
+         lend_put_frame(w, w->retire_mfn[i], test_bit(i, w->retire_rw));
+ 
+@@ -339,6 +364,9 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+         domain_crash(w->borrower);
+     }
+ 
++    TRACE_TIME(TRC_MEM_LEND_REVOKE_END, (uint32_t)w->id, LEND_TRC64(*epoch),
++               rc);
++
+     return rc;
+ }
+ 
+@@ -459,6 +487,8 @@ static int lend_window_teardown(struct lend_window *w,
+     if ( !d->is_dying )
+         lend_borrower_sync(d);
+ 
++    TRACE_TIME(TRC_MEM_LEND_CLOSE, (uint32_t)w->id, reason);
++
+     xfree(w);
+ 
+     return 0;
+@@ -625,7 +655,12 @@ int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
+ 
+     /* On success the references belong to the entry until revocation. */
+     if ( !rc )
++    {
++        TRACE_TIME(TRC_MEM_LEND_MAP, (uint32_t)w->id, LEND_TRC64(gfn_x(gfn)),
++                   LEND_TRC64(mfn_x(mfn)), (page ? 0 : 1) | (flags << 8),
++                   (uint32_t)w->epoch);
+         page = NULL;
++    }
+ 
+     spin_unlock(&w->lock);
+ 
+@@ -828,7 +863,7 @@ int mem_lending_npf(paddr_t gpa, struct npfec npfec)
+ {
+     struct vcpu *curr = current;
+     struct domain *currd = curr->domain;
+-    const struct lend_window *w = ACCESS_ONCE(currd->arch.hvm.lend);
++    struct lend_window *w = ACCESS_ONCE(currd->arch.hvm.lend);
+     unsigned long gfn = paddr_to_pfn(gpa);
+     struct vcpu_io *vio = &curr->io;
+     bool retry = curr->arch.hvm.lend_retry &&
+@@ -884,6 +919,15 @@ int mem_lending_npf(paddr_t gpa, struct npfec npfec)
+                 vio->req.state = STATE_IOREQ_NONE;
+                 vio->completion = VIO_no_completion;
+             }
++            else
++            {
++                curr->arch.hvm.lend_request =
++                    arch_fetch_and_add(&w->requests, 1) + 1;
++                TRACE_TIME(TRC_MEM_LEND_FAULT, (uint32_t)w->id,
++                           LEND_TRC64(gfn), npfec.write_access,
++                           curr->vcpu_id,
++                           LEND_TRC64(curr->arch.hvm.lend_request));
++            }
+ 
+             return 1;
+         }
+@@ -914,6 +958,9 @@ bool mem_lending_fault_done(struct vcpu *v)
+ 
+     p->state = STATE_IOREQ_NONE;
+ 
++    TRACE_TIME(TRC_MEM_LEND_FAULT_DONE, LEND_TRC64(v->arch.hvm.lend_request),
++               reply);
++
+     /*
+      * A retry needs the window, open: once it is closing or gone, nothing
+      * can be lent at the address any more.  Should the window go before the
+diff --git a/xen/include/public/trace.h b/xen/include/public/trace.h
+index 78c31a0008..93abd3dcfe 100644
+--- a/xen/include/public/trace.h
++++ b/xen/include/public/trace.h
+@@ -113,6 +113,37 @@
+ #define TRC_MEM_POD_ZERO_RECLAIM    (TRC_MEM + 17)
+ #define TRC_MEM_POD_SUPERPAGE_SPLINTER (TRC_MEM + 18)
+ 
++/*
++ * Memory lending, see docs/designs/memory-lending.md.  Payloads are 32-bit
++ * words; a 64-bit value takes two words, low word first.  <lease> is the
++ * low word of the window's incarnation number, <epoch> its revoke epoch.
++ *   OPEN          borrower, lease, first gfn (64), frames
++ *   CLOSE         lease, reason (0 unmap, 1 destroy, 2 borrower died,
++ *                 3 lender died, 4 registration failed)
++ *   MAP           lease, gfn (64), frame (64), kind (bits 0-7: 0 RAM,
++ *                 1 MMIO) | XEN_LEND_F_* flags << 8, low word of the epoch
++ *   REVOKE_BEGIN  lease, epoch (64), first gfn (64), frames
++ *   LEAF_CLEAR    lease, epoch (64), last gfn cleared (64)
++ *   FLUSH_DONE    lease, epoch (64): every CPU's translations invalidated
++ *   REF_PUT       lease, epoch (64), frames whose references are dropped
++ *   REVOKE_END    lease, epoch (64), result
++ *   FAULT         lease, gfn (64), access (0 read, 1 write), vcpu,
++ *                 request (64)
++ *   FAULT_DONE    request (64), reply (IOREQ_FAULT_*)
++ * LEAF_CLEAR, FLUSH_DONE and REF_PUT are only recorded when the chunk
++ * cleared at least one entry.
++ */
++#define TRC_MEM_LEND_OPEN            (TRC_MEM + 32)
++#define TRC_MEM_LEND_CLOSE           (TRC_MEM + 33)
++#define TRC_MEM_LEND_MAP             (TRC_MEM + 34)
++#define TRC_MEM_LEND_REVOKE_BEGIN    (TRC_MEM + 35)
++#define TRC_MEM_LEND_LEAF_CLEAR      (TRC_MEM + 36)
++#define TRC_MEM_LEND_FLUSH_DONE      (TRC_MEM + 37)
++#define TRC_MEM_LEND_REF_PUT         (TRC_MEM + 38)
++#define TRC_MEM_LEND_REVOKE_END      (TRC_MEM + 39)
++#define TRC_MEM_LEND_FAULT           (TRC_MEM + 40)
++#define TRC_MEM_LEND_FAULT_DONE      (TRC_MEM + 41)
++
+ #define TRC_PV_ENTRY   0x00201000 /* Hypervisor entry points for PV guests. */
+ #define TRC_PV_SUBCALL 0x00202000 /* Sub-call in a multicall hypercall */
+ 
+-- 
+2.47.3
+

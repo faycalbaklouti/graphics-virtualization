@@ -1,0 +1,77 @@
+# tree=/srv/qubes-lab/runs/lending.QfgOPc8i/xen/tools-lend commit=4de49e4944dc9d17f983ae4d2c7702280830f449 date=2026-12-09T13:56:39Z
+# image=localhost/lending-xen-tools 789d11031ca7e50e117683263fcba96c7f82ce09c792c5660539f3043444db92
+configure: creating ./config.status
+config.status: creating ../config/Tools.mk
+config.status: creating ../config/Tools-paths.mk
+config.status: creating config.h
+# exit=0
+$ make -C tools/include -j6
+make: Entering directory '/src/tools/include'
+make -C xen-foreign
+mkdir -p xen/libelf acpi
+mkdir -p xen-xsm/flask
+make[1]: Entering directory '/src/tools/include/xen-foreign'
+find xen/ acpi/ -type l -exec rm '{}' +
+/bin/sh /src/tools/include/../../xen/xsm/flask/policy/mkflask.sh /usr/bin/awk xen-xsm/flask /src/tools/include/../../xen/xsm/flask/policy/initial_sids
+sed -e 's#@includedir@#/usr/local/include/xen#g' xen.COPYING.in > xen/COPYING
+ln -s /src/tools/include/../../xen/include/public/*.h xen/
+touch xen-xsm/.dir
+ln -s /src/tools/include/../../xen/include/public/*/ xen/
+ln -s ../xen-sys/Linux xen/sys
+ln -s /src/tools/include/../../xen/include/xen/libelf.h /src/tools/include/../../xen/include/xen/elfstructs.h xen/libelf/
+ln -s ../xen-foreign xen/foreign
+ln -s /src/tools/include/../../xen/include/acpi/platform acpi/
+ln -s /src/tools/include/../../xen/include/acpi/ac*.h acpi/
+ln -s /src/tools/include/../../xen/arch/x86/include/asm xen/
+mkdir -p xen/lib/x86
+ln -s /src/tools/include/../../xen/include/xen/lib/x86/cpu-policy.h xen/lib/x86/
+ln -s /src/tools/include/../../xen/include/xen/lib/x86/Makefile xen/lib/x86/
+make -C xen/lib/x86 all XEN_ROOT=/src/tools/include/../.. PYTHON=python3
+make[1]: Entering directory '/src/tools/include/xen/lib/x86'
+python3 /src/tools/include/../../xen/tools/gen-cpuid.py -i /src/tools/include/../../xen/include/public/arch-x86/cpufeatureset.h -o cpuid-autogen.h.new
+python3 mkheader.py arm32 arm32.h.tmp /src/tools/include/xen-foreign/../../../xen/include/public/arch-arm.h /src/tools/include/xen-foreign/../../../xen/include/public/xen.h
+python3 mkheader.py arm64 arm64.h.tmp /src/tools/include/xen-foreign/../../../xen/include/public/arch-arm.h /src/tools/include/xen-foreign/../../../xen/include/public/xen.h
+python3 mkheader.py x86_32 x86_32.h.tmp /src/tools/include/xen-foreign/../../../xen/include/public/arch-x86/xen-x86_32.h /src/tools/include/xen-foreign/../../../xen/include/public/arch-x86/xen.h /src/tools/include/xen-foreign/../../../xen/include/public/xen.h
+python3 mkheader.py x86_64 x86_64.h.tmp /src/tools/include/xen-foreign/../../../xen/include/public/arch-x86/xen-x86_64.h /src/tools/include/xen-foreign/../../../xen/include/public/arch-x86/xen.h /src/tools/include/xen-foreign/../../../xen/include/public/xen.h
+python3 mkchecker.py checker.c arm32 arm64 x86_32 x86_64
+if ! cmp -s cpuid-autogen.h.new cpuid-autogen.h; then mv -f cpuid-autogen.h.new cpuid-autogen.h; else rm -f cpuid-autogen.h.new; fi
+make[1]: Leaving directory '/src/tools/include/xen/lib/x86'
+#Avoid mixing an alignment directive with a uint64_t cast or sizeof expression
+sed 's/(__align8__ \(uint64_t\))/(\1)/g' < arm32.h.tmp > arm32.h.tmp2
+rm arm32.h.tmp
+if ! cmp -s arm32.h.tmp2 arm32.h; then mv -f arm32.h.tmp2 arm32.h; else rm -f arm32.h.tmp2; fi
+#Avoid mixing an alignment directive with a uint64_t cast or sizeof expression
+sed 's/(__align8__ \(uint64_t\))/(\1)/g' < arm64.h.tmp > arm64.h.tmp2
+rm arm64.h.tmp
+if ! cmp -s arm64.h.tmp2 arm64.h; then mv -f arm64.h.tmp2 arm64.h; else rm -f arm64.h.tmp2; fi
+#Avoid mixing an alignment directive with a uint64_t cast or sizeof expression
+#Avoid mixing an alignment directive with a uint64_t cast or sizeof expression
+sed 's/(__align8__ \(uint64_t\))/(\1)/g' < x86_32.h.tmp > x86_32.h.tmp2
+sed 's/(__align8__ \(uint64_t\))/(\1)/g' < x86_64.h.tmp > x86_64.h.tmp2
+rm x86_64.h.tmp
+rm x86_32.h.tmp
+if ! cmp -s x86_64.h.tmp2 x86_64.h; then mv -f x86_64.h.tmp2 x86_64.h; else rm -f x86_64.h.tmp2; fi
+if ! cmp -s x86_32.h.tmp2 x86_32.h; then mv -f x86_32.h.tmp2 x86_32.h; else rm -f x86_32.h.tmp2; fi
+gcc -Wall -Werror -Wstrict-prototypes -O2 -fomit-frame-pointer -fno-strict-aliasing -D__XEN_TOOLS__ -o checker checker.c
+./checker > tmp.size
+diff -u reference.size tmp.size
+rm tmp.size
+make[1]: Leaving directory '/src/tools/include/xen-foreign'
+make: Leaving directory '/src/tools/include'
+# exit=0
+$ make -C tools/flask/policy -j6
+make: Entering directory '/src/tools/flask/policy'
+m4 -D self_contained_policy -s -D mls_num_sens=16 -D mls_num_cats=256 ../../../xen/xsm/flask/policy/security_classes policy/security_classes ../../../xen/xsm/flask/policy/initial_sids ../../../xen/xsm/flask/policy/access_vectors policy/access_vectors policy/support/misc_macros.spt policy/support/mls_macros.spt policy/mls modules/xen.if policy/global_tunables modules/xen.te modules/dom0.te modules/guest_features.te modules/domU.te modules/isolated_domU.te modules/prot_domU.te modules/nomigrate.te modules/nic_dev.te modules/xenstore.te modules/all_system_role.te modules/vm_role.te policy/users modules/vm_role.cons policy/initial_sids policy/device_contexts > /src/tools/flask/policy/policy.conf
+checkpolicy -t Xen -c 30 /src/tools/flask/policy/policy.conf -o /src/tools/flask/policy/xenpolicy-4.23-unstable
+make: Leaving directory '/src/tools/flask/policy'
+# exit=0
+$ make -C tools/xentrace xenalyze -j6
+make: Entering directory '/src/tools/xentrace'
+gcc  -m64 -DBUILD_ID -fno-strict-aliasing -std=gnu99 -Wall -Wstrict-prototypes -Wno-unused-but-set-variable -Wno-unused-local-typedefs   -g3 -Werror -Og -fno-omit-frame-pointer -D__XEN_INTERFACE_VERSION__=__XEN_LATEST_INTERFACE_VERSION__ -MMD -MP -MF .xenalyze.o.d -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE   -I/src/tools/xentrace/../../tools/include -I/src/tools/xentrace/../../tools/include -D__XEN_TOOLS__  -c -o xenalyze.o xenalyze.c 
+gcc  -m64 -DBUILD_ID -fno-strict-aliasing -std=gnu99 -Wall -Wstrict-prototypes -Wno-unused-but-set-variable -Wno-unused-local-typedefs   -g3 -Werror -Og -fno-omit-frame-pointer -D__XEN_INTERFACE_VERSION__=__XEN_LATEST_INTERFACE_VERSION__ -MMD -MP -MF .mread.o.d -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE   -I/src/tools/xentrace/../../tools/include -I/src/tools/xentrace/../../tools/include -D__XEN_TOOLS__  -c -o mread.o mread.c 
+gcc     -o xenalyze xenalyze.o mread.o  
+make: Leaving directory '/src/tools/xentrace'
+# exit=0
+-rw-r--r-- 1 root root  11024 Dec  9 13:56 tools/flask/policy/xenpolicy-4.23-unstable
+-rwxr-xr-x 1 root root 490320 Dec  9 13:56 tools/xentrace/xenalyze
+# container exit=0

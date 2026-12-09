@@ -1,0 +1,501 @@
+From 52844f6a1fca77a57d987a040de022d3ea7bc89b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:52:40 +0000
+Subject: [PATCH 7/8] x86/hvm: forward faults on lending windows to the lender
+
+A frame which was revoked, or never lent, must be supplied again by the
+lender on the borrower's next access, and the access must then run in
+hardware: the lender's data must not be copied by an emulator.
+
+Handle nested page faults on frames of a lending window first in
+hvm_hap_nested_page_fault(), before the p2m lookup, mem_access and MMIO
+emulation.  A read or write through a linear address is sent to the
+window's lending server as an IOREQ_TYPE_FAULT request (faulting address
+and direction; size 0, count 1).  curr->io.req holds the request, with
+IOREQ_FAULT_INVALID as data, before ioreq_send(), and the vCPU waits in
+the ordinary IOREQ completion path.  The new VIO_lending_completion
+handler lets the hardware execute the instruction again on
+IOREQ_FAULT_RETRY, without emulating anything or moving the instruction
+pointer.  Any other reply, including a lost or zero one, crashes the
+borrower: no exception is ever injected for a lent frame.
+
+Instruction fetches, faults during page table walks or without a linear
+address, faults while the window is not open or its server not enabled,
+and requests the server cannot take crash the borrower without a
+request.
+
+Destroying a lending server completes the requests still in flight with
+IOREQ_FAULT_FAIL and wakes the waiting vCPUs, without pausing the domain.
+It is preempted until every vCPU has picked its reply up, and only then
+frees the ioreq page and the per-vCPU records, which those vCPUs
+reference while they wait.  When the lender dies, its windows are torn
+down and the requests still in flight failed, without waiting.
+
+Add memory lending to SUPPORT.md as experimental, and to CHANGELOG.md.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ CHANGELOG.md                        |   4 +
+ SUPPORT.md                          |   8 ++
+ xen/arch/x86/hvm/hvm.c              |  11 ++
+ xen/arch/x86/hvm/ioreq.c            |   6 ++
+ xen/arch/x86/include/asm/hvm/vcpu.h |   6 ++
+ xen/arch/x86/mm/mem_lending.c       | 157 +++++++++++++++++++++++++++-
+ xen/common/ioreq.c                  |  61 +++++++++++
+ xen/include/xen/ioreq.h             |   1 +
+ xen/include/xen/mem_lending.h       |  19 +++-
+ xen/include/xen/sched.h             |   3 +
+ 10 files changed, 274 insertions(+), 2 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b6c3193e13..ea38eb064a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -23,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
+ ### Added
+  - On Arm:
+    - R-Car Gen5 PCI host controller support.
++ - On x86:
++   - Experimental memory lending: a device model can map memory of its own
++     into its HVM or PVH target and revoke it at any time, for memory which
++     cannot be pinned, such as GPU memory.
+ 
+ ### Removed
+  - On Arm:
+diff --git a/SUPPORT.md b/SUPPORT.md
+index eb07332462..0f06dd9597 100644
+--- a/SUPPORT.md
++++ b/SUPPORT.md
+@@ -422,6 +422,14 @@ Allow pages belonging to guests to be paged to disk
+ 
+     Status, x86 HVM: Experimental
+ 
++### Memory Lending
++
++Allow a device model to lend memory of its own to its HVM or PVH target,
++such that it can take it back at any time (see
++docs/designs/memory-lending.md)
++
++    Status, x86 HVM: Experimental
++
+ ### Alternative p2m
+ 
+ Alternative p2m (altp2m) allows external monitoring of guest memory
+diff --git a/xen/arch/x86/hvm/hvm.c b/xen/arch/x86/hvm/hvm.c
+index 7b56d85452..e36d2b5692 100644
+--- a/xen/arch/x86/hvm/hvm.c
++++ b/xen/arch/x86/hvm/hvm.c
+@@ -1862,6 +1862,17 @@ int hvm_hap_nested_page_fault(paddr_t gpa, unsigned long gla,
+         goto out;
+     }
+ 
++    /*
++     * Faults on frames of a lending window are resolved by the lender,
++     * before mem_access or MMIO emulation can look at them.
++     */
++    if ( mem_lending_npf_needed(curr) )
++    {
++        rc = mem_lending_npf(gpa, npfec);
++        if ( rc != -ENOENT )
++            return rc;
++    }
++
+     /*
+      * Take a lock on the host p2m speculatively, to avoid potential
+      * locking order problems later and to handle unshare etc.
+diff --git a/xen/arch/x86/hvm/ioreq.c b/xen/arch/x86/hvm/ioreq.c
+index a5fa97e149..ce694f6fef 100644
+--- a/xen/arch/x86/hvm/ioreq.c
++++ b/xen/arch/x86/hvm/ioreq.c
+@@ -11,6 +11,7 @@
+ #include <xen/ioreq.h>
+ #include <xen/irq.h>
+ #include <xen/lib.h>
++#include <xen/mem_lending.h>
+ #include <xen/paging.h>
+ #include <xen/sched.h>
+ #include <xen/softirq.h>
+@@ -46,6 +47,11 @@ bool arch_vcpu_ioreq_completion(enum vio_completion completion)
+         break;
+     }
+ 
++#ifdef CONFIG_MEM_LENDING
++    case VIO_lending_completion:
++        return mem_lending_fault_done(current);
++#endif
++
+     default:
+         ASSERT_UNREACHABLE();
+         return false;
+diff --git a/xen/arch/x86/include/asm/hvm/vcpu.h b/xen/arch/x86/include/asm/hvm/vcpu.h
+index 876c230784..f3c33cdeaa 100644
+--- a/xen/arch/x86/include/asm/hvm/vcpu.h
++++ b/xen/arch/x86/include/asm/hvm/vcpu.h
+@@ -175,6 +175,12 @@ struct hvm_vcpu {
+ #ifdef CONFIG_VIRIDIAN
+     struct viridian_vcpu *viridian;
+ #endif
++
++#ifdef CONFIG_MEM_LENDING
++    /* Retrying an access the lender asked to retry, in [gfn, gfn + nr). */
++    bool                 lend_retry;
++    unsigned long        lend_retry_gfn, lend_retry_nr;
++#endif
+ };
+ 
+ #endif /* __ASM_X86_HVM_VCPU_H__ */
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index 153dee666e..db42119e25 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -28,6 +28,7 @@
+ #include <asm/hvm/vioapic.h>
+ #include <asm/hvm/vlapic.h>
+ #include <asm/hvm/vpt.h>
++#include <asm/ioreq.h>
+ #include <asm/mem_sharing.h>
+ #include <asm/p2m.h>
+ #include <asm/paging.h>
+@@ -733,6 +734,7 @@ int mem_lending_window_unmap(struct ioreq_server *s, uint64_t first_gfn,
+                              uint64_t last_gfn)
+ {
+     struct lend_window *w = s->lend;
++    int rc;
+ 
+     if ( !w )
+         return -ENOENT;
+@@ -740,7 +742,18 @@ int mem_lending_window_unmap(struct ioreq_server *s, uint64_t first_gfn,
+     if ( first_gfn != w->first_gfn || last_gfn != w->first_gfn + w->nr - 1 )
+         return -EINVAL;
+ 
+-    return lend_window_teardown(w, LEND_CLOSE_UNMAP);
++    rc = lend_window_teardown(w, LEND_CLOSE_UNMAP);
++
++    /*
++     * Requests in flight were sent for the window: fail them, as destroy
++     * does, so that no vCPU waits for a lender which has stopped answering.
++     * Unmapping frees neither the page nor the vCPU records, so nothing has
++     * to wait for the vCPUs to pick their replies up.
++     */
++    if ( !rc )
++        ioreq_server_lend_quiesce(s);
++
++    return rc;
+ }
+ 
+ int mem_lending_revoke(struct ioreq_server *s, uint64_t *first_gfn,
+@@ -794,6 +807,136 @@ int mem_lending_server_destroy(struct ioreq_server *s)
+     return s->lend ? lend_window_teardown(s->lend, LEND_CLOSE_DESTROY) : 0;
+ }
+ 
++/*
++ * Must a nested page fault of v be seen by mem_lending_npf()?  Yes when the
++ * domain has a window, and while v retries an access the lender asked it to
++ * retry: the window may have gone since.
++ */
++bool mem_lending_npf_needed(const struct vcpu *v)
++{
++    return mem_lending_has_window(v->domain) || v->arch.hvm.lend_retry;
++}
++
++/*
++ * A nested page fault of the current vCPU, before anything else has looked at
++ * it.  An access to a frame of the window is sent to the lender as an
++ * IOREQ_TYPE_FAULT request, and the vCPU waits for the reply in
++ * vcpu_ioreq_handle_completion().  Faults which no reply could resolve crash
++ * the domain: no exception is ever injected for a lent frame.
++ */
++int mem_lending_npf(paddr_t gpa, struct npfec npfec)
++{
++    struct vcpu *curr = current;
++    struct domain *currd = curr->domain;
++    const struct lend_window *w = ACCESS_ONCE(currd->arch.hvm.lend);
++    unsigned long gfn = paddr_to_pfn(gpa);
++    struct vcpu_io *vio = &curr->io;
++    bool retry = curr->arch.hvm.lend_retry &&
++                 gfn - curr->arch.hvm.lend_retry_gfn <
++                 curr->arch.hvm.lend_retry_nr;
++    const char *why;
++
++    /*
++     * A retry ends with the vCPU's next fault in the retried window; other
++     * faults, e.g. of an interrupt handler run first, leave it alone.
++     */
++    if ( retry )
++        curr->arch.hvm.lend_retry = false;
++
++    if ( !w || gfn - w->first_gfn >= w->nr )
++    {
++        /* No window: emulation, unless the lender asked for a retry. */
++        if ( !retry )
++            return -ENOENT;
++        why = "retried after its window went";
++    }
++    else if ( w->state != LEND_OPEN || !w->s->enabled )
++        why = "window not open";
++    else if ( npfec.insn_fetch )
++        why = "instruction fetch";
++    else if ( npfec.kind != npfec_kind_with_gla )
++        why = "page table walk";
++    else if ( vio->req.state != STATE_IOREQ_NONE )
++        why = "request in flight";
++    else
++    {
++        ioreq_t p = {
++            .type = IOREQ_TYPE_FAULT,
++            .addr = gpa,
++            .size = 0,
++            .count = 1,
++            .dir = npfec.write_access ? IOREQ_WRITE : IOREQ_READ,
++            .data = IOREQ_FAULT_INVALID,
++            .state = STATE_IOREQ_READY,
++        };
++
++        /* The reply is written into vio->req.data when it arrives. */
++        vio->req = p;
++        vio->completion = VIO_lending_completion;
++
++        /* As in hvmemul_do_io(): set again only if this send is deferred. */
++        vio->suspended = false;
++        if ( ioreq_send(w->s, &p, false) == IOREQ_STATUS_RETRY )
++        {
++            /* Not sent because the domain is shutting down. */
++            if ( vio->suspended )
++            {
++                vio->req.state = STATE_IOREQ_NONE;
++                vio->completion = VIO_no_completion;
++            }
++
++            return 1;
++        }
++
++        vio->req.state = STATE_IOREQ_NONE;
++        vio->completion = VIO_no_completion;
++        why = "request refused";
++    }
++
++    gprintk(XENLOG_ERR, "lent gfn %#lx %s: %s, crashing domain\n", gfn,
++            npfec.insn_fetch ? "fetch"
++                             : npfec.write_access ? "write" : "read", why);
++    domain_crash(currd);
++
++    return 1;
++}
++
++/*
++ * The lender's reply to an IOREQ_TYPE_FAULT request.  IOREQ_FAULT_RETRY lets
++ * the hardware execute the instruction again; nothing is emulated and the
++ * instruction pointer does not move.  Anything else crashes the domain.
++ */
++bool mem_lending_fault_done(struct vcpu *v)
++{
++    const struct lend_window *w = ACCESS_ONCE(v->domain->arch.hvm.lend);
++    ioreq_t *p = &v->io.req;
++    uint64_t reply = p->data;
++
++    p->state = STATE_IOREQ_NONE;
++
++    /*
++     * A retry needs the window, open: once it is closing or gone, nothing
++     * can be lent at the address any more.  Should the window go before the
++     * access is retried, mem_lending_npf() is told by lend_retry.
++     */
++    if ( reply == IOREQ_FAULT_RETRY && w && w->state == LEND_OPEN &&
++         paddr_to_pfn(p->addr) - w->first_gfn < w->nr )
++    {
++        v->arch.hvm.lend_retry = true;
++        v->arch.hvm.lend_retry_gfn = w->first_gfn;
++        v->arch.hvm.lend_retry_nr = w->nr;
++        return true;
++    }
++
++    gprintk(XENLOG_ERR,
++            "lent gpa %#"PRIpaddr" %s: lender replied %#"PRIx64"%s, crashing domain\n",
++            p->addr, p->dir == IOREQ_WRITE ? "write" : "read", reply,
++            reply == IOREQ_FAULT_RETRY ? " after the window closed" : "");
++    domain_crash(v->domain);
++
++    return false;
++}
++
+ /* A window lent into d or lent by d whose borrower is b; under lend_lock. */
+ static struct lend_window *lend_find(const struct domain *d,
+                                      const struct domain *b)
+@@ -860,8 +1003,20 @@ int mem_lending_domain_teardown(struct domain *d)
+                 d->arch.hvm.lend_torn_down = true;
+         }
+         else if ( w )
++        {
++            struct ioreq_server *s = w->s;
++
+             rc = lend_window_teardown(w, LEND_CLOSE_LENDER);
+ 
++            /*
++             * Nobody will answer requests still in flight: fail them, so that
++             * no vCPU of the borrower waits forever.  The server itself stays
++             * until the borrower goes, as for any server whose emulator died.
++             */
++            if ( !rc )
++                ioreq_server_lend_quiesce(s);
++        }
++
+         rspin_unlock(&b->ioreq_server.lock);
+         put_domain(b);
+ 
+diff --git a/xen/common/ioreq.c b/xen/common/ioreq.c
+index 310a22834e..f893237471 100644
+--- a/xen/common/ioreq.c
++++ b/xen/common/ioreq.c
+@@ -787,6 +787,15 @@ static int ioreq_server_destroy(struct domain *d, ioservid_t id)
+         rc = mem_lending_server_destroy(s);
+         if ( rc )
+             goto out;
++
++        /*
++         * vCPUs waiting for a reply reference the page and their records:
++         * fail their requests, and free nothing before those which can run
++         * have seen it.  A paused vCPU references neither.
++         */
++        rc = -ERESTART;
++        if ( ioreq_server_lend_quiesce(s) )
++            goto out;
+     }
+ 
+     domain_pause(d);
+@@ -1402,6 +1411,58 @@ struct ioreq_server *ioreq_server_select(struct domain *d,
+     return NULL;
+ }
+ 
++/*
++ * Complete every request still in flight on a lending server with
++ * IOREQ_FAULT_FAIL and wake the vCPUs waiting for it, without pausing the
++ * domain.  Returns whether a vCPU which can run still has to pick its reply
++ * up.  Caller holds the domain's IOREQ Server lock.
++ */
++bool ioreq_server_lend_quiesce(struct ioreq_server *s)
++{
++    shared_iopage_t *iop = s->ioreq.va;
++    const struct ioreq_vcpu *sv;
++    bool pending = false;
++
++    ASSERT(s->lending);
++
++    spin_lock(&s->lock);
++
++    list_for_each_entry ( sv, &s->ioreq_vcpu_list, list_entry )
++    {
++        struct vcpu *v = sv->vcpu;
++        ioreq_t *p;
++
++        if ( !sv->pending || !iop )
++            continue;
++
++        p = &iop->vcpu_ioreq[v->vcpu_id];
++        if ( p->state == STATE_IOREQ_READY ||
++             p->state == STATE_IOREQ_INPROCESS )
++        {
++            p->data = IOREQ_FAULT_FAIL;
++            smp_wmb();
++            p->state = STATE_IORESP_READY;
++        }
++
++        /* As if the emulator had notified the port. */
++        if ( test_and_clear_bit(_VPF_blocked_in_xen, &v->pause_flags) )
++            vcpu_wake(v);
++
++        /*
++         * Only a vCPU which can run picks its reply up.  One of a crashed,
++         * shut down, paused or dying domain is not waited for: should it run
++         * again, it finds this reply or, without the server, fails its own
++         * request (mem_lending_fault_done()).
++         */
++        if ( vcpu_runnable(v) && !domain_shutting_down(s->target) )
++            pending = true;
++    }
++
++    spin_unlock(&s->lock);
++
++    return pending;
++}
++
+ /*
+  * Does [start, end] overlap an MMIO range of any IOREQ Server of d?  Caller
+  * holds d's IOREQ Server lock.
+diff --git a/xen/include/xen/ioreq.h b/xen/include/xen/ioreq.h
+index f4881cd9ca..4644abbb8c 100644
+--- a/xen/include/xen/ioreq.h
++++ b/xen/include/xen/ioreq.h
+@@ -119,6 +119,7 @@ struct ioreq_server *ioreq_server_select(struct domain *d,
+ bool ioreq_server_mmio_overlaps(struct domain *d, paddr_t start, paddr_t end);
+ bool ioreq_server_is_lending(struct domain *d, ioservid_t id);
+ void ioreq_server_lend_acquired(struct domain *d, ioservid_t id, bool done);
++bool ioreq_server_lend_quiesce(struct ioreq_server *s);
+ int ioreq_send(struct ioreq_server *s, ioreq_t *proto_p,
+                bool buffered);
+ unsigned int ioreq_broadcast(ioreq_t *p, bool buffered);
+diff --git a/xen/include/xen/mem_lending.h b/xen/include/xen/mem_lending.h
+index 0d8191c13e..9404504588 100644
+--- a/xen/include/xen/mem_lending.h
++++ b/xen/include/xen/mem_lending.h
+@@ -8,11 +8,12 @@
+ #define XEN_MEM_LENDING_H
+ 
+ #include <xen/errno.h>
+-#include <xen/mm-frame.h>
++#include <xen/mm.h>
+ #include <xen/types.h>
+ 
+ struct domain;
+ struct ioreq_server;
++struct vcpu;
+ 
+ #ifdef CONFIG_MEM_LENDING
+ 
+@@ -36,6 +37,12 @@ bool mem_lending_had_window(const struct domain *d);
+ int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
+                     gfn_t gfn);
+ 
++/* Nested page fault of the current vCPU; -ENOENT outside the window. */
++bool mem_lending_npf_needed(const struct vcpu *v);
++int mem_lending_npf(paddr_t gpa, struct npfec npfec);
++/* Completion of an IOREQ_TYPE_FAULT request (VIO_lending_completion). */
++bool mem_lending_fault_done(struct vcpu *v);
++
+ #else /* !CONFIG_MEM_LENDING */
+ 
+ static inline int mem_lending_window_map(struct ioreq_server *s,
+@@ -97,6 +104,16 @@ static inline int mem_lending_map(struct domain *d, unsigned int flags,
+     return -EOPNOTSUPP;
+ }
+ 
++static inline bool mem_lending_npf_needed(const struct vcpu *v)
++{
++    return false;
++}
++
++static inline int mem_lending_npf(paddr_t gpa, struct npfec npfec)
++{
++    return -ENOENT;
++}
++
+ #endif /* CONFIG_MEM_LENDING */
+ 
+ #endif /* XEN_MEM_LENDING_H */
+diff --git a/xen/include/xen/sched.h b/xen/include/xen/sched.h
+index 29ecc97c11..eb16c76c90 100644
+--- a/xen/include/xen/sched.h
++++ b/xen/include/xen/sched.h
+@@ -162,6 +162,9 @@ enum vio_completion {
+ #ifdef CONFIG_X86
+     VIO_realmode_completion,
+ #endif
++#ifdef CONFIG_MEM_LENDING
++    VIO_lending_completion,
++#endif
+ };
+ 
+ struct vcpu_io {
+-- 
+2.47.3
+

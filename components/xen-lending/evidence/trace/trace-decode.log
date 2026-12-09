@@ -1,0 +1,71 @@
+# 2026-12-09T13:56:42Z xenalyze: lending 4de49e4944dc9d17f983ae4d2c7702280830f449, base 2886b63d36d2f51884bd70c3d6af10740657988f
+# xentrace_format from ae26101f6bfc8185adcdb9165d469bdc467780db (parent of 2a40b106e9, which removed it)
+# synthetic trace: 316 bytes, sha256 246e1fbd4920e8b1b86d3445b5436272f1c18c52ce85607f3bdcc83bd587ffbb
+$ python3 xentrace_format.historical formats-lending < lend-synthetic.trace
+# exit=0
+/out/xentrace_format.historical:43: SyntaxWarning: invalid escape sequence '\S'
+  reg = re.compile('(\S+)\s+(\S.*)')
+CPU0  1001000 (+       0)  lend_open         [ d5 lease 7 gfn 0x0000000123456789 nr 262144 ]
+CPU0  1002000 (+    1000)  lend_map          [ lease 7 gfn 0x0000000123456789 frame 0x0000000abcdef012 kind|flags<<8 0x100 generation 2 ]
+CPU0  1003000 (+    1000)  lend_revoke_begin [ lease 7 epoch 0x0000000100000002 gfn 0x0000000123456789 nr 256 ]
+CPU0  1004000 (+    1000)  lend_leaf_clear   [ lease 7 epoch 0x0000000100000002 last gfn 0x0000000123456888 ]
+CPU0  1005000 (+    1000)  lend_flush_done   [ lease 7 epoch 0x0000000100000002 ]
+CPU0  1006000 (+    1000)  lend_ref_put      [ lease 7 epoch 0x0000000100000002 count 3 ]
+CPU0  1007000 (+    1000)  lend_revoke_end   [ lease 7 epoch 0x0000000100000002 rc 0 ]
+CPU0  1008000 (+    1000)  lend_fault        [ lease 7 gfn 0x0000000123456789 write 1 vcpu 2 request 0x0000000200000003 ]
+CPU0  1009000 (+    1000)  lend_fault_done   [ request 0x0000000200000003 reply 1 ]
+CPU0  1010000 (+    1000)  lend_close        [ lease 7 reason 0 ]
+#   ok   xentrace_format: lend_open         [ d5 lease 7 gfn 0x0000000123456789 nr 262144 ]
+#   ok   xentrace_format: lend_map          [ lease 7 gfn 0x0000000123456789 frame 0x0000000abcdef012 kind|flags<<8 0x100 generation 2 ]
+#   ok   xentrace_format: lend_revoke_begin [ lease 7 epoch 0x0000000100000002 gfn 0x0000000123456789 nr 256 ]
+#   ok   xentrace_format: lend_leaf_clear   [ lease 7 epoch 0x0000000100000002 last gfn 0x0000000123456888 ]
+#   ok   xentrace_format: lend_flush_done   [ lease 7 epoch 0x0000000100000002 ]
+#   ok   xentrace_format: lend_ref_put      [ lease 7 epoch 0x0000000100000002 count 3 ]
+#   ok   xentrace_format: lend_revoke_end   [ lease 7 epoch 0x0000000100000002 rc 0 ]
+#   ok   xentrace_format: lend_fault        [ lease 7 gfn 0x0000000123456789 write 1 vcpu 2 request 0x0000000200000003 ]
+#   ok   xentrace_format: lend_fault_done   [ request 0x0000000200000003 reply 1 ]
+#   ok   xentrace_format: lend_close        [ lease 7 reason 0 ]
+$ python3 xentrace_format.historical formats.historical < lend-synthetic.trace   (control: upstream formats)
+# exit=0
+#   ok   control: no lend_ line without formats-lending (13 lines)
+$ tools-lend/tools/xentrace/xenalyze --dump-all lend-synthetic.trace
+# exit=0
+                x d32768v0 lend-open d5 lease 7 gfn 123456789 nr 262144
+   0.000000416 x d32768v0 lend-map lease 7 gfn 123456789 frame abcdef012 kind 0 flags 0x1 generation 2
+   0.000000833 x d32768v0 lend-revoke-begin lease 7 epoch 4294967298 gfn 123456789 nr 256
+   0.000001250 x d32768v0 lend-leaf-clear lease 7 epoch 4294967298 last gfn 123456888
+   0.000001667 x d32768v0 lend-flush-done lease 7 epoch 4294967298
+   0.000002083 x d32768v0 lend-ref-put lease 7 epoch 4294967298 count 3
+   0.000002500 x d32768v0 lend-revoke-end lease 7 epoch 4294967298 rc 0
+   0.000002917 x d32768v0 lend-fault lease 7 gfn 123456789 write vcpu 2 request 8589934595
+   0.000003334 x d32768v0 lend-fault-done request 8589934595 reply 1
+   0.000003750 x d32768v0 lend-close lease 7 reason 0
+$ tools-base/tools/xentrace/xenalyze --dump-all lend-synthetic.trace
+# exit=0
+]               x d32768v0  10f020(10:f:20) 5 [ 5 7 23456789 1 40000 ]
+]  0.000000416 x d32768v0  10f022(10:f:22) 7 [ 7 23456789 1 bcdef012 a 100 2 ]
+]  0.000000833 x d32768v0  10f023(10:f:23) 6 [ 7 2 1 23456789 1 100 ]
+]  0.000001250 x d32768v0  10f024(10:f:24) 5 [ 7 2 1 23456888 1 ]
+]  0.000001667 x d32768v0  10f025(10:f:25) 3 [ 7 2 1 ]
+]  0.000002083 x d32768v0  10f026(10:f:26) 4 [ 7 2 1 3 ]
+]  0.000002500 x d32768v0  10f027(10:f:27) 4 [ 7 2 1 0 ]
+]  0.000002917 x d32768v0  10f028(10:f:28) 7 [ 7 23456789 1 1 2 3 2 ]
+]  0.000003334 x d32768v0  10f029(10:f:29) 3 [ 3 2 1 ]
+]  0.000003750 x d32768v0  10f021(10:f:21) 2 [ 7 0 ]
+#   ok   xenalyze-lending: lend-open d5 lease 7 gfn 123456789 nr 262144
+#   ok   xenalyze-lending: lend-map lease 7 gfn 123456789 frame abcdef012 kind 0 flags 0x1 generation 2
+#   ok   xenalyze-lending: lend-revoke-begin lease 7 epoch 4294967298 gfn 123456789 nr 256
+#   ok   xenalyze-lending: lend-leaf-clear lease 7 epoch 4294967298 last gfn 123456888
+#   ok   xenalyze-lending: lend-flush-done lease 7 epoch 4294967298
+#   ok   xenalyze-lending: lend-ref-put lease 7 epoch 4294967298 count 3
+#   ok   xenalyze-lending: lend-revoke-end lease 7 epoch 4294967298 rc 0
+#   ok   xenalyze-lending: lend-fault lease 7 gfn 123456789 write vcpu 2 request 8589934595
+#   ok   xenalyze-lending: lend-fault-done request 8589934595 reply 1
+#   ok   xenalyze-lending: lend-close lease 7 reason 0
+#   ok   control: unpatched xenalyze has no lending names
+$ tools-lend/tools/xentrace/xenalyze --dump-all lend-badmap.trace   (control: MAP with 6 words)
+# exit=0
+#   ok   control: malformed MAP not decoded as lend-map
+]  0.000000416 x d32768v0  10f022(10:f:22) 6 [ 7 23456789 1 bcdef012 a 100 ]
+# RESULT: PASS
+# container exit=0

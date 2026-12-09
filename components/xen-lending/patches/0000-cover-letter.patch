@@ -1,0 +1,109 @@
+From 4de49e4944dc9d17f983ae4d2c7702280830f449 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:56:42 +0000
+Subject: [PATCH 0/8] x86: memory lending for device models
+
+Memory which cannot be pinned, such as GPU memory that the driver moves
+between VRAM and system RAM, or pages of a shared file which the kernel
+writes back and reclaims, cannot be shared with a guest through grants:
+the grantee decides when a grant mapping goes away.  Linux honours the
+owner's right to take such memory back with MMU notifiers, and KVM
+removes the stage-2 mapping when the notifier fires and faults the memory
+back in on the next access.  This series gives Xen the same primitive.
+
+A domain with device model authority over an HVM or PVH guest lends
+frames of its own into a window of the guest's physical address space,
+and revokes them synchronously at any time; the next access to a revoked
+frame is forwarded to the lender, which supplies a frame again and lets
+the guest retry the access in hardware.  The interface reuses existing
+mechanisms, as suggested on xen-devel: a flag of
+XEN_DMOP_create_ioreq_server creates a private lending IOREQ Server, a
+new range type registers its window, XENMEM_add_to_physmap_batch with a
+new map space lends frames, XEN_DMOP_lend_revoke revokes them, and
+IOREQ_TYPE_FAULT forwards faults.  docs/designs/memory-lending.md (patch
+1) describes the interface, lifetimes and revoke ordering.
+
+Lent frames are accessible to the guest's CPU instructions only: they are
+absent to GFN lookups (and thus hypercall buffers, grants, foreign
+mappings and resource acquisition), to emulation, to software page walks
+and to the IOMMU.  Revocation clears the entries, completes the TLB
+flush on every CPU and only then drops references (XSA-535 order).
+
+Patches:
+ 1   public interface and design document (no functional change)
+ 2   XSM hook and FLASK permission
+ 3   p2m types, absent to everything but CPU instructions (no producer)
+ 4   lending servers and windows (creation, admission, teardown)
+ 5   revocation, also used by window teardown
+ 6   lending frames
+ 7   fault forwarding and server teardown with requests in flight
+ 8   tracing
+
+Built for x86_64 with CONFIG_DEBUG=y and =n, and with XSM/FLASK, memory
+sharing, paging and altp2m enabled; every patch builds on its own.  The
+series also builds with CONFIG_MEM_LENDING or CONFIG_HVM disabled.  Not
+booted: runtime testing is done separately.  The numbers are proposals
+and not allocated.
+
+sisyphus-dev-ai (8):
+  xen/public: memory lending interface
+  xsm: add a mem_lending hook
+  x86/p2m: introduce memory lending types
+  x86/hvm: memory lending servers and lending windows
+  x86/mm: revoke frames lent into a lending window
+  x86/mm: lend frames with XENMAPSPACE_lend
+  x86/hvm: forward faults on lending windows to the lender
+  xen/trace: trace memory lending
+
+ CHANGELOG.md                          |    4 +
+ SUPPORT.md                            |    8 +
+ docs/designs/memory-lending.md        |  293 +++++++
+ tools/flask/policy/modules/xen.if     |    2 +
+ tools/xentrace/xenalyze.c             |   99 +++
+ xen/arch/x86/domain.c                 |    7 +-
+ xen/arch/x86/hvm/Kconfig              |   14 +
+ xen/arch/x86/hvm/dm.c                 |   16 +
+ xen/arch/x86/hvm/emulate.c            |   35 +
+ xen/arch/x86/hvm/hpet.c               |    1 -
+ xen/arch/x86/hvm/hvm.c                |   12 +
+ xen/arch/x86/hvm/ioreq.c              |    6 +
+ xen/arch/x86/hvm/stdvga.c             |    2 -
+ xen/arch/x86/include/asm/hvm/domain.h |    9 +
+ xen/arch/x86/include/asm/hvm/io.h     |    3 +
+ xen/arch/x86/include/asm/hvm/vcpu.h   |    8 +
+ xen/arch/x86/include/asm/hvm/vpt.h    |    2 +
+ xen/arch/x86/include/asm/p2m.h        |  119 ++-
+ xen/arch/x86/mm/Makefile              |    1 +
+ xen/arch/x86/mm/guest_walk.c          |    8 +
+ xen/arch/x86/mm/hap/guest_walk.c      |    8 +
+ xen/arch/x86/mm/mem_access.c          |    5 +-
+ xen/arch/x86/mm/mem_lending.c         | 1087 +++++++++++++++++++++++++
+ xen/arch/x86/mm/mem_sharing.c         |    4 +
+ xen/arch/x86/mm/p2m-ept.c             |   38 +
+ xen/arch/x86/mm/p2m-pt.c              |   37 +-
+ xen/arch/x86/mm/p2m.c                 |   54 +-
+ xen/arch/x86/mm/paging.c              |    5 +
+ xen/common/ioreq.c                    |  352 +++++++-
+ xen/common/memory.c                   |   43 +-
+ xen/common/vm_event.c                 |    6 +
+ xen/include/public/hvm/dm_op.h        |   91 ++-
+ xen/include/public/hvm/ioreq.h        |   20 +
+ xen/include/public/memory.h           |   36 +
+ xen/include/public/trace.h            |   31 +
+ xen/include/xen/ioreq.h               |   20 +
+ xen/include/xen/mem_lending.h         |  119 +++
+ xen/include/xen/mm.h                  |    3 +
+ xen/include/xen/sched.h               |    3 +
+ xen/include/xlat.lst                  |    1 +
+ xen/include/xsm/dummy.h               |   13 +
+ xen/include/xsm/hooks.h               |    1 +
+ xen/xsm/flask/hooks.c                 |   30 +
+ xen/xsm/flask/policy/access_vectors   |    5 +
+ 44 files changed, 2639 insertions(+), 22 deletions(-)
+ create mode 100644 docs/designs/memory-lending.md
+ create mode 100644 xen/arch/x86/mm/mem_lending.c
+ create mode 100644 xen/include/xen/mem_lending.h
+
+-- 
+2.47.3
+

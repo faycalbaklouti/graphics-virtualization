@@ -1,0 +1,11 @@
+# made by the publication pass publish-3 on 2026-12-09T15:50:34Z: counts the check lines (ending in ' ok' or ' FAIL') of the two final harness logs, per run (process, then KVM guest)
+$ cd components/xen-lending/evidence && awk 'FNR==1{p="process"} /^RESULT:/{print FILENAME, p":", $0; p="guest"; next} / (ok|FAIL)$/{n[FILENAME" "p]++} / FAIL$/{f[FILENAME" "p]++} END{for(k in n) printf "%s: %d checks, %d FAIL\n", k, n[k], f[k]+0}' r3/harness-final-y.log r3/harness-final-full.log | sort
+r3/harness-final-full.log guest: 609 checks, 0 FAIL
+r3/harness-final-full.log guest: RESULT: PASS (0 failing groups, KVM guest)
+r3/harness-final-full.log process: 485 checks, 0 FAIL
+r3/harness-final-full.log process: RESULT: PASS (0 failing groups, 11 skipped)
+r3/harness-final-y.log guest: 606 checks, 0 FAIL
+r3/harness-final-y.log guest: RESULT: PASS (0 failing groups, KVM guest)
+r3/harness-final-y.log process: 485 checks, 0 FAIL
+r3/harness-final-y.log process: RESULT: PASS (0 failing groups, 11 skipped)
+# exit=0

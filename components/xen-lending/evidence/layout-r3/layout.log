@@ -1,0 +1,50 @@
+# 2026-12-09T13:56:41Z image 789d11031ca7e50e117683263fcba96c7f82ce09c792c5660539f3043444db92
+# lending tree 4de49e4944dc9d17f983ae4d2c7702280830f449, base tree 2886b63d36d2f51884bd70c3d6af10740657988f
+$ gcc -m64 -std=c11 -Wall -Wextra -Werror -ffreestanding -D__XEN_TOOLS__ -c -I/tmp/inc-lend /out/lend_layout.c -o /tmp/layout64.o
+# exit=0 (expected 0)
+$ gcc -m64 -std=c11 -Wall -Wextra -Werror -ffreestanding -D__XEN_TOOLS__ -c -DNEGATIVE_CONTROL -I/tmp/inc-lend /out/lend_layout.c -o /tmp/neg64.o   (negative control: a wrong size must fail the build)
+/out/lend_layout.c:14:23: error: static assertion failed: "sizeof struct xen_dm_op_lend_revoke"
+# exit=1: failed on the expected assertion
+$ gcc -m64 -std=c11 -Wall -Wextra -Werror -ffreestanding -D__XEN_TOOLS__ -c -I/tmp/inc-base /out/lend_layout.c -o /tmp/base64.o   (unpatched headers: the interface does not exist)
+/out/lend_layout.c:15:38: error: 'struct xen_dm_op_create_ioreq_server' has no member named 'flags'
+/out/lend_layout.c:15:38: error: expression in static assertion is not an integer
+# exit=1: failed because the lending interface is missing
+$ diff abi-sizes-base-m64.txt abi-sizes-lend-m64.txt
+# exit=0 (expected 0: existing layouts unchanged)
+#   m64 off_add_to_physmap_batch_errs 24
+#   m64 off_add_to_physmap_batch_idxs 8
+#   m64 off_add_to_physmap_batch_u 6
+#   m64 off_create_ioreq_server_id 4
+#   m64 off_xen_dm_op_u 8
+#   m64 sz_add_to_physmap_batch 32
+#   m64 sz_add_to_physmap_batch_extra 2
+#   m64 sz_create_ioreq_server 6
+#   m64 sz_ioreq 32
+#   m64 sz_ioreq_server_range 24
+#   m64 sz_shared_iopage 32
+#   m64 sz_xen_dm_op 32
+$ gcc -m32 -std=c11 -Wall -Wextra -Werror -ffreestanding -D__XEN_TOOLS__ -c -I/tmp/inc-lend /out/lend_layout.c -o /tmp/layout32.o
+# exit=0 (expected 0)
+$ gcc -m32 -std=c11 -Wall -Wextra -Werror -ffreestanding -D__XEN_TOOLS__ -c -DNEGATIVE_CONTROL -I/tmp/inc-lend /out/lend_layout.c -o /tmp/neg32.o   (negative control: a wrong size must fail the build)
+/out/lend_layout.c:14:23: error: static assertion failed: "sizeof struct xen_dm_op_lend_revoke"
+# exit=1: failed on the expected assertion
+$ gcc -m32 -std=c11 -Wall -Wextra -Werror -ffreestanding -D__XEN_TOOLS__ -c -I/tmp/inc-base /out/lend_layout.c -o /tmp/base32.o   (unpatched headers: the interface does not exist)
+/out/lend_layout.c:15:38: error: 'struct xen_dm_op_create_ioreq_server' has no member named 'flags'
+/out/lend_layout.c:15:38: error: expression in static assertion is not an integer
+# exit=1: failed because the lending interface is missing
+$ diff abi-sizes-base-m32.txt abi-sizes-lend-m32.txt
+# exit=0 (expected 0: existing layouts unchanged)
+#   m32 off_add_to_physmap_batch_errs 16
+#   m32 off_add_to_physmap_batch_idxs 8
+#   m32 off_add_to_physmap_batch_u 6
+#   m32 off_create_ioreq_server_id 4
+#   m32 off_xen_dm_op_u 8
+#   m32 sz_add_to_physmap_batch 20
+#   m32 sz_add_to_physmap_batch_extra 2
+#   m32 sz_create_ioreq_server 6
+#   m32 sz_ioreq 32
+#   m32 sz_ioreq_server_range 24
+#   m32 sz_shared_iopage 32
+#   m32 sz_xen_dm_op 32
+# RESULT: PASS
+# container exit=0

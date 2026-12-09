@@ -1,0 +1,3 @@
+gr9-lending-always	xen/include/xen/ioreq.h	s/return IS_ENABLED(CONFIG_MEM_LENDING) && s->lending;/return ((void)s, true);/
+rr2-apic-allowed	xen/arch/x86/mm/mem_lending.c	s/if ( OVERLAPS(APIC_DEFAULT_PHYS_BASE, PAGE_SIZE) )/if ( 0 \&\& OVERLAPS(APIC_DEFAULT_PHYS_BASE, PAGE_SIZE) )/
+r1-esrch-when-dying	xen/arch/x86/mm/mem_lending.c	s/return d->arch.hvm.lend_torn_down;/return d->is_dying;/

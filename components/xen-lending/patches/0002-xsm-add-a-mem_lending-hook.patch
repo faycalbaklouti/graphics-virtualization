@@ -1,0 +1,150 @@
+From 7446cc64764a1554d22fe5f3e8e3ad67e314e61e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:03:40 +0000
+Subject: [PATCH 2/8] xsm: add a mem_lending hook
+
+Memory lending maps frames of the lender into the borrower.  It is
+controlled by the borrower's device model, like a DMOP, but a policy may
+want to let a domain emulate devices for another one without letting it
+lend memory to it.
+
+Add xsm_mem_lending(), called with the borrower.  The dummy policy
+requires device model privilege over the borrower (XSM_DM_PRIV), the same
+as xsm_dm_op().  FLASK checks the new hvm:lend permission, which the
+example policy grants wherever it grants hvm:dm.  Both refuse a borrower
+which could pause its lender while the lender pauses it: under the dummy
+policy one which is the lender's device model, under FLASK one which
+holds any domain, domain2, hvm or shadow permission over the lender (the
+policy is asked directly, so that no AVC entry changes).
+
+The hook is meant for the operations which create a lending server,
+register a lending window and lend frames.  Revocation and teardown are
+deliberately not subject to it, so that a policy change can never prevent
+a lender from taking its memory back.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ tools/flask/policy/modules/xen.if   |  2 ++
+ xen/include/xsm/dummy.h             | 13 +++++++++++++
+ xen/include/xsm/hooks.h             |  1 +
+ xen/xsm/flask/hooks.c               | 30 +++++++++++++++++++++++++++++
+ xen/xsm/flask/policy/access_vectors |  5 +++++
+ 5 files changed, 51 insertions(+)
+
+diff --git a/tools/flask/policy/modules/xen.if b/tools/flask/policy/modules/xen.if
+index 5e366986e2..f0abdf913a 100644
+--- a/tools/flask/policy/modules/xen.if
++++ b/tools/flask/policy/modules/xen.if
+@@ -120,6 +120,7 @@ define(`create_domain_common', `
+ 		altp2mhvm
+ 		altp2mhvm_op
+ 		dm
++		lend
+ 	};
+ ')
+ 
+@@ -291,6 +292,7 @@ define(`device_model', `
+ 		setparam
+ 		hvmctl
+ 		dm
++		lend
+ 	};
+ 	allow $1 $2_target:domain2 resource_map;
+ ')
+diff --git a/xen/include/xsm/dummy.h b/xen/include/xsm/dummy.h
+index 22dcb46bce..1270f18cc5 100644
+--- a/xen/include/xsm/dummy.h
++++ b/xen/include/xsm/dummy.h
+@@ -735,6 +735,19 @@ static XSM_INLINE int xsm_dm_op(XSM_DEFAULT_ARG struct domain *d)
+     XSM_ASSERT_ACTION(XSM_DM_PRIV);
+     return xsm_default_action(action, current->domain, d);
+ }
++
++/*
++ * Lending memory of the current domain to d.  Not to a borrower which is the
++ * lender's device model: it could pause the lender while the lender pauses
++ * it.
++ */
++static XSM_INLINE int xsm_mem_lending(XSM_DEFAULT_ARG struct domain *d)
++{
++    XSM_ASSERT_ACTION(XSM_DM_PRIV);
++    if ( d->target == current->domain )
++        return -EPERM;
++    return xsm_default_action(action, current->domain, d);
++}
+ #endif
+ 
+ #ifdef CONFIG_ARGO
+diff --git a/xen/include/xsm/hooks.h b/xen/include/xsm/hooks.h
+index b7dfa4c32d..b9da19916e 100644
+--- a/xen/include/xsm/hooks.h
++++ b/xen/include/xsm/hooks.h
+@@ -154,6 +154,7 @@ XSM_HOOK(int, pmu_op, struct domain *, unsigned int)
+ 
+ #ifdef CONFIG_IOREQ_SERVER
+ XSM_HOOK(int, dm_op, struct domain *)
++XSM_HOOK(int, mem_lending, struct domain *)
+ #endif
+ 
+ XSM_HOOK(int, xen_version, uint32_t)
+diff --git a/xen/xsm/flask/hooks.c b/xen/xsm/flask/hooks.c
+index 27d07dd2e7..bf43485f76 100644
+--- a/xen/xsm/flask/hooks.c
++++ b/xen/xsm/flask/hooks.c
+@@ -1818,6 +1818,36 @@ static int cf_check flask_dm_op(struct domain *d)
+ {
+     return current_has_perm(d, SECCLASS_HVM, HVM__DM);
+ }
++
++/*
++ * Not to a borrower which holds any domain, domain2, hvm or shadow
++ * permission over the lender (through the lender's target SID when the
++ * borrower is its device model): many of them let the borrower pause the
++ * lender, which could happen while the lender pauses the borrower.  The
++ * policy is asked directly, so that no AVC entry changes and nothing is
++ * logged; an error refuses too.
++ */
++static int cf_check flask_mem_lending(struct domain *d)
++{
++    static const uint16_t classes[] = {
++        SECCLASS_DOMAIN, SECCLASS_DOMAIN2, SECCLASS_HVM, SECCLASS_SHADOW,
++    };
++    uint32_t bsid = domain_sid(d);
++    uint32_t lsid = domain_target_sid(d, current->domain);
++    unsigned int i;
++    int rc = current_has_perm(d, SECCLASS_HVM, HVM__LEND);
++
++    for ( i = 0; !rc && i < ARRAY_SIZE(classes); i++ )
++    {
++        struct av_decision avd;
++
++        if ( security_compute_av(bsid, lsid, classes[i], 0, &avd) ||
++             avd.allowed )
++            rc = -EPERM;
++    }
++
++    return rc;
++}
+ #endif
+ 
+ static int cf_check flask_xen_version(uint32_t op)
+diff --git a/xen/xsm/flask/policy/access_vectors b/xen/xsm/flask/policy/access_vectors
+index bbb9c117ec..4aebb881ee 100644
+--- a/xen/xsm/flask/policy/access_vectors
++++ b/xen/xsm/flask/policy/access_vectors
+@@ -289,6 +289,11 @@ class hvm
+     altp2mhvm_op
+ # DMOP
+     dm
++# XEN_DMOP_create_ioreq_server with XEN_DMOP_IOREQ_SERVER_LENDING,
++# XEN_DMOP_map_io_range_to_ioreq_server with XEN_DMOP_IO_RANGE_LEND and
++# XENMEM_add_to_physmap_batch with XENMAPSPACE_lend: lend memory of the
++# source domain to the target domain
++    lend
+ }
+ 
+ # Class event describes event channels.  Interdomain event channels have their
+-- 
+2.47.3
+

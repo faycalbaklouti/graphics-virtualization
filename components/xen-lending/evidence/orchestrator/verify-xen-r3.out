@@ -1,0 +1,35 @@
+patch SUMS: 9 OK, 0 not OK
+AM_OK
+trees EQUAL (4de49e4944dc)
+lane tracked changes: 0
+lending-r2 kept: 6f214c921f09
+layout-r3: 7 files; CORRECTION.txt in layout/: 1
+final xen.gz sha256: a58f7d70a589f86483c647b857c268b0e054a9e0056ece5aa07899cd4c572b8e
+debug=y build rc=0 warnings=0 mem_lending.o=yes
+harness rc=0
+RESULT: PASS (0 failing groups, 11 skipped)
+RESULT: PASS (0 failing groups, KVM guest)
+== mutant gr9-lending-always: 1+/1- xen/include/xen/ioreq.h
+   build rc=0
+   harness rc=1 (want non-zero)
+   R2. destroy after FAIL crashed the borrower
+     vCPU 0 picks FAIL up                                       got    0 want    0  ok
+     unmap: with FAIL                                           got    2 want    2  ok
+     GR9, ordinary server, dying: acquire its page              got   -3 want    0  FAIL
+== mutant rr2-apic-allowed: 1+/1- xen/arch/x86/mm/mem_lending.c
+   build rc=0
+   harness rc=1 (want non-zero)
+   R2. destroy after FAIL crashed the borrower
+     vCPU 0 picks FAIL up                                       got    0 want    0  ok
+     unmap: with FAIL                                           got    2 want    2  ok
+     RR2: a window over the default xAPIC page, APICs at base 0 got    0 want  -16  FAIL
+== mutant r1-esrch-when-dying: 1+/1- xen/arch/x86/mm/mem_lending.c
+   build rc=0
+   harness rc=1 (want non-zero)
+     dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND       got   -3 want   -2  FAIL
+     dying, before teardown: XEN_DMOP_lend_revoke               got   -3 want   -2  FAIL
+   R2. destroy after FAIL crashed the borrower
+     vCPU 0 picks FAIL up                                       got    0 want    0  ok
+mutants run: 3; restored, dirty entries: 0
+VERIFY_XEN_R3_DONE
+# exit=0

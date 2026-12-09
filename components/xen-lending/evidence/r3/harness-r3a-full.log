@@ -1,0 +1,1242 @@
+$ bash work/tests/harness/build.sh build/r3a-full - r3a-full
+# tree: /srv/qubes-lab/runs/lending.QfgOPc8i/xen/r3a-tree (31a688c036c4, 0 changed files)
+# harness: 363227f126c24718 (sha256 of its sources)
+# objects (r3a-full):
+#   p2m-pt.o sha256 22b796c0495aad78
+#   p2m-ept.o sha256 493597348fc23d29
+#   p2m.o sha256 56fecd5e87d5da3a
+#   hap.o sha256 0d78ead3e28054af
+#   mem_lending.o sha256 23a787bd72341dd2
+#   ioreq.o sha256 9e905beae002ebdd
+#   memory.o sha256 b14d2602bb1d02a1
+# stubs: 86 functions trap, 28 data symbols zeroed
+$ lendtest
+1. memory types accepted by XENMAPSPACE_lend
+  accept RAM  ro flags 0 -> p2m type                         got   16 want   16  ok
+  accept RAM  rw flags 0x1 -> p2m type                       got   17 want   17  ok
+  accept RAM  ro flags 0x2 -> p2m type                       got   19 want   19  ok
+  accept RAM  rw flags 0x3 -> p2m type                       got   20 want   20  ok
+  accept RAM  ro flags 0x4 -> p2m type                       got   21 want   21  ok
+  accept RAM  rw flags 0x5 -> p2m type                       got   22 want   22  ok
+  accept MMIO ro flags 0 -> p2m type                         got    1 want    1  ok
+  accept MMIO rw flags 0x1 -> p2m type                       got    1 want    1  ok
+  accept MMIO ro flags 0x2 -> p2m type                       got   19 want   19  ok
+  accept MMIO rw flags 0x3 -> p2m type                       got   20 want   20  ok
+  accept MMIO ro flags 0x4 -> p2m type                       got   21 want   21  ok
+  accept MMIO rw flags 0x5 -> p2m type                       got   22 want   22  ok
+  accept RAM  ro flags 0x6 -> p2m type                       got    1 want    1  ok
+  accept MMIO ro flags 0x6 -> p2m type                       got    1 want    1  ok
+1. NPT leaf of each lent type
+  NPT type 16 flags 0x810065 PAT index 0
+  NPT type 16 present                                        got    1 want    1  ok
+  NPT type 16 writable                                       got    0 want    0  ok
+  NPT type 16 no-execute                                     got    1 want    1  ok
+  NPT type 16 software type field                            got   16 want   16  ok
+  NPT type 16 Xen PAT entry is WB                            got    6 want    6  ok
+  NPT type 17 flags 0x811067 PAT index 0
+  NPT type 17 present                                        got    1 want    1  ok
+  NPT type 17 writable                                       got    1 want    1  ok
+  NPT type 17 no-execute                                     got    1 want    1  ok
+  NPT type 17 software type field                            got   17 want   17  ok
+  NPT type 17 Xen PAT entry is WB                            got    6 want    6  ok
+  NPT type 19 flags 0x8130e5 PAT index 4
+  NPT type 19 present                                        got    1 want    1  ok
+  NPT type 19 writable                                       got    0 want    0  ok
+  NPT type 19 no-execute                                     got    1 want    1  ok
+  NPT type 19 software type field                            got   19 want   19  ok
+  NPT type 19 Xen PAT entry is WC                            got    1 want    1  ok
+  NPT type 20 flags 0x8140e7 PAT index 4
+  NPT type 20 present                                        got    1 want    1  ok
+  NPT type 20 writable                                       got    1 want    1  ok
+  NPT type 20 no-execute                                     got    1 want    1  ok
+  NPT type 20 software type field                            got   20 want   20  ok
+  NPT type 20 Xen PAT entry is WC                            got    1 want    1  ok
+  NPT type 21 flags 0x81507d PAT index 3
+  NPT type 21 present                                        got    1 want    1  ok
+  NPT type 21 writable                                       got    0 want    0  ok
+  NPT type 21 no-execute                                     got    1 want    1  ok
+  NPT type 21 software type field                            got   21 want   21  ok
+  NPT type 21 Xen PAT entry is UC                            got    0 want    0  ok
+  NPT type 22 flags 0x81607f PAT index 3
+  NPT type 22 present                                        got    1 want    1  ok
+  NPT type 22 writable                                       got    1 want    1  ok
+  NPT type 22 no-execute                                     got    1 want    1  ok
+  NPT type 22 software type field                            got   22 want   22  ok
+  NPT type 22 Xen PAT entry is UC                            got    0 want    0  ok
+1. EPT leaf of each lent type
+  EPT type 16 EMT is WB                                      got    6 want    6  ok
+  EPT type 16 ignore PAT                                     got    1 want    1  ok
+  EPT type 16 r/w/x                                          got    4 want    4  ok
+  EPT type 17 EMT is WB                                      got    6 want    6  ok
+  EPT type 17 ignore PAT                                     got    1 want    1  ok
+  EPT type 17 r/w/x                                          got    6 want    6  ok
+  EPT type 19 EMT is WC                                      got    1 want    1  ok
+  EPT type 19 ignore PAT                                     got    0 want    0  ok
+  EPT type 19 r/w/x                                          got    4 want    4  ok
+  EPT type 20 EMT is WC                                      got    1 want    1  ok
+  EPT type 20 ignore PAT                                     got    0 want    0  ok
+  EPT type 20 r/w/x                                          got    6 want    6  ok
+  EPT type 21 EMT is UC                                      got    0 want    0  ok
+  EPT type 21 ignore PAT                                     got    1 want    1  ok
+  EPT type 21 r/w/x                                          got    4 want    4  ok
+  EPT type 22 EMT is UC                                      got    0 want    0  ok
+  EPT type 22 ignore PAT                                     got    1 want    1  ok
+  EPT type 22 r/w/x                                          got    6 want    6  ok
+1. absent window frame
+  NPT p2m_lent_absent present                                got    0 want    0  ok
+  EPT p2m_lent_absent r/w/x                                  got    0 want    0  ok
+2. live borrower controls
+  control, live borrower: create lending server              got  -12 want  -12  ok
+  control, live borrower: map XEN_DMOP_IO_RANGE_LEND         got   -2 want   -2  ok
+  control, live borrower: unmap XEN_DMOP_IO_RANGE_LEND       got   -2 want   -2  ok
+  control, live borrower: XEN_DMOP_lend_revoke               got   -2 want   -2  ok
+  control, live borrower: destroy ioreq server               got   -2 want   -2  ok
+  control, live borrower: XENMAPSPACE_lend bad flags         got  -22 want  -22  ok
+3. setup order
+  enable a lending server before acquiring frame 0           got  -16 want  -16  ok
+  acquire frame 0 while a vCPU does not exist yet            got  -16 want  -16  ok
+  control: acquire frame 0 with every vCPU (allocation fails) got  -12 want  -12  ok
+F3. NPT encoder: present lent type without a frame
+  size of p2m_type_to_flags known                            got    1 want    1  ok
+  the assertion fired (BUG_INSTR inside the function)          ok
+F1-F3. NPT round trips through p2m_set_entry and get_entry
+  NPT p2m set up                                             got    0 want    0  ok
+  NPT absent type 18: set_entry                              got    0 want    0  ok
+  NPT absent type 18: get_entry type                         got   18 want   18  ok
+  NPT absent type 18: lookup type                            got   18 want   18  ok
+  NPT absent type 18: lookup hides the frame                 got   -1 want   -1  ok
+  NPT absent type 18: leaf found                             got    1 want    1  ok
+  NPT absent type 18: leaf present                           got    0 want    0  ok
+  NPT absent type 18: leaf software type                     got   18 want   18  ok
+  NPT RAM type 16: set_entry                                 got    0 want    0  ok
+  NPT RAM type 16: get_entry type                            got   16 want   16  ok
+  NPT RAM type 16: get_entry frame                           got 262273 want 262273  ok
+  NPT RAM type 16: lookup type                               got   16 want   16  ok
+  NPT RAM type 16: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 16: leaf found                                got    1 want    1  ok
+  NPT RAM type 16: leaf present                              got    1 want    1  ok
+  NPT RAM type 16: leaf software type                        got   16 want   16  ok
+  NPT RAM type 16: leaf frame                                got 262273 want 262273  ok
+  NPT RAM type 16: leaf writable                             got    0 want    0  ok
+  NPT RAM type 16: leaf executable                           got    0 want    0  ok
+  NPT RAM type 16: leaf memory type                          got    6 want    6  ok
+  NPT RAM type 17: set_entry                                 got    0 want    0  ok
+  NPT RAM type 17: get_entry type                            got   17 want   17  ok
+  NPT RAM type 17: get_entry frame                           got 262274 want 262274  ok
+  NPT RAM type 17: lookup type                               got   17 want   17  ok
+  NPT RAM type 17: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 17: leaf found                                got    1 want    1  ok
+  NPT RAM type 17: leaf present                              got    1 want    1  ok
+  NPT RAM type 17: leaf software type                        got   17 want   17  ok
+  NPT RAM type 17: leaf frame                                got 262274 want 262274  ok
+  NPT RAM type 17: leaf writable                             got    1 want    1  ok
+  NPT RAM type 17: leaf executable                           got    0 want    0  ok
+  NPT RAM type 17: leaf memory type                          got    6 want    6  ok
+  NPT RAM type 19: set_entry                                 got    0 want    0  ok
+  NPT RAM type 19: get_entry type                            got   19 want   19  ok
+  NPT RAM type 19: get_entry frame                           got 262275 want 262275  ok
+  NPT RAM type 19: lookup type                               got   19 want   19  ok
+  NPT RAM type 19: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 19: leaf found                                got    1 want    1  ok
+  NPT RAM type 19: leaf present                              got    1 want    1  ok
+  NPT RAM type 19: leaf software type                        got   19 want   19  ok
+  NPT RAM type 19: leaf frame                                got 262275 want 262275  ok
+  NPT RAM type 19: leaf writable                             got    0 want    0  ok
+  NPT RAM type 19: leaf executable                           got    0 want    0  ok
+  NPT RAM type 19: leaf memory type                          got    1 want    1  ok
+  NPT RAM type 20: set_entry                                 got    0 want    0  ok
+  NPT RAM type 20: get_entry type                            got   20 want   20  ok
+  NPT RAM type 20: get_entry frame                           got 262276 want 262276  ok
+  NPT RAM type 20: lookup type                               got   20 want   20  ok
+  NPT RAM type 20: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 20: leaf found                                got    1 want    1  ok
+  NPT RAM type 20: leaf present                              got    1 want    1  ok
+  NPT RAM type 20: leaf software type                        got   20 want   20  ok
+  NPT RAM type 20: leaf frame                                got 262276 want 262276  ok
+  NPT RAM type 20: leaf writable                             got    1 want    1  ok
+  NPT RAM type 20: leaf executable                           got    0 want    0  ok
+  NPT RAM type 20: leaf memory type                          got    1 want    1  ok
+  NPT RAM type 21: set_entry                                 got    0 want    0  ok
+  NPT RAM type 21: get_entry type                            got   21 want   21  ok
+  NPT RAM type 21: get_entry frame                           got 262277 want 262277  ok
+  NPT RAM type 21: lookup type                               got   21 want   21  ok
+  NPT RAM type 21: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 21: leaf found                                got    1 want    1  ok
+  NPT RAM type 21: leaf present                              got    1 want    1  ok
+  NPT RAM type 21: leaf software type                        got   21 want   21  ok
+  NPT RAM type 21: leaf frame                                got 262277 want 262277  ok
+  NPT RAM type 21: leaf writable                             got    0 want    0  ok
+  NPT RAM type 21: leaf executable                           got    0 want    0  ok
+  NPT RAM type 21: leaf memory type                          got    0 want    0  ok
+  NPT RAM type 22: set_entry                                 got    0 want    0  ok
+  NPT RAM type 22: get_entry type                            got   22 want   22  ok
+  NPT RAM type 22: get_entry frame                           got 262278 want 262278  ok
+  NPT RAM type 22: lookup type                               got   22 want   22  ok
+  NPT RAM type 22: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 22: leaf found                                got    1 want    1  ok
+  NPT RAM type 22: leaf present                              got    1 want    1  ok
+  NPT RAM type 22: leaf software type                        got   22 want   22  ok
+  NPT RAM type 22: leaf frame                                got 262278 want 262278  ok
+  NPT RAM type 22: leaf writable                             got    1 want    1  ok
+  NPT RAM type 22: leaf executable                           got    0 want    0  ok
+  NPT RAM type 22: leaf memory type                          got    0 want    0  ok
+  NPT MMIO type 19: set_entry                                got    0 want    0  ok
+  NPT MMIO type 19: get_entry type                           got   19 want   19  ok
+  NPT MMIO type 19: get_entry frame                          got 16646151 want 16646151  ok
+  NPT MMIO type 19: lookup type                              got   19 want   19  ok
+  NPT MMIO type 19: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 19: leaf found                               got    1 want    1  ok
+  NPT MMIO type 19: leaf present                             got    1 want    1  ok
+  NPT MMIO type 19: leaf software type                       got   19 want   19  ok
+  NPT MMIO type 19: leaf frame                               got 16646151 want 16646151  ok
+  NPT MMIO type 19: leaf writable                            got    0 want    0  ok
+  NPT MMIO type 19: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 19: leaf memory type                         got    1 want    1  ok
+  NPT MMIO type 20: set_entry                                got    0 want    0  ok
+  NPT MMIO type 20: get_entry type                           got   20 want   20  ok
+  NPT MMIO type 20: get_entry frame                          got 16646152 want 16646152  ok
+  NPT MMIO type 20: lookup type                              got   20 want   20  ok
+  NPT MMIO type 20: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 20: leaf found                               got    1 want    1  ok
+  NPT MMIO type 20: leaf present                             got    1 want    1  ok
+  NPT MMIO type 20: leaf software type                       got   20 want   20  ok
+  NPT MMIO type 20: leaf frame                               got 16646152 want 16646152  ok
+  NPT MMIO type 20: leaf writable                            got    1 want    1  ok
+  NPT MMIO type 20: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 20: leaf memory type                         got    1 want    1  ok
+  NPT MMIO type 21: set_entry                                got    0 want    0  ok
+  NPT MMIO type 21: get_entry type                           got   21 want   21  ok
+  NPT MMIO type 21: get_entry frame                          got 16646153 want 16646153  ok
+  NPT MMIO type 21: lookup type                              got   21 want   21  ok
+  NPT MMIO type 21: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 21: leaf found                               got    1 want    1  ok
+  NPT MMIO type 21: leaf present                             got    1 want    1  ok
+  NPT MMIO type 21: leaf software type                       got   21 want   21  ok
+  NPT MMIO type 21: leaf frame                               got 16646153 want 16646153  ok
+  NPT MMIO type 21: leaf writable                            got    0 want    0  ok
+  NPT MMIO type 21: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 21: leaf memory type                         got    0 want    0  ok
+  NPT MMIO type 22: set_entry                                got    0 want    0  ok
+  NPT MMIO type 22: get_entry type                           got   22 want   22  ok
+  NPT MMIO type 22: get_entry frame                          got 16646154 want 16646154  ok
+  NPT MMIO type 22: lookup type                              got   22 want   22  ok
+  NPT MMIO type 22: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 22: leaf found                               got    1 want    1  ok
+  NPT MMIO type 22: leaf present                             got    1 want    1  ok
+  NPT MMIO type 22: leaf software type                       got   22 want   22  ok
+  NPT MMIO type 22: leaf frame                               got 16646154 want 16646154  ok
+  NPT MMIO type 22: leaf writable                            got    1 want    1  ok
+  NPT MMIO type 22: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 22: leaf memory type                         got    0 want    0  ok
+F1-F3. EPT round trips through p2m_set_entry and get_entry
+  EPT p2m set up                                             got    0 want    0  ok
+  EPT absent type 18: set_entry                              got    0 want    0  ok
+  EPT absent type 18: get_entry type                         got   18 want   18  ok
+  EPT absent type 18: lookup type                            got   18 want   18  ok
+  EPT absent type 18: lookup hides the frame                 got   -1 want   -1  ok
+  EPT absent type 18: leaf found                             got    1 want    1  ok
+  EPT absent type 18: leaf present                           got    0 want    0  ok
+  EPT absent type 18: leaf software type                     got   18 want   18  ok
+  EPT RAM type 16: set_entry                                 got    0 want    0  ok
+  EPT RAM type 16: get_entry type                            got   16 want   16  ok
+  EPT RAM type 16: get_entry frame                           got 262273 want 262273  ok
+  EPT RAM type 16: lookup type                               got   16 want   16  ok
+  EPT RAM type 16: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 16: leaf found                                got    1 want    1  ok
+  EPT RAM type 16: leaf present                              got    1 want    1  ok
+  EPT RAM type 16: leaf software type                        got   16 want   16  ok
+  EPT RAM type 16: leaf frame                                got 262273 want 262273  ok
+  EPT RAM type 16: leaf writable                             got    0 want    0  ok
+  EPT RAM type 16: leaf executable                           got    0 want    0  ok
+  EPT RAM type 16: leaf memory type                          got    6 want    6  ok
+  EPT RAM type 16: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT RAM type 17: set_entry                                 got    0 want    0  ok
+  EPT RAM type 17: get_entry type                            got   17 want   17  ok
+  EPT RAM type 17: get_entry frame                           got 262274 want 262274  ok
+  EPT RAM type 17: lookup type                               got   17 want   17  ok
+  EPT RAM type 17: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 17: leaf found                                got    1 want    1  ok
+  EPT RAM type 17: leaf present                              got    1 want    1  ok
+  EPT RAM type 17: leaf software type                        got   17 want   17  ok
+  EPT RAM type 17: leaf frame                                got 262274 want 262274  ok
+  EPT RAM type 17: leaf writable                             got    1 want    1  ok
+  EPT RAM type 17: leaf executable                           got    0 want    0  ok
+  EPT RAM type 17: leaf memory type                          got    6 want    6  ok
+  EPT RAM type 17: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT RAM type 19: set_entry                                 got    0 want    0  ok
+  EPT RAM type 19: get_entry type                            got   19 want   19  ok
+  EPT RAM type 19: get_entry frame                           got 262275 want 262275  ok
+  EPT RAM type 19: lookup type                               got   19 want   19  ok
+  EPT RAM type 19: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 19: leaf found                                got    1 want    1  ok
+  EPT RAM type 19: leaf present                              got    1 want    1  ok
+  EPT RAM type 19: leaf software type                        got   19 want   19  ok
+  EPT RAM type 19: leaf frame                                got 262275 want 262275  ok
+  EPT RAM type 19: leaf writable                             got    0 want    0  ok
+  EPT RAM type 19: leaf executable                           got    0 want    0  ok
+  EPT RAM type 19: leaf memory type                          got    1 want    1  ok
+  EPT RAM type 19: leaf ignores guest PAT                    got    0 want    0  ok
+  EPT RAM type 20: set_entry                                 got    0 want    0  ok
+  EPT RAM type 20: get_entry type                            got   20 want   20  ok
+  EPT RAM type 20: get_entry frame                           got 262276 want 262276  ok
+  EPT RAM type 20: lookup type                               got   20 want   20  ok
+  EPT RAM type 20: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 20: leaf found                                got    1 want    1  ok
+  EPT RAM type 20: leaf present                              got    1 want    1  ok
+  EPT RAM type 20: leaf software type                        got   20 want   20  ok
+  EPT RAM type 20: leaf frame                                got 262276 want 262276  ok
+  EPT RAM type 20: leaf writable                             got    1 want    1  ok
+  EPT RAM type 20: leaf executable                           got    0 want    0  ok
+  EPT RAM type 20: leaf memory type                          got    1 want    1  ok
+  EPT RAM type 20: leaf ignores guest PAT                    got    0 want    0  ok
+  EPT RAM type 21: set_entry                                 got    0 want    0  ok
+  EPT RAM type 21: get_entry type                            got   21 want   21  ok
+  EPT RAM type 21: get_entry frame                           got 262277 want 262277  ok
+  EPT RAM type 21: lookup type                               got   21 want   21  ok
+  EPT RAM type 21: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 21: leaf found                                got    1 want    1  ok
+  EPT RAM type 21: leaf present                              got    1 want    1  ok
+  EPT RAM type 21: leaf software type                        got   21 want   21  ok
+  EPT RAM type 21: leaf frame                                got 262277 want 262277  ok
+  EPT RAM type 21: leaf writable                             got    0 want    0  ok
+  EPT RAM type 21: leaf executable                           got    0 want    0  ok
+  EPT RAM type 21: leaf memory type                          got    0 want    0  ok
+  EPT RAM type 21: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT RAM type 22: set_entry                                 got    0 want    0  ok
+  EPT RAM type 22: get_entry type                            got   22 want   22  ok
+  EPT RAM type 22: get_entry frame                           got 262278 want 262278  ok
+  EPT RAM type 22: lookup type                               got   22 want   22  ok
+  EPT RAM type 22: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 22: leaf found                                got    1 want    1  ok
+  EPT RAM type 22: leaf present                              got    1 want    1  ok
+  EPT RAM type 22: leaf software type                        got   22 want   22  ok
+  EPT RAM type 22: leaf frame                                got 262278 want 262278  ok
+  EPT RAM type 22: leaf writable                             got    1 want    1  ok
+  EPT RAM type 22: leaf executable                           got    0 want    0  ok
+  EPT RAM type 22: leaf memory type                          got    0 want    0  ok
+  EPT RAM type 22: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT MMIO type 19: set_entry                                got    0 want    0  ok
+  EPT MMIO type 19: get_entry type                           got   19 want   19  ok
+  EPT MMIO type 19: get_entry frame                          got 16646151 want 16646151  ok
+  EPT MMIO type 19: lookup type                              got   19 want   19  ok
+  EPT MMIO type 19: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 19: leaf found                               got    1 want    1  ok
+  EPT MMIO type 19: leaf present                             got    1 want    1  ok
+  EPT MMIO type 19: leaf software type                       got   19 want   19  ok
+  EPT MMIO type 19: leaf frame                               got 16646151 want 16646151  ok
+  EPT MMIO type 19: leaf writable                            got    0 want    0  ok
+  EPT MMIO type 19: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 19: leaf memory type                         got    1 want    1  ok
+  EPT MMIO type 19: leaf ignores guest PAT                   got    0 want    0  ok
+  EPT MMIO type 20: set_entry                                got    0 want    0  ok
+  EPT MMIO type 20: get_entry type                           got   20 want   20  ok
+  EPT MMIO type 20: get_entry frame                          got 16646152 want 16646152  ok
+  EPT MMIO type 20: lookup type                              got   20 want   20  ok
+  EPT MMIO type 20: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 20: leaf found                               got    1 want    1  ok
+  EPT MMIO type 20: leaf present                             got    1 want    1  ok
+  EPT MMIO type 20: leaf software type                       got   20 want   20  ok
+  EPT MMIO type 20: leaf frame                               got 16646152 want 16646152  ok
+  EPT MMIO type 20: leaf writable                            got    1 want    1  ok
+  EPT MMIO type 20: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 20: leaf memory type                         got    1 want    1  ok
+  EPT MMIO type 20: leaf ignores guest PAT                   got    0 want    0  ok
+  EPT MMIO type 21: set_entry                                got    0 want    0  ok
+  EPT MMIO type 21: get_entry type                           got   21 want   21  ok
+  EPT MMIO type 21: get_entry frame                          got 16646153 want 16646153  ok
+  EPT MMIO type 21: lookup type                              got   21 want   21  ok
+  EPT MMIO type 21: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 21: leaf found                               got    1 want    1  ok
+  EPT MMIO type 21: leaf present                             got    1 want    1  ok
+  EPT MMIO type 21: leaf software type                       got   21 want   21  ok
+  EPT MMIO type 21: leaf frame                               got 16646153 want 16646153  ok
+  EPT MMIO type 21: leaf writable                            got    0 want    0  ok
+  EPT MMIO type 21: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 21: leaf memory type                         got    0 want    0  ok
+  EPT MMIO type 21: leaf ignores guest PAT                   got    1 want    1  ok
+  EPT MMIO type 22: set_entry                                got    0 want    0  ok
+  EPT MMIO type 22: get_entry type                           got   22 want   22  ok
+  EPT MMIO type 22: get_entry frame                          got 16646154 want 16646154  ok
+  EPT MMIO type 22: lookup type                              got   22 want   22  ok
+  EPT MMIO type 22: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 22: leaf found                               got    1 want    1  ok
+  EPT MMIO type 22: leaf present                             got    1 want    1  ok
+  EPT MMIO type 22: leaf software type                       got   22 want   22  ok
+  EPT MMIO type 22: leaf frame                               got 16646154 want 16646154  ok
+  EPT MMIO type 22: leaf writable                            got    1 want    1  ok
+  EPT MMIO type 22: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 22: leaf memory type                         got    0 want    0  ok
+  EPT MMIO type 22: leaf ignores guest PAT                   got    1 want    1  ok
+2. dying borrower, after Xen's teardown
+  dying borrower: create lending server                      got   -3 want   -3  ok
+  dying borrower: map XEN_DMOP_IO_RANGE_LEND                 got   -3 want   -3  ok
+  dying borrower: unmap XEN_DMOP_IO_RANGE_LEND               got   -3 want   -3  ok
+  dying borrower: XEN_DMOP_lend_revoke                       got   -3 want   -3  ok
+  dying borrower: destroy ioreq server                       got   -3 want   -2  FAIL
+  dying borrower: XENMAPSPACE_lend RAM WB                    got   -3 want   -3  ok
+  dying borrower: XENMAPSPACE_lend bad flags (ESRCH first)   got   -3 want   -3  ok
+R1. dying borrower before Xen's teardown: no -ESRCH
+  dying, before teardown: create lending server              got   -3 want   -3  ok
+  dying, before teardown: map XEN_DMOP_IO_RANGE_LEND         got   -3 want   -3  ok
+  dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND       got   -2 want   -2  ok
+  dying, before teardown: XEN_DMOP_lend_revoke               got   -2 want   -2  ok
+  dying, before teardown: destroy ioreq server               got   -2 want   -2  ok
+  dying, before teardown: XENMAPSPACE_lend                   got   -3 want   -3  ok
+R1. NPT revoke on a dying borrower before teardown
+  skipped: needs the KVM guest (vm/kvmrun.c)
+R1. EPT revoke on a dying borrower before teardown
+  skipped: needs the KVM guest (vm/kvmrun.c)
+F2. NPT reference balance: map, revoke, unmap
+  skipped: needs the KVM guest (vm/kvmrun.c)
+F2. EPT reference balance: map, revoke, unmap
+  skipped: needs the KVM guest (vm/kvmrun.c)
+F2. NPT reference balance: borrower death
+  skipped: needs the KVM guest (vm/kvmrun.c)
+F2. EPT reference balance: borrower death
+  skipped: needs the KVM guest (vm/kvmrun.c)
+F2. NPT reference balance: lender death
+  skipped: needs the KVM guest (vm/kvmrun.c)
+R2. destroy after FAIL crashed the borrower
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  vCPU 1 faults on the window                                got    1 want    1  ok
+  destroy, both vCPUs runnable: continue                     got  -85 want  -85  ok
+  vCPU 0's request failed                                    got    2 want    2  ok
+  vCPU 0 picks FAIL up                                       got    0 want    0  ok
+  the borrower crashed                                       got    1 want    1  ok
+  vCPU 1 still waits, paused                                 got    2 want    2  ok
+  destroy completes                                          got    0 want    0  ok
+R2. destroy with a paused borrower
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  destroy, borrower paused, completes                        got    0 want    0  ok
+R3. unmap fails requests in flight
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  unmap                                                      got    0 want    0  ok
+  unmap: the request in flight is answered                   got    3 want    3  ok
+  unmap: with FAIL                                           got    2 want    2  ok
+R3. RETRY picked up after unmap
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  unmap                                                      got    0 want    0  ok
+  RETRY after unmap: no retry                                got    0 want    0  ok
+  RETRY after unmap: the borrower crashed                    got    1 want    1  ok
+R3. access retried after its window went
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  RETRY while the window is open                             got    1 want    1  ok
+  unmap                                                      got    0 want    0  ok
+  the retried access faults: lending code                    got    1 want    1  ok
+  the retried access: the borrower crashed                   got    1 want    1  ok
+R4. acquisition of a lending server's page
+  size query                                                 got    0 want    0  ok
+  size query: frames of a lending server                     got    1 want    1  ok
+  acquire 2 frames: refused                                  got  -16 want  -16  ok
+  acquire, copy-out fails                                    got  -14 want  -14  ok
+  acquire again                                              got    0 want    0  ok
+  a third acquisition                                        got  -16 want  -16  ok
+F5. acquire and enable on a dying borrower
+  dying: enable the server                                   got   -3 want   -3  ok
+  dying: acquire the page                                    got   -3 want   -3  ok
+F4. a window registered after the unlocked check
+  skipped: needs the KVM guest (vm/kvmrun.c)
+GF1. NPT set_entry refuses window frames
+  NPT window set up                                          got    0 want    0  ok
+  NPT set_entry on a window frame, not lending               got  -16 want  -16  ok
+  the window frame stays absent                              got   18 want   18  ok
+GF1. EPT set_entry refuses window frames
+  EPT window set up                                          got    0 want    0  ok
+  EPT set_entry on a window frame, not lending               got  -16 want  -16  ok
+  the window frame stays absent                              got   18 want   18  ok
+GF1. a fork cannot borrow
+  server set up                                              got    0 want    0  ok
+  a fork as borrower: map a window                           got  -16 want  -16  ok
+GF2. an altp2m borrower is refused
+  server set up                                              got    0 want    0  ok
+  altp2m borrower: map a window                              got  -95 want  -95  ok
+  altp2m borrower: no window                                 got    0 want    0  ok
+GF3. registration racing the borrower's death
+  server set up                                              got    0 want    0  ok
+  borrower dies during registration: map a window            got   -3 want   -3  ok
+  borrower dies during registration: no window               got    0 want    0  ok
+G1. XSM is asked for a mapping of read-only MMIO
+  NPT window set up                                          got    0 want    0  ok
+  lend an MMIO frame read-only                               got    0 want    0  ok
+  XSM asked to allow a mapping                               got    1 want    1  ok
+G2. a translated lender needs full access to its MMIO
+  NPT window set up                                          got    0 want    0  ok
+  lend MMIO the lender maps read-only                        got   -1 want   -1  ok
+G5. a stale suspended flag
+  NPT window set up                                          got    0 want    0  ok
+  fault with a stale suspended flag                          got    1 want    1  ok
+  stale suspended: the request is in the page                got    1 want    1  ok
+  stale suspended: the vCPU waits for it                     got    1 want    1  ok
+  stale suspended: lending completion                        got    1 want    1  ok
+G8. the p2m audit skips lent entries
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  lend an MMIO frame                                         got    0 want    0  ok
+  p2m audit: no mismatch                                     got    0 want    0  ok
+GR1. teardown after a failed domain_create()
+  failed creation: IOREQ Server lock taken by teardown       got    0 want    0  ok
+GR2. a fault elsewhere keeps the retry record
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  RETRY while the window is open                             got    1 want    1  ok
+  a fault outside the window first: emulation                got   -2 want   -2  ok
+  unmap                                                      got    0 want    0  ok
+  the retried access after another fault: lending code       got    1 want    1  ok
+  the retried access after another fault: crashed            got    1 want    1  ok
+GR3. a window needs vCPU 0
+  server set up                                              got    0 want    0  ok
+  no vCPU 0: map a window                                    got  -16 want  -16  ok
+GR4. destroy with a borrower shutting down
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  destroy, borrower shutting down, completes                 got    0 want    0  ok
+GR5. no destroy during an acquisition
+  acquisition under way                                      got    0 want    0  ok
+  destroy during the acquisition                             got  -16 want  -16  ok
+GR6. a lending server created as the borrower dies
+  no server left                                             got    0 want    0  ok
+  create while the borrower starts dying                     got   -3 want   -3  ok
+  no server created on the dying borrower                    got    0 want    0  ok
+GR7. a borrower lending into its own window
+  skipped: needs the KVM guest (vm/kvmrun.c)
+GR8. a window seen only without the p2m lock
+  skipped: needs the KVM guest (vm/kvmrun.c)
+RR1. the borrower destroys its lender
+  NPT window set up                                          got    0 want    0  ok
+  RR1: the borrower destroys its lender                      got    0 want    0  ok
+  RR1: the current domain or vCPU is not paused              got    0 want    0  ok
+  RR1: its other vCPU is paused                              got    1 want    1  ok
+  RR1: and unpaused                                          got    1 want    1  ok
+  RR1: its own IOREQ Server lock is only tried               got    0 want    0  ok
+  RR1: the window is gone                                    got    0 want    0  ok
+RR1. the borrower destroys its lender, lock busy
+  NPT window set up                                          got    0 want    0  ok
+  RR1, lock busy: the destroy is restarted                   got  -85 want  -85  ok
+  RR1, lock busy: nothing is paused                          got    0 want    0  ok
+  RR1, lock busy: the window stays                           got    1 want    1  ok
+  RR1, lock free: the restarted destroy completes            got    0 want    0  ok
+  RR1, lock free: the window is gone                         got    0 want    0  ok
+RR1. reference balance after the borrower destroyed its lender
+  skipped: needs the KVM guest (vm/kvmrun.c)
+RR1. a borrower which is its lender's device model
+  skipped: the dummy XSM policy only (objects built with CONFIG_XSM use a test double of the hook)
+RR2. a window over the default xAPIC page
+  RR2: server set up                                         got    0 want    0  ok
+  RR2: a window next to the xAPIC page, APICs at base 0      got    0 want    0  ok
+  RR2: and unmap it                                          got    0 want    0  ok
+  RR2: a window over the default xAPIC page, APICs at base 0 got  -16 want  -16  ok
+RR3. unmap as Xen's teardown releases the lock
+  NPT window set up                                          got    0 want    0  ok
+  RR3: Xen's teardown of the dying borrower                  got    0 want    0  ok
+  RR3: the lender's unmap as the borrower's lock is released got   -3 want   -3  ok
+R1. dying borrower without a window
+  R1, no window: server set up                               got    0 want    0  ok
+  R1, no window: Xen's teardown of the borrower              got    0 want    0  ok
+  R1, no window, after teardown: revoke                      got   -3 want   -3  ok
+  R1, no window, after teardown: destroy                     got   -3 want   -3  ok
+GR9. an ordinary server on a dying domain
+  GR9: ordinary server set up                                got    0 want    0  ok
+  GR9: Xen's teardown of the dying domain                    got    0 want    0  ok
+  GR9, ordinary server, dying: size query                    got    0 want    0  ok
+  GR9, ordinary server, dying: frames (stock)                got    2 want    2  ok
+  GR9, unknown id, dying: size query                         got    0 want    0  ok
+  GR9, unknown id, dying: frames (stock)                     got    2 want    2  ok
+  GR9, ordinary server, dying: acquire its page              got   -3 want    0  FAIL
+  GR9, ordinary server, dying: enable it                     got   -3 want    0  FAIL
+  GR9, ordinary server, dying: destroy it                    got    0 want    0  ok
+  GR9, ordinary server, dying: destroy it again              got   -3 want   -2  FAIL
+GR9. a domain which had a lending window
+  NPT window set up                                          got    0 want    0  ok
+  GR9, had a window: destroy the lending server              got    0 want    0  ok
+  GR9, had a window: Xen's teardown                          got    0 want    0  ok
+  GR9, had a window: destroy the server which is gone        got   -3 want   -3  ok
+COST. a revocation, counted instead of timed
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  cost: revoke the window, 4 of its 64 frames lent           got    0 want    0  ok
+  cost: p2m entry lookups, one per frame                     got   64 want   64  ok
+  cost: p2m entry updates, one per lent frame                got    4 want    4  ok
+  cost: p2m write locks, one per chunk                       got    1 want    1  ok
+  cost: TLB flushes, one per chunk                           got    1 want    1  ok
+RESULT: FAIL (2 failing groups, 11 skipped)
+$ kvmrun lendtest.vm
+1. memory types accepted by XENMAPSPACE_lend
+  accept RAM  ro flags 0 -> p2m type                         got   16 want   16  ok
+  accept RAM  rw flags 0x1 -> p2m type                       got   17 want   17  ok
+  accept RAM  ro flags 0x2 -> p2m type                       got   19 want   19  ok
+  accept RAM  rw flags 0x3 -> p2m type                       got   20 want   20  ok
+  accept RAM  ro flags 0x4 -> p2m type                       got   21 want   21  ok
+  accept RAM  rw flags 0x5 -> p2m type                       got   22 want   22  ok
+  accept MMIO ro flags 0 -> p2m type                         got    1 want    1  ok
+  accept MMIO rw flags 0x1 -> p2m type                       got    1 want    1  ok
+  accept MMIO ro flags 0x2 -> p2m type                       got   19 want   19  ok
+  accept MMIO rw flags 0x3 -> p2m type                       got   20 want   20  ok
+  accept MMIO ro flags 0x4 -> p2m type                       got   21 want   21  ok
+  accept MMIO rw flags 0x5 -> p2m type                       got   22 want   22  ok
+  accept RAM  ro flags 0x6 -> p2m type                       got    1 want    1  ok
+  accept MMIO ro flags 0x6 -> p2m type                       got    1 want    1  ok
+1. NPT leaf of each lent type
+  NPT type 16 flags 0x810065 PAT index 0
+  NPT type 16 present                                        got    1 want    1  ok
+  NPT type 16 writable                                       got    0 want    0  ok
+  NPT type 16 no-execute                                     got    1 want    1  ok
+  NPT type 16 software type field                            got   16 want   16  ok
+  NPT type 16 Xen PAT entry is WB                            got    6 want    6  ok
+  NPT type 17 flags 0x811067 PAT index 0
+  NPT type 17 present                                        got    1 want    1  ok
+  NPT type 17 writable                                       got    1 want    1  ok
+  NPT type 17 no-execute                                     got    1 want    1  ok
+  NPT type 17 software type field                            got   17 want   17  ok
+  NPT type 17 Xen PAT entry is WB                            got    6 want    6  ok
+  NPT type 19 flags 0x8130e5 PAT index 4
+  NPT type 19 present                                        got    1 want    1  ok
+  NPT type 19 writable                                       got    0 want    0  ok
+  NPT type 19 no-execute                                     got    1 want    1  ok
+  NPT type 19 software type field                            got   19 want   19  ok
+  NPT type 19 Xen PAT entry is WC                            got    1 want    1  ok
+  NPT type 20 flags 0x8140e7 PAT index 4
+  NPT type 20 present                                        got    1 want    1  ok
+  NPT type 20 writable                                       got    1 want    1  ok
+  NPT type 20 no-execute                                     got    1 want    1  ok
+  NPT type 20 software type field                            got   20 want   20  ok
+  NPT type 20 Xen PAT entry is WC                            got    1 want    1  ok
+  NPT type 21 flags 0x81507d PAT index 3
+  NPT type 21 present                                        got    1 want    1  ok
+  NPT type 21 writable                                       got    0 want    0  ok
+  NPT type 21 no-execute                                     got    1 want    1  ok
+  NPT type 21 software type field                            got   21 want   21  ok
+  NPT type 21 Xen PAT entry is UC                            got    0 want    0  ok
+  NPT type 22 flags 0x81607f PAT index 3
+  NPT type 22 present                                        got    1 want    1  ok
+  NPT type 22 writable                                       got    1 want    1  ok
+  NPT type 22 no-execute                                     got    1 want    1  ok
+  NPT type 22 software type field                            got   22 want   22  ok
+  NPT type 22 Xen PAT entry is UC                            got    0 want    0  ok
+1. EPT leaf of each lent type
+  EPT type 16 EMT is WB                                      got    6 want    6  ok
+  EPT type 16 ignore PAT                                     got    1 want    1  ok
+  EPT type 16 r/w/x                                          got    4 want    4  ok
+  EPT type 17 EMT is WB                                      got    6 want    6  ok
+  EPT type 17 ignore PAT                                     got    1 want    1  ok
+  EPT type 17 r/w/x                                          got    6 want    6  ok
+  EPT type 19 EMT is WC                                      got    1 want    1  ok
+  EPT type 19 ignore PAT                                     got    0 want    0  ok
+  EPT type 19 r/w/x                                          got    4 want    4  ok
+  EPT type 20 EMT is WC                                      got    1 want    1  ok
+  EPT type 20 ignore PAT                                     got    0 want    0  ok
+  EPT type 20 r/w/x                                          got    6 want    6  ok
+  EPT type 21 EMT is UC                                      got    0 want    0  ok
+  EPT type 21 ignore PAT                                     got    1 want    1  ok
+  EPT type 21 r/w/x                                          got    4 want    4  ok
+  EPT type 22 EMT is UC                                      got    0 want    0  ok
+  EPT type 22 ignore PAT                                     got    1 want    1  ok
+  EPT type 22 r/w/x                                          got    6 want    6  ok
+1. absent window frame
+  NPT p2m_lent_absent present                                got    0 want    0  ok
+  EPT p2m_lent_absent r/w/x                                  got    0 want    0  ok
+2. live borrower controls
+  control, live borrower: create lending server              got  -12 want  -12  ok
+  control, live borrower: map XEN_DMOP_IO_RANGE_LEND         got   -2 want   -2  ok
+  control, live borrower: unmap XEN_DMOP_IO_RANGE_LEND       got   -2 want   -2  ok
+  control, live borrower: XEN_DMOP_lend_revoke               got   -2 want   -2  ok
+  control, live borrower: destroy ioreq server               got   -2 want   -2  ok
+  control, live borrower: XENMAPSPACE_lend bad flags         got  -22 want  -22  ok
+3. setup order
+  enable a lending server before acquiring frame 0           got  -16 want  -16  ok
+  acquire frame 0 while a vCPU does not exist yet            got  -16 want  -16  ok
+  control: acquire frame 0 with every vCPU (allocation fails) got  -12 want  -12  ok
+F3. NPT encoder: present lent type without a frame
+  size of p2m_type_to_flags known                            got    1 want    1  ok
+  the assertion fired (BUG_INSTR inside the function)          ok
+F1-F3. NPT round trips through p2m_set_entry and get_entry
+  NPT p2m set up                                             got    0 want    0  ok
+  NPT absent type 18: set_entry                              got    0 want    0  ok
+  NPT absent type 18: get_entry type                         got   18 want   18  ok
+  NPT absent type 18: lookup type                            got   18 want   18  ok
+  NPT absent type 18: lookup hides the frame                 got   -1 want   -1  ok
+  NPT absent type 18: leaf found                             got    1 want    1  ok
+  NPT absent type 18: leaf present                           got    0 want    0  ok
+  NPT absent type 18: leaf software type                     got   18 want   18  ok
+  NPT RAM type 16: set_entry                                 got    0 want    0  ok
+  NPT RAM type 16: get_entry type                            got   16 want   16  ok
+  NPT RAM type 16: get_entry frame                           got 262273 want 262273  ok
+  NPT RAM type 16: lookup type                               got   16 want   16  ok
+  NPT RAM type 16: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 16: leaf found                                got    1 want    1  ok
+  NPT RAM type 16: leaf present                              got    1 want    1  ok
+  NPT RAM type 16: leaf software type                        got   16 want   16  ok
+  NPT RAM type 16: leaf frame                                got 262273 want 262273  ok
+  NPT RAM type 16: leaf writable                             got    0 want    0  ok
+  NPT RAM type 16: leaf executable                           got    0 want    0  ok
+  NPT RAM type 16: leaf memory type                          got    6 want    6  ok
+  NPT RAM type 17: set_entry                                 got    0 want    0  ok
+  NPT RAM type 17: get_entry type                            got   17 want   17  ok
+  NPT RAM type 17: get_entry frame                           got 262274 want 262274  ok
+  NPT RAM type 17: lookup type                               got   17 want   17  ok
+  NPT RAM type 17: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 17: leaf found                                got    1 want    1  ok
+  NPT RAM type 17: leaf present                              got    1 want    1  ok
+  NPT RAM type 17: leaf software type                        got   17 want   17  ok
+  NPT RAM type 17: leaf frame                                got 262274 want 262274  ok
+  NPT RAM type 17: leaf writable                             got    1 want    1  ok
+  NPT RAM type 17: leaf executable                           got    0 want    0  ok
+  NPT RAM type 17: leaf memory type                          got    6 want    6  ok
+  NPT RAM type 19: set_entry                                 got    0 want    0  ok
+  NPT RAM type 19: get_entry type                            got   19 want   19  ok
+  NPT RAM type 19: get_entry frame                           got 262275 want 262275  ok
+  NPT RAM type 19: lookup type                               got   19 want   19  ok
+  NPT RAM type 19: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 19: leaf found                                got    1 want    1  ok
+  NPT RAM type 19: leaf present                              got    1 want    1  ok
+  NPT RAM type 19: leaf software type                        got   19 want   19  ok
+  NPT RAM type 19: leaf frame                                got 262275 want 262275  ok
+  NPT RAM type 19: leaf writable                             got    0 want    0  ok
+  NPT RAM type 19: leaf executable                           got    0 want    0  ok
+  NPT RAM type 19: leaf memory type                          got    1 want    1  ok
+  NPT RAM type 20: set_entry                                 got    0 want    0  ok
+  NPT RAM type 20: get_entry type                            got   20 want   20  ok
+  NPT RAM type 20: get_entry frame                           got 262276 want 262276  ok
+  NPT RAM type 20: lookup type                               got   20 want   20  ok
+  NPT RAM type 20: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 20: leaf found                                got    1 want    1  ok
+  NPT RAM type 20: leaf present                              got    1 want    1  ok
+  NPT RAM type 20: leaf software type                        got   20 want   20  ok
+  NPT RAM type 20: leaf frame                                got 262276 want 262276  ok
+  NPT RAM type 20: leaf writable                             got    1 want    1  ok
+  NPT RAM type 20: leaf executable                           got    0 want    0  ok
+  NPT RAM type 20: leaf memory type                          got    1 want    1  ok
+  NPT RAM type 21: set_entry                                 got    0 want    0  ok
+  NPT RAM type 21: get_entry type                            got   21 want   21  ok
+  NPT RAM type 21: get_entry frame                           got 262277 want 262277  ok
+  NPT RAM type 21: lookup type                               got   21 want   21  ok
+  NPT RAM type 21: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 21: leaf found                                got    1 want    1  ok
+  NPT RAM type 21: leaf present                              got    1 want    1  ok
+  NPT RAM type 21: leaf software type                        got   21 want   21  ok
+  NPT RAM type 21: leaf frame                                got 262277 want 262277  ok
+  NPT RAM type 21: leaf writable                             got    0 want    0  ok
+  NPT RAM type 21: leaf executable                           got    0 want    0  ok
+  NPT RAM type 21: leaf memory type                          got    0 want    0  ok
+  NPT RAM type 22: set_entry                                 got    0 want    0  ok
+  NPT RAM type 22: get_entry type                            got   22 want   22  ok
+  NPT RAM type 22: get_entry frame                           got 262278 want 262278  ok
+  NPT RAM type 22: lookup type                               got   22 want   22  ok
+  NPT RAM type 22: lookup hides the frame                    got   -1 want   -1  ok
+  NPT RAM type 22: leaf found                                got    1 want    1  ok
+  NPT RAM type 22: leaf present                              got    1 want    1  ok
+  NPT RAM type 22: leaf software type                        got   22 want   22  ok
+  NPT RAM type 22: leaf frame                                got 262278 want 262278  ok
+  NPT RAM type 22: leaf writable                             got    1 want    1  ok
+  NPT RAM type 22: leaf executable                           got    0 want    0  ok
+  NPT RAM type 22: leaf memory type                          got    0 want    0  ok
+  NPT MMIO type 19: set_entry                                got    0 want    0  ok
+  NPT MMIO type 19: get_entry type                           got   19 want   19  ok
+  NPT MMIO type 19: get_entry frame                          got 16646151 want 16646151  ok
+  NPT MMIO type 19: lookup type                              got   19 want   19  ok
+  NPT MMIO type 19: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 19: leaf found                               got    1 want    1  ok
+  NPT MMIO type 19: leaf present                             got    1 want    1  ok
+  NPT MMIO type 19: leaf software type                       got   19 want   19  ok
+  NPT MMIO type 19: leaf frame                               got 16646151 want 16646151  ok
+  NPT MMIO type 19: leaf writable                            got    0 want    0  ok
+  NPT MMIO type 19: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 19: leaf memory type                         got    1 want    1  ok
+  NPT MMIO type 20: set_entry                                got    0 want    0  ok
+  NPT MMIO type 20: get_entry type                           got   20 want   20  ok
+  NPT MMIO type 20: get_entry frame                          got 16646152 want 16646152  ok
+  NPT MMIO type 20: lookup type                              got   20 want   20  ok
+  NPT MMIO type 20: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 20: leaf found                               got    1 want    1  ok
+  NPT MMIO type 20: leaf present                             got    1 want    1  ok
+  NPT MMIO type 20: leaf software type                       got   20 want   20  ok
+  NPT MMIO type 20: leaf frame                               got 16646152 want 16646152  ok
+  NPT MMIO type 20: leaf writable                            got    1 want    1  ok
+  NPT MMIO type 20: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 20: leaf memory type                         got    1 want    1  ok
+  NPT MMIO type 21: set_entry                                got    0 want    0  ok
+  NPT MMIO type 21: get_entry type                           got   21 want   21  ok
+  NPT MMIO type 21: get_entry frame                          got 16646153 want 16646153  ok
+  NPT MMIO type 21: lookup type                              got   21 want   21  ok
+  NPT MMIO type 21: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 21: leaf found                               got    1 want    1  ok
+  NPT MMIO type 21: leaf present                             got    1 want    1  ok
+  NPT MMIO type 21: leaf software type                       got   21 want   21  ok
+  NPT MMIO type 21: leaf frame                               got 16646153 want 16646153  ok
+  NPT MMIO type 21: leaf writable                            got    0 want    0  ok
+  NPT MMIO type 21: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 21: leaf memory type                         got    0 want    0  ok
+  NPT MMIO type 22: set_entry                                got    0 want    0  ok
+  NPT MMIO type 22: get_entry type                           got   22 want   22  ok
+  NPT MMIO type 22: get_entry frame                          got 16646154 want 16646154  ok
+  NPT MMIO type 22: lookup type                              got   22 want   22  ok
+  NPT MMIO type 22: lookup hides the frame                   got   -1 want   -1  ok
+  NPT MMIO type 22: leaf found                               got    1 want    1  ok
+  NPT MMIO type 22: leaf present                             got    1 want    1  ok
+  NPT MMIO type 22: leaf software type                       got   22 want   22  ok
+  NPT MMIO type 22: leaf frame                               got 16646154 want 16646154  ok
+  NPT MMIO type 22: leaf writable                            got    1 want    1  ok
+  NPT MMIO type 22: leaf executable                          got    0 want    0  ok
+  NPT MMIO type 22: leaf memory type                         got    0 want    0  ok
+F1-F3. EPT round trips through p2m_set_entry and get_entry
+  EPT p2m set up                                             got    0 want    0  ok
+  EPT absent type 18: set_entry                              got    0 want    0  ok
+  EPT absent type 18: get_entry type                         got   18 want   18  ok
+  EPT absent type 18: lookup type                            got   18 want   18  ok
+  EPT absent type 18: lookup hides the frame                 got   -1 want   -1  ok
+  EPT absent type 18: leaf found                             got    1 want    1  ok
+  EPT absent type 18: leaf present                           got    0 want    0  ok
+  EPT absent type 18: leaf software type                     got   18 want   18  ok
+  EPT RAM type 16: set_entry                                 got    0 want    0  ok
+  EPT RAM type 16: get_entry type                            got   16 want   16  ok
+  EPT RAM type 16: get_entry frame                           got 262273 want 262273  ok
+  EPT RAM type 16: lookup type                               got   16 want   16  ok
+  EPT RAM type 16: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 16: leaf found                                got    1 want    1  ok
+  EPT RAM type 16: leaf present                              got    1 want    1  ok
+  EPT RAM type 16: leaf software type                        got   16 want   16  ok
+  EPT RAM type 16: leaf frame                                got 262273 want 262273  ok
+  EPT RAM type 16: leaf writable                             got    0 want    0  ok
+  EPT RAM type 16: leaf executable                           got    0 want    0  ok
+  EPT RAM type 16: leaf memory type                          got    6 want    6  ok
+  EPT RAM type 16: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT RAM type 17: set_entry                                 got    0 want    0  ok
+  EPT RAM type 17: get_entry type                            got   17 want   17  ok
+  EPT RAM type 17: get_entry frame                           got 262274 want 262274  ok
+  EPT RAM type 17: lookup type                               got   17 want   17  ok
+  EPT RAM type 17: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 17: leaf found                                got    1 want    1  ok
+  EPT RAM type 17: leaf present                              got    1 want    1  ok
+  EPT RAM type 17: leaf software type                        got   17 want   17  ok
+  EPT RAM type 17: leaf frame                                got 262274 want 262274  ok
+  EPT RAM type 17: leaf writable                             got    1 want    1  ok
+  EPT RAM type 17: leaf executable                           got    0 want    0  ok
+  EPT RAM type 17: leaf memory type                          got    6 want    6  ok
+  EPT RAM type 17: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT RAM type 19: set_entry                                 got    0 want    0  ok
+  EPT RAM type 19: get_entry type                            got   19 want   19  ok
+  EPT RAM type 19: get_entry frame                           got 262275 want 262275  ok
+  EPT RAM type 19: lookup type                               got   19 want   19  ok
+  EPT RAM type 19: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 19: leaf found                                got    1 want    1  ok
+  EPT RAM type 19: leaf present                              got    1 want    1  ok
+  EPT RAM type 19: leaf software type                        got   19 want   19  ok
+  EPT RAM type 19: leaf frame                                got 262275 want 262275  ok
+  EPT RAM type 19: leaf writable                             got    0 want    0  ok
+  EPT RAM type 19: leaf executable                           got    0 want    0  ok
+  EPT RAM type 19: leaf memory type                          got    1 want    1  ok
+  EPT RAM type 19: leaf ignores guest PAT                    got    0 want    0  ok
+  EPT RAM type 20: set_entry                                 got    0 want    0  ok
+  EPT RAM type 20: get_entry type                            got   20 want   20  ok
+  EPT RAM type 20: get_entry frame                           got 262276 want 262276  ok
+  EPT RAM type 20: lookup type                               got   20 want   20  ok
+  EPT RAM type 20: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 20: leaf found                                got    1 want    1  ok
+  EPT RAM type 20: leaf present                              got    1 want    1  ok
+  EPT RAM type 20: leaf software type                        got   20 want   20  ok
+  EPT RAM type 20: leaf frame                                got 262276 want 262276  ok
+  EPT RAM type 20: leaf writable                             got    1 want    1  ok
+  EPT RAM type 20: leaf executable                           got    0 want    0  ok
+  EPT RAM type 20: leaf memory type                          got    1 want    1  ok
+  EPT RAM type 20: leaf ignores guest PAT                    got    0 want    0  ok
+  EPT RAM type 21: set_entry                                 got    0 want    0  ok
+  EPT RAM type 21: get_entry type                            got   21 want   21  ok
+  EPT RAM type 21: get_entry frame                           got 262277 want 262277  ok
+  EPT RAM type 21: lookup type                               got   21 want   21  ok
+  EPT RAM type 21: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 21: leaf found                                got    1 want    1  ok
+  EPT RAM type 21: leaf present                              got    1 want    1  ok
+  EPT RAM type 21: leaf software type                        got   21 want   21  ok
+  EPT RAM type 21: leaf frame                                got 262277 want 262277  ok
+  EPT RAM type 21: leaf writable                             got    0 want    0  ok
+  EPT RAM type 21: leaf executable                           got    0 want    0  ok
+  EPT RAM type 21: leaf memory type                          got    0 want    0  ok
+  EPT RAM type 21: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT RAM type 22: set_entry                                 got    0 want    0  ok
+  EPT RAM type 22: get_entry type                            got   22 want   22  ok
+  EPT RAM type 22: get_entry frame                           got 262278 want 262278  ok
+  EPT RAM type 22: lookup type                               got   22 want   22  ok
+  EPT RAM type 22: lookup hides the frame                    got   -1 want   -1  ok
+  EPT RAM type 22: leaf found                                got    1 want    1  ok
+  EPT RAM type 22: leaf present                              got    1 want    1  ok
+  EPT RAM type 22: leaf software type                        got   22 want   22  ok
+  EPT RAM type 22: leaf frame                                got 262278 want 262278  ok
+  EPT RAM type 22: leaf writable                             got    1 want    1  ok
+  EPT RAM type 22: leaf executable                           got    0 want    0  ok
+  EPT RAM type 22: leaf memory type                          got    0 want    0  ok
+  EPT RAM type 22: leaf ignores guest PAT                    got    1 want    1  ok
+  EPT MMIO type 19: set_entry                                got    0 want    0  ok
+  EPT MMIO type 19: get_entry type                           got   19 want   19  ok
+  EPT MMIO type 19: get_entry frame                          got 16646151 want 16646151  ok
+  EPT MMIO type 19: lookup type                              got   19 want   19  ok
+  EPT MMIO type 19: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 19: leaf found                               got    1 want    1  ok
+  EPT MMIO type 19: leaf present                             got    1 want    1  ok
+  EPT MMIO type 19: leaf software type                       got   19 want   19  ok
+  EPT MMIO type 19: leaf frame                               got 16646151 want 16646151  ok
+  EPT MMIO type 19: leaf writable                            got    0 want    0  ok
+  EPT MMIO type 19: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 19: leaf memory type                         got    1 want    1  ok
+  EPT MMIO type 19: leaf ignores guest PAT                   got    0 want    0  ok
+  EPT MMIO type 20: set_entry                                got    0 want    0  ok
+  EPT MMIO type 20: get_entry type                           got   20 want   20  ok
+  EPT MMIO type 20: get_entry frame                          got 16646152 want 16646152  ok
+  EPT MMIO type 20: lookup type                              got   20 want   20  ok
+  EPT MMIO type 20: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 20: leaf found                               got    1 want    1  ok
+  EPT MMIO type 20: leaf present                             got    1 want    1  ok
+  EPT MMIO type 20: leaf software type                       got   20 want   20  ok
+  EPT MMIO type 20: leaf frame                               got 16646152 want 16646152  ok
+  EPT MMIO type 20: leaf writable                            got    1 want    1  ok
+  EPT MMIO type 20: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 20: leaf memory type                         got    1 want    1  ok
+  EPT MMIO type 20: leaf ignores guest PAT                   got    0 want    0  ok
+  EPT MMIO type 21: set_entry                                got    0 want    0  ok
+  EPT MMIO type 21: get_entry type                           got   21 want   21  ok
+  EPT MMIO type 21: get_entry frame                          got 16646153 want 16646153  ok
+  EPT MMIO type 21: lookup type                              got   21 want   21  ok
+  EPT MMIO type 21: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 21: leaf found                               got    1 want    1  ok
+  EPT MMIO type 21: leaf present                             got    1 want    1  ok
+  EPT MMIO type 21: leaf software type                       got   21 want   21  ok
+  EPT MMIO type 21: leaf frame                               got 16646153 want 16646153  ok
+  EPT MMIO type 21: leaf writable                            got    0 want    0  ok
+  EPT MMIO type 21: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 21: leaf memory type                         got    0 want    0  ok
+  EPT MMIO type 21: leaf ignores guest PAT                   got    1 want    1  ok
+  EPT MMIO type 22: set_entry                                got    0 want    0  ok
+  EPT MMIO type 22: get_entry type                           got   22 want   22  ok
+  EPT MMIO type 22: get_entry frame                          got 16646154 want 16646154  ok
+  EPT MMIO type 22: lookup type                              got   22 want   22  ok
+  EPT MMIO type 22: lookup hides the frame                   got   -1 want   -1  ok
+  EPT MMIO type 22: leaf found                               got    1 want    1  ok
+  EPT MMIO type 22: leaf present                             got    1 want    1  ok
+  EPT MMIO type 22: leaf software type                       got   22 want   22  ok
+  EPT MMIO type 22: leaf frame                               got 16646154 want 16646154  ok
+  EPT MMIO type 22: leaf writable                            got    1 want    1  ok
+  EPT MMIO type 22: leaf executable                          got    0 want    0  ok
+  EPT MMIO type 22: leaf memory type                         got    0 want    0  ok
+  EPT MMIO type 22: leaf ignores guest PAT                   got    1 want    1  ok
+2. dying borrower, after Xen's teardown
+  dying borrower: create lending server                      got   -3 want   -3  ok
+  dying borrower: map XEN_DMOP_IO_RANGE_LEND                 got   -3 want   -3  ok
+  dying borrower: unmap XEN_DMOP_IO_RANGE_LEND               got   -3 want   -3  ok
+  dying borrower: XEN_DMOP_lend_revoke                       got   -3 want   -3  ok
+  dying borrower: destroy ioreq server                       got   -3 want   -2  FAIL
+  dying borrower: XENMAPSPACE_lend RAM WB                    got   -3 want   -3  ok
+  dying borrower: XENMAPSPACE_lend bad flags (ESRCH first)   got   -3 want   -3  ok
+R1. dying borrower before Xen's teardown: no -ESRCH
+  dying, before teardown: create lending server              got   -3 want   -3  ok
+  dying, before teardown: map XEN_DMOP_IO_RANGE_LEND         got   -3 want   -3  ok
+  dying, before teardown: unmap XEN_DMOP_IO_RANGE_LEND       got   -2 want   -2  ok
+  dying, before teardown: XEN_DMOP_lend_revoke               got   -2 want   -2  ok
+  dying, before teardown: destroy ioreq server               got   -2 want   -2  ok
+  dying, before teardown: XENMAPSPACE_lend                   got   -3 want   -3  ok
+R1. NPT revoke on a dying borrower before teardown
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  dying, before teardown: revoke the window                  got    0 want    0  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: the revoke flushed                 got    1 want    1  ok
+  NPT, dying, before teardown: page references put           got    4 want    4  ok
+  NPT, dying, before teardown: type references put           got    2 want    2  ok
+  NPT, dying, before teardown: frames released while mapped  got    0 want    0  ok
+  NPT, dying, before teardown: frames released before a flush got    0 want    0  ok
+  Xen's teardown of the borrower                             got    0 want    0  ok
+  after teardown: revoke                                     got   -3 want   -3  ok
+  after teardown: unmap                                      got   -3 want   -3  ok
+  after teardown: destroy                                    got   -3 want   -3  ok
+R1. EPT revoke on a dying borrower before teardown
+  EPT window set up                                          got    0 want    0  ok
+  EPT: lend RAM frame 0                                      got    0 want    0  ok
+  EPT: lend RAM frame 1                                      got    0 want    0  ok
+  EPT: lend RAM frame 2                                      got    0 want    0  ok
+  EPT: lend RAM frame 3                                      got    0 want    0  ok
+  dying, before teardown: revoke the window                  got    0 want    0  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: frame revoked                      got   18 want   18  ok
+  dying, before teardown: the revoke flushed                 got    1 want    1  ok
+  EPT, dying, before teardown: page references put           got    4 want    4  ok
+  EPT, dying, before teardown: type references put           got    2 want    2  ok
+  EPT, dying, before teardown: frames released while mapped  got    0 want    0  ok
+  EPT, dying, before teardown: frames released before a flush got    0 want    0  ok
+  Xen's teardown of the borrower                             got    0 want    0  ok
+  after teardown: revoke                                     got   -3 want   -3  ok
+  after teardown: unmap                                      got   -3 want   -3  ok
+  after teardown: destroy                                    got   -3 want   -3  ok
+F2. NPT reference balance: map, revoke, unmap
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  lent: page references taken                                got    4 want    4  ok
+  lent: writable type references taken                       got    2 want    2  ok
+  revoke 2 frames                                            got    0 want    0  ok
+  revoke: page references put                                got    2 want    2  ok
+  revoke: type references put                                got    1 want    1  ok
+  revoke: frame 0 absent                                     got   18 want   18  ok
+  revoke: frame 2 still lent                                 got   22 want   22  ok
+  unmap the window                                           got    0 want    0  ok
+  NPT, after unmap: page references put                      got    4 want    4  ok
+  NPT, after unmap: type references put                      got    2 want    2  ok
+  NPT, after unmap: frames released while mapped             got    0 want    0  ok
+  NPT, after unmap: frames released before a flush           got    0 want    0  ok
+F2. EPT reference balance: map, revoke, unmap
+  EPT window set up                                          got    0 want    0  ok
+  EPT: lend RAM frame 0                                      got    0 want    0  ok
+  EPT: lend RAM frame 1                                      got    0 want    0  ok
+  EPT: lend RAM frame 2                                      got    0 want    0  ok
+  EPT: lend RAM frame 3                                      got    0 want    0  ok
+  lent: page references taken                                got    4 want    4  ok
+  lent: writable type references taken                       got    2 want    2  ok
+  revoke 2 frames                                            got    0 want    0  ok
+  revoke: page references put                                got    2 want    2  ok
+  revoke: type references put                                got    1 want    1  ok
+  revoke: frame 0 absent                                     got   18 want   18  ok
+  revoke: frame 2 still lent                                 got   22 want   22  ok
+  unmap the window                                           got    0 want    0  ok
+  EPT, after unmap: page references put                      got    4 want    4  ok
+  EPT, after unmap: type references put                      got    2 want    2  ok
+  EPT, after unmap: frames released while mapped             got    0 want    0  ok
+  EPT, after unmap: frames released before a flush           got    0 want    0  ok
+F2. NPT reference balance: borrower death
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  teardown of the dying borrower                             got    0 want    0  ok
+  NPT, after borrower death: page references put             got    4 want    4  ok
+  NPT, after borrower death: type references put             got    2 want    2  ok
+  NPT, after borrower death: frames released while mapped    got    0 want    0  ok
+  NPT, after borrower death: frames released before a flush  got    0 want    0  ok
+F2. EPT reference balance: borrower death
+  EPT window set up                                          got    0 want    0  ok
+  EPT: lend RAM frame 0                                      got    0 want    0  ok
+  EPT: lend RAM frame 1                                      got    0 want    0  ok
+  EPT: lend RAM frame 2                                      got    0 want    0  ok
+  EPT: lend RAM frame 3                                      got    0 want    0  ok
+  teardown of the dying borrower                             got    0 want    0  ok
+  EPT, after borrower death: page references put             got    4 want    4  ok
+  EPT, after borrower death: type references put             got    2 want    2  ok
+  EPT, after borrower death: frames released while mapped    got    0 want    0  ok
+  EPT, after borrower death: frames released before a flush  got    0 want    0  ok
+F2. NPT reference balance: lender death
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  teardown of the dying lender                               got    0 want    0  ok
+  NPT, after lender death: page references put               got    4 want    4  ok
+  NPT, after lender death: type references put               got    2 want    2  ok
+  NPT, after lender death: frames released while mapped      got    0 want    0  ok
+  NPT, after lender death: frames released before a flush    got    0 want    0  ok
+R2. destroy after FAIL crashed the borrower
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  vCPU 1 faults on the window                                got    1 want    1  ok
+  destroy, both vCPUs runnable: continue                     got  -85 want  -85  ok
+  vCPU 0's request failed                                    got    2 want    2  ok
+  vCPU 0 picks FAIL up                                       got    0 want    0  ok
+  the borrower crashed                                       got    1 want    1  ok
+  vCPU 1 still waits, paused                                 got    2 want    2  ok
+  destroy completes                                          got    0 want    0  ok
+R2. destroy with a paused borrower
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  destroy, borrower paused, completes                        got    0 want    0  ok
+R3. unmap fails requests in flight
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  unmap                                                      got    0 want    0  ok
+  unmap: the request in flight is answered                   got    3 want    3  ok
+  unmap: with FAIL                                           got    2 want    2  ok
+R3. RETRY picked up after unmap
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  unmap                                                      got    0 want    0  ok
+  RETRY after unmap: no retry                                got    0 want    0  ok
+  RETRY after unmap: the borrower crashed                    got    1 want    1  ok
+R3. access retried after its window went
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  RETRY while the window is open                             got    1 want    1  ok
+  unmap                                                      got    0 want    0  ok
+  the retried access faults: lending code                    got    1 want    1  ok
+  the retried access: the borrower crashed                   got    1 want    1  ok
+R4. acquisition of a lending server's page
+  size query                                                 got    0 want    0  ok
+  size query: frames of a lending server                     got    1 want    1  ok
+  acquire 2 frames: refused                                  got  -16 want  -16  ok
+  acquire, copy-out fails                                    got  -14 want  -14  ok
+  acquire again                                              got    0 want    0  ok
+  a third acquisition                                        got  -16 want  -16  ok
+F5. acquire and enable on a dying borrower
+  dying: enable the server                                   got   -3 want   -3  ok
+  dying: acquire the page                                    got   -3 want   -3  ok
+F4. a window registered after the unlocked check
+  move a page into a window registered meanwhile             got  -16 want  -16  ok
+  the page stays mapped where it was (p2m_ram_rw)            got    0 want    0  ok
+GF1. NPT set_entry refuses window frames
+  NPT window set up                                          got    0 want    0  ok
+  NPT set_entry on a window frame, not lending               got  -16 want  -16  ok
+  the window frame stays absent                              got   18 want   18  ok
+GF1. EPT set_entry refuses window frames
+  EPT window set up                                          got    0 want    0  ok
+  EPT set_entry on a window frame, not lending               got  -16 want  -16  ok
+  the window frame stays absent                              got   18 want   18  ok
+GF1. a fork cannot borrow
+  server set up                                              got    0 want    0  ok
+  a fork as borrower: map a window                           got  -16 want  -16  ok
+GF2. an altp2m borrower is refused
+  server set up                                              got    0 want    0  ok
+  altp2m borrower: map a window                              got  -95 want  -95  ok
+  altp2m borrower: no window                                 got    0 want    0  ok
+GF3. registration racing the borrower's death
+  server set up                                              got    0 want    0  ok
+  borrower dies during registration: map a window            got   -3 want   -3  ok
+  borrower dies during registration: no window               got    0 want    0  ok
+G1. XSM is asked for a mapping of read-only MMIO
+  NPT window set up                                          got    0 want    0  ok
+  lend an MMIO frame read-only                               got    0 want    0  ok
+  XSM asked to allow a mapping                               got    1 want    1  ok
+G2. a translated lender needs full access to its MMIO
+  NPT window set up                                          got    0 want    0  ok
+  lend MMIO the lender maps read-only                        got   -1 want   -1  ok
+G5. a stale suspended flag
+  NPT window set up                                          got    0 want    0  ok
+  fault with a stale suspended flag                          got    1 want    1  ok
+  stale suspended: the request is in the page                got    1 want    1  ok
+  stale suspended: the vCPU waits for it                     got    1 want    1  ok
+  stale suspended: lending completion                        got    1 want    1  ok
+G8. the p2m audit skips lent entries
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  lend an MMIO frame                                         got    0 want    0  ok
+  p2m audit: no mismatch                                     got    0 want    0  ok
+GR1. teardown after a failed domain_create()
+  failed creation: IOREQ Server lock taken by teardown       got    0 want    0  ok
+GR2. a fault elsewhere keeps the retry record
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  RETRY while the window is open                             got    1 want    1  ok
+  a fault outside the window first: emulation                got   -2 want   -2  ok
+  unmap                                                      got    0 want    0  ok
+  the retried access after another fault: lending code       got    1 want    1  ok
+  the retried access after another fault: crashed            got    1 want    1  ok
+GR3. a window needs vCPU 0
+  server set up                                              got    0 want    0  ok
+  no vCPU 0: map a window                                    got  -16 want  -16  ok
+GR4. destroy with a borrower shutting down
+  NPT window set up                                          got    0 want    0  ok
+  vCPU 0 faults on the window                                got    1 want    1  ok
+  destroy, borrower shutting down, completes                 got    0 want    0  ok
+GR5. no destroy during an acquisition
+  acquisition under way                                      got    0 want    0  ok
+  destroy during the acquisition                             got  -16 want  -16  ok
+GR6. a lending server created as the borrower dies
+  no server left                                             got    0 want    0  ok
+  create while the borrower starts dying                     got   -3 want   -3  ok
+  no server created on the dying borrower                    got    0 want    0  ok
+GR7. a borrower lending into its own window
+  NPT window set up                                          got    0 want    0  ok
+  the borrower lends a page of its own into its window       got   -1 want   -1  ok
+  refused before the IOREQ Server lock                       got    0 want    0  ok
+GR8. a window seen only without the p2m lock
+  move a page where a window was seen without the lock       got    0 want    0  ok
+  the page is at its destination (p2m_ram_rw)                got    0 want    0  ok
+RR1. the borrower destroys its lender
+  NPT window set up                                          got    0 want    0  ok
+  RR1: the borrower destroys its lender                      got    0 want    0  ok
+  RR1: the current domain or vCPU is not paused              got    0 want    0  ok
+  RR1: its other vCPU is paused                              got    1 want    1  ok
+  RR1: and unpaused                                          got    1 want    1  ok
+  RR1: its own IOREQ Server lock is only tried               got    0 want    0  ok
+  RR1: the window is gone                                    got    0 want    0  ok
+RR1. the borrower destroys its lender, lock busy
+  NPT window set up                                          got    0 want    0  ok
+  RR1, lock busy: the destroy is restarted                   got  -85 want  -85  ok
+  RR1, lock busy: nothing is paused                          got    0 want    0  ok
+  RR1, lock busy: the window stays                           got    1 want    1  ok
+  RR1, lock free: the restarted destroy completes            got    0 want    0  ok
+  RR1, lock free: the window is gone                         got    0 want    0  ok
+RR1. reference balance after the borrower destroyed its lender
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  RR1: the borrower destroys its lender                      got    0 want    0  ok
+  RR1: the current domain or vCPU is not paused              got    0 want    0  ok
+  RR1: its other vCPU is paused                              got    1 want    1  ok
+  RR1: and unpaused                                          got    1 want    1  ok
+  RR1: its own IOREQ Server lock is only tried               got    0 want    0  ok
+  RR1: the window is gone                                    got    0 want    0  ok
+  NPT, the borrower destroyed its lender: page references put got    4 want    4  ok
+  NPT, the borrower destroyed its lender: type references put got    2 want    2  ok
+  NPT, the borrower destroyed its lender: frames released while mapped got    0 want    0  ok
+  NPT, the borrower destroyed its lender: frames released before a flush got    0 want    0  ok
+RR1. a borrower which is its lender's device model
+  skipped: the dummy XSM policy only (objects built with CONFIG_XSM use a test double of the hook)
+RR2. a window over the default xAPIC page
+  RR2: server set up                                         got    0 want    0  ok
+  RR2: a window next to the xAPIC page, APICs at base 0      got    0 want    0  ok
+  RR2: and unmap it                                          got    0 want    0  ok
+  RR2: a window over the default xAPIC page, APICs at base 0 got  -16 want  -16  ok
+RR3. unmap as Xen's teardown releases the lock
+  NPT window set up                                          got    0 want    0  ok
+  RR3: Xen's teardown of the dying borrower                  got    0 want    0  ok
+  RR3: the lender's unmap as the borrower's lock is released got   -3 want   -3  ok
+R1. dying borrower without a window
+  R1, no window: server set up                               got    0 want    0  ok
+  R1, no window: Xen's teardown of the borrower              got    0 want    0  ok
+  R1, no window, after teardown: revoke                      got   -3 want   -3  ok
+  R1, no window, after teardown: destroy                     got   -3 want   -3  ok
+GR9. an ordinary server on a dying domain
+  GR9: ordinary server set up                                got    0 want    0  ok
+  GR9: Xen's teardown of the dying domain                    got    0 want    0  ok
+  GR9, ordinary server, dying: size query                    got    0 want    0  ok
+  GR9, ordinary server, dying: frames (stock)                got    2 want    2  ok
+  GR9, unknown id, dying: size query                         got    0 want    0  ok
+  GR9, unknown id, dying: frames (stock)                     got    2 want    2  ok
+  GR9, ordinary server, dying: acquire its page              got   -3 want    0  FAIL
+  GR9, ordinary server, dying: enable it                     got   -3 want    0  FAIL
+  GR9, ordinary server, dying: destroy it                    got    0 want    0  ok
+  GR9, ordinary server, dying: destroy it again              got   -3 want   -2  FAIL
+GR9. a domain which had a lending window
+  NPT window set up                                          got    0 want    0  ok
+  GR9, had a window: destroy the lending server              got    0 want    0  ok
+  GR9, had a window: Xen's teardown                          got    0 want    0  ok
+  GR9, had a window: destroy the server which is gone        got   -3 want   -3  ok
+COST. a revocation, counted instead of timed
+  NPT window set up                                          got    0 want    0  ok
+  NPT: lend RAM frame 0                                      got    0 want    0  ok
+  NPT: lend RAM frame 1                                      got    0 want    0  ok
+  NPT: lend RAM frame 2                                      got    0 want    0  ok
+  NPT: lend RAM frame 3                                      got    0 want    0  ok
+  cost: revoke the window, 4 of its 64 frames lent           got    0 want    0  ok
+  cost: p2m entry lookups, one per frame                     got   64 want   64  ok
+  cost: p2m entry updates, one per lent frame                got    4 want    4  ok
+  cost: p2m write locks, one per chunk                       got    1 want    1  ok
+  cost: TLB flushes, one per chunk                           got    1 want    1  ok
+RESULT: FAIL (2 failing groups, KVM guest)
+# exit=1
