@@ -1,0 +1,560 @@
+# check rpm-K, 2026-12-09T06:12:46Z
+$ podman run --rm --pull=never --network=none --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/dom0-fc41:/repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/rpms:/unsigned:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf bash /check/rpmk.sh 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+$ rpm --version
+RPM version 4.20.1
+$ rpmkeys --root /scratch/db --import /key/RPM-GPG-KEY-virtgpu-lab
+# exit status 0
+$ rpm --root /scratch/db -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SUMMARY}\n'
+gpg-pubkey-34fcb02f-6b18e42c Qubes virtio-GPU lab packages <lab@invalid> public key
+# exit status 0
+$ rpm --root /scratch/db -Kv --define='_pkgverify_level all' /repo/*.rpm
+/repo/kernel-latest-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/kernel-latest-devel-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/kernel-latest-modules-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/kernel-latest-qubes-vm-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-client-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-client-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-client-qemu-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-common-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-common-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-config-nwfilter-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-interface-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-interface-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-libxl-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-nodedev-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-nodedev-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-nwfilter-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-nwfilter-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-qemu-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-qemu-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-secret-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-secret-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-core-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-core-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-disk-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-disk-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-gluster-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-gluster-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-iscsi-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-iscsi-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-logical-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-logical-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-mpath-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-mpath-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-scsi-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-scsi-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-zfs-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-driver-storage-zfs-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-kvm-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-lock-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-lock-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-log-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-log-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-plugin-lockd-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-plugin-lockd-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-proxy-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-proxy-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-qemu-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-daemon-xen-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-debugsource-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-devel-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-docs-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-libs-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-libs-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/libvirt-python-debugsource-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/python3-libvirt-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/python3-libvirt-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/python3-xen-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/python3-xen-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/qubes-core-dom0-4.3.53-1.virtgpulab0.fc41.noarch.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-debugsource-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-devel-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-doc-4.19.6-7.virtgpulab0.fc41.noarch.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-hypervisor-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-hypervisor-debug-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-libs-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-libs-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-licenses-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-runtime-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+/repo/xen-runtime-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+# exit status 0
+sample verdict, lab key:              /repo/kernel-latest-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm: digests signatures OK
+sample verdict, no key (negative):    /repo/kernel-latest-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm: digests SIGNATURES NOT OK
+sample verdict, unsigned (negative):  /unsigned/qubes-core-admin/core-dom0/rpms/qubes-core-dom0-4.3.53-1.virtgpulab0.fc41.noarch.rpm: digests SIGNATURES NOT OK
+published RPMs: 77
+accepted by the qubes-receive-updates predicate with the lab key: 77 of 77
+rpm -Kv header signature by key ID 34fcb02f OK: 77 of 77
+negative control, empty rpmdb: 77 of 77 rejected
+negative control, unsigned build outputs with the lab key: 77 of 77 rejected
+RESULT PASS
+# exit status 0

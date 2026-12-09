@@ -1,0 +1,26 @@
+# check dom0-scripts, 2026-12-09T06:12:57Z
+$ podman run --rm --pull=never --network=none --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/iso-rpms:/iso-rpms:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/iso-extract:/extract:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/updatevm-agent:/agent-rpm:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/updatevm-agent/x:/agentx:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro localhost/lending-pkg-rpmbuild bash /check/dom0-scripts.sh
+$ sha256sum /iso-rpms/*.rpm /agent-rpm/*.rpm
+1312929cb1ba83756ce27e92923a626b415fa84c274022d9df47e3b43cc48bb6  /iso-rpms/qubes-core-dom0-4.3.51-1.fc41.noarch.rpm
+f22ababe072b7ddd2e74a81a4f25731fad9a6b928ab0848c88b98e61ac57a430  /iso-rpms/qubes-core-dom0-linux-4.3.23-1.fc41.x86_64.rpm
+d9b819279d9c524ca7468d21f2a92551d0964cf985033d7c90de21225f12e3ff  /iso-rpms/qubes-release-4.3-6.fc41.noarch.rpm
+a7cfbb18472fb920981d3808165e835dd3d87b4d8f2b460359a8ea3553c4a07c  /agent-rpm/qubes-core-agent-dom0-updates-4.3.48-1.fc44.noarch.rpm
+$ rpmkeys --root <scratch with the Qubes R4.3 key> -K --define='_pkgverify_level all' /iso-rpms/*.rpm /agent-rpm/*.rpm
+/iso-rpms/qubes-core-dom0-4.3.51-1.fc41.noarch.rpm: digests signatures OK
+/iso-rpms/qubes-core-dom0-linux-4.3.23-1.fc41.x86_64.rpm: digests signatures OK
+/iso-rpms/qubes-release-4.3-6.fc41.noarch.rpm: digests signatures OK
+/agent-rpm/qubes-core-agent-dom0-updates-4.3.48-1.fc44.noarch.rpm: digests signatures OK
+# exit status 0
+1983f3dcd87d198e19609b26abda16d903938a5b6238fe9964ea8a45326683aa  /scratch/x/./usr/bin/qubes-dom0-update
+89ed5d78b50fe451f144f81a34196a3df0206f26c5fa4cdb5713d49f49571eb9  /scratch/x/./usr/bin/qvm-copy-to-vm
+7f251b8b99a390a9e8e82aed98f3815215fb9549715c189c653668469a4517c5  /scratch/x/./usr/libexec/qubes/qubes-receive-updates
+043cc819402d14039a5bf73e12f9b758ff9995b6b716372a077f748b7c1f3c02  /scratch/x/./usr/share/dnf5/libdnf.conf.d/20-qubes-dom0.conf
+149b1087b458f98aa568d9055a0f3d12e7560267534208da2b834c62df459be0  /scratch/x/./etc/yum.real.repos.d/qubes-cached.repo
+87a0e29e7ad0974aed386243d4a42645a9f0a2c79e26998d95b7e65bec85ab61  /scratch/a/usr/lib/qubes/qubes-download-dom0-updates.sh
+re-extracted files identical to the copies used: 6 of 6
+fingerprint check, lab key: fingerprint OK
+fingerprint check, Qubes R4.3 key (negative): fingerprint MISMATCH: F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4
+fingerprint check, two keys in one file (negative): fingerprint MISMATCH: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4
+RESULT PASS
+# exit status 0

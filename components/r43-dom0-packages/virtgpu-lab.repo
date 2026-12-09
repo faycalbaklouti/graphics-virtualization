@@ -1,0 +1,19 @@
+# dom0 repository file for the Qubes virtio-GPU lab packages (Qubes R4.3, fc41).
+# Install it in dom0 as /etc/yum.repos.d/virtgpu-lab.repo (see HOWTO-INSTALL.md).
+# qubes-dom0-update sends this file to the UpdateVM and runs dnf there:
+#  - baseurl is read inside the UpdateVM. Replace @UPDATEVM_REPO_DIR@ with the
+#    absolute path of the dom0-fc41 directory in the UpdateVM, for example
+#    /home/user/QubesIncoming/dom0/dom0-fc41 after qvm-copy-to-vm from dom0.
+#  - qubes-dom0-update rewrites gpgkey to its copy of dom0's /etc/pki/rpm-gpg in
+#    the UpdateVM, so the key must be installed in dom0 as
+#    /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab.
+# enabled=0: only commands that pass --enablerepo=virtgpu-lab use this repository.
+[virtgpu-lab]
+name=Qubes virtio-GPU lab packages (R4.3 dom0, fc41)
+baseurl=file://@UPDATEVM_REPO_DIR@
+enabled=0
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+metadata_expire=0
+skip_if_unavailable=False

@@ -1,0 +1,67 @@
+# check updatevm-replay-f44, 2026-12-09T06:12:56Z
+$ podman run --rm --pull=never --network=none --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/dom0-fc41:/home/user/QubesIncoming/dom0/dom0-fc41:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/virtgpu-lab.repo:/in/virtgpu-lab.repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/RPM-GPG-KEY-virtgpu-lab:/in/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/iso-extract/qubes-release:/in/qubes-release:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/updatevm-agent/x:/agent:ro registry.fedoraproject.org/fedora:44 bash /check/updatevm-f44.sh
+dnf5-5.4.9.0-1.fc44.x86_64
+rpm-6.0.2-1.fc44.x86_64
+== gpgkey lines after the qubes-dom0-update rewrite
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/fedora-updates.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/fedora-updates.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/fedora-updates.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/fedora.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/fedora.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/fedora.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-41-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/qubes-dom0.repo:gpgkey = file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-qubes-$releasever-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/qubes-dom0.repo:gpgkey = file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-qubes-$releasever-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/qubes-dom0.repo:gpgkey = file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-qubes-$releasever-primary
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/qubes-dom0.repo:gpgkey = file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-qubes-$releasever-unstable
+/var/lib/qubes/dom0-updates/etc/yum.repos.d/virtgpu-lab.repo:gpgkey=file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+$ /usr/lib/qubes/qubes-download-dom0-updates.sh --doit --nogui --exclude=qubes-template-* --disablerepo=* --enablerepo=virtgpu-lab xen-licenses
+Updating and loading repositories:
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |  48.2 KiB |  00m00s
+Repositories loaded.
+Package       Arch   Version                        Repository       Size
+Installing:
+ xen-licenses x86_64 2001:4.19.6-7.virtgpulab0.fc41 virtgpu-lab 243.1 KiB
+
+Transaction Summary:
+ Installing:         1 package
+
+Total size of inbound packages is 34 KiB. Need to download 34 KiB.
+After this operation, 243 KiB extra will be used (install 243 KiB, remove 0 B).
+The operation will only download packages for the transaction.
+[1/1] xen-licenses-2001:4.19.6-7.virtgp 100% |   0.0   B/s |  34.1 KiB |  00m00s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% |   0.0   B/s |  34.1 KiB |  00m00s
+Complete!
+# exit status 0
+received xen-licenses-4.19.6-7.virtgpulab0.fc41.x86_64.rpm, identical to the published file
+$ /usr/lib/qubes/qubes-download-dom0-updates.sh --doit --nogui --exclude=qubes-template-* --disablerepo=* --enablerepo=virtgpu-lab --action=download xen-hypervisor kernel-latest
+Updating and loading repositories:
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |  48.2 KiB |  00m00s
+Repositories loaded.
+Downloading Packages:
+ kernel-latest-1000:7.3.7-1.qubes.virtg 100% | 536.6 MiB/s |  15.6 MiB |  00m00s
+ xen-hypervisor-2001:4.19.6-7.virtgpula 100% | 741.8 MiB/s |  34.1 MiB |  00m00s
+# exit status 0
+received xen-hypervisor-4.19.6-7.virtgpulab0.fc41.x86_64.rpm, identical to the published file
+received kernel-latest-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm, identical to the published file
+== negative control: the lab key is not installed in dom0
+$ /usr/lib/qubes/qubes-download-dom0-updates.sh --doit --nogui --exclude=qubes-template-* --disablerepo=* --enablerepo=virtgpu-lab xen-licenses
+Updating and loading repositories:
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Failed to read key from file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab for repository "virtgpu-lab": cannot open file: (2) - No such file or directory [/var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab]
+# exit status 1
+summary: install rc=0 received=yes; download rc=0 received=yes; without key rc=1 received files=0
+RESULT PASS
+# exit status 0

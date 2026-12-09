@@ -1,0 +1,37 @@
+# R4.3.2 ISO provenance and package inventory, 2026-12-09T05:17:50Z
+$ sha256sum Qubes-R4.3.2-x86_64.iso
+13bc750b4635939acf68e37994c57e200e2a0035e6ad43fc917d239fdc726776  Qubes-R4.3.2-x86_64.iso
+expected (PLAN.md 3B): 13bc750b4635939acf68e37994c57e200e2a0035e6ad43fc917d239fdc726776
+$ gpg --verify --status-fd 1 Qubes-R4.3.2-x86_64.iso.asc Qubes-R4.3.2-x86_64.iso   (scratch keyring holding only the R4.3 key; its master-key certification is in qubes-r43-key.txt)
+[GNUPG:] GOODSIG 1C3D9B627F3FADA4 Qubes OS Release 4.3 Signing Key
+gpg: Good signature from "Qubes OS Release 4.3 Signing Key" [unknown]
+[GNUPG:] VALIDSIG F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4 2026-10-02 1790909657 0 4 0 1 10 00 F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4
+gpg --verify pipeline rc=0
+$ findmnt -no OPTIONS,FSTYPE <mnt>
+ro,relatime,nojoliet,check=s,map=n,blocksize=2048,iocharset=utf8 iso9660
+$ dom0 package versions on the ISO (find <mnt> -name "*.rpm")
+dnf5-5.2.17.0-1.fc41.x86_64.rpm
+kernel-6.18.51-1.qubes.fc41.x86_64.rpm
+kernel-latest-7.2.6-1.qubes.fc41.x86_64.rpm
+libvirt-daemon-driver-libxl-10.5.0-3.fc41.x86_64.rpm
+libvirt-libs-10.5.0-3.fc41.x86_64.rpm
+python3-dnf-4.24.0-1.fc41.noarch.rpm
+python3-qubesadmin-4.3.35-1.fc41.noarch.rpm
+qubes-core-admin-client-4.3.35-1.fc41.noarch.rpm
+qubes-core-dom0-4.3.51-1.fc41.noarch.rpm
+qubes-core-dom0-linux-4.3.23-1.fc41.x86_64.rpm
+qubes-release-4.3-6.fc41.noarch.rpm
+qubes-template-debian-13-xfce-4.3.0-202609140233.noarch.rpm
+qubes-template-fedora-44-xfce-4.3.0-202609140233.noarch.rpm
+qubes-template-whonix-gateway-18-4.3.0-202607021547.noarch.rpm
+qubes-template-whonix-workstation-18-4.3.0-202607021744.noarch.rpm
+rpm-4.20.1-1.fc41.x86_64.rpm
+xen-hypervisor-4.19.5-2.fc41.x86_64.rpm
+xen-libs-4.19.5-2.fc41.x86_64.rpm
+xen-runtime-4.19.5-2.fc41.x86_64.rpm
+$ findmnt <mnt> after umount
+not mounted
+$ sha256sum (copied ISO packages)
+1312929cb1ba83756ce27e92923a626b415fa84c274022d9df47e3b43cc48bb6  qubes-core-dom0-4.3.51-1.fc41.noarch.rpm
+f22ababe072b7ddd2e74a81a4f25731fad9a6b928ab0848c88b98e61ac57a430  qubes-core-dom0-linux-4.3.23-1.fc41.x86_64.rpm
+d9b819279d9c524ca7468d21f2a92551d0964cf985033d7c90de21225f12e3ff  qubes-release-4.3-6.fc41.noarch.rpm

@@ -1,0 +1,25 @@
+# Build root for the stock Qubes R4.3 dom0 rebuilds (lane pkg).
+# Fedora 41 is the Qubes R4.3 dom0 build root; this is the same digest as the
+# project's components/pvh-config/verify and components/xen-pvh-layout images.
+FROM registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf
+
+# builderv2's mock chroot is "install @buildsys-build" with install_weak_deps=0
+# and only the fedora + updates repos (qubesbuilder/plugins/chroot_rpm/mock/fedora.cfg).
+# The extra tools are the ones the builderv2 fetch/source scripts and the
+# signing step call: git, gpg, sq/sqv, curl, getopt, spectool, createrepo_c, rpmsign.
+RUN sed -i 's/^enabled=1/enabled=0/' /etc/yum.repos.d/fedora-cisco-openh264.repo \
+ && dnf -y --setopt=install_weak_deps=False --setopt=best=True install @buildsys-build \
+      dnf5-plugins rpmdevtools rpm-sign createrepo_c gnupg2 sequoia-sq sequoia-sqv \
+      git-core python3 python3-pyyaml curl util-linux \
+ && dnf clean all
+
+# Qubes R4.3 dom0 repositories for build dependencies that are not rebuilt here
+# (qubes-kernel-vm-support), checked with gpgcheck and repo_gpgcheck against the
+# R4.3 key that builderv2 ships (fingerprint checked in evidence/qubes-r43-key.txt).
+COPY RPM-GPG-KEY-qubes-4.3-primary /etc/pki/rpm-gpg/RPM-GPG-KEY-qubes-4.3-primary
+COPY repos/qubes-r4.3-dom0.repo /etc/yum.repos.d/qubes-r4.3-dom0.repo
+
+# rpmbuild runs as an unprivileged user, as mock does.
+RUN useradd -u 1000 -m -d /builddir mockbuild
+COPY rpmmacros /builddir/.rpmmacros
+RUN chown mockbuild:mockbuild /builddir/.rpmmacros

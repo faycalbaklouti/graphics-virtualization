@@ -1,0 +1,9 @@
+# The macros of builderv2's mock config (qubesbuilder/plugins/chroot_rpm/mock/fedora.cfg).
+%_buildhost reproducible
+%clamp_mtime_to_source_date_epoch 1
+%source_date_epoch_from_changelog 1
+%use_source_date_epoch_as_buildtime 1
+# Lane addition: the container is capped at 6 CPUs, so build with 6 jobs.
+# This changes parallelism only, not the build output.
+%_smp_ncpus_max 6
+%_topdir /builddir/build

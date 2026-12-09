@@ -1,0 +1,91 @@
+# check dom0-receive-replica, 2026-12-09T06:12:50Z
+$ podman run --rm --pull=never --network=none --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/dom0-fc41:/repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/rpms:/unsigned:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro localhost/lending-pkg-dom0check bash /check/receive-replica.sh
+$ rpm -q qubes-rpm-oxide rpm
+qubes-rpm-oxide-0.2.9-1.fc41.x86_64
+rpm-4.20.1-1.fc41.x86_64
+negative sample, key not imported: REJECT rpmcanon kernel-latest-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm: Error canonicalizing file: No key available!
+$ rpmkeys --import /key/RPM-GPG-KEY-virtgpu-lab
+# exit status 0
+ACCEPT kernel-latest-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm
+ACCEPT kernel-latest-devel-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm
+ACCEPT kernel-latest-modules-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm
+ACCEPT kernel-latest-qubes-vm-7.3.7-1.qubes.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-client-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-client-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-client-qemu-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-common-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-common-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-config-nwfilter-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-interface-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-interface-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-libxl-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-nodedev-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-nodedev-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-nwfilter-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-nwfilter-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-qemu-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-qemu-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-secret-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-secret-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-core-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-core-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-disk-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-disk-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-gluster-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-gluster-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-iscsi-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-iscsi-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-logical-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-logical-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-mpath-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-mpath-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-scsi-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-scsi-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-zfs-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-driver-storage-zfs-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-kvm-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-lock-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-lock-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-log-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-log-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-plugin-lockd-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-plugin-lockd-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-proxy-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-proxy-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-qemu-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-daemon-xen-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-debugsource-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-devel-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-docs-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-libs-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-libs-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT libvirt-python-debugsource-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT python3-libvirt-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT python3-libvirt-debuginfo-10.5.0-3.virtgpulab0.fc41.x86_64.rpm
+ACCEPT python3-xen-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT python3-xen-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT qubes-core-dom0-4.3.53-1.virtgpulab0.fc41.noarch.rpm
+ACCEPT xen-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-debugsource-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-devel-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-doc-4.19.6-7.virtgpulab0.fc41.noarch.rpm
+ACCEPT xen-hypervisor-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-hypervisor-debug-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-libs-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-libs-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-licenses-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-runtime-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+ACCEPT xen-runtime-debuginfo-4.19.6-7.virtgpulab0.fc41.x86_64.rpm
+negative sample, unsigned: REJECT rpmcanon qubes-core-dom0-4.3.53-1.virtgpulab0.fc41.noarch.rpm: Error canonicalizing file: header not signed
+negative control, published RPMs rejected before the key import: 77 of 77
+published RPMs accepted after the key import: 77 of 77
+negative control, unsigned build outputs rejected: 77 of 77
+RESULT PASS
+# exit status 0

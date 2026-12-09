@@ -1,0 +1,5 @@
+# rpmcanon (qubes-rpm-oxide), which dom0's qubes-receive-updates runs on every
+# received RPM, from the signed Qubes R4.3 dom0 repository of the build image
+# (gpgcheck and repo_gpgcheck on).
+FROM localhost/lending-pkg-rpmbuild
+RUN dnf -y --setopt=install_weak_deps=False install qubes-rpm-oxide && dnf clean all

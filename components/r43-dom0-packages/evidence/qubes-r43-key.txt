@@ -1,0 +1,25 @@
+# Qubes R4.3 package key check, 2026-12-09T05:09:17Z
+# builderv2 commit 12fc331b832e7384ceeba902a2af6978464857cc
+$ sha256sum <keys>
+904e0f2c99ece6d500061936d66c6cb219713e79318384098497499a524f7c36  /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/qubes-builderv2/qubesbuilder/plugins/chroot_rpm/keys/RPM-GPG-KEY-qubes-4.3-primary
+904e0f2c99ece6d500061936d66c6cb219713e79318384098497499a524f7c36  /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/qubes-builderv2/qubesbuilder/plugins/chroot_rpm/keys/qubes-release-4.3-signing-key.asc
+904e0f2c99ece6d500061936d66c6cb219713e79318384098497499a524f7c36  /srv/qubes-lab/qubes-iso/qubes-release-4.3-signing-key.asc
+636483a85ff5953f3db25e5f95c759151bf028698c51ba4c93520b79935bcc2c  /srv/qubes-lab/qubes-iso/qubes-master-signing-key.asc
+1540b8ba621ee99b005ff1f4878bad0d8c45e1106241f41102964176f92e3959  /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/qubes-builderv2/qubesbuilder/plugins/fetch/keys/427F11FD0FAA4B080123F01CDDFA1A3E36879494.asc
+$ gpg --show-keys --with-fingerprint RPM-GPG-KEY-qubes-4.3-primary
+gpg: keybox '/srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/gnupg-check.D5RsYp/pubring.kbx' created
+gpg: /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/work/gnupg-check.D5RsYp/trustdb.gpg: trustdb created
+pub:-:4096:1:1C3D9B627F3FADA4:1712781095:::-:::scSC::::::23::0:
+fpr:::::::::F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4:
+uid:-::::1712781095::0DDADA47FEF3BE41A6EC24CF2C5A365CC292E10D::Qubes OS Release 4.3 Signing Key::::::::::0:
+$ gpg --import master + R4.3 RPM key; gpg --check-sigs F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4
+pub:-:4096:1:1C3D9B627F3FADA4:1712781095:::-:::scSC::::::23::0:
+fpr:::::::::F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4:
+uid:-::::1712781095::0DDADA47FEF3BE41A6EC24CF2C5A365CC292E10D::Qubes OS Release 4.3 Signing Key::::::::::0:
+sig:!::1:1C3D9B627F3FADA4:1712781095::::Qubes OS Release 4.3 Signing Key:13x::F3FA3F99D6281F7B3A3E5E871C3D9B627F3FADA4:::8:
+sig:!::1:DDFA1A3E36879494:1713282274::::Qubes Master Signing Key:10x::427F11FD0FAA4B080123F01CDDFA1A3E36879494:::8:
+rc=0
+$ gpg --fingerprint 427F11FD0FAA4B080123F01CDDFA1A3E36879494 (master key from the ISO staging directory)
+pub:-:4096:1:DDFA1A3E36879494:1270124793:::-:::scSC::::::23::0:
+fpr:::::::::427F11FD0FAA4B080123F01CDDFA1A3E36879494:
+uid:-::::1638146107::316DA85972975BE5F68CA3D5FB5D5C39D38D85B7::Qubes Master Signing Key::::::::::0:

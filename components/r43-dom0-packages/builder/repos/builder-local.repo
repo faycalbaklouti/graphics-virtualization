@@ -1,0 +1,11 @@
+# builderv2's "builder-local" repository: this lane's own rebuilt RPMs, used as
+# build dependencies of later components (xen-devel for libvirt, python3-xen and
+# libvirt-python3 for core-admin). priority=10 makes the local build win over the
+# Qubes repositories deterministically.
+[builder-local]
+name=builder-local
+baseurl=file:///builder/local-repo
+gpgcheck=0
+priority=10
+exclude=qubes-release
+skip_if_unavailable=0

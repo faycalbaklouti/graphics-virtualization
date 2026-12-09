@@ -1,0 +1,59 @@
+# Qubes R4.3 dom0 packages: stock rebuild and lab signing
+
+**Outcome:** a builder that rebuilds four stock Qubes R4.3 dom0 components from their signed tags and signs the 77 RPMs into a dnf repository with a lab key. The memory-lending patches are to be built later in exactly this way. These rebuilds carry **no** patch: their NEVRAs equal the stock R4.3 packages except for the release tag `virtgpulab0`. Nothing was installed in a live dom0; dom0's and the UpdateVM's steps were replayed in containers.
+
+| Component | Tag, signed by the Qubes maintainer key `0064428F455451B3EBE78A7F063938BA42CFA724` | Commit |
+|---|---|---|
+| qubes-vmm-xen | `v4.19.6-7` | `9a0e6ec386ae5e0960a63c665147bf8c67abe0b7` |
+| qubes-linux-kernel | `v7.3.7-1-latest` (kernel-latest 7.3.7-1, then in current-testing) | `44b9a3c532aadc492b245012dcd0446eb99e7677` |
+| qubes-core-libvirt | `v10.5.0-3` | `6075db6be6e742790b767891ac7233937d904a87` |
+| qubes-core-admin | `v4.3.53` (qubes-core-dom0 4.3.53-1, current R4.3; the R4.3.2 ISO installs 4.3.51) | `16d5a7333423497c0dcfd4ced50a69e958b0743b` |
+
+[`builder/README.md`](builder/README.md) explains the build: qubes-builderv2's own scripts check the tags and sources, render the specs and sign, while `rpmbuild` runs in a capped Fedora 41 container without network instead of builderv2's privileged executor. Every package gets `--define 'dist .virtgpulab0.fc41'`, so `xen-hypervisor-2001:4.19.6-7.fc41` becomes `...-4.19.6-7.virtgpulab0.fc41` and `uname -r` of the kernel becomes `7.3.7-1.qubes.virtgpulab0.fc41.x86_64`. [`HOWTO-INSTALL.md`](HOWTO-INSTALL.md) has the dom0 steps: copy the repository to the UpdateVM, check and import the key, add [`virtgpu-lab.repo`](virtgpu-lab.repo), then `sudo qubes-dom0-update --disablerepo='*' --enablerepo=virtgpu-lab --action=upgrade`.
+
+**The lab key.** [`RPM-GPG-KEY-virtgpu-lab`](RPM-GPG-KEY-virtgpu-lab) (SHA-256 `eddf45fb1e0bb55cd54830248cf4cb7c75efe97e5d84f41607aa55154067b722`), "Qubes virtio-GPU lab packages <lab@invalid>", RSA 4096, sign-only, fingerprint `483A 4C3E 8D82 CED2 BA2A  33DD E3CA CA4E 34FC B02F` ([`.fingerprint`](RPM-GPG-KEY-virtgpu-lab.fingerprint)). It has no passphrase, by design: any process of the build host's user can sign with it. The private key stays on the build host. Never install this key in a dom0 outside the lab.
+
+## Results
+
+Each check writes its command, full output and exit status, and passes only if its own negative controls are rejected ([`evidence/checks-summary.txt`](evidence/checks-summary.txt): 6 of 6 PASS).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Every build step (tag check, fetch, source RPM, build dependencies, rpmbuild) | Every step of the final run exited 0; attempt 1's failed steps are listed | [`evidence/build-steps.txt`](evidence/build-steps.txt) |
+| NEVRA and file lists against the stock R4.3 RPMs | 76 of 76 shared packages PASS. 72 have identical file lists once build-id and debug paths are removed; the 4 kernel-latest packages differ only by the release string in their paths | [`evidence/stock-vs-rebuilt.txt`](evidence/stock-vs-rebuilt.txt) |
+| `rpm -K` with the lab key in a scratch rpmdb | 77 of 77 OK; with an empty rpmdb 77 of 77 rejected; 77 of 77 unsigned builds rejected | [`evidence/rpm-K.txt`](evidence/rpm-K.txt) |
+| Replay of dom0's acceptance steps of `qubes-receive-updates` (regex, Qubes' `rpmcanon`, `rpmkeys -K`), in a container | 77 rejected before the key import, 77 accepted after it, 77 unsigned builds rejected | [`evidence/dom0-receive-replica.txt`](evidence/dom0-receive-replica.txt) |
+| dnf with `gpgcheck=1` and `repo_gpgcheck=1` in a fresh Fedora 41 container | 77 packages offered; a modified `repomd.xml`, a wrong key and an unsigned package are each refused | [`evidence/dnf-repoquery-f41.txt`](evidence/dnf-repoquery-f41.txt) |
+| Replay of the UpdateVM download (the real `qubes-download-dom0-updates.sh` 4.3.48, no network; `fakeroot` and `qrexec-client-vm` are labelled test doubles) | byte-identical files received; without the lab key it exits 1 and sends nothing | [`evidence/updatevm-replay-f44.txt`](evidence/updatevm-replay-f44.txt) |
+| The dom0 scripts used come from the signed ISO packages; the HOWTO's key check | 6 of 6 files identical; OK for the lab key, MISMATCH for the R4.3 key and for a two-key file | [`evidence/dom0-scripts.txt`](evidence/dom0-scripts.txt) |
+
+The first verification run had three defects in the check scripts, not in the repository; it is kept with its `NOTE.txt` in [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) (`receipt/check-run1/`), together with the smaller build logs. The three large rpmbuild logs stay on the build host: libvirt `891d17e401cf9bf7107e325ad7944033dd590337ff624b34747ee3be35171286`, xen `d90de6f75473877d27df7784f5cde52a4163973ee15589c88671de42587afcaa`, kernel `7ff2ea33ec5f6489a7eac726e8b0f6be372aa034ee67455d66bdbc22422a2a0b` (SHA-256). The 77 RPM hashes and the build IDs of the main binaries are in [`evidence/artifacts.txt`](evidence/artifacts.txt); no RPM is published here.
+
+## What this does not show
+
+- No install in a live dom0, and no check of dom0's package versions. The stock comparison used the R4.3 repositories as read on 2026-12-09 at 05:22 UTC: current-testing for xen and kernel-latest, current for libvirt and qubes-core-dom0.
+- No dependency solve of `--action=upgrade` against a real dom0 rpmdb, and no downgrade back to the stock packages.
+- A newer stock build (for example xen 4.19.6-8 or kernel-latest 7.3.8) replaces a lab package at the next dom0 update.
+- The R4.3.2 ISO has xen 4.19.5-2 and qubes-core-dom0 4.3.51, and `--disablerepo='*'` hides the Qubes repositories: update dom0 first with its normal repositories, including current-testing for xen 4.19.6-7.
+- No independent review: the lane carries no patch and makes no security claim.
+
+## Reproduce
+
+On the build host, in the pkg lane directory `/srv/qubes-lab/runs/lending.QfgOPc8i/pkg` (its `builder/` is this directory's `builder/`, with qubes-builderv2 checked out at the pin below as `builder/qubes-builderv2`):
+
+```sh
+CPUS=6 builder/bin/run-chain.sh NAME qubes-vmm-xen qubes-linux-kernel qubes-core-libvirt qubes-core-admin
+builder/bin/publish-repo.sh repo/dom0-fc41 rpms     # sign with the lab key, createrepo_c, sign repomd.xml
+builder/bin/check-repo.sh                           # writes evidence/checks-summary.txt
+```
+
+[`builder/README.md`](builder/README.md), "Building patched packages", describes the same chain for patched trees with `DIST_TAG=virtgpulab1.fc41`.
+
+## Source pins
+
+| | |
+|---|---|
+| Tags and commits | the table above, read 2026-12-09; signatures checked as each `.qubesbuilder` requires (logs in the receipt) |
+| qubes-builderv2 | `12fc331b832e7384ceeba902a2af6978464857cc` (2026-12-01), mounted read-only |
+| Build root | Fedora 41 `fedora@sha256:893f7eef...`, the Qubes R4.3 dom0 release ([`builder/Containerfile`](builder/Containerfile)); image `localhost/lending-pkg-rpmbuild` (`1f8f6a26c8c4`) |
+| R4.3.2 ISO | SHA-256 `13bc750b4635939acf68e37994c57e200e2a0035e6ad43fc917d239fdc726776`, good signature by the Qubes OS Release 4.3 Signing Key ([`evidence/iso-provenance.txt`](evidence/iso-provenance.txt)) |
