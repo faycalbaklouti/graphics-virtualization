@@ -1,0 +1,27 @@
+[
+ {
+  "name": "m26-kconfig-allows-module",
+  "file": "drivers/xen/Kconfig",
+  "old": "\tdepends on XEN_GNTDEV=y && KUNIT=y",
+  "new": "\tdepends on XEN_GNTDEV && KUNIT=y",
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1,
+  "killers": [
+   "kconfig-check"
+  ]
+ },
+ {
+  "name": "m27-ioctl-tests-not-skipped-in-pv",
+  "file": "drivers/xen/tests/gntdev_kunit.c",
+  "old": "\tif (xen_pv_domain())",
+  "new": "\tif (0)",
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1,
+  "killers": [
+   "gntdev_test_restrict_once",
+   "gntdev_test_dmabuf_exp"
+  ]
+ }
+]

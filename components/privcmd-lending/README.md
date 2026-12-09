@@ -86,6 +86,7 @@ struct privcmd_lend_slot {
 - Nothing ran in Qubes or on bare metal, and no GPU driver's memory has been lent.
 - `lend_test_revoke_contract` cannot fail on round 2, because privcmd's revoke handling did not change. Mutants M17-M20 show that it can fail.
 - The interface numbers are a draft: Xen has not merged the lending series.
+- This series and the [gntdev domain restriction series](../gntdev-restrict/README.md) each add a new `drivers/xen/.kunitconfig`. A tree that carries both needs one merged file.
 
 ## Reviews
 

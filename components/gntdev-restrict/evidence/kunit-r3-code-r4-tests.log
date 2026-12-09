@@ -1,0 +1,67 @@
+$ cd /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r3t && ./tools/testing/kunit/kunit.py run --arch=x86_64 --kunitconfig=drivers/xen --jobs=6 --timeout=300 --build_dir=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r4-kunit-r3t 
+# tree: /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r3t 4e96f23ad6b072139617f2e66e7de2588c3f45d1, 1 modified files
+# modified:  M drivers/xen/tests/gntdev_kunit.c
+[12:02:28] Configuring KUnit Kernel ...
+Generating .config ...
+Populating config with:
+$ make ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r4-kunit-r3t olddefconfig
+[12:02:30] Building KUnit Kernel ...
+Populating config with:
+$ make ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r4-kunit-r3t olddefconfig
+Building with:
+$ make all compile_commands.json scripts_gdb ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r4-kunit-r3t --jobs=6
+[12:04:27] Starting KUnit Kernel (1/1)...
+[12:04:27] ============================================================
+Running tests with:
+$ qemu-system-x86_64 -nodefaults -m 1024 -kernel /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r4-kunit-r3t/arch/x86/boot/bzImage -append 'kunit.enable=1 console=ttyS0 kunit_shutdown=reboot' -no-reboot -nographic -accel kvm -accel hvf -accel tcg -serial stdio -bios qboot.rom
+[12:04:28] ========== xen_gntdev_restrict_check (2 subtests) ==========
+[12:04:28] [PASSED] gntdev_test_domid_allowed
+[12:04:28] [PASSED] gntdev_test_copy_seg_allowed
+[12:04:28] ============ [PASSED] xen_gntdev_restrict_check ============
+[12:04:28] ========= xen_gntdev_restrict_ioctl (15 subtests) ==========
+[12:04:28] [PASSED] gntdev_test_restrict_once
+[12:04:28] [PASSED] gntdev_test_restrict_invalid
+[12:04:28] [PASSED] gntdev_test_map_restricted
+[12:04:28] [PASSED] gntdev_test_map_unrestricted
+[12:04:28] [PASSED] gntdev_test_restrict_waits
+[12:04:29] [PASSED] gntdev_test_locked_requests
+[12:05:19] input: ImExPS/2 Generic Explorer Mouse as /devices/platform/i8042/serio1/input/input2
+[12:05:19]     # gntdev_test_unlocked_requests: EXPECTATION FAILED at drivers/xen/tests/gntdev_kunit.c:630
+[12:05:19]     Expected gntdev_test_thread_restricting(t) to be true, but is false
+[12:05:19] 
+[12:05:19] request 0x104701 waited for restrict_sem
+[12:05:19]     # gntdev_test_unlocked_requests: EXPECTATION FAILED at drivers/xen/tests/gntdev_kunit.c:630
+[12:05:19]     Expected gntdev_test_thread_restricting(t) to be true, but is false
+[12:05:19] 
+[12:05:19] request 0x184702 waited for restrict_sem
+[12:05:19]     # gntdev_test_unlocked_requests: EXPECTATION FAILED at drivers/xen/tests/gntdev_kunit.c:630
+[12:05:19]     Expected gntdev_test_thread_restricting(t) to be true, but is false
+[12:05:19] 
+[12:05:19] request 0x44703 waited for restrict_sem
+[12:05:19]     # gntdev_test_unlocked_requests: EXPECTATION FAILED at drivers/xen/tests/gntdev_kunit.c:630
+[12:05:19]     Expected gntdev_test_thread_restricting(t) to be true, but is false
+[12:05:19] 
+[12:05:19] request 0x8470a waited for restrict_sem
+[12:05:19]     # gntdev_test_unlocked_requests: EXPECTATION FAILED at drivers/xen/tests/gntdev_kunit.c:630
+[12:05:19]     Expected gntdev_test_thread_restricting(t) to be true, but is false
+[12:05:19] 
+[12:05:19] request 0x8470c waited for restrict_sem
+[12:05:19]     # gntdev_test_unlocked_requests: Test should be marked slow (runtime: 51.006944120s)
+[12:05:19] [FAILED] gntdev_test_unlocked_requests
+[12:05:19] [PASSED] gntdev_test_copy_restricted
+[12:05:19] [PASSED] gntdev_test_copy_unrestricted
+[12:05:19] [PASSED] gntdev_test_copy_seg_recheck
+[12:05:19] [PASSED] gntdev_test_copy_killed
+[12:05:19] [PASSED] gntdev_test_notify_restricted
+[12:05:19] [PASSED] gntdev_test_notify_unrestricted
+[12:05:19] [PASSED] gntdev_test_dmabuf_exp
+[12:05:19] [PASSED] gntdev_test_dmabuf_imp
+[12:05:19]     # module: xen_gntdev
+[12:05:19] # xen_gntdev_restrict_ioctl: pass:14 fail:1 skip:0 total:15
+[12:05:19] # Totals: pass:14 fail:1 skip:0 total:15
+[12:05:19] ============ [FAILED] xen_gntdev_restrict_ioctl ============
+[12:05:19] ============================================================
+[12:05:19] Testing complete. Ran 17 tests: passed: 16, failed: 1
+[12:05:19] Elapsed time: 171.566s total, 2.574s configuring, 116.882s building, 51.975s running
+
+exit_status=1

@@ -1,0 +1,397 @@
+[
+ {
+  "name": "m01-restrict-no-early-eacces",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (READ_ONCE(priv->restrict_domid) != GNTDEV_UNRESTRICTED_DOMID)",
+  "new": "\tif (0)",
+  "killers": [
+   "gntdev_test_restrict_once"
+  ],
+  "occurrence": 2,
+  "count": 2,
+  "removed": 1
+ },
+ {
+  "name": "m02-restrict-accepts-domid-self",
+  "file": "drivers/xen/gntdev.c",
+  "old": "op.domid >= DOMID_FIRST_RESERVED",
+  "new": "op.domid > DOMID_FIRST_RESERVED",
+  "killers": [
+   "gntdev_test_restrict_invalid"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m03-restrict-accepts-dom0",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (op.domid == 0 || op.domid >= DOMID_FIRST_RESERVED)",
+  "new": "\tif (op.domid >= DOMID_FIRST_RESERVED)",
+  "killers": [
+   "gntdev_test_restrict_invalid"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m05-open-leaves-restriction-unset",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tpriv->restrict_domid = GNTDEV_UNRESTRICTED_DOMID;\n",
+  "new": "",
+  "killers": [
+   "gntdev_test_restrict_once",
+   "gntdev_test_map_unrestricted",
+   "gntdev_test_copy_unrestricted",
+   "gntdev_test_dmabuf_exp",
+   "gntdev_test_dmabuf_imp"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m06-map-checks-first-entry-only",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tfor (i = 0; i < op.count; i++) {",
+  "new": "\tfor (i = 0; i < 1; i++) {",
+  "killers": [
+   "gntdev_test_map_restricted"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m07-map-check-skipped",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\t\tif (!gntdev_domid_allowed(restrict_domid,",
+  "new": "\t\tif (0 && !gntdev_domid_allowed(restrict_domid,",
+  "killers": [
+   "gntdev_test_map_restricted"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m08-copy-first-pass-skipped",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (restrict_domid != GNTDEV_UNRESTRICTED_DOMID) {",
+  "new": "\tif (0) {",
+  "killers": [
+   "gntdev_test_copy_restricted"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m09-copy-first-pass-first-segment-only",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\t\tfor (i = 0; i < copy.count; i++) {",
+  "new": "\t\tfor (i = 0; i < 1 && i < copy.count; i++) {",
+  "killers": [
+   "gntdev_test_copy_restricted"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m10-copy-second-check-skipped",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (!gntdev_copy_seg_allowed(restrict_domid, seg))",
+  "new": "\tif (0)",
+  "killers": [
+   "gntdev_test_copy_seg_recheck"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m11-copy-dest-side-ignored",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif ((seg->flags & GNTCOPY_dest_gref) &&",
+  "new": "\tif (0 &&",
+  "killers": [
+   "gntdev_test_copy_seg_allowed",
+   "gntdev_test_copy_restricted",
+   "gntdev_test_copy_seg_recheck"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m12-copy-source-flag-ignored",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif ((seg->flags & GNTCOPY_source_gref) &&",
+  "new": "\tif (1 &&",
+  "killers": [
+   "gntdev_test_copy_seg_allowed",
+   "gntdev_test_copy_restricted"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m13-dmabuf-export-check-skipped",
+  "file": "drivers/xen/gntdev-dmabuf.c",
+  "old": "\tif (!gntdev_domid_allowed(READ_ONCE(priv->restrict_domid), op.domid))",
+  "new": "\tif (0)",
+  "killers": [
+   "gntdev_test_dmabuf_exp"
+  ],
+  "occurrence": 1,
+  "count": 2,
+  "removed": 1
+ },
+ {
+  "name": "m14-dmabuf-import-check-skipped",
+  "file": "drivers/xen/gntdev-dmabuf.c",
+  "old": "\tif (!gntdev_domid_allowed(READ_ONCE(priv->restrict_domid), op.domid))",
+  "new": "\tif (0)",
+  "killers": [
+   "gntdev_test_dmabuf_imp"
+  ],
+  "occurrence": 2,
+  "count": 2,
+  "removed": 1
+ },
+ {
+  "name": "m15-check-allows-every-domain",
+  "file": "drivers/xen/gntdev-common.h",
+  "old": "\treturn restrict_domid == GNTDEV_UNRESTRICTED_DOMID ||",
+  "new": "\treturn true ||",
+  "killers": [
+   "gntdev_test_domid_allowed"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m16-check-compares-16-bits",
+  "file": "drivers/xen/gntdev-common.h",
+  "old": "\t       domid == restrict_domid;",
+  "new": "\t       (domid_t)domid == restrict_domid;",
+  "killers": [
+   "gntdev_test_domid_allowed",
+   "gntdev_test_map_restricted",
+   "gntdev_test_dmabuf_exp"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m20-notify-allowed-when-restricted",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (READ_ONCE(priv->restrict_domid) != GNTDEV_UNRESTRICTED_DOMID)",
+  "new": "\tif (0)",
+  "killers": [
+   "gntdev_test_notify_restricted"
+  ],
+  "occurrence": 1,
+  "count": 2,
+  "removed": 1
+ },
+ {
+  "name": "m21-notify-refused-when-unrestricted",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (READ_ONCE(priv->restrict_domid) != GNTDEV_UNRESTRICTED_DOMID)",
+  "new": "\tif (1)",
+  "killers": [
+   "gntdev_test_notify_unrestricted"
+  ],
+  "occurrence": 1,
+  "count": 2,
+  "removed": 1
+ },
+ {
+  "name": "m22-requests-without-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\t\tif (down_read_killable(&priv->restrict_sem))\n\t\t\treturn -EINTR;\n\t\tret = __gntdev_ioctl(priv, cmd, ptr);\n\t\tup_read(&priv->restrict_sem);",
+  "new": "\t\tret = __gntdev_ioctl(priv, cmd, ptr);",
+  "killers": [
+   "gntdev_test_restrict_waits",
+   "gntdev_test_locked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 3
+ },
+ {
+  "name": "m23-restrict-without-write-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (down_write_killable(&priv->restrict_sem))\n\t\treturn -EINTR;\n\t/* Set once: a racing second restriction fails like a later one. */\n\tif (priv->restrict_domid != GNTDEV_UNRESTRICTED_DOMID)\n\t\tret = -EACCES;\n\telse\n\t\tWRITE_ONCE(priv->restrict_domid, op.domid);\n\tup_write(&priv->restrict_sem);",
+  "new": "\t/* Set once: a racing second restriction fails like a later one. */\n\tif (priv->restrict_domid != GNTDEV_UNRESTRICTED_DOMID)\n\t\tret = -EACCES;\n\telse\n\t\tWRITE_ONCE(priv->restrict_domid, op.domid);",
+  "killers": [
+   "gntdev_test_restrict_waits"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 3
+ },
+ {
+  "name": "m24-copy-check-ignores-fatal-signal",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\t\t\tif (fatal_signal_pending(current))",
+  "new": "\t\t\tif (0)",
+  "killers": [
+   "gntdev_test_copy_killed"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m25-restrict-set-once-check-inverted",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tif (priv->restrict_domid != GNTDEV_UNRESTRICTED_DOMID)",
+  "new": "\tif (priv->restrict_domid == GNTDEV_UNRESTRICTED_DOMID)",
+  "killers": [
+   "gntdev_test_restrict_once"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m28-exp-wait-released-takes-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "new": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n\tcase IOCTL_GNTDEV_DMABUF_EXP_WAIT_RELEASED:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "killers": [
+   "gntdev_test_unlocked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 0
+ },
+ {
+  "name": "m29-imp-release-takes-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "new": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n\tcase IOCTL_GNTDEV_DMABUF_IMP_RELEASE:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "killers": [
+   "gntdev_test_unlocked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 0
+ },
+ {
+  "name": "m30-every-request-takes-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tswitch (cmd) {\n\tcase IOCTL_GNTDEV_RESTRICT_DOMID:",
+  "new": "\tswitch (cmd == IOCTL_GNTDEV_RESTRICT_DOMID ? cmd : IOCTL_GNTDEV_MAP_GRANT_REF) {\n\tcase IOCTL_GNTDEV_RESTRICT_DOMID:",
+  "killers": [
+   "gntdev_test_unlocked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m31-unmap-takes-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "new": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n\tcase IOCTL_GNTDEV_UNMAP_GRANT_REF:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "killers": [
+   "gntdev_test_unlocked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 0
+ },
+ {
+  "name": "m32-get-offset-takes-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "new": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n\tcase IOCTL_GNTDEV_GET_OFFSET_FOR_VADDR:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "killers": [
+   "gntdev_test_unlocked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 0
+ },
+ {
+  "name": "m33-unknown-request-takes-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "new": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n\tcase IOCTL_GNTDEV_SET_MAX_GRANTS:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "killers": [
+   "gntdev_test_unlocked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 0
+ },
+ {
+  "name": "m34-map-without-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_MAP_GRANT_REF:\n\tcase IOCTL_GNTDEV_SET_UNMAP_NOTIFY:\n",
+  "new": "\tcase IOCTL_GNTDEV_SET_UNMAP_NOTIFY:\n",
+  "killers": [
+   "gntdev_test_restrict_waits",
+   "gntdev_test_locked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m35-notify-without-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_SET_UNMAP_NOTIFY:\n\tcase IOCTL_GNTDEV_GRANT_COPY:\n",
+  "new": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n",
+  "killers": [
+   "gntdev_test_locked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m36-copy-without-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_GRANT_COPY:\n#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "new": "#ifdef CONFIG_XEN_GNTDEV_DMABUF\n",
+  "killers": [
+   "gntdev_test_locked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m37-exp-from-refs-without-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_DMABUF_EXP_FROM_REFS:\n\tcase IOCTL_GNTDEV_DMABUF_IMP_TO_REFS:\n#endif\n",
+  "new": "\tcase IOCTL_GNTDEV_DMABUF_IMP_TO_REFS:\n#endif\n",
+  "killers": [
+   "gntdev_test_locked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ },
+ {
+  "name": "m38-imp-to-refs-without-read-lock",
+  "file": "drivers/xen/gntdev.c",
+  "old": "\tcase IOCTL_GNTDEV_DMABUF_IMP_TO_REFS:\n#endif\n\t\tif (down_read_killable",
+  "new": "#endif\n\t\tif (down_read_killable",
+  "killers": [
+   "gntdev_test_locked_requests"
+  ],
+  "occurrence": 1,
+  "count": 1,
+  "removed": 1
+ }
+]

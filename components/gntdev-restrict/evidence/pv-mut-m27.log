@@ -1,0 +1,66 @@
+$ tr -d '\r' < /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/evidence/round4/pv-mut-m27.serial.log > /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/evidence/round4/pv-mut-m27.ktap.log && cd /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-mut-pv && ./tools/testing/kunit/kunit.py parse /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/evidence/round4/pv-mut-m27.ktap.log
+[12:22:45] ============================================================
+[12:22:45] ========== xen_gntdev_restrict_ioctl (1 subtest) ===========
+[12:22:45] [ERROR] Test: xen_gntdev_restrict_ioctl: missing expected subtest!
+[12:22:45] ------------[ cut here ]------------
+[12:22:45] WARNING: arch/x86/xen/multicalls.c:190 at xen_mc_flush+0x1a7/0x6d0, CPU#0: kunit_try_catch/42
+[12:22:45] CPU: 0 UID: 0 PID: 42 Comm: kunit_try_catch Tainted: G                 N  7.4.0-rc6-gaf3d1158edb3-dirty #1 PREEMPT(lazy)
+[12:22:45] Tainted: [N]=TEST
+[12:22:45] Hardware name: QEMU Standard PC (i440FX + PIIX, 1996), BIOS 1.17.0-10.fc44 06/10/2025
+[12:22:45] RIP: e030:xen_mc_flush+0x1a7/0x6d0
+[12:22:45] Code: 49 c1 e4 06 83 c0 01 4a 8b 54 23 18 48 c1 ea 3f 41 01 d0 44 39 d0 75 db 45 85 c0 0f 84 0d ff ff ff 4c 89 0c 24 4c 89 5c 24 08 <0f> 0b 65 8b 0d 78 ec 08 01 44 89 d2 44 89 c6 48 c7 c7 a0 b2 b7 81
+[12:22:45] RSP: e02b:ffffc900007c7c90 EFLAGS: 00010082
+[12:22:45] RAX: ffffffffffffffea RBX: ffff88807d416e00 RCX: 0000000000000001
+[12:22:45] RDX: 0000000000000000 RSI: 0000000000000002 RDI: ffff88807d417610
+[12:22:45] RBP: 0000000000000000 R08: 0000000000000001 R09: ffff8880fb0fb000
+[12:22:45] R10: 0000000000000001 R11: 0000000000000000 R12: 0000000000000001
+[12:22:45] R13: 0000000000010000 R14: 0000000000000000 R15: ffffc90000613c20
+[12:22:45] FS:  0000000000000000(0000) GS:ffff8880fb0fb000(0000) knlGS:0000000000000000
+[12:22:45] CS:  e030 DS: 0000 ES: 0000 CR0: 0000000080050033
+[12:22:45] CR2: ffffc90000400000 CR3: 0000000002fa8000 CR4: 0000000000050660
+[12:22:45] Call Trace:
+[12:22:45]  <TASK>
+[12:22:45]  ? srso_return_thunk+0x5/0x5f
+[12:22:45]  ? pcpu_alloc_noprof+0x4ec/0x890
+[12:22:45]  ? srso_return_thunk+0x5/0x5f
+[12:22:45]  xen_mc_issue+0x39/0xa0
+[12:22:45]  switch_mm_irqs_off+0x19a/0x480
+[12:22:45]  ? srso_return_thunk+0x5/0x5f
+[12:22:45]  ? __pfx_kunit_generic_run_threadfn_adapter+0x10/0x10
+[12:22:45]  kthread_use_mm+0x72/0xd0
+[12:22:45]  ? srso_return_thunk+0x5/0x5f
+[12:22:45]  kunit_attach_mm+0x6d/0xb0
+[12:22:45]  kunit_vm_mmap_init+0x35/0xd0
+[12:22:45]  __kunit_add_resource+0x2e/0x80
+[12:22:45]  kunit_vm_mmap+0x82/0xd0
+[12:22:45]  gntdev_test_init+0xf0/0x370
+[12:22:45]  ? __set_cpus_allowed_ptr_locked+0xd5/0x1f0
+[12:22:45]  kunit_try_run_case+0x71/0x120
+[12:22:45]  ? set_cpus_allowed_ptr+0x35/0x60
+[12:22:45]  ? __pfx_kunit_generic_run_threadfn_adapter+0x10/0x10
+[12:22:45]  kunit_generic_run_threadfn_adapter+0x1c/0x40
+[12:22:45]  kthread+0xeb/0x130
+[12:22:45]  ? __pfx_kthread+0x10/0x10
+[12:22:45]  ret_from_fork+0x133/0x220
+[12:22:45]  ? __pfx_kthread+0x10/0x10
+[12:22:45]  ? __pfx_kthread+0x10/0x10
+[12:22:45]  ret_from_fork_asm+0x1a/0x30
+[12:22:45]  </TASK>
+[12:22:45] ---[ end trace 0000000000000000 ]---
+[12:22:45] 1 of 1 multicall(s) failed: cpu 0
+[12:22:45]   call  1: op=26 arg=[ffff88807d417610] result=-22
+[12:22:45] input: ImExPS/2 Generic Explorer Mouse as /devices/platform/i8042/serio1/input/input2
+[12:22:45] input: AT Translated Set 2 keyboard as /devices/platform/i8042/serio0/input/input3
+[12:22:45] clocksource: Marking clocksource tsc unstable due to inter CPU skew
+[12:22:45] clocksource: CPU0       9995733826 < CPU1       9995746366 (cycles)
+[12:22:45] tsc: Marking TSC unstable due to clocksource watchdog
+[12:22:45] clocksource: Switched to clocksource xen
+[12:22:45] qemu-system-x86_64: terminating on signal 15 from pid 70207 (timeout)
+[12:22:45] exit_status=124
+[12:22:45] [CRASHED] 
+[12:22:45] [ERROR] Test: xen_gntdev_restrict_ioctl: missing subtest result line!
+[12:22:45] # module: xen_gntdev
+[12:22:45] =========== [CRASHED] xen_gntdev_restrict_ioctl ============
+[12:22:45] ============================================================
+[12:22:45] Testing complete. Ran 1 tests: crashed: 1, errors: 2
+exit_status=1

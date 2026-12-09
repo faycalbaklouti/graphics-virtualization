@@ -1,0 +1,1102 @@
+From af3d1158edb32ed7e42a9acdcc57fd1c6d3bd46e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:58:53 +0000
+Subject: [PATCH 2/2] xen/gntdev: add KUnit tests for
+ IOCTL_GNTDEV_RESTRICT_DOMID
+
+Test the domain restriction of the grant device without Xen.  gntdev.c
+includes the tests so they can call its file operations directly.  Test
+doubles stand in for the open file, for the misc device that
+gntdev_open() needs for DMA and, through KUnit static stubs, for
+gntdev_alloc_map(), which takes its pages from the Xen balloon, and for
+evtchn_get(), which needs the event channels of Xen.  evtchn_get() gets
+the line that a static stub needs, which compiles to nothing without
+CONFIG_KUNIT.  Copy, dma-buf and unmap notification requests are built
+to stop before any hypercall: a refused request with -EPERM, an allowed
+one with the error of the step after the domain check (-EFAULT from an
+inaccessible user page, -EBADF from a missing dma-buf file, -EINVAL from
+the evtchn_get() test double).
+
+The tests cover the domain check itself, set-once semantics and the
+error codes of IOCTL_GNTDEV_RESTRICT_DOMID, arrays that name another
+domain at each position for map and copy requests, the second check of
+each copy segment, both dma-buf directions, unmap notifications
+(refused on a restricted file, allowed on an unrestricted one) and
+unrestricted files.  One test sends a fatal signal to a restricted copy
+request before it checks its segments.
+
+Three tests make a request from a second thread.  In one, that thread
+restricts the file while a map request runs; it has a fatal signal
+pending, so it gets -EINTR instead of waiting for the request.  In the
+other two, the test holds the new semaphore for writing, as a
+restriction that waits for the running requests does: the five
+requests that read the restriction then get -EINTR from a pending
+fatal signal instead of waiting, and the other requests, the dma-buf
+release requests included, end within ten seconds.  Each of these
+tests waits for its thread to end before it ends.
+
+The tests need the driver built in: as a module, it fails to load
+without Xen before its tests can run.  In a Xen PV domain the ioctl
+tests skip themselves, because Xen refuses to load the page tables of
+the address space that kunit_vm_mmap() creates; the tests of the domain
+checks still run there.  drivers/xen/.kunitconfig enables lockdep,
+KASAN and UBSAN.  Run the tests with:
+
+  ./tools/testing/kunit/kunit.py run --arch=x86_64 \
+	--kunitconfig=drivers/xen
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ drivers/xen/.kunitconfig         |  13 +
+ drivers/xen/Kconfig              |  13 +
+ drivers/xen/events/events_base.c |   4 +
+ drivers/xen/gntdev.c             |   7 +
+ drivers/xen/tests/gntdev_kunit.c | 941 +++++++++++++++++++++++++++++++
+ 5 files changed, 978 insertions(+)
+ create mode 100644 drivers/xen/.kunitconfig
+ create mode 100644 drivers/xen/tests/gntdev_kunit.c
+
+diff --git a/drivers/xen/.kunitconfig b/drivers/xen/.kunitconfig
+new file mode 100644
+index 000000000..0d7714a6e
+--- /dev/null
++++ b/drivers/xen/.kunitconfig
+@@ -0,0 +1,13 @@
++CONFIG_KUNIT=y
++CONFIG_HYPERVISOR_GUEST=y
++CONFIG_PARAVIRT=y
++CONFIG_XEN=y
++CONFIG_XEN_GNTDEV=y
++CONFIG_XEN_GRANT_DMA_ALLOC=y
++CONFIG_XEN_GNTDEV_DMABUF=y
++CONFIG_XEN_GNTDEV_KUNIT_TEST=y
++CONFIG_DEBUG_KERNEL=y
++CONFIG_PROVE_LOCKING=y
++CONFIG_DEBUG_ATOMIC_SLEEP=y
++CONFIG_KASAN=y
++CONFIG_UBSAN=y
+diff --git a/drivers/xen/Kconfig b/drivers/xen/Kconfig
+index 32e35a858..d6fd4f6fc 100644
+--- a/drivers/xen/Kconfig
++++ b/drivers/xen/Kconfig
+@@ -153,6 +153,19 @@ config XEN_GNTDEV_DMABUF
+ 	  use and grant references coming from a foreign domain can be
+ 	  converted into a local dma-buf for local export.
+ 
++config XEN_GNTDEV_KUNIT_TEST
++	bool "KUnit tests for the grant device domain restriction" if !KUNIT_ALL_TESTS
++	depends on XEN_GNTDEV=y && KUNIT=y
++	default KUNIT_ALL_TESTS
++	help
++	  Builds KUnit tests for IOCTL_GNTDEV_RESTRICT_DOMID into the grant
++	  device driver.  They use test doubles instead of Xen, so they also
++	  run in a kernel that is not a Xen guest.  The driver must be built
++	  in: as a module, it would fail to load without Xen before its tests
++	  could run.
++
++	  If unsure, say N.
++
+ config XEN_GRANT_DEV_ALLOC
+ 	tristate "User-space grant reference allocator driver"
+ 	depends on XEN
+diff --git a/drivers/xen/events/events_base.c b/drivers/xen/events/events_base.c
+index fd16d652c..d219f559c 100644
+--- a/drivers/xen/events/events_base.c
++++ b/drivers/xen/events/events_base.c
+@@ -39,6 +39,8 @@
+ #include <linux/atomic.h>
+ #include <linux/ktime.h>
+ 
++#include <kunit/static_stub.h>
++
+ #ifdef CONFIG_X86
+ #include <asm/cpuid/api.h>
+ #include <asm/desc.h>
+@@ -1597,6 +1599,8 @@ int evtchn_get(evtchn_port_t evtchn)
+ 	struct irq_info *info;
+ 	int err = -ENOENT;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(evtchn_get, evtchn);
++
+ 	if (evtchn >= xen_evtchn_max_channels())
+ 		return -EINVAL;
+ 
+diff --git a/drivers/xen/gntdev.c b/drivers/xen/gntdev.c
+index 8847e7d1c..5ae2dd373 100644
+--- a/drivers/xen/gntdev.c
++++ b/drivers/xen/gntdev.c
+@@ -22,6 +22,7 @@
+ 
+ #define pr_fmt(fmt) "xen:" KBUILD_MODNAME ": " fmt
+ 
++#include <kunit/static_stub.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+@@ -141,6 +142,8 @@ struct gntdev_grant_map *gntdev_alloc_map(struct gntdev_priv *priv, int count,
+ 	struct gntdev_grant_map *add;
+ 	int i;
+ 
++	KUNIT_STATIC_STUB_REDIRECT(gntdev_alloc_map, priv, count, dma_flags);
++
+ 	add = kzalloc_obj(*add);
+ 	if (NULL == add)
+ 		return NULL;
+@@ -1353,3 +1356,7 @@ module_init(gntdev_init);
+ module_exit(gntdev_exit);
+ 
+ /* ------------------------------------------------------------------ */
++
++#ifdef CONFIG_XEN_GNTDEV_KUNIT_TEST
++#include "tests/gntdev_kunit.c"
++#endif
+diff --git a/drivers/xen/tests/gntdev_kunit.c b/drivers/xen/tests/gntdev_kunit.c
+new file mode 100644
+index 000000000..8ddb8e6c6
+--- /dev/null
++++ b/drivers/xen/tests/gntdev_kunit.c
+@@ -0,0 +1,941 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * KUnit tests for IOCTL_GNTDEV_RESTRICT_DOMID.
++ *
++ * gntdev.c includes this file, so the tests can call the driver's file
++ * operations.  They run without Xen.  Test doubles stand in for the open
++ * file, for the misc device that gntdev_open() needs, for
++ * gntdev_alloc_map(), which would take pages from the Xen balloon, and for
++ * evtchn_get(), which needs the event channels of Xen.  The other requests
++ * are built to stop before the driver makes a hypercall: a refused request
++ * with -EPERM, an allowed one with the error of the step after the domain
++ * check.  Some tests make a request from a second thread while the test, or
++ * a request of the test, holds restrict_sem.  Each of them waits for that
++ * thread to end before it ends.
++ */
++
++#include <kunit/device.h>
++#include <kunit/static_stub.h>
++#include <kunit/test.h>
++#include <linux/kthread.h>
++#include <linux/sched/signal.h>
++
++#define TEST_DOMID	5
++#define OTHER_DOMID	6
++#define TEST_PORT	7
++#define STATUS_UNTOUCHED	0x5a5a
++#define INDEX_UNWRITTEN	0x5a5a5000ULL
++
++/*
++ * A second thread that makes one request, cmd with arg, on the file of the
++ * test and in its address space.  If killed, it has a fatal signal pending,
++ * so a request that has to wait for restrict_sem gives up at once with
++ * -EINTR instead of waiting.
++ */
++struct gntdev_test_thread {
++	unsigned int cmd;
++	void __user *arg;
++	bool killed;
++	struct file *file;
++	struct mm_struct *mm;
++	bool started;
++	struct completion done;
++	long ret;
++};
++
++struct gntdev_test {
++	struct file *file;
++	struct gntdev_priv *priv;
++	void __user *buf;
++	void __user *noaccess;
++	bool own_dev;
++	int evtchn_gets;
++	evtchn_port_t evtchn_port;
++	struct gntdev_test_thread thread;
++	bool done_during_request;
++};
++
++/* Test double for gntdev_alloc_map(): a map without pages. */
++static struct gntdev_grant_map *
++gntdev_test_alloc_map(struct gntdev_priv *priv, int count, int dma_flags)
++{
++	struct gntdev_grant_map *map = kzalloc_obj(*map);
++
++	if (!map)
++		return NULL;
++	map->grants = kvcalloc(count, sizeof(map->grants[0]), GFP_KERNEL);
++	if (!map->grants) {
++		kfree(map);
++		return NULL;
++	}
++	map->count = count;
++	refcount_set(&map->users, 1);
++	return map;
++}
++
++/*
++ * complete_all() leaves the completion done, so that both a bounded wait
++ * and gntdev_test_thread_join() see that the thread has ended.
++ */
++static int gntdev_test_thread_fn(void *data)
++{
++	struct gntdev_test_thread *th = data;
++
++	if (th->killed) {
++		allow_signal(SIGKILL);
++		send_sig(SIGKILL, current, 1);
++	}
++	kthread_use_mm(th->mm);
++	th->ret = gntdev_ioctl(th->file, th->cmd, (unsigned long)th->arg);
++	kthread_unuse_mm(th->mm);
++	flush_signals(current);
++	complete_all(&th->done);
++	return 0;
++}
++
++/*
++ * Start the second thread with the request in t->thread.  The thread uses
++ * the file, the address space and t->thread of the test, so the test must
++ * call gntdev_test_thread_join() before it ends, and nothing may end the
++ * test early in between, as a failed KUnit assertion would.
++ */
++static void gntdev_test_thread_start(struct gntdev_test *t)
++{
++	struct gntdev_test_thread *th = &t->thread;
++	struct task_struct *k;
++
++	th->file = t->file;
++	th->mm = current->mm;
++	init_completion(&th->done);
++	th->started = true;
++	k = kthread_run(gntdev_test_thread_fn, th, "gntdev_kunit");
++	if (IS_ERR(k)) {
++		th->ret = PTR_ERR(k);
++		complete_all(&th->done);
++	}
++}
++
++/*
++ * Wait for the second thread to end, without a time limit: the caller no
++ * longer holds anything that the thread may wait for.
++ */
++static void gntdev_test_thread_join(struct gntdev_test *t)
++{
++	if (t->thread.started)
++		wait_for_completion(&t->thread.done);
++}
++
++/*
++ * Test double for gntdev_alloc_map(): before it allocates the map, the
++ * request starts the second thread, which restricts the file, and waits
++ * for that thread for at most ten seconds.  It cannot wait longer: the
++ * request holds restrict_sem, which the thread may wait for.
++ */
++static struct gntdev_grant_map *
++gntdev_test_alloc_map_restrict(struct gntdev_priv *priv, int count,
++			       int dma_flags)
++{
++	struct gntdev_test *t = kunit_get_current_test()->priv;
++
++	gntdev_test_thread_start(t);
++	t->done_during_request = wait_for_completion_timeout(&t->thread.done,
++							     10 * HZ);
++	return gntdev_test_alloc_map(priv, count, dma_flags);
++}
++
++/* Test double for evtchn_get(), which needs Xen: count calls, bind nothing. */
++static int gntdev_test_evtchn_get(evtchn_port_t port)
++{
++	struct gntdev_test *t = kunit_get_current_test()->priv;
++
++	t->evtchn_gets++;
++	t->evtchn_port = port;
++	return -EINVAL;
++}
++
++static int gntdev_test_init(struct kunit *test)
++{
++	struct gntdev_test *t;
++	unsigned long addr;
++
++	/*
++	 * In a Xen PV domain, Xen refuses to load the page tables of the
++	 * address space that kunit_vm_mmap() creates, because nothing pins
++	 * them, so these tests cannot use user memory there.
++	 */
++	if (xen_pv_domain())
++		kunit_skip(test, "kunit_vm_mmap() does not work in a Xen PV domain");
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	test->priv = t;
++	KUNIT_ASSERT_NOT_NULL(test, t);
++
++	/* Test double for the misc device, which only a Xen domain registers. */
++	if (IS_ENABLED(CONFIG_XEN_GRANT_DMA_ALLOC) &&
++	    !gntdev_miscdev.this_device) {
++		struct device *dev = kunit_device_register(test, "gntdev_kunit");
++
++		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++		gntdev_miscdev.this_device = dev;
++		t->own_dev = true;
++	}
++
++	/* Test double for the open file: the driver only uses private_data. */
++	t->file = kunit_kzalloc(test, sizeof(*t->file), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t->file);
++	KUNIT_ASSERT_EQ(test, gntdev_open(NULL, t->file), 0);
++	t->priv = t->file->private_data;
++
++	addr = kunit_vm_mmap(test, NULL, 0, 2 * PAGE_SIZE,
++			     PROT_READ | PROT_WRITE,
++			     MAP_ANONYMOUS | MAP_PRIVATE, 0);
++	KUNIT_ASSERT_TRUE(test, addr && !IS_ERR_VALUE(addr));
++	KUNIT_ASSERT_EQ(test, kunit_vm_mmap(test, NULL, addr + PAGE_SIZE,
++					    PAGE_SIZE, PROT_NONE,
++					    MAP_ANONYMOUS | MAP_PRIVATE |
++					    MAP_FIXED, 0),
++			addr + PAGE_SIZE);
++	t->buf = (void __user *)addr;
++	t->noaccess = t->buf + PAGE_SIZE;
++
++	kunit_activate_static_stub(test, gntdev_alloc_map,
++				   gntdev_test_alloc_map);
++	kunit_activate_static_stub(test, evtchn_get, gntdev_test_evtchn_get);
++	return 0;
++}
++
++static void gntdev_test_exit(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++
++	if (t && t->priv)
++		gntdev_release(NULL, t->file);
++	if (t && t->own_dev)
++		gntdev_miscdev.this_device = NULL;
++}
++
++static long gntdev_test_ioctl(struct kunit *test, unsigned int cmd,
++			      void __user *arg)
++{
++	struct gntdev_test *t = test->priv;
++
++	return gntdev_ioctl(t->file, cmd, (unsigned long)arg);
++}
++
++static long gntdev_test_restrict(struct kunit *test, domid_t domid)
++{
++	struct ioctl_gntdev_restrict_domid op = { .domid = domid };
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_ASSERT_EQ(test, copy_to_user(t->buf, &op, sizeof(op)), 0);
++	return gntdev_test_ioctl(test, IOCTL_GNTDEV_RESTRICT_DOMID, t->buf);
++}
++
++static long gntdev_test_map(struct kunit *test, const u32 *domids,
++			    unsigned int count)
++{
++	struct ioctl_gntdev_map_grant_ref op = {
++		.count = count,
++		.index = INDEX_UNWRITTEN,
++	};
++	struct gntdev_test *t = test->priv;
++	struct ioctl_gntdev_map_grant_ref __user *u = t->buf;
++	struct ioctl_gntdev_grant_ref __user *refs = u->refs;
++	unsigned int i;
++
++	KUNIT_ASSERT_EQ(test, copy_to_user(u, &op, sizeof(op)), 0);
++	for (i = 0; i < count; i++) {
++		struct ioctl_gntdev_grant_ref ref = {
++			.domid = domids[i],
++			.ref = i + 1,
++		};
++
++		KUNIT_ASSERT_EQ(test,
++				copy_to_user(refs + i, &ref, sizeof(ref)), 0);
++	}
++	return gntdev_test_ioctl(test, IOCTL_GNTDEV_MAP_GRANT_REF, u);
++}
++
++static u64 gntdev_test_map_index(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++	struct ioctl_gntdev_map_grant_ref __user *u = t->buf;
++	u64 index;
++
++	KUNIT_ASSERT_EQ(test, get_user(index, &u->index), 0);
++	return index;
++}
++
++static struct gntdev_grant_copy_segment __user *
++gntdev_test_segs(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++
++	return t->buf + 64;
++}
++
++static long gntdev_test_copy(struct kunit *test,
++			     const struct gntdev_grant_copy_segment *segs,
++			     unsigned int count)
++{
++	struct ioctl_gntdev_grant_copy op = {
++		.count = count,
++		.segments = gntdev_test_segs(test),
++	};
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_ASSERT_EQ(test, copy_to_user(t->buf, &op, sizeof(op)), 0);
++	KUNIT_ASSERT_EQ(test, copy_to_user(op.segments, segs,
++					   count * sizeof(*segs)), 0);
++	return gntdev_test_ioctl(test, IOCTL_GNTDEV_GRANT_COPY, t->buf);
++}
++
++static s16 gntdev_test_status(struct kunit *test, unsigned int i)
++{
++	s16 status;
++
++	KUNIT_ASSERT_EQ(test,
++			get_user(status, &gntdev_test_segs(test)[i].status), 0);
++	return status;
++}
++
++static struct gntdev_grant_copy_segment
++gntdev_test_seg_from(domid_t domid, void __user *virt)
++{
++	return (struct gntdev_grant_copy_segment) {
++		.source.foreign = { .ref = 1, .domid = domid },
++		.dest.virt = virt,
++		.len = 8,
++		.flags = GNTCOPY_source_gref,
++		.status = STATUS_UNTOUCHED,
++	};
++}
++
++static struct gntdev_grant_copy_segment
++gntdev_test_seg_to(domid_t domid, void __user *virt)
++{
++	return (struct gntdev_grant_copy_segment) {
++		.source.virt = virt,
++		.dest.foreign = { .ref = 1, .domid = domid },
++		.len = 8,
++		.flags = GNTCOPY_dest_gref,
++		.status = STATUS_UNTOUCHED,
++	};
++}
++
++static struct gntdev_grant_copy_segment
++gntdev_test_seg_grefs(domid_t src, domid_t dst)
++{
++	return (struct gntdev_grant_copy_segment) {
++		.source.foreign = { .ref = 1, .domid = src },
++		.dest.foreign = { .ref = 2, .domid = dst },
++		.len = 8,
++		.flags = GNTCOPY_source_gref | GNTCOPY_dest_gref,
++		.status = STATUS_UNTOUCHED,
++	};
++}
++
++static void gntdev_test_domid_allowed(struct kunit *test)
++{
++	static const struct {
++		domid_t restrict_domid;
++		u32 domid;
++		bool allowed;
++	} cases[] = {
++		{ GNTDEV_UNRESTRICTED_DOMID, 0, true },
++		{ GNTDEV_UNRESTRICTED_DOMID, OTHER_DOMID, true },
++		{ GNTDEV_UNRESTRICTED_DOMID, DOMID_SELF, true },
++		{ GNTDEV_UNRESTRICTED_DOMID, 0x10000 | OTHER_DOMID, true },
++		{ TEST_DOMID, TEST_DOMID, true },
++		{ TEST_DOMID, OTHER_DOMID, false },
++		{ TEST_DOMID, 0, false },
++		{ TEST_DOMID, DOMID_SELF, false },
++		{ TEST_DOMID, GNTDEV_UNRESTRICTED_DOMID, false },
++		/* Map and dma-buf requests carry 32-bit domain IDs. */
++		{ TEST_DOMID, 0x10000 | TEST_DOMID, false },
++	};
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(cases); i++)
++		KUNIT_EXPECT_EQ_MSG(test,
++				    gntdev_domid_allowed(cases[i].restrict_domid,
++							 cases[i].domid),
++				    cases[i].allowed, "restrict %#x, domid %#x",
++				    cases[i].restrict_domid, cases[i].domid);
++}
++
++static void gntdev_test_copy_seg_allowed(struct kunit *test)
++{
++	struct gntdev_grant_copy_segment seg;
++
++	seg = gntdev_test_seg_grefs(TEST_DOMID, TEST_DOMID);
++	KUNIT_EXPECT_TRUE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++	seg = gntdev_test_seg_grefs(TEST_DOMID, OTHER_DOMID);
++	KUNIT_EXPECT_FALSE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++	seg = gntdev_test_seg_grefs(OTHER_DOMID, TEST_DOMID);
++	KUNIT_EXPECT_FALSE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++	KUNIT_EXPECT_TRUE(test, gntdev_copy_seg_allowed(GNTDEV_UNRESTRICTED_DOMID,
++							&seg));
++
++	/*
++	 * A local buffer names no domain, even if the bytes that would hold
++	 * a domain ID in a grant reference say otherwise.
++	 */
++	seg = gntdev_test_seg_from(TEST_DOMID, NULL);
++	seg.dest.foreign.domid = OTHER_DOMID;
++	KUNIT_EXPECT_TRUE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++	seg.source.foreign.domid = OTHER_DOMID;
++	KUNIT_EXPECT_FALSE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++
++	seg = gntdev_test_seg_to(TEST_DOMID, NULL);
++	seg.source.foreign.domid = OTHER_DOMID;
++	KUNIT_EXPECT_TRUE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++	seg.dest.foreign.domid = OTHER_DOMID;
++	KUNIT_EXPECT_FALSE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++
++	/* A local to local copy names none; it fails later with -EINVAL. */
++	seg.flags = 0;
++	KUNIT_EXPECT_TRUE(test, gntdev_copy_seg_allowed(TEST_DOMID, &seg));
++}
++
++static void gntdev_test_restrict_once(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_EXPECT_EQ(test, t->priv->restrict_domid,
++			GNTDEV_UNRESTRICTED_DOMID);
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_EXPECT_EQ(test, t->priv->restrict_domid, TEST_DOMID);
++
++	/* As with evtchn, any later call fails with -EACCES first. */
++	KUNIT_EXPECT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), -EACCES);
++	KUNIT_EXPECT_EQ(test, gntdev_test_restrict(test, OTHER_DOMID), -EACCES);
++	KUNIT_EXPECT_EQ(test, gntdev_test_restrict(test, 0), -EACCES);
++	KUNIT_EXPECT_EQ(test, gntdev_test_restrict(test,
++						   GNTDEV_UNRESTRICTED_DOMID),
++			-EACCES);
++	KUNIT_EXPECT_EQ(test, gntdev_test_ioctl(test,
++						IOCTL_GNTDEV_RESTRICT_DOMID,
++						t->noaccess), -EACCES);
++	KUNIT_EXPECT_EQ(test, t->priv->restrict_domid, TEST_DOMID);
++}
++
++static void gntdev_test_restrict_invalid(struct kunit *test)
++{
++	/* As with evtchn: domain 0 and every reserved domain ID. */
++	static const domid_t invalid[] = {
++		0, DOMID_SELF, DOMID_IO, DOMID_XEN, DOMID_COW, DOMID_INVALID,
++		DOMID_IDLE, GNTDEV_UNRESTRICTED_DOMID,
++	};
++	struct gntdev_test *t = test->priv;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(invalid); i++)
++		KUNIT_EXPECT_EQ_MSG(test, gntdev_test_restrict(test, invalid[i]),
++				    -EINVAL, "domid %#x", invalid[i]);
++	KUNIT_EXPECT_EQ(test, gntdev_test_ioctl(test,
++						IOCTL_GNTDEV_RESTRICT_DOMID,
++						t->noaccess), -EFAULT);
++
++	KUNIT_EXPECT_EQ(test, t->priv->restrict_domid,
++			GNTDEV_UNRESTRICTED_DOMID);
++	KUNIT_EXPECT_EQ(test,
++			gntdev_test_restrict(test, DOMID_FIRST_RESERVED - 1), 0);
++}
++
++static void gntdev_test_map_restricted(struct kunit *test)
++{
++	/* Each array names another domain once, at a different place. */
++	static const u32 refused[][3] = {
++		{ OTHER_DOMID, TEST_DOMID, TEST_DOMID },
++		{ TEST_DOMID, OTHER_DOMID, TEST_DOMID },
++		{ TEST_DOMID, TEST_DOMID, OTHER_DOMID },
++		{ TEST_DOMID, TEST_DOMID, 0x10000 | TEST_DOMID },
++		{ TEST_DOMID, TEST_DOMID, DOMID_SELF },
++	};
++	static const u32 allowed[] = { TEST_DOMID, TEST_DOMID, TEST_DOMID };
++	struct gntdev_test *t = test->priv;
++	struct gntdev_grant_map *map;
++	unsigned int i;
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++
++	for (i = 0; i < ARRAY_SIZE(refused); i++) {
++		KUNIT_EXPECT_EQ_MSG(test, gntdev_test_map(test, refused[i], 3),
++				    -EPERM, "array %u", i);
++		KUNIT_EXPECT_TRUE(test, list_empty(&t->priv->maps));
++		KUNIT_EXPECT_EQ(test, gntdev_test_map_index(test),
++				INDEX_UNWRITTEN);
++	}
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_map(test, allowed, 3), 0);
++	map = list_first_entry_or_null(&t->priv->maps,
++				       struct gntdev_grant_map, next);
++	KUNIT_ASSERT_NOT_NULL(test, map);
++	KUNIT_EXPECT_EQ(test, map->count, 3);
++	for (i = 0; i < 3; i++) {
++		KUNIT_EXPECT_EQ(test, map->grants[i].domid, TEST_DOMID);
++		KUNIT_EXPECT_EQ(test, map->grants[i].ref, i + 1);
++	}
++	KUNIT_EXPECT_EQ(test, gntdev_test_map_index(test),
++			(u64)map->index << PAGE_SHIFT);
++}
++
++static void gntdev_test_map_unrestricted(struct kunit *test)
++{
++	static const u32 any[] = {
++		0, OTHER_DOMID, DOMID_SELF, 0x10000 | TEST_DOMID,
++	};
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_EXPECT_EQ(test, gntdev_test_map(test, any, ARRAY_SIZE(any)), 0);
++	KUNIT_EXPECT_FALSE(test, list_empty(&t->priv->maps));
++
++	/* Restricting the file later keeps the maps inserted before. */
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_EXPECT_FALSE(test, list_empty(&t->priv->maps));
++}
++
++/*
++ * A request that started before the file was restricted cannot use another
++ * domain after IOCTL_GNTDEV_RESTRICT_DOMID has returned 0: the restriction
++ * waits for the request.  Here a second thread tries to restrict the file
++ * while a map request runs, after the request has read its header from user
++ * space and before it reads its grant references.
++ */
++static void gntdev_test_restrict_waits(struct kunit *test)
++{
++	static const u32 other[] = { OTHER_DOMID };
++	struct ioctl_gntdev_restrict_domid op = { .domid = TEST_DOMID };
++	struct gntdev_test *t = test->priv;
++	struct gntdev_test_thread *th = &t->thread;
++	long ret;
++
++	th->cmd = IOCTL_GNTDEV_RESTRICT_DOMID;
++	th->arg = t->buf + PAGE_SIZE - sizeof(op);
++	th->killed = true;
++	KUNIT_ASSERT_EQ(test, copy_to_user(th->arg, &op, sizeof(op)), 0);
++
++	kunit_activate_static_stub(test, gntdev_alloc_map,
++				   gntdev_test_alloc_map_restrict);
++	ret = gntdev_test_map(test, other, 1);
++	/* The request has released restrict_sem. */
++	gntdev_test_thread_join(t);
++	kunit_activate_static_stub(test, gntdev_alloc_map,
++				   gntdev_test_alloc_map);
++
++	/* A restriction set during the request must have refused it. */
++	KUNIT_EXPECT_FALSE(test, th->ret == 0 && ret != -EPERM);
++
++	/*
++	 * The second thread had to wait for the request, so its fatal signal
++	 * ended the call, the file stayed unrestricted and the map was added.
++	 */
++	KUNIT_EXPECT_TRUE(test, t->done_during_request);
++	KUNIT_EXPECT_EQ(test, th->ret, -EINTR);
++	KUNIT_EXPECT_EQ(test, ret, 0);
++	KUNIT_EXPECT_EQ(test, t->priv->restrict_domid,
++			GNTDEV_UNRESTRICTED_DOMID);
++	KUNIT_EXPECT_FALSE(test, list_empty(&t->priv->maps));
++
++	/* After the request, the restriction is set and applies. */
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_EXPECT_EQ(test, gntdev_test_map(test, other, 1), -EPERM);
++}
++
++/*
++ * Make the request in t->thread from the second thread while the test holds
++ * restrict_sem for writing, as a restriction that waits for the running
++ * requests does.  Returns whether the request ended within ten seconds,
++ * while restrict_sem was still held.  The thread has ended when this
++ * returns.
++ */
++static bool gntdev_test_thread_restricting(struct gntdev_test *t)
++{
++	unsigned long left;
++
++	down_write(&t->priv->restrict_sem);
++	gntdev_test_thread_start(t);
++	left = wait_for_completion_timeout(&t->thread.done, 10 * HZ);
++	up_write(&t->priv->restrict_sem);
++	gntdev_test_thread_join(t);
++	return left != 0;
++}
++
++/*
++ * The requests that read the restriction take restrict_sem for reading, so
++ * they wait while the restriction is being set.  The second thread has a
++ * fatal signal pending, so each of them gives up with -EINTR instead.
++ * Without restrict_sem, the all-zero arguments would end each of them at
++ * once with another result.
++ */
++static void gntdev_test_locked_requests(struct kunit *test)
++{
++	static const unsigned int cmds[] = {
++		IOCTL_GNTDEV_MAP_GRANT_REF,
++		IOCTL_GNTDEV_SET_UNMAP_NOTIFY,
++		IOCTL_GNTDEV_GRANT_COPY,
++#ifdef CONFIG_XEN_GNTDEV_DMABUF
++		IOCTL_GNTDEV_DMABUF_EXP_FROM_REFS,
++		IOCTL_GNTDEV_DMABUF_IMP_TO_REFS,
++#endif
++	};
++	struct gntdev_test *t = test->priv;
++	unsigned int i;
++
++	KUNIT_ASSERT_EQ(test, clear_user(t->buf, PAGE_SIZE), 0);
++	for (i = 0; i < ARRAY_SIZE(cmds); i++) {
++		t->thread.cmd = cmds[i];
++		t->thread.arg = t->buf;
++		t->thread.killed = true;
++		KUNIT_EXPECT_TRUE_MSG(test, gntdev_test_thread_restricting(t),
++				      "request %#x", cmds[i]);
++		KUNIT_EXPECT_EQ_MSG(test, t->thread.ret, -EINTR,
++				    "request %#x", cmds[i]);
++	}
++}
++
++/*
++ * The other requests create no grant access, so they do not take
++ * restrict_sem, and a restriction that is being set does not hold them up.
++ * IOCTL_GNTDEV_DMABUF_EXP_WAIT_RELEASED can wait for an
++ * IOCTL_GNTDEV_DMABUF_IMP_RELEASE: if both took restrict_sem, a restriction
++ * waiting for the first would make the second wait for it.  The all-zero
++ * arguments end each request at once: no map has index 0, the first
++ * mapping at or above address 0 is not a grant mapping, and no dma-buf of
++ * the file has descriptor 0.
++ */
++static void gntdev_test_unlocked_requests(struct kunit *test)
++{
++	static const struct {
++		unsigned int cmd;
++		long ret;
++	} reqs[] = {
++		{ IOCTL_GNTDEV_UNMAP_GRANT_REF, -ENOENT },
++		{ IOCTL_GNTDEV_GET_OFFSET_FOR_VADDR, -EINVAL },
++		{ IOCTL_GNTDEV_SET_MAX_GRANTS, -ENOIOCTLCMD },
++#ifdef CONFIG_XEN_GNTDEV_DMABUF
++		{ IOCTL_GNTDEV_DMABUF_EXP_WAIT_RELEASED, -ENOENT },
++		{ IOCTL_GNTDEV_DMABUF_IMP_RELEASE, -ENOENT },
++#endif
++	};
++	struct gntdev_test *t = test->priv;
++	unsigned int i;
++
++	KUNIT_ASSERT_EQ(test, clear_user(t->buf, PAGE_SIZE), 0);
++	for (i = 0; i < ARRAY_SIZE(reqs); i++) {
++		t->thread.cmd = reqs[i].cmd;
++		t->thread.arg = t->buf;
++		t->thread.killed = false;
++		KUNIT_EXPECT_TRUE_MSG(test, gntdev_test_thread_restricting(t),
++				      "request %#x waited for restrict_sem",
++				      reqs[i].cmd);
++		KUNIT_EXPECT_EQ_MSG(test, t->thread.ret, reqs[i].ret,
++				    "request %#x", reqs[i].cmd);
++	}
++}
++
++static void gntdev_test_copy_restricted(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++	struct gntdev_grant_copy_segment segs[2];
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++
++	/*
++	 * An allowed segment is processed: its status is set, then the
++	 * inaccessible local buffer stops the request before any hypercall.
++	 */
++	segs[0] = gntdev_test_seg_from(TEST_DOMID, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 1), -EFAULT);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), GNTST_okay);
++	segs[0] = gntdev_test_seg_to(TEST_DOMID, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 1), -EFAULT);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), GNTST_okay);
++
++	segs[0] = gntdev_test_seg_from(OTHER_DOMID, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 1), -EPERM);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), STATUS_UNTOUCHED);
++	segs[0] = gntdev_test_seg_to(OTHER_DOMID, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 1), -EPERM);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), STATUS_UNTOUCHED);
++
++	/* One refused segment refuses the request before any is processed. */
++	segs[0] = gntdev_test_seg_grefs(TEST_DOMID, TEST_DOMID);
++	segs[1] = gntdev_test_seg_grefs(TEST_DOMID, OTHER_DOMID);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 2), -EPERM);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), STATUS_UNTOUCHED);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 1), STATUS_UNTOUCHED);
++
++	segs[0] = gntdev_test_seg_from(TEST_DOMID, t->noaccess);
++	segs[1] = gntdev_test_seg_grefs(OTHER_DOMID, TEST_DOMID);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 2), -EPERM);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), STATUS_UNTOUCHED);
++
++	segs[0] = gntdev_test_seg_grefs(OTHER_DOMID, TEST_DOMID);
++	segs[1] = gntdev_test_seg_from(TEST_DOMID, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, segs, 2), -EPERM);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 1), STATUS_UNTOUCHED);
++}
++
++static void gntdev_test_copy_unrestricted(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++	struct gntdev_grant_copy_segment seg;
++
++	seg = gntdev_test_seg_from(OTHER_DOMID, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, &seg, 1), -EFAULT);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), GNTST_okay);
++	seg = gntdev_test_seg_to(DOMID_SELF, t->noaccess);
++	KUNIT_EXPECT_EQ(test, gntdev_test_copy(test, &seg, 1), -EFAULT);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), GNTST_okay);
++}
++
++/*
++ * gntdev_grant_copy_seg() checks the kernel's own copy of a segment again,
++ * as user space can change the segment after the first pass checked it.
++ */
++static void gntdev_test_copy_seg_recheck(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++	struct gntdev_grant_copy_segment seg;
++	struct gntdev_copy_batch *batch;
++	s16 __user *status = t->buf;
++
++	batch = kunit_kzalloc(test, sizeof(*batch), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, batch);
++	KUNIT_ASSERT_EQ(test, put_user(STATUS_UNTOUCHED, status), 0);
++
++	seg = gntdev_test_seg_grefs(TEST_DOMID, OTHER_DOMID);
++	KUNIT_EXPECT_EQ(test, gntdev_grant_copy_seg(batch, &seg, status,
++						    TEST_DOMID), -EPERM);
++	KUNIT_EXPECT_EQ(test, batch->nr_ops, 0);
++
++	/* Allowed segments are only queued here; the batch is never sent. */
++	seg = gntdev_test_seg_grefs(TEST_DOMID, TEST_DOMID);
++	KUNIT_EXPECT_EQ(test, gntdev_grant_copy_seg(batch, &seg, status,
++						    TEST_DOMID), 0);
++	KUNIT_EXPECT_EQ(test, batch->nr_ops, 1);
++	seg = gntdev_test_seg_grefs(OTHER_DOMID, OTHER_DOMID);
++	KUNIT_EXPECT_EQ(test, gntdev_grant_copy_seg(batch, &seg, status,
++						    GNTDEV_UNRESTRICTED_DOMID),
++			0);
++	KUNIT_EXPECT_EQ(test, batch->nr_ops, 2);
++}
++
++/*
++ * A restricted file reads every segment before it copies any.  Nothing has
++ * been done at that point, so a fatal signal ends the request with -EINTR.
++ */
++static void gntdev_test_copy_killed(struct kunit *test)
++{
++	/* Local to local: the copy itself refuses these with -EINVAL. */
++	const struct gntdev_grant_copy_segment local = {
++		.len = 8,
++		.status = STATUS_UNTOUCHED,
++	};
++	const struct gntdev_grant_copy_segment segs[] = { local, local };
++	struct ioctl_gntdev_grant_copy op = {
++		.count = ARRAY_SIZE(segs),
++		.segments = gntdev_test_segs(test),
++	};
++	struct gntdev_test *t = test->priv;
++	long ret;
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_ASSERT_EQ(test, copy_to_user(t->buf, &op, sizeof(op)), 0);
++	KUNIT_ASSERT_EQ(test, copy_to_user(op.segments, segs, sizeof(segs)), 0);
++
++	allow_signal(SIGKILL);
++	send_sig(SIGKILL, current, 1);
++	ret = gntdev_test_ioctl(test, IOCTL_GNTDEV_GRANT_COPY, t->buf);
++	flush_signals(current);
++	disallow_signal(SIGKILL);
++
++	KUNIT_EXPECT_EQ(test, ret, -EINTR);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 0), STATUS_UNTOUCHED);
++	KUNIT_EXPECT_EQ(test, gntdev_test_status(test, 1), STATUS_UNTOUCHED);
++
++	/* Without the signal, the same request reaches the copy. */
++	KUNIT_EXPECT_EQ(test, gntdev_test_ioctl(test, IOCTL_GNTDEV_GRANT_COPY,
++						t->buf), -EINVAL);
++}
++
++#ifdef CONFIG_XEN_GNTDEV_DMABUF
++/*
++ * The request ends where the accessible page ends, so an allowed request
++ * stops with -EFAULT when the driver reads its grant references.
++ */
++static long gntdev_test_exp(struct kunit *test, u32 domid)
++{
++	struct ioctl_gntdev_dmabuf_exp_from_refs op = {
++		.count = 2,
++		.domid = domid,
++	};
++	struct gntdev_test *t = test->priv;
++	void __user *u = t->noaccess - sizeof(op);
++
++	KUNIT_ASSERT_EQ(test, copy_to_user(u, &op, sizeof(op)), 0);
++	return gntdev_test_ioctl(test, IOCTL_GNTDEV_DMABUF_EXP_FROM_REFS, u);
++}
++
++static void gntdev_test_dmabuf_exp(struct kunit *test)
++{
++	KUNIT_EXPECT_EQ(test, gntdev_test_exp(test, OTHER_DOMID), -EFAULT);
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_EXPECT_EQ(test, gntdev_test_exp(test, TEST_DOMID), -EFAULT);
++	KUNIT_EXPECT_EQ(test, gntdev_test_exp(test, OTHER_DOMID), -EPERM);
++	KUNIT_EXPECT_EQ(test, gntdev_test_exp(test, 0x10000 | TEST_DOMID),
++			-EPERM);
++}
++
++/* No file has descriptor -1, so an allowed request stops with -EBADF. */
++static long gntdev_test_imp(struct kunit *test, u32 domid)
++{
++	struct ioctl_gntdev_dmabuf_imp_to_refs op = {
++		.fd = -1,
++		.count = 1,
++		.domid = domid,
++	};
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_ASSERT_EQ(test, copy_to_user(t->buf, &op, sizeof(op)), 0);
++	return gntdev_test_ioctl(test, IOCTL_GNTDEV_DMABUF_IMP_TO_REFS, t->buf);
++}
++
++static void gntdev_test_dmabuf_imp(struct kunit *test)
++{
++	KUNIT_EXPECT_EQ(test, gntdev_test_imp(test, OTHER_DOMID), -EBADF);
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_EXPECT_EQ(test, gntdev_test_imp(test, TEST_DOMID), -EBADF);
++	KUNIT_EXPECT_EQ(test, gntdev_test_imp(test, OTHER_DOMID), -EPERM);
++}
++#endif
++
++static long gntdev_test_notify(struct kunit *test, u64 index, u32 action)
++{
++	struct ioctl_gntdev_unmap_notify op = {
++		.index = index,
++		.action = action,
++		.event_channel_port = TEST_PORT,
++	};
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_ASSERT_EQ(test, copy_to_user(t->buf, &op, sizeof(op)), 0);
++	return gntdev_test_ioctl(test, IOCTL_GNTDEV_SET_UNMAP_NOTIFY, t->buf);
++}
++
++/* The only map of the file, which gntdev_test_map() inserted. */
++static struct gntdev_grant_map *gntdev_test_only_map(struct kunit *test)
++{
++	struct gntdev_test *t = test->priv;
++
++	KUNIT_ASSERT_TRUE(test, list_is_singular(&t->priv->maps));
++	return list_first_entry(&t->priv->maps, struct gntdev_grant_map, next);
++}
++
++/*
++ * A restricted file cannot set unmap notifications at all.  The request
++ * fails with -EPERM before its argument is read, takes no event channel
++ * reference and leaves the map unchanged.
++ */
++static void gntdev_test_notify_restricted(struct kunit *test)
++{
++	static const u32 allowed[] = { TEST_DOMID };
++	static const u32 actions[] = {
++		0,
++		UNMAP_NOTIFY_CLEAR_BYTE,
++		UNMAP_NOTIFY_SEND_EVENT,
++		UNMAP_NOTIFY_SEND_EVENT | UNMAP_NOTIFY_CLEAR_BYTE,
++	};
++	struct gntdev_test *t = test->priv;
++	struct gntdev_grant_map *map;
++	unsigned int i;
++	u64 index;
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_restrict(test, TEST_DOMID), 0);
++	KUNIT_ASSERT_EQ(test, gntdev_test_map(test, allowed, 1), 0);
++	index = gntdev_test_map_index(test);
++	map = gntdev_test_only_map(test);
++
++	for (i = 0; i < ARRAY_SIZE(actions); i++)
++		KUNIT_EXPECT_EQ_MSG(test, gntdev_test_notify(test, index + 3,
++							     actions[i]),
++				    -EPERM, "action %#x", actions[i]);
++	KUNIT_EXPECT_EQ(test, gntdev_test_ioctl(test,
++						IOCTL_GNTDEV_SET_UNMAP_NOTIFY,
++						t->noaccess), -EPERM);
++	KUNIT_EXPECT_EQ(test, t->evtchn_gets, 0);
++	KUNIT_EXPECT_EQ(test, map->notify.flags, 0);
++	KUNIT_EXPECT_EQ(test, map->notify.addr, 0);
++}
++
++/* Unrestricted files ask for events as before. */
++static void gntdev_test_notify_unrestricted(struct kunit *test)
++{
++	static const u32 other[] = { OTHER_DOMID };
++	struct gntdev_test *t = test->priv;
++	struct gntdev_grant_map *map;
++	u64 index;
++
++	KUNIT_ASSERT_EQ(test, gntdev_test_map(test, other, 1), 0);
++	index = gntdev_test_map_index(test);
++	map = gntdev_test_only_map(test);
++
++	/* evtchn_get() is called, and its test double refuses the port. */
++	KUNIT_EXPECT_EQ(test, gntdev_test_notify(test, index + 3,
++						 UNMAP_NOTIFY_SEND_EVENT),
++			-EINVAL);
++	KUNIT_EXPECT_EQ(test, t->evtchn_gets, 1);
++	KUNIT_EXPECT_EQ(test, t->evtchn_port, (evtchn_port_t)TEST_PORT);
++	KUNIT_EXPECT_EQ(test, map->notify.flags, 0);
++
++	KUNIT_EXPECT_EQ(test, gntdev_test_notify(test, index + 3,
++						 UNMAP_NOTIFY_CLEAR_BYTE),
++			0);
++	KUNIT_EXPECT_EQ(test, map->notify.flags, UNMAP_NOTIFY_CLEAR_BYTE);
++	KUNIT_EXPECT_EQ(test, map->notify.addr, 3);
++}
++
++static struct kunit_case gntdev_check_test_cases[] = {
++	KUNIT_CASE(gntdev_test_domid_allowed),
++	KUNIT_CASE(gntdev_test_copy_seg_allowed),
++	{}
++};
++
++static struct kunit_suite gntdev_check_test_suite = {
++	.name = "xen_gntdev_restrict_check",
++	.test_cases = gntdev_check_test_cases,
++};
++
++static struct kunit_case gntdev_ioctl_test_cases[] = {
++	KUNIT_CASE(gntdev_test_restrict_once),
++	KUNIT_CASE(gntdev_test_restrict_invalid),
++	KUNIT_CASE(gntdev_test_map_restricted),
++	KUNIT_CASE(gntdev_test_map_unrestricted),
++	KUNIT_CASE(gntdev_test_restrict_waits),
++	KUNIT_CASE(gntdev_test_locked_requests),
++	KUNIT_CASE(gntdev_test_unlocked_requests),
++	KUNIT_CASE(gntdev_test_copy_restricted),
++	KUNIT_CASE(gntdev_test_copy_unrestricted),
++	KUNIT_CASE(gntdev_test_copy_seg_recheck),
++	KUNIT_CASE(gntdev_test_copy_killed),
++	KUNIT_CASE(gntdev_test_notify_restricted),
++	KUNIT_CASE(gntdev_test_notify_unrestricted),
++#ifdef CONFIG_XEN_GNTDEV_DMABUF
++	KUNIT_CASE(gntdev_test_dmabuf_exp),
++	KUNIT_CASE(gntdev_test_dmabuf_imp),
++#endif
++	{}
++};
++
++static struct kunit_suite gntdev_ioctl_test_suite = {
++	.name = "xen_gntdev_restrict_ioctl",
++	.init = gntdev_test_init,
++	.exit = gntdev_test_exit,
++	.test_cases = gntdev_ioctl_test_cases,
++};
++
++kunit_test_suites(&gntdev_check_test_suite, &gntdev_ioctl_test_suite);
+-- 
+2.56.1
+
