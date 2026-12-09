@@ -67,3 +67,13 @@ On 2026-12-09 this recipe built the same release again on the AMD build host. It
 | The guest's kernel requirements in the built configuration | `KERNEL_GUEST_REQUIREMENTS_PASS` | [`guest-kernel-lending-requirements.txt`](../../evidence/guest-kernel-lending-requirements.txt) |
 
 This rebuild has not booted in a qube. Its `vmlinuz` booted as a PVH borrower with a busybox initrd under unpatched Xen staging in the [nested test bed](../../qa/xen-nested/README.md); its virtio drivers were not loaded there. The kernel and bundle files are not published here; [r43-vm-packages](../r43-vm-packages/README.md) packages them for dom0 as an extra VM kernel.
+
+## The kernel options check (round 3)
+
+Finding m2 of the round-2 review: the check enforced only `virtio_gpu.modeset=1`. The rule, as the orchestrator confirmed it: the bundle's `default-kernelopts-common.txt` must equal Qubes' stock VM kernel options plus exactly `virtio_gpu.modeset=1`, so the GPU qube keeps the stock `xen_privcmd.unrestricted` (see "Kernel options"). [`verify/kernel-requirements.sh`](verify/kernel-requirements.sh) now checks the SHA-256 of the stock package (`kernel-latest-qubes-vm-7.3.7-1.qubes.fc41.x86_64.rpm`, `d73694776afe97ec48008c760aa54a65694efb9ad7087939fb17c70b1dc2f03c`), reads its options and compares them with the bundle's as multisets. It needs a read-only mount, `/stock`, that holds the stock package. Round 2's version is `receipt.tar.xz: verify-round2/kernel-requirements.sh`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| 6 planted command lines and the delivered bundle, with round 2's and round 3's check | Round 2's check meets the rule in 2 of 7 cases, round 3's in 7 of 7. Round 3's check refuses `lockdown=none`, an added privcmd option, an option that Qubes' stock VM kernel does not have (`loglevel=7`), and a missing `xen_scrub_pages=0` or `xen_privcmd.unrestricted`. It passes the stock options plus `virtio_gpu.modeset=1`, and the delivered bundle | [`evidence/r3/m2-round2.txt`](evidence/r3/m2-round2.txt), [`evidence/r3/m2-round3.txt`](evidence/r3/m2-round3.txt), [`evidence/r3/m2-variants.txt`](evidence/r3/m2-variants.txt) |
+
+The bundle and its options are unchanged, and the bundle was not booted in round 3. The `qubes-virtgpu-vm-kernel` package was rebuilt from release 2's spec with 0 differences (`receipt.tar.xz: evidence/r3/vmkernel-r3-compare.txt`, where "round 1" means the repository's release 2 and "round 3" the rebuild). The check reads files only: nothing of it ran on Xen or in a qube. The guest lane's handoff is `../../qa/vk-nonce-present/receipt.tar.xz: HANDOFF.md`, section "m2: the kernel options rule (PLAN.md A23)".

@@ -1,0 +1,7 @@
+COMMAND: podman run --rm --network=none --cpus 2 --memory 4g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/mesa-round2:/old:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/mesa:/new:ro localhost/lending-guest-mesabuild:f44 bash -c set -euo pipefail; for s in old new; do mkdir -p /x/$s; cd /x/$s; rpm2cpio /$s/mesa-dxil-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm | cpio -id --quiet ./usr/lib64/libspirv_to_dxil.a; f=usr/lib64/libspirv_to_dxil.a; echo "$s: size $(stat -c %s $f), members $(ar t $f | wc -l), /root/rpmbuild $(grep -c -a /root/rpmbuild $f || true), /r3/bintop $(grep -c -a /r3/bintop $f || true)"; mkdir m; cd m; ar x ../$f; done; cd /x; n=0; for o in $(ls new/m); do cmp -s old/m/$o new/m/$o || { n=$((n+1)); [ $n -le 3 ] && echo "member differs: $o"; }; done; echo "members differing: $n" (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T16:50:33Z)
+old: size 109043804, members 371, /root/rpmbuild 2, /r3/bintop 0
+new: size 109043796, members 371, /root/rpmbuild 0, /r3/bintop 2
+member differs: strndup.c.o
+member differs: u_atomic.c.o
+members differing: 2
+EXIT=0 2026-12-09T16:50:34Z

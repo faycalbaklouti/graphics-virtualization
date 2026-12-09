@@ -912,7 +912,7 @@ static void show_sentinel(struct app *a)
 
 /* Reads the window back until it shows exactly the image of the nonce, for at most 10 s. Returns
  * false if an Expose event arrived first: the X server may have repainted part of the window. */
-static bool await_frame(struct app *a, uint32_t nonce)
+static bool await_frame(struct app *a, uint32_t nonce, bool verbose)
 {
     const uint64_t start = monotonic_ns();
     uint32_t wrong;
@@ -926,26 +926,40 @@ static bool await_frame(struct app *a, uint32_t nonce)
         if (ev && handle_event(a, ev))
             return false;
     }
-    fprintf(stderr, "%s: the window shows the image of nonce %u, %.1f ms after the GPU finished\n", prog, nonce,
-            (double)(monotonic_ns() - start) / 1e6);
+    if (verbose)
+        fprintf(stderr, "%s: the window shows the image of nonce %u, %.1f ms after the GPU finished\n", prog, nonce,
+                (double)(monotonic_ns() - start) / 1e6);
     return true;
+}
+
+/* Renders and presents the nonce's image, and returns once GetImage returns exactly that image for
+ * the window. An Expose event repaints the window's background, so the frame is presented again.
+ * Prints nothing unless verbose. */
+static void render_until_shown(struct app *a, uint32_t nonce, bool verbose)
+{
+    for (int attempt = 1;; attempt++) {
+        render_and_queue(a, nonce);
+        if (await_frame(a, nonce, verbose))
+            return;
+        if (attempt == 10)
+            die(RC_WINDOW, "the window was exposed during each of 10 presents of nonce %u", nonce);
+        if (verbose)
+            fprintf(stderr, "%s: presenting nonce %u again after an Expose event\n", prog, nonce);
+    }
 }
 
 /* Shows the sentinel, then renders and presents the nonce's image, and returns once GetImage
  * returns exactly that image for the window. Then the X server has this very frame: the window
- * showed the sentinel after every earlier frame, and no nonce's image equals the sentinel. An
- * Expose event repaints the window's background, so the frame is presented again. */
+ * showed the sentinel after every earlier frame, and no nonce's image equals the sentinel. The
+ * events queued before are handled first and their Expose events dropped: this frame covers the
+ * whole window, and a stale Expose must not repaint it after PRESENTED. */
 static void present(struct app *a, uint32_t nonce)
 {
-    for (int attempt = 1;; attempt++) {
-        show_sentinel(a);
-        render_and_queue(a, nonce);
-        if (await_frame(a, nonce))
-            break;
-        if (attempt == 10)
-            die(RC_WINDOW, "the window was exposed during each of 10 presents of nonce %u", nonce);
-        fprintf(stderr, "%s: presenting nonce %u again after an Expose event\n", prog, nonce);
-    }
+    xcb_generic_event_t *ev;
+    while ((ev = next_event(a, 0)))
+        handle_event(a, ev);
+    show_sentinel(a);
+    render_until_shown(a, nonce, true);
     xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(a->conn, xcb_get_geometry(a->conn, a->window), NULL);
     if (!g)
         die(RC_X11, "GetGeometry failed");
@@ -1000,8 +1014,9 @@ static void wait_for_ack(struct app *a, uint32_t nonce)
         while ((ev = next_event(a, 0)))
             redraw |= handle_event(a, ev);
         if (redraw) {
-            present(a, nonce);
-            fprintf(stderr, "%s: presented nonce %u again after an Expose event\n", prog, nonce);
+            /* Until the ACK the window must keep the frame announced as PRESENTED: repaint that
+             * frame, without the sentinel, and print nothing. */
+            render_until_shown(a, nonce, false);
             continue;
         }
         /* The WSI threads share this X connection and may queue our events, so look again within 200 ms. */

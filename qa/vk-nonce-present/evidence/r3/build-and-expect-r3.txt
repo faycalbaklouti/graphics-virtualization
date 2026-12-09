@@ -1,0 +1,173 @@
+COMMAND: podman run --rm --name lending-guest-r3-bae-r3 --network=none --cpus 2 --memory 4g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r3/trees/r3/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r3/bae/r3:/build localhost/lending-guest-clientbuild:f44 bash /src/tests/build-and-expect.sh (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T17:01:41Z)
+== toolchain
+gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3)
+Glslang Version: 11:16.2.0
+vulkan-headers-1.4.341.0-1.fc44.noarch
+vulkan-loader-devel-1.4.341.0-1.fc44.x86_64
+libxcb-devel-1.17.0-7.fc44.x86_64
+glslang-16.2.0-1.fc44.x86_64
+== release build: -std=c11 -Wall -Wextra -Werror -O2 -g
+$ make -C /build/release
+make: Entering directory '/build/release'
+glslangValidator -V --target-env vulkan1.2 --vn nonce_vert_spv -o nonce.vert.h nonce.vert
+nonce.vert
+glslangValidator -V --target-env vulkan1.2 --vn nonce_frag_spv -o nonce.frag.h nonce.frag
+nonce.frag
+cc -std=c11 -Wall -Wextra -Werror -O2 -g  -o vk-nonce-present vk-nonce-present.c \
+	 -lvulkan -lxcb
+make: Leaving directory '/build/release'
+exit status 0 (expected 0)
+== ASan/UBSan build
+$ make -C /build/asan CFLAGS=-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all LDFLAGS=-fsanitize=address,undefined
+make: Entering directory '/build/asan'
+glslangValidator -V --target-env vulkan1.2 --vn nonce_vert_spv -o nonce.vert.h nonce.vert
+nonce.vert
+glslangValidator -V --target-env vulkan1.2 --vn nonce_frag_spv -o nonce.frag.h nonce.frag
+nonce.frag
+cc -std=c11 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all  -o vk-nonce-present vk-nonce-present.c \
+	-fsanitize=address,undefined -lvulkan -lxcb
+make: Leaving directory '/build/asan'
+exit status 0 (expected 0)
+== negative control: one unused variable added to a copy must fail the -Werror build
+1
+$ make -C /build/werror-control
+make: Entering directory '/build/werror-control'
+glslangValidator -V --target-env vulkan1.2 --vn nonce_vert_spv -o nonce.vert.h nonce.vert
+nonce.vert
+glslangValidator -V --target-env vulkan1.2 --vn nonce_frag_spv -o nonce.frag.h nonce.frag
+nonce.frag
+cc -std=c11 -Wall -Wextra -Werror -O2 -g  -o vk-nonce-present vk-nonce-present.c \
+	 -lvulkan -lxcb
+vk-nonce-present.c:1086:12: error: 'werror_probe' defined but not used [-Werror=unused-variable]
+ 1086 | static int werror_probe;
+      |            ^~~~~~~~~~~~
+cc1: all warnings being treated as errors
+make: Leaving directory '/build/werror-control'
+make: *** [Makefile:9: vk-nonce-present] Error 1
+exit status 2 (expected 2)
+== TEST DOUBLE for present-checks.sh lavapipe, never shipped: radv-identity-shim.so
+$ cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -shared -o /build/shim/radv-identity-shim.so /src/tests/radv-identity-shim.c
+exit status 0 (expected 0)
+== binary
+readelf: Warning: Gap in build notes detected from 0x403077 to 0x403084
+    Build ID: 2e0ae773b1786b6b98f3cd86c33e4380688d76ee
+066cb3fe8c6c11ae7e82c9d06332178e2f9925b3a0706fc7bd3e1eadf6325c99  vk-nonce-present
+== --expect images for five nonces, including both ends of the range
+$ ./vk-nonce-present --expect 0
+exit status 0 (expected 0)
+$ ./vk-nonce-present --expect 1
+exit status 0 (expected 0)
+$ ./vk-nonce-present --expect 2
+exit status 0 (expected 0)
+$ ./vk-nonce-present --expect 3141592653
+exit status 0 (expected 0)
+$ ./vk-nonce-present --expect 4294967295
+exit status 0 (expected 0)
+74fc0044fe23b61e5069de7ea08c019809118fa150b1e83f2fe845bc8fbd5998  expect-0.ppm
+e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08  expect-1.ppm
+dc022d7583efb079d3ad6225bef811c1775dddc2b6b5f288d9e523a968fdbb22  expect-2.ppm
+c6a2c8f5728b8c107f5fd510d82ac4bdfa8930c0f6f54513b68658568cd8ace0  expect-3141592653.ppm
+e6db1219edd3d8514748e1fd2b2253878a18e9ea410f81ee2065707b36fb4260  expect-4294967295.ppm
+header:  P 6 \n 2 5 6 1 2 8 \n 2 5 5 \n
+ok: every file is the 15-byte P6 header plus 98304 bytes of 256x128 RGB
+distinct checksums: 5 of 5
+== same nonce again gives the same bytes (release and ASan/UBSan builds)
+ok: release build, second run identical
+ok: ASan/UBSan build identical, no sanitizer report
+== the separately written Python oracle produces the same bytes
+ok: nonce 0: nonce_oracle.py == vk-nonce-present --expect
+ok: nonce 1: nonce_oracle.py == vk-nonce-present --expect
+ok: nonce 2: nonce_oracle.py == vk-nonce-present --expect
+ok: nonce 3141592653: nonce_oracle.py == vk-nonce-present --expect
+ok: nonce 4294967295: nonce_oracle.py == vk-nonce-present --expect
+== pixel comparison: the right nonce matches, a wrong nonce and one changed byte are rejected
+$ python3 /src/nonce_oracle.py compare 3141592653 expect-3141592653.ppm
+0 of 32768 pixels differ from nonce 3141592653
+exit status 0 (expected 0)
+$ python3 /src/nonce_oracle.py compare 3141592654 expect-3141592653.ppm
+32768 of 32768 pixels differ from nonce 3141592654
+exit status 1 (expected 1)
+$ python3 /src/nonce_oracle.py compare 1 expect-2.ppm
+32768 of 32768 pixels differ from nonce 1
+exit status 1 (expected 1)
+$ python3 /src/nonce_oracle.py compare 1 expect-1-one-byte-off.ppm
+1 of 32768 pixels differ from nonce 1
+exit status 1 (expected 1)
+== usage errors
+$ ./vk-nonce-present --expect 4294967296
+usage: vk-nonce-present NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation.
+exit status 2 (expected 2)
+$ ./vk-nonce-present --expect -1
+usage: vk-nonce-present NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation.
+exit status 2 (expected 2)
+$ ./vk-nonce-present --expect 12abc
+usage: vk-nonce-present NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation.
+exit status 2 (expected 2)
+$ ./vk-nonce-present --expect 
+usage: vk-nonce-present NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation.
+exit status 2 (expected 2)
+$ ./vk-nonce-present
+usage: vk-nonce-present NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation.
+exit status 2 (expected 2)
+$ ./vk-nonce-present 5 x
+usage: vk-nonce-present NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation.
+exit status 2 (expected 2)
+== sentinel: no nonce's image equals the sentinel image (CPU proof with nonce_image.h)
+$ cc -std=c11 -Wall -Wextra -Werror -O2 -o /build/proof/sentinel-proof /src/tests/sentinel-proof.c
+exit status 0 (expected 0)
+$ /build/proof/sentinel-proof 0 1 2 7 3141592653 4294967295
+mix32: unmix32(mix32(v)) == v for 4294967296 of 4294967296 inputs
+control, even first multiplier: round trip fails, the check can fail (first failing input 0x00000001)
+so one nonce's 32768 pixels have distinct values, at most 256 of any one colour; the sentinel 0xff00ff image (all 32768 pixels one colour) equals no nonce's image
+nonce 0: 0 pixels of the sentinel colour, at most 2 pixels of any one colour
+nonce 1: 0 pixels of the sentinel colour, at most 2 pixels of any one colour
+nonce 2: 0 pixels of the sentinel colour, at most 2 pixels of any one colour
+nonce 7: 0 pixels of the sentinel colour, at most 2 pixels of any one colour
+nonce 3141592653: 0 pixels of the sentinel colour, at most 2 pixels of any one colour
+nonce 4294967295: 0 pixels of the sentinel colour, at most 2 pixels of any one colour
+SENTINEL_PROOF_PASS
+exit status 0 (expected 0)
+BUILD_AND_EXPECT_PASS
+EXIT=0 2026-12-09T17:01:48Z

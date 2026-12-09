@@ -13,13 +13,21 @@ Two patches to the `mesa.spec` inside Fedora's signed `mesa-26.2.8-1.fc44.src.rp
 
 `%autorelease -e amdvirtio1` was not used: it puts the suffix before the dist tag, and `26.2.8-1.amdvirtio1.fc44` sorts below Fedora's `26.2.8-1.fc44`.
 
-The packages are `26.2.8-1.fc44.amdvirtio1`; [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) lists the 13 binary RPMs, the debuginfo RPMs and the SRPM by SHA-256. They are not published here; [r43-vm-packages](../r43-vm-packages/README.md) signs them into a lab repository for the template. The driver libraries:
+The packages are `26.2.8-1.fc44.amdvirtio1`; [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) lists the 13 binary RPMs, the debuginfo RPMs and the SRPM of the round-3 rebuild by SHA-256; round 1's list is `receipt.tar.xz: rpms-SHA256SUMS-round1.txt`. They are not published here. [r43-vm-packages](../r43-vm-packages/README.md) signed round 1's packages into a lab repository for the template; the round-3 packages are unsigned and still have to be signed and published there. The driver libraries, as round 1 built them:
 
 | Library | GNU build ID | SHA-256 |
 |---|---|---|
 | `/usr/lib64/libvulkan_radeon.so` | `9f200293e7f25e0f1be6422cc352c701ab859565` | `261c6404f6f91e6f4c058da48d86ff1fdc1915fae47f3d91ddd6cadd7a4710e1` |
 | `/usr/lib64/libgallium-26.2.8.so` | `4ce9fbaacf717de5e468f685ccd2a2b831c5504e` | `7893e52b529e801dd5fd044b6d17be6a3d8697d379fd0b91590941ab4593e458` |
 | `/usr/lib64/dri/radeonsi_dri.so` | `13486373831f8d8c7c4d75c49f53e347172d6cfc` | `395337d11aac8aa83d674810abd6917d71195f406028420810ba015c8edbb459` |
+
+The same libraries in the round-3 rebuild ([`evidence/r3/build-ids.txt`](evidence/r3/build-ids.txt)); the results below show that the code is the same:
+
+| Library | GNU build ID | SHA-256 |
+|---|---|---|
+| `/usr/lib64/libvulkan_radeon.so` | `e48ad3b2f585a894c739f5c49f7eb02dcfc088f5` | `cb53b40e926798266d05a189f85502623608ea580ad7522867d3e41016a8d216` |
+| `/usr/lib64/libgallium-26.2.8.so` | `3d8515208307ba2e639f92300c6d6d5ec3ae2968` | `eaaa3a667363bb5eb8b1523e3f641e10e34a45c2673d53db8457fd930e37670c` |
+| `/usr/lib64/dri/radeonsi_dri.so` | `cce96e20477d94ca566778ecddc52e10392eb7b0` | `1014b5d0a8c7125b46e6ebe6b391b33cca0164a561d1e2f0a0bb5f13bf4c58c8` |
 
 ## Results
 
@@ -32,13 +40,17 @@ The packages are `26.2.8-1.fc44.amdvirtio1`; [`rpms-SHA256SUMS.txt`](rpms-SHA256
 | The delivered files against the manifest | all files match | [`evidence/mesa-sha256sums-check.txt`](evidence/mesa-sha256sums-check.txt) |
 | Release order (review finding F6), `rpmdev-vercmp` against Fedora's revisions 1 and a hypothetical 2 | Round 2: `26.2.8-1.fc44.amdvirtio1 > 26.2.8-1.fc44` and `26.2.8-2.fc44.amdvirtio1 > 26.2.8-2.fc44`. Round 1 and the mutant that hardcodes the release again give `26.2.8-1.fc44.amdvirtio1 < 26.2.8-2.fc44` and fail | [`evidence/release-order-r2.txt`](evidence/release-order-r2.txt), [`evidence/release-order-r1.txt`](evidence/release-order-r1.txt), [`evidence/release-order-M6-hardcoded-release.txt`](evidence/release-order-M6-hardcoded-release.txt), [`evidence/mutants/`](evidence/mutants/) |
 | Whether patch 0002 changes what was built | Same EVR, and the macro-expanded specs (`rpmspec --parse`) are byte-identical, so the RPMs built in round 1 stand; `SHIPPED_EVR_UNCHANGED` | [`evidence/mesa-shipped-evr.txt`](evidence/mesa-shipped-evr.txt) |
+| Source RPM provenance (finding m1 of the round-2 review): which spec built the shipped RPMs | On round 2's export the check fails 25 of its 51 checks: the 13 RPMs and the exported SRPM came from round 1's spec. Round 3 rebuilt the SRPM from round 2's spec and the RPMs from that SRPM, and then all 51 checks pass | [`evidence/r3/m1-provenance-round2.txt`](evidence/r3/m1-provenance-round2.txt), [`evidence/r3/m1-provenance-round3.txt`](evidence/r3/m1-provenance-round3.txt), [`verify/srpm-provenance.sh`](verify/srpm-provenance.sh) |
+| The round-3 rebuild against round 1's RPMs | the same names, epochs, versions, releases, architectures and source RPM names. The 24 reported differences are build-ID link names and `debuginfo(build-id)` provides (`MESA_COMPARE_DIFFERENCES=24`). The 24 ELF files are identical once `.gnu_debugdata`, `.note.gnu.build-id` and `.gnu_debuglink` are removed, and the static archive `libspirv_to_dxil.a` differs only by the build directory | [`evidence/r3/mesa-r3-compare.txt`](evidence/r3/mesa-r3-compare.txt), [`evidence/r3/mesa-r3-stripped-compare.txt`](evidence/r3/mesa-r3-stripped-compare.txt), [`evidence/r3/mesa-r3-static-archive.txt`](evidence/r3/mesa-r3-static-archive.txt) |
+| The earlier checks on the rebuilt RPMs | `amdgpu-virtio : true`; `MESA_INSTALL_PASS fresh` and `upgrade`; `feature-vs-stock.sh` passes; `SHIPPED_EVR_UNCHANGED`; the 24 delivered files match the manifest | [`evidence/r3/mesa-r3-meson-summary.txt`](evidence/r3/mesa-r3-meson-summary.txt), [`evidence/r3/mesa-install-fresh.txt`](evidence/r3/mesa-install-fresh.txt), `receipt.tar.xz: evidence/r3/mesa-install-upgrade.txt`, [`evidence/r3/mesa-feature-vs-stock.txt`](evidence/r3/mesa-feature-vs-stock.txt), [`evidence/r3/mesa-shipped-evr.txt`](evidence/r3/mesa-shipped-evr.txt), [`evidence/r3/mesa-sha256sums-check.txt`](evidence/r3/mesa-sha256sums-check.txt) |
 
-The release-order verdicts are also rows of the guest round-2 matrix in [`qa/vk-nonce-present`](../../qa/vk-nonce-present/README.md), which describes the review of this recipe (finding F6). The SRPM still carries the round-1 spec text (`Release: 1%{?dist}.amdvirtio1`), because the packages were not rebuilt.
+The release-order verdicts are also rows of the guest round-2 matrix in [`qa/vk-nonce-present`](../../qa/vk-nonce-present/README.md), which describes the review of this recipe (finding F6). Until round 3, the exported SRPM still carried the round-1 spec text (`Release: 1%{?dist}.amdvirtio1`), because the packages had not been rebuilt; round 3 rebuilt the SRPM and the RPMs (above).
 
 ## What this does not show
 
 - No virtio GPU, qube or Xen run: the libraries were not loaded against a native-context device.
 - The RPMs here are unsigned; whether a Qubes template accepts unsigned local RPMs depends on its dnf configuration.
+- The round-3 RPMs have the same NEVRs as round 1's, so dnf does not replace round 1's packages where they are already installed: such a template needs `dnf reinstall` of the 13 names, or a fresh install. The round-3 RPMs are not yet signed or in the final repository.
 - A later Fedora Mesa (`26.2.8-2.fc44`, `26.2.9-1.fc44`) still replaces these packages on a template update, unless the template holds them with a version lock or `excludepkgs=mesa-*`. The derived release helps only when the rebuild is made from that newer SRPM.
 
 ## Reproduce
@@ -56,6 +68,8 @@ work/run-verify-mesa.sh      # lane/run-verify-mesa.sh here: build-config, insta
 ```
 
 The image build downloads Fedora's source package and checks its signature; `rpmbuild.sh` checks it again, runs offline and prints the spec diff. The two first lines are the commands the lane logged. The build log (26 MB, SHA-256 `56ee025af42392f2c1f21459b4e35c19a32da8bf69b9cf1d32f39e97ae8d96e6`) stays on the build host. [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) holds the round-1 evidence, including a feature check whose first run had harness defects, and the image build logs.
+
+Round 3 rebuilt the SRPM and the RPMs with `r43-vm/r3/run-mesa-r3.sh` and `rpmbuild-r3.sh` in round 1's Fedora 44 build root, `localhost/lending-guest-mesabuild:f44`, with `--network=none --cpus 6 --memory 12g`, unsigned (`../../qa/vk-nonce-present/receipt.tar.xz: HANDOFF.md`, section "m1: the source RPM that built the shipped Mesa RPMs"). `work/r3/run-m1.sh` ran the provenance check before and after. These scripts are in `receipt.tar.xz: r43-vm/r3/` and `receipt.tar.xz: work/r3/`. The round-3 build log (26 MB) is left out like round 1's; `receipt.tar.xz: LEFT-OUT.txt` gives its SHA-256.
 
 ## Source pins
 

@@ -30,6 +30,23 @@ Output, in order: `DEVICE ...`, `DRIVER id=3 name="radv" ...`, `WINDOW id=0x....
 
 [`src/present_capture.py OUTDIR CLIENT NONCE...`](src/present_capture.py) is the capture harness for a single X server: it compares capture i with the i-th nonce of its own command line, never with the nonce the client printed.
 
+## Results (round 3, 2026-12-09)
+
+Round 3 answers the three findings of the round-2 review (see "Review"): M1 here, m1 in the [Mesa recipe](../../components/guest-mesa/README.md) and m2 in the [guest kernel's options check](../../components/guest-kernel/BUILD.md#the-kernel-options-check-round-3). This directory's source is now the client at round 3. Each finding was confirmed on round 2 by a check that fails there, and each fix passes that check. The M1 checks ran the client with RADV on the build host's own AMD iGPU, under Xvfb in `localhost/lending-guest-clienttest:f44-validation`: reference only, not virtio, Xen or Qubes evidence.
+
+| Check | Result | Evidence |
+|---|---|---|
+| M1 (MAJOR): an Expose after `PRESENTED` repainted the window with the magenta sentinel | Fixed by `e20d86c`, which drops the Expose events queued before a frame, and `a7e3d99`, which repaints the confirmed frame without the sentinel. `m1-expose-after-presented-clear`, `m1-expose-after-presented-overlap` and `m1-expose-before-first-present` fail in 5 of 5 runs each on round 2 and pass in 5 of 5 runs each on round 3. While a repaint is held, round 2 shows the sentinel in 32768 of 32768 pixels and round 3 in 0. Once the client waits for the ACK, 0 of 32768 pixels are wrong | [`evidence/r3/matrix.txt`](evidence/r3/matrix.txt), `receipt.tar.xz: evidence/r3/checks-r3-r2-gpu.txt`, `receipt.tar.xz: evidence/r3/checks-r3-r3-gpu.txt` |
+| The two M1 mutants | `M1-no-drain` (the 3 drain lines removed) is killed by `m1-expose-before-first-present` in 5 of 5 runs ("3 presents for 2 frames"). `M1-old-expose-path` (one line) is killed by both after-`PRESENTED` checks in 5 of 5 runs each | [`evidence/r3/matrix.txt`](evidence/r3/matrix.txt), `receipt.tar.xz: evidence/r3/mutants/` |
+| Every round-3 commit (`e20d86c`, `a7e3d99`, `93d4f41`): builds with `-Wall -Wextra -Werror` and with ASan/UBSan, the round-2 checks on lavapipe (7 named tests) and on RADV (`f4-validation-layer`) | all pass (`BUILD_AND_EXPECT_PASS` on the head) | [`evidence/r3/build-r3.txt`](evidence/r3/build-r3.txt), [`evidence/r3/build-and-expect-r3.txt`](evidence/r3/build-and-expect-r3.txt), [`evidence/r3/matrix.txt`](evidence/r3/matrix.txt), `receipt.tar.xz: evidence/r3/checks-r2-r3-lavapipe.txt` |
+| The round-1 present checks on the final binary | `PRESENT_CHECKS_PASS lavapipe` (through the TEST DOUBLE `radv-identity-shim.so`) and `PRESENT_CHECKS_PASS gpu` (RADV on the host's AMD GPU, reference only) | [`evidence/r3/client-present-lavapipe.txt`](evidence/r3/client-present-lavapipe.txt), [`evidence/r3/client-present-radv-host-igpu.txt`](evidence/r3/client-present-radv-host-igpu.txt), [`evidence/r3/run-r3-final.txt`](evidence/r3/run-r3-final.txt) |
+| Export | the client's 15 patches (`git format-patch --root`) reproduce the branch's tree under `git am` | [`evidence/r3/exports.txt`](evidence/r3/exports.txt) |
+| Binaries | client SHA-256 `066cb3fe8c6c11ae7e82c9d06332178e2f9925b3a0706fc7bd3e1eadf6325c99`, build ID `2e0ae773b1786b6b98f3cd86c33e4380688d76ee` (round-3 head `93d4f41`, GCC 16.2.1, Fedora 44) | [`evidence/r3/binaries.txt`](evidence/r3/binaries.txt), [`evidence/r3/client.revision`](evidence/r3/client.revision) |
+
+**Test double of round 3:** `expose-gate.so` ([`src/tests/expose-gate.c`](src/tests/expose-gate.c)) is a TEST DOUBLE. It is preloaded into the client only and never shipped. It changes no pixel and no protocol byte. It holds every `vkQueuePresentKHR` until the check releases it, then waits until the WSI has issued its PutImage, so that the client's next GetImage comes after the frame. It also reports when the client waits for the ACK again. `expose-poke` ([`src/tests/expose-poke.c`](src/tests/expose-poke.c)) is a second X client that clears or covers the window to cause Expose events. [`src/tests/expose_check.py`](src/tests/expose_check.py) captures the window while a present is held and again once the client waits for the ACK, and [`src/tests/r3-checks.sh`](src/tests/r3-checks.sh) runs the named checks. Their builds: [`evidence/r3/build-doubles.txt`](evidence/r3/build-doubles.txt).
+
+For downstream use, one thing changed: an Expose after `PRESENTED` no longer shows the sentinel, and an Expose queued before a frame causes no repaint. The sentinel still appears before every new frame, and the stdin and stdout protocol is unchanged.
+
 ## Results (round 2, 2026-12-09)
 
 | Check | Result | Evidence |
@@ -42,7 +59,18 @@ Output, in order: `DEVICE ...`, `DRIVER id=3 name="radv" ...`, `WINDOW id=0x....
 
 ## Review
 
-Round 1 was reviewed by Gemini (`google/gemini-4-carbon`) over the direct route, after a first attempt through a gateway broke off with a connection reset and no report. Verdict ACCEPT-WITH-FIXES, 6 findings (4 MAJOR, 2 MINOR): [`evidence/review-guest-round1-direct.md`](evidence/review-guest-round1-direct.md). It covered this client, the [Mesa recipe](../../components/guest-mesa/README.md) and the [guest kernel bundle](../../components/guest-kernel/BUILD.md). Round 2 has not been reviewed.
+Round 1 was reviewed by Gemini (`google/gemini-4-carbon`) over the direct route, after a first attempt through a gateway broke off with a connection reset and no report. Verdict ACCEPT-WITH-FIXES, 6 findings (4 MAJOR, 2 MINOR): [`evidence/review-guest-round1-direct.md`](evidence/review-guest-round1-direct.md). It covered this client, the [Mesa recipe](../../components/guest-mesa/README.md) and the [guest kernel bundle](../../components/guest-kernel/BUILD.md). Round 2 was reviewed by Gemini over the direct route: ACCEPT-WITH-FIXES, 3 findings, the MAJOR M1 and the MINOR m1 and m2. Round 3 fixed all three: M1 above, m1 in the [Mesa recipe](../../components/guest-mesa/README.md) and m2 in the [guest kernel](../../components/guest-kernel/BUILD.md#the-kernel-options-check-round-3). Its copy is `receipt.tar.xz: evidence/review-series-guest-r2.md`. Round 3 was reviewed by Gemini over the direct route: ACCEPT, after one resume because the first run ended without a verdict, with 2 MINOR findings that stay open ([copy](evidence/review-series-guest-r3.md), "copy as written; host alias replaced"):
+
+- R3-F1: `present()` drains only the X events queued before it shows the sentinel. An Expose that arrives while the frame is drawn, or between the last GetImage and the geometry request, is not drained before `PRESENTED`, and the test double hides an Expose that comes before the PutImage (`vk-nonce-present.c:920`, `:963`; `expose-gate.c:189`).
+- R3-F2: when `ACK` arrives in the same wakeup as a resize or a close of the window, `wait_for_ack()` returns on the `ACK` before it handles the X event, so the client exits 0 instead of 7 (`vk-nonce-present.c:993-1006`).
+
+| Round | Gemini (`google/gemini-4-carbon`), direct route | Fable (`anthropic/claude-fable-5-2`) |
+|---|---|---|
+| 1 | ACCEPT-WITH-FIXES, 6 findings | incomplete |
+| 2 | ACCEPT-WITH-FIXES, 3 findings | incomplete |
+| 3 | ACCEPT, 2 MINOR, open | incomplete |
+
+No Fable review exists for this work: the provider's safeguards stopped Fable reviews of this subject, so each round records Fable as "incomplete". The verdicts are those of the orchestrator's review ledger (`receipt.tar.xz: evidence/reviews/review-ledger-guest.md`).
 
 | Finding | Outcome | Named check (fails on round 1, passes on round 2) | Mutant, killed by that check |
 |---|---|---|---|
@@ -60,6 +88,8 @@ Round 1 was reviewed by Gemini (`google/gemini-4-carbon`) over the direct route,
 - No Xen, Qubes or virtio GPU. The GPU run used the build host's AMD GPU directly; it is reference only.
 - Xvfb has no DRI3, so the DRI3 prime-blit path of review finding F4 was not exercised; the validation layer checks the semaphore rule on the software path.
 - In Qubes the GUI agent redirects windows with Composite. `GetImage` and the sentinel fill on such a window are not verified on a Qubes X server.
+- Round 3's Expose fix ran only under Xvfb, which has no window manager and no Composite redirection. In Qubes the GUI agent redirects windows, so Expose events are rarer there, and the fix is not observed on a Qubes X server.
+- The M1 checks need the TEST DOUBLE `expose-gate.so` to make their timing deterministic; without it, round 2's failure is a race. The gate counts one PutImage per present, which holds for Mesa 26.2.8's software WSI with a 256x128 image (no `PUT-MISSING` in 60 runs); a split PutImage would weaken the ordering.
 - On the software WSI path, every tool that waits for presents in the guest (`vkWaitForPresentKHR`) times out; a frame check must not depend on one.
 - The F5 limits (exit between 9.5 and 15 s) leave about 5 s of slack for a loaded host; run 3 measured 10.033 s and 10.002 s.
 
@@ -72,6 +102,7 @@ On the build host, in the guest lane directory `/srv/qubes-lab/runs/lending.QfgO
 - `work/run-verify-client.sh` builds `localhost/lending-guest-clienttest:f44` from [`Containerfile.test`](Containerfile.test) and runs the build and present checks.
 - `work/r2/run-r2-matrix.sh` builds round 1, round 2 and the mutants made by `work/r2/make-mutants.py`, runs the named checks and writes `matrix.txt`.
 - `work/r2/run-r1-suite-on-r2.sh` reruns the round-1 checks on the round-2 outputs.
+- Round 3: `work/r3/run-r3-matrix.sh` builds round 2, round 3 and the two M1 mutants made by `work/r3/make-mutants.py`, and runs the M1 checks 5 times per check and subject (60 runs). `work/r3/run-r3-final.sh` reruns the round-1 and round-2 checks on the round-3 outputs, and `work/r3/export.sh` checks the exports. These scripts are in `receipt.tar.xz: work/r3/`.
 
 Each evidence file written by `work/logged.sh` starts with its `COMMAND:` line and ends with `EXIT=<status>`.
 
@@ -79,6 +110,6 @@ Each evidence file written by `work/logged.sh` starts with its `COMMAND:` line a
 
 | | |
 |---|---|
-| Client | branch `lending` of the guest lane's `client/` repository at `fa05b989057b5294af6adbc84358f8e53d10eec9`, not pushed; this directory is `git archive` of that commit. Round 1 ended at `01d9e1a1272d65fc053857678369c548bf3cdd8e` |
+| Client | branch `lending` of the guest lane's `client/` repository at `93d4f414ff2487626801e025187c02ec536f3541` (round 3), not pushed; this directory's `src/` and Containerfiles are `git archive` of that commit. Round 2 ended at `fa05b989057b5294af6adbc84358f8e53d10eec9`, round 1 at `01d9e1a1272d65fc053857678369c548bf3cdd8e` |
 | Base image | Fedora 44, `registry.fedoraproject.org/fedora@sha256:fda4ca1ebd3e2a3eee136d17aa711198bb38c33283c23cdba0c5ec55a39a38c1` |
 | Validation layer image | `localhost/lending-guest-clienttest:f44-validation` (`f536e0bf08cd`): the test image plus `vulkan-validation-layers-1.4.341.0-2.fc44` ([`Containerfile.test-validation`](Containerfile.test-validation)) |
