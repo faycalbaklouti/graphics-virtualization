@@ -1,0 +1,62 @@
+# command: 'scripts/copy-inputs.sh'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T09:31:34Z
+OK 61e2622adc5dbff7a33f0963449884af09448d683201f9bfccd418e24af0f4d5  inputs/xen-r1/xen.gz  <- xen/art/debug-y/xen.gz
+OK bce63729e010e90768076bc809b03a56e91b18ad42ae97054db8109aa8f40790  inputs/xen-r1/xen-syms  <- xen/art/debug-y/xen-syms
+OK 26c6083bef17c094bf4a4dcbba91077e5ce93072c18b0cab22abb1aac627cd08  inputs/xen-r1/xen  <- xen/art/debug-y/xen
+OK 4b11c86d87dca3c3846e2310518354d2ec8ddeaba5a8d461a6b47b1415f268a8  inputs/xen-r1/config  <- xen/art/debug-y/config
+OK deae20d621efef1781470c8fc917bd1e7326b4601b2acb47109c8d674e58c75f  inputs/privcmd-r2/bzImage-7.4.0-rc6-privcmd-lending-g6ced75c76b17  <- privcmd/art/bzImage-7.4.0-rc6-privcmd-lending-g6ced75c76b17
+OK fd6b476cc7af55e1cbe5e6b0d697676899c78a7dadef957942b07b808ef5f79e  inputs/privcmd-r2/modules-7.4.0-rc6-privcmd-lending-g6ced75c76b17.tar.xz  <- privcmd/art/modules-7.4.0-rc6-privcmd-lending-g6ced75c76b17.tar.xz
+OK 3e3c630f4ad3e7702b9a227da06d908f6c9882523b4908cedf8c05626d777245  inputs/privcmd-r2/config-7.4.0-rc6-privcmd-lending-g6ced75c76b17  <- privcmd/art/config-7.4.0-rc6-privcmd-lending-g6ced75c76b17
+OK f6e560b20c8c44176f7983cdcc6889a6380b12a38e7097da1f05bf302939c53a  inputs/privcmd-r2/System.map-7.4.0-rc6-privcmd-lending-g6ced75c76b17  <- privcmd/art/System.map-7.4.0-rc6-privcmd-lending-g6ced75c76b17
+OK 9f9d434fb03ad3a0fbdba22a0d04b9ce7f1b41381b66ed16b6607da27b3b8440  inputs/privcmd-r2/BUILD-INFO  <- privcmd/art/BUILD-INFO
+--- xen.gz: gunzip equals xen, build IDs
+gunzip(xen.gz) == xen
+xen-syms build ID: 55dfd0443d71abce16fffff29cef1a18d2dd3815 (want 55dfd0443d71abce16fffff29cef1a18d2dd3815)
+xen build ID:      55dfd0443d71abce16fffff29cef1a18d2dd3815
+CONFIG_HVM=y
+CONFIG_MEM_LENDING=y
+CONFIG_IOREQ_SERVER=y
+CONFIG_TRACEBUFFER=y
+CONFIG_DEBUG=y
+--- privcmd kernel config: options the test bed needs
+CONFIG_XEN_PV=y
+CONFIG_XEN_DOM0=y
+CONFIG_HVC_XEN=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_ZSTD=y
+CONFIG_EXT4_FS=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_XEN_DEV_EVTCHN=m
+CONFIG_XEN_GNTDEV=m
+CONFIG_XEN_PRIVCMD=m
+CONFIG_XEN_PRIVCMD_LEND=y
+CONFIG_XENFS=m
+CONFIG_SWAP=y
+CONFIG_COMPACTION=y
+CONFIG_MIGRATION=y
+CONFIG_MEMFD_CREATE=y
+CONFIG_FTRACE=y
+CONFIG_EVENT_TRACING=y
+CONFIG_MMU_NOTIFIER=y
+CONFIG_HMM_MIRROR=y
+--- modules tarball
+module files: 21
+lib/modules/7.4.0-rc6-privcmd-lending-g6ced75c76b17/kernel/drivers/xen/xen-evtchn.ko
+lib/modules/7.4.0-rc6-privcmd-lending-g6ced75c76b17/kernel/drivers/xen/xen-gntdev.ko
+lib/modules/7.4.0-rc6-privcmd-lending-g6ced75c76b17/kernel/drivers/xen/xen-privcmd.ko
+lib/modules/7.4.0-rc6-privcmd-lending-g6ced75c76b17/kernel/drivers/xen/xenfs/
+lib/modules/7.4.0-rc6-privcmd-lending-g6ced75c76b17/kernel/drivers/xen/xenfs/xenfs.ko
+kernelrelease 7.4.0-rc6-privcmd-lending-g6ced75c76b17
+source 6ced75c76b17e230059535e64cd789a539e8301f (branch lending; linux master b83b037f934ea2bca81cc159e11e6814bb435ac7 + 3 commits)
+config x86_64_defconfig + art/dom0.config, then olddefconfig
+vmlinux     Build ID: 6cebc6b5a261f2350105107f7d3f4833a0d41d4f
+vmlinux sha256 8e14c684cf650b90727bf9cc8ecb525b971716601af8170277c5a051998ede72
+xen-privcmd.ko     Build ID: 1d667a7f848ee88fc35e58d0e9d2cc02a466b2d8
+xen-privcmd.ko (unstripped, build tree) sha256 f9352ecf378892d1d0de33930098212c5ad12a46607a8a777f35a056d800b76f
+modules: 21 .ko files, stripped (INSTALL_MOD_STRIP=1), depmod run by modules_install: yes
+COPY INPUTS PASS
+# finished: 2026-12-09T09:31:34Z
+# exit=0

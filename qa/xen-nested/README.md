@@ -1,10 +1,130 @@
-# Nested Xen test bed for memory lending (round 1)
+# Nested Xen test bed: memory lending end to end
 
-**Outcome:** on the AMD build host, a KVM VM boots unpatched Xen staging `2886b63d` with a stock Debian 13 PV dom0 and the round-1 libxl tools of the [staging series](../../components/xen-pvh-layout/staging/README.md), with no manual step. A PVH borrower with `shm_size=1G` gets a 1 GiB window: its kernel's memory map shows the range reserved above RAM, and XenStore has `shm_base` and `shm_size`. A control borrower without the virtio entry has neither. **Nothing was lent:** the lending hypervisor and dom0 kernel have not run here, no virtio backend ran, and the borrower's driver did not probe the device. This is Xen nested under KVM, not Qubes.
+**Outcome (2026-12-09):** memory lending works end to end in **nested Xen inside a KVM VM on the AMD build host. This is not Qubes and not bare metal.** The VM runs the Xen lending series round 2 (`6f214c921f09`), a Debian 13 PV dom0 with the [privcmd lending series](../../components/privcmd-lending/README.md) round 2 kernel and the libxl round-3 tools. A PVH guest read and wrote memory that dom0 lent to it from memfds through its 1 GiB window. In the main case 65,541 guest faults were resolved by lending the frame, and `lendtest` passed 62 of 62 checks. A lent page was swapped out while lent and came back on the guest's next read with a new frame and the right bytes. 193 revokes kept the XSA-535 order. A destroyed guest, a FAIL reply and a write to a read-only slot were handled as designed, and dom0's foreign maps of lent frames were refused. **Revoke timing does not meet the project's S07 bound** of 250 ms per blockable callback here: the longest callback took 901.5 ms, and revoking a 64 MiB slot took 0.9 s to 3.10 s. The Xen lane's round 3 is investigating a 30x slowdown between the interim and the final round-2 hypervisor builds. No GPU memory was lent, no GPU frame was drawn, and no acceptance criterion has run.
 
-The [lane's handoff](HANDOFF-prep.md) (published copy) has the full layout, the boot entries and the procedure for swapping in a new `xen.gz` and dom0 kernel.
+The [lane's handoff](HANDOFF-lending.md) has every step, check and command. The run records are in [`evidence/lending/`](evidence/lending/), the lane's scripts and tools in [`lending/`](lending/). The round-1 test bed is described [below](#the-round-1-test-bed).
 
-## The test bed
+## Builds the lending run used
+
+| Piece | What | SHA-256 | Build ID | Evidence |
+|---|---|---|---|---|
+| Xen | lending series round 2, `6f214c921f09`, `debug=y` | `xen.gz` `bc0b33ac32ee8b7a049bb488a2a64cdf32b0bbaad290c5f46df39f796e93c6f4` | `7c52da69e1554567ade09ed58376e668ce0c4d55` | [`copy-xen-r2.txt`](evidence/lending/r2-20261209T1150Z/copy-xen-r2.txt), [`install-xen.txt`](evidence/lending/r2-20261209T1150Z/install-xen.txt), [`boot-facts.txt`](evidence/lending/r2-20261209T1150Z/boot-facts.txt) |
+| dom0 kernel | privcmd lending round 2 (`6ced75c76b17`), release `7.4.0-rc6-privcmd-lending-g6ced75c76b17` | `bzImage` `deae20d621efef1781470c8fc917bd1e7326b4601b2acb47109c8d674e58c75f`, modules `fd6b476cc7af55e1cbe5e6b0d697676899c78a7dadef957942b07b808ef5f79e`, config `3e3c630f4ad3e7702b9a227da06d908f6c9882523b4908cedf8c05626d777245` | vmlinux `6cebc6b5a261f2350105107f7d3f4833a0d41d4f`; running `xen-privcmd` `1d667a7f848ee88fc35e58d0e9d2cc02a466b2d8` | [`copy-inputs.txt`](evidence/lending/inputs/copy-inputs.txt), [`main/versions.txt`](evidence/lending/r2-20261209T1150Z/main/versions.txt) |
+| Tools | libxl round 3 (`5b6baa52f2`), `make dist-tools` | `tools-dist.tar.gz` `351bc172c6f09badc2c07ce2ca5f99f7b3e79282e5a5400b05933df9d1f3bd43`; `libxenlight.so.4.23.0` `e3a36af86f7db394c4ae842c70c0593e07d8091f328272e5dafd4b45afaea2ae`; `xl` `1cb6639cd6ffcadf7ca0e0e37a349ff331c24be8b8bb95155d87106bda70611c`; `xentrace` `d52659d08011544eb8d437039d30e60f5bb2d61f2627c6c32735d2288f8d8ef5` | `libxenlight` `691a98cae03a574c1a9e976ef396968753fb3896` | [`source-check.txt`](evidence/lending/tools/source-check.txt), [`BUILD-INFO.txt`](lending/tools-r3/BUILD-INFO.txt), [`main/versions.txt`](evidence/lending/r2-20261209T1150Z/main/versions.txt) |
+| Lender test | [`lendtest.c`](lending/lender/lendtest.c), `-Wall -Wextra -Werror`, ASan and UBSan, against privcmd round 2's UAPI header | `lendtest` `a9979a34fd9ebee1b4245b9bc7e835c684c673fd94f022b17e7ddaf6f3aa0360` | `b8ba5972c162aa3d7c018ac996567f27d053c427` | [`lender-build-9.txt`](evidence/lending/build/lender-build-9.txt), [`asan-probe.txt`](evidence/lending/r2-20261209T1150Z/asan-probe.txt), [`ubsan-probe.txt`](evidence/lending/r2-20261209T1150Z/ubsan-probe.txt) |
+| Guest | the prep's PVH borrower kernel; an initrd with [`lendread.c`](lending/reader/lendread.c) | `vmlinuz` `29118d16db22fb8fa17e64e83fbbc8269ee88a2b6de28d64baf12a7022b64105`, initrd `bbd1e0d2bd4ff1aaf7c82528c910db70e16f3c1f453156054003a524c413a222`, `lendread` `74d608c6e0ca0e100d96604a794548703b1c813c8b17492b26c9e94760f41ac4` | `lendread` `d863a616896c6bc26f5fc52846ab2df93b86b832` | [`reader-build.txt`](evidence/lending/build/reader-build.txt) |
+| Trace analysis | [`lendtrace.py`](lending/analysis/lendtrace.py) | `ac5d1aa6e45c33a2fd471c610c984884c81f8d94e44fcb3fb5bf60071d94ebc1` | - | [`lendtrace-selftest-4.txt`](evidence/lending/build/lendtrace-selftest-4.txt) |
+
+The binaries, the VM image and the raw traces are not published. The raw records of the published runs are named by SHA-256 in [`raw-SHA256SUMS.txt`](evidence/lending/raw-SHA256SUMS.txt).
+
+## Source pins of the lending run
+
+| | |
+|---|---|
+| Xen | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263` (the Xen lane's branch; not published in this pass) |
+| dom0 kernel | the privcmd lending series round 2, `6ced75c76b17e230059535e64cd789a539e8301f`, 3 commits on Linux master `b83b037f934ea2bca81cc159e11e6814bb435ac7` ([round 3 is published](../../components/privcmd-lending/README.md)) |
+| Tools | libxl round 3, `5b6baa52f2e4fee4359c6168468456e144606faf` (the [staging series](../../components/xen-pvh-layout/staging/README.md)) |
+| Controls | unpatched Xen staging `2886b63d36d2f51884bd70c3d6af10740657988f` (the round-1 test bed's); Debian 13's stock kernel `6.12.121+deb13-amd64` |
+
+## How the test works
+
+- The guest is the prep's PVH borrower ([`lend-borrower.cfg`](lending/scripts/dom0/lend-borrower.cfg): 1 GiB RAM, 2 vCPUs, a virtio entry with `shm_size=1G`, `on_crash = "destroy"`). Its init runs `lendread`, which maps the window through `/dev/mem`, prints word A (read-only slot) and word B (writable slot) once a second, and runs commands that dom0 writes into a lent control page.
+- [`lend-run.sh`](lending/scripts/dom0/lend-run.sh) creates the guest paused, starts `xentrace` for the Xen lane's lending events and the `xen_privcmd` tracepoints, then runs `lendtest`, which unpauses the guest and follows its console log.
+- `lendtest` prints each check and, after each step, the `xl dmesg` lines that are new since its last call (`xl-dmesg|` lines; the first call prints the whole ring). These are the published Xen console excerpts.
+- `lendtrace.py` decodes the Xen trace and the per-CPU ftrace text, matches the window, each revoke and each invalidate, and checks the order. Its self-test passes a synthetic positive and fails eight planted defects; those fixtures are test doubles, never hypervisor results.
+
+## Results (run `r2-20261209T1150Z`)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Boot of the lab entry | `xen_version 4.23-unstable`, changeset `git:6f214c921f`, kernel `7.4.0-rc6-privcmd-lending-g6ced75c76b17`, running `xen-privcmd` `1d667a7f...` | [`boot-facts.txt`](evidence/lending/r2-20261209T1150Z/boot-facts.txt), [`boot-lab.txt`](evidence/lending/r2-20261209T1150Z/boot-lab.txt) |
+| main: `lendtest main` | `RESULT PASS (62 checks, 0 failed)`; guest lines: word A 26 good, 0 bad; word B 26 good, 0 bad | [`main/lendtest.log`](evidence/lending/r2-20261209T1150Z/main/lendtest.log), [`main/console.log`](evidence/lending/r2-20261209T1150Z/main/console.log) |
+| main: trace analysis | 12 of 12 checks PASS; 65,541 faults resolved (`resolve_rc`), exactly one FAIL reply | [`main/lendtrace-report.txt`](evidence/lending/r2-20261209T1150Z/main/lendtrace-report.txt) |
+| teardown: `lendtest teardown` (second guest) | 16 checks, 0 failed; trace 6 of 6 PASS | [`teardown/`](evidence/lending/r2-20261209T1150Z/teardown/) |
+| rofault: `lendtest rofault` (third guest) | 11 checks, 0 failed; trace 5 of 5 PASS | [`rofault/`](evidence/lending/r2-20261209T1150Z/rofault/) |
+| Control: unpatched Xen staging `2886b63d36` with the lending kernel | `IOCTL_PRIVCMD_LEND_OPEN` fails with EINVAL; 2 of 2 checks | [`control-stock-xen-lab-kernel/lendtest.log`](evidence/lending/r2-20261209T1150Z/control-stock-xen-lab-kernel/lendtest.log), [`controls/`](evidence/lending/r2-20261209T1150Z/controls/) |
+| Control: lending Xen with the stock Debian kernel `6.12.121+deb13-amd64` | `IOCTL_PRIVCMD_LEND_OPEN` and `IOCTL_PRIVCMD_LEND_SLOT` fail with ENOTTY; 3 of 3 checks | [`control-lab-xen-stock-kernel/lendtest.log`](evidence/lending/r2-20261209T1150Z/control-lab-xen-stock-kernel/lendtest.log), [`controls/`](evidence/lending/r2-20261209T1150Z/controls/) |
+| Control: the `control` boot entry | boots `git:2886b63d36` with `6.12.121`; its files equal the prep's record, checked before every reboot | [`controls/boot-control.txt`](evidence/lending/r2-20261209T1150Z/controls/boot-control.txt), [`controls/facts-control.txt`](evidence/lending/r2-20261209T1150Z/controls/facts-control.txt) |
+| Repeat of main, for timing | 62 of 62, trace 12 of 12 | [`main-timing-2/`](evidence/lending/r2-20261209T1150Z/main-timing-2/) |
+| Clean shutdown | `reboot: Power down`, `(XEN) Entering ACPI S5 state.` | [`vm-poweroff-final.txt`](evidence/lending/r2-20261209T1150Z/vm-poweroff-final.txt) |
+
+What the main case did, in order (details in the handoff, "The brief's steps, as observed"):
+
+1. A privcmd file restricted to the guest, then `IOCTL_PRIVCMD_LEND_OPEN` over guest frame `0x100000`, `0x40000` frames (from XenStore `shm_base` and `shm_size`).
+2. memfds filled with a pattern and mapped shared; slots for the control page and region A without `PRIVCMD_LEND_F_WRITE`, then region B with it.
+3. The guest prints the lent pattern. dom0 rewrites A and B in place and the guest prints the new values. A guest write through the writable slot reaches dom0's memfd (`0x4c57524954455321`).
+4. Movement, with 4 GiB of swap in dom0: with the guest paused, `MADV_PAGEOUT` and proactive reclaim until `mincore` shows 0 of 16 pages, then `Rss 0 kB, Swap 64 kB` and `pswpout` up by 831. The guest's next read faults again and prints the right bytes; the page's frame moved `0x12bda6` to `0x107ddb`, and the resolved frames equal Xen's MAP frames. Compaction moved other pages but not the lent one; that is recorded, not a failure.
+5. The FAIL policy: deleting word A's slot while the guest reads it. The guest's next read is answered FAIL and Xen crashes the guest: `(XEN) d1v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain`.
+6. Teardown while lent (teardown case): `xl destroy` with slots lent and the lending file open exits 0. Revokes after the guest's death complete with `-ESRCH`, which counts as done; `LEND_SLOT DELETE` returns 0 and a new ADD gets ESRCH. No `xl dmesg` line warns or crashes, and the domain is gone once the file is closed.
+
+## Negative cases (main, live guest)
+
+| Case | Result |
+|---|---|
+| dom0 foreign map (`IOCTL_PRIVCMD_MMAPBATCH_V2`, unrestricted file) of the **lent and present** word-A frame `0x100013` | refused, EINVAL; the lender's page and the guest's words unchanged |
+| foreign map of a window frame without a slot (`0x130000`) | refused, EINVAL |
+| control: foreign map of ordinary guest RAM (`0x1000`) | maps |
+| `LEND_OPEN` on a file restricted to another domain; on an unrestricted file | EPERM; EPERM |
+| `LEND_OPEN` with flags 1, nr 0, 1 GiB + 1 frame; a second window over the open one | EINVAL, EINVAL, EINVAL; EEXIST |
+| `ADD` with a slot index in use; overlapping slot A's frames | EEXIST; EEXIST |
+| `ADD` with an unaligned address, past the window, nr 0, flags 2, reserved 1, index 4096 | EINVAL each |
+| writable `ADD` over a read-only mapping; `ADD` over private anonymous memory; `ADD` from another process | EACCES; EOPNOTSUPP; EPERM |
+| `DELETE` of a missing slot; `DELETE` with `gfn` set | ENOENT; EINVAL |
+| guest write to a read-only slot (rofault case) | the guest crashes (`lender replied 0x2, crashing domain`); the lender's page is unchanged |
+
+Evidence: [`main/lendtest.log`](evidence/lending/r2-20261209T1150Z/main/lendtest.log), [`rofault/lendtest.log`](evidence/lending/r2-20261209T1150Z/rofault/lendtest.log).
+
+## Revoke order and timing
+
+- **Order:** 193 revokes show the full order, each matched by window, generation and epoch: leaf clear, then the flush complete on all CPUs, then the reference put, then the hypercall's return, then the notifier's success. 0 out of order, 0 failed. The order sweep gave each of 128 slots its own invalidate: 128 full chains ([`main/lendtrace-report.txt`](evidence/lending/r2-20261209T1150Z/main/lendtrace-report.txt)).
+- **Longest invalidate callback:** 901.5 ms, the 64 MiB slot (16384 frames). Repeat run: 949.6 ms ([`main-timing-2/lendtrace-report.txt`](evidence/lending/r2-20261209T1150Z/main-timing-2/lendtrace-report.txt)).
+- **A 64 MiB slot:** `MADV_DONTNEED` over it gives one invalidate of 901.5 ms with 64 revoke hypercalls and 900.7 ms in Xen; per 256-frame chunk, leaf clearing takes 14.1 ms, the flush 7.2 us, the reference put 0.3 us and the puts 2.9 us. `LEND_SLOT DELETE` of the same slot takes 3.05 s (leaf clearing 47.7 ms per chunk); repeat run 3.10 s.
+- **All 389 revoke chunks:** median 124.6 us, p99 351.6 ms, maximum 1.09 s.
+- **S07 is not met here.** It asks for at most 250 ms per blockable callback. The flush and the reference drop stay in microseconds, so the XSA-535 order holds; leaf clearing dominates. On this nested host leaf clearing is about 30 times slower on the final round-2 build than on the interim one (64 MiB slot: 56 ms on `643336cb5622` against 901 ms and 950 ms; DELETE 0.32 s against 3.05 s and 3.10 s), while the revoke loop is the same code in both. The interim numbers come from a superseded run ([handoff](HANDOFF-lending.md), "Open risks"). The Xen lane's round 3 is investigating; the bound needs measuring on bare metal.
+
+## What this does not show
+
+- Qubes or bare metal: Xen ran nested inside a KVM VM on the AMD build host, with a Debian 13 PV dom0, no qubesd and no Qubes opt-in.
+- A GPU: only memfd memory was lent. No GPU buffer, no virtio-GPU device, no frame, and none of the acceptance criteria S01-S12 has run.
+- The final Linux series: the dom0 kernel carries privcmd round 2 (`6ced75c76b17`), not round 3; the [gntdev restriction](../../components/gntdev-restrict/README.md) is not used.
+- Not run: a grant of a lent page by the guest (it needs guest kernel code); `move_pages` across NUMA nodes (the PV dom0 sees one node); movement by compaction (the lent page was not migrated); lender death during a lend, destroy with faults in flight, unmap while faults wait.
+- No review of this run.
+
+## Round 1: review finding F1 on AMD NPT, as the lane recorded it
+
+On Xen round 1 (`b8c34285628a`), the guest's first read of the window faulted into the lender, privcmd resolved the frame, and `XENMAPSPACE_lend` failed with `-EEXIST` (rc -17). privcmd replied FAIL and Xen crashed the guest: `(XEN) d5v0 lent gpa 0x00000100013018 read: lender replied 0x2, crashing domain`. The trace has one window, one fault, no MAP record and FAULT_DONE reply 2. The first run, [`f1/`](evidence/lending/r1-20261209T0948Z/f1/), has no guest console log, because installing the tools had reverted `XENCONSOLED_TRACE=guest`; the repeat, [`f1-console/`](evidence/lending/r1-20261209T0948Z/f1-console/), has it. Both pass `lendtrace --expect f1`, 7 of 7. The Xen lane fixed F1 in round 2.
+
+## Superseded records (not published)
+
+As the lane recorded them ([handoff](HANDOFF-lending.md), "Superseded records"):
+
+- `r2i-20261209T1125Z-probe-slot-index-collision`, on the round-2 interim build `643336cb5622`: the positive path, movement and ordering passed (trace 12 of 12), but `lendtest` `522c40d4` reused slot indices 50-59 and 99 for its negative probes, which collided with that run's ordering slots 10-137. Four negative checks and the paused teardown failed for that test reason, fixed in `a9979a34` (indices 1050 and up). Its [`SUPERSEDED.txt`](evidence/lending/superseded/r2i-20261209T1125Z-probe-slot-index-collision/SUPERSEDED.txt) is published.
+- `r2i-20261209T1129Z`: an interim rerun that stopped at the reboot (a relay stall); no case ran.
+- `r1-20261209T0948Z/superseded/`: earlier `lendtest` binaries' probes, two negative attempts (a driver that held the ssh session open; a memcg write on a kernel without memcg), and a first controls attempt that lost ssh.
+- No result is claimed from the round-2 interim hypervisor.
+
+## Open risks
+
+- The revoke cost above; it is the Xen lane's to explain.
+- The test bed's relay can stall when a host client connects right after a session ends. The lane's [`vmlib.sh`](lending/scripts/vmlib.sh) avoids the reconnect, puts a timeout on every ssh call and restarts QEMU over QMP when contact is lost; two control boots needed that restart and then passed.
+- Installing the tools over `/` reverted a prep setting in `/etc`; [`install-lab.sh`](lending/scripts/install-lab.sh) now excludes `./etc` and checks the setting.
+- `xl destroy` waits 10 s and prints `unable to remove device ... virtio/N/0 - rc -9`, because no virtio backend runs; exit status 0.
+- Cosmetic, in two `lendtest` check lines: the printed number is the value before the call. The FAIL step prints `faulting address 0x0` and the page-out step `0 reclaim passes`; Xen's line and the line before give the real values.
+
+## Reproduce the lending run
+
+On the build host, in the nested lane's directory (`/srv/qubes-lab/runs/lending.QfgOPc8i/nested`; the scripts use that path), with the test bed of round 1, the inputs above in `inputs/` and the tools built by [`build-tools.sh`](lending/tools-r3/build-tools.sh):
+
+```sh
+scripts/final-run.sh RUN                       # detached: install, boot, the cases, the controls, power-off
+python3 analysis/lendtrace.py report evidence/RUN/main --expect main
+```
+
+## The round-1 test bed
+
+**Outcome (round 1):** on the AMD build host, a KVM VM boots unpatched Xen staging `2886b63d` with a stock Debian 13 PV dom0 and the round-1 libxl tools of the [staging series](../../components/xen-pvh-layout/staging/README.md), with no manual step. A PVH borrower with `shm_size=1G` gets a 1 GiB window: its kernel's memory map shows the range reserved above RAM, and XenStore has `shm_base` and `shm_size`. A control borrower without the virtio entry has neither. **Nothing was lent:** the lending hypervisor and dom0 kernel have not run here, no virtio backend ran, and the borrower's driver did not probe the device. This is Xen nested under KVM, not Qubes.
+
+### The test bed
 
 - **VM:** q35 with `-enable-kvm -cpu host` (nested SVM), 8 vCPUs, 16 GiB in two NUMA nodes, one virtio-blk disk, no NIC, no display, no TCP listener on the host or in dom0.
 - **Xen:** `console=com1 com1=115200,8n1 dom0_mem=6G,max:6G loglvl=all guest_loglvl=all`, default Kconfig (on staging `CONFIG_DEBUG=y`).
@@ -12,7 +132,7 @@ The [lane's handoff](HANDOFF-prep.md) (published copy) has the full layout, the 
 - **Borrower:** [`borrower/borrower.cfg`](borrower/borrower.cfg): PVH, 1024 MiB, 2 vCPUs, `virtio = [ "type=virtio,device16,transport=mmio,shm_size=1G,backend=0,grant_usage=1" ]`; [`borrower/borrower-nowindow.cfg`](borrower/borrower-nowindow.cfg) is the same without the virtio entry. Its kernel is the [guest kernel bundle](../../components/guest-kernel/BUILD.md#a-rebuild-for-the-memory-lending-work)'s `vmlinuz`, with a busybox initrd made by [`borrower/build-initrd.sh`](borrower/build-initrd.sh) from [`borrower/init`](borrower/init).
 - **Scripts:** [`run-vm.sh`](run-vm.sh) starts the VM (`--fresh` for a new overlay; it refuses below 20 GiB of free memory), [`vm-ssh.sh`](vm-ssh.sh) runs a command in dom0 and passes stdout, stderr and the exit status through byte for byte, [`stop-vm.sh`](stop-vm.sh) powers off cleanly, [`borrower/run-borrower.sh`](borrower/run-borrower.sh) starts, records, destroys and checks a borrower, and [`borrower/check-window.py`](borrower/check-window.py) is the window check. [`bin/rec`](bin/rec) writes each evidence file with its command line and `# exit=N`.
 
-## Results (2026-12-09)
+### Results of the test bed (2026-12-09)
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -28,7 +148,7 @@ The [lane's handoff](HANDOFF-prep.md) (published copy) has the full layout, the 
 | One-time `control` boot entry, then back to `lab` | `grub-reboot control` boots the control entry once; afterwards the default applies again (a third boot was not run) | [`evidence/grub-reboot-control.txt`](evidence/grub-reboot-control.txt), [`evidence/vm-boot2-control.txt`](evidence/vm-boot2-control.txt) |
 | Memory gate | with a stub `free` reporting 10 GiB, `run-vm.sh` refuses with exit 1 and starts no QEMU | [`evidence/run-vm-memory-gate-control.txt`](evidence/run-vm-memory-gate-control.txt) |
 
-## What this does not show
+### What the round-1 test bed does not show
 
 - No lending: neither the lending hypervisor nor the privcmd dom0 kernel nor the swap procedure has run. The only other boot entry tested, `control`, has files identical to `lab`.
 - No virtio backend ran. The borrower's virtio-mmio XenBus driver is a module that the busybox initrd does not load, so the device was not probed, and XenStore shows the backend in state 1.
@@ -37,7 +157,7 @@ The [lane's handoff](HANDOFF-prep.md) (published copy) has the full layout, the 
 - The guest kernel does not claim the window: it lists no reserved range above 1 MiB in `/proc/iomem`, so a later allocation could reach `0x100000000` unless a driver claims the window first.
 - The `debian-native` recovery entry was not booted.
 
-## Reproduce
+### Reproduce the test bed
 
 On the build host, in `/srv/qubes-lab/runs/lending.QfgOPc8i/nested` (the scripts use that path):
 
@@ -60,7 +180,7 @@ The image, its build scripts, the Xen build scripts and the lab keys (`image/`, 
 | `borrower/vmlinuz` (the guest bundle's) | `29118d16db22fb8fa17e64e83fbbc8269ee88a2b6de28d64baf12a7022b64105` |
 | `borrower/initrd.cpio.gz` (busybox-static `1:1.37.0-6+b9`) | `3c78001fa08d3703170d7ebaaf64b2214e02086ceffdae55c034f777575b00c2` |
 
-## Source pins
+### Source pins of the test bed
 
 | | |
 |---|---|

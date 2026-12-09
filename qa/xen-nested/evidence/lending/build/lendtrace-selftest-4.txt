@@ -1,0 +1,17 @@
+# command: 'python3' 'analysis/lendtrace.py' 'selftest' 'analysis/selftest-work' '/srv/qubes-lab/runs/lending.QfgOPc8i/xen/evidence/trace'
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/nested
+# started: 2026-12-09T11:29:07Z
+SELFTEST positive             order verdict PASS, expected PASS: ok []
+SELFTEST fewer-than-100       order verdict FAIL, expected FAIL: ok ["order sweep: every revoke inside its own invalidate with the full order ({'revokes': 99, 'full': 99, 'gens': 99, 'invalidates': 99})", 'revokes with the full order: 99']
+SELFTEST flush-before-clear   order verdict FAIL, expected FAIL: ok ["order sweep: every revoke inside its own invalidate with the full order ({'revokes': 120, 'full': 119, 'gens': 119, 'invalidates': 120})", 'revokes with the full order: 119']
+SELFTEST no-ref-put           order verdict FAIL, expected FAIL: ok ["order sweep: every revoke inside its own invalidate with the full order ({'revokes': 120, 'full': 119, 'gens': 119, 'invalidates': 120})", 'revokes with the full order: 119']
+SELFTEST wrong-epoch          order verdict FAIL, expected FAIL: ok ["order sweep: every revoke inside its own invalidate with the full order ({'revokes': 120, 'full': 119, 'gens': 119, 'invalidates': 120})", 'revokes with the full order: 119']
+SELFTEST end-before-revoke    order verdict FAIL, expected FAIL: ok ["order sweep: every revoke inside its own invalidate with the full order ({'revokes': 120, 'full': 119, 'gens': 119, 'invalidates': 120})"]
+SELFTEST clear-other-cpu      order verdict FAIL, expected FAIL: ok ["order sweep: every revoke inside its own invalidate with the full order ({'revokes': 120, 'full': 119, 'gens': 119, 'invalidates': 120})", 'revokes with the full order: 119']
+SELFTEST lost-records         order verdict FAIL, expected FAIL: ok ['xentrace lost no records (1 lost-records entries)']
+SELFTEST truncated            order verdict FAIL, expected FAIL: ok ['trace files readable: CPU 2 chunk at byte 11896 runs past the end', 'revokes with the full order: 0']
+SELFTEST xen-lane lend-synthetic.trace: 10 records decode to the generator values: ok
+SELFTEST xen-lane lend-badmap.trace refused: ok (MAP record with 6 words)
+SELFTEST PASS
+# finished: 2026-12-09T11:29:07Z
+# exit=0

@@ -1,0 +1,21 @@
+#!/bin/busybox sh
+# nested lane borrower init: record the memory map, the MTRRs and the window's
+# memory type, then run lendread (reader/lendread.c) as a child so that its exit
+# is reported instead of ending init.
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || echo "BORROWER debugfs not mounted"
+echo "BORROWER-INIT start kernel=$(uname -r)"
+echo "BORROWER-CMDLINE $(cat /proc/cmdline)"
+echo "BORROWER-IOMEM-BEGIN"
+cat /proc/iomem
+echo "BORROWER-IOMEM-END"
+echo "BORROWER-MTRR-BEGIN"
+cat /proc/mtrr 2>&1
+echo "BORROWER-MTRR-END"
+/bin/lendread
+echo "BORROWER lendread exited rc=$?"
+while :; do sleep 3600; done

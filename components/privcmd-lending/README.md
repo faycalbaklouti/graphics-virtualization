@@ -83,6 +83,7 @@ struct privcmd_lend_slot {
 ## What this does not show
 
 - No Xen run of round 3 is recorded here, and no boot of its kernel. The round-3 changes (the port-close fix, the contract comments and the re-synced Xen interface) were checked only against test doubles and by reading `drivers/xen/events/events_base.c` and Xen round 2. `EVTCHNOP_status` on a real port, the failure paths inside `events_base.c` and `-ESRCH` from a torn-down guest never ran.
+- Round 2 of this series (`6ced75c76b17`) ran end to end in nested Xen inside KVM on the AMD build host, not in Qubes: [qa/xen-nested](../../qa/xen-nested/README.md).
 - Nothing ran in Qubes or on bare metal, and no GPU driver's memory has been lent.
 - `lend_test_revoke_contract` cannot fail on round 2, because privcmd's revoke handling did not change. Mutants M17-M20 show that it can fail.
 - The interface numbers are a draft: Xen has not merged the lending series.
