@@ -1,9 +1,0 @@
-#!/bin/bash
-# cbuild TREE NAME: build.sh TREE NAME in the capped lane builder container.
-# The install tree goes to $ART/NAME under the lane directory (default art).
-set -u
-L=/srv/qubes-lab/runs/lending.QfgOPc8i/libxl
-S=/srv/qubes-lab/runs/lending.QfgOPc8i/src/xen-staging
-exec podman run --rm --network=none --cpus 6 --memory 12g --memory-swap 12g \
-    -e ART="${ART:-art}" -v "$L:$L" -v "$S:$S:ro" localhost/lending-libxl-builder \
-    sh "$L/builder/build.sh" "$1" "$2"

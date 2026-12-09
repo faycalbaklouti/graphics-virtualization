@@ -2,7 +2,7 @@
 
 **Outcome:** eight patches on Xen staging `2886b63d` let a domain that runs a guest's device model lend frames of its own memory into a window of that guest's physical address space, and take them back at any time, without pinning them. Round 3 is the final round of this series. It was built and tested **without booting it**: a harness links the real hypervisor objects, puts test doubles around them, and runs as a Linux process and inside a small KVM guest. Round 2 of the series ran end to end in [nested Xen inside KVM](../../qa/xen-nested/README.md), and round 3 [ran the same 191 checks there](../../qa/xen-nested/README.md#round-3-rerun-run-r3-20261209t1502z) with the same results. Nothing ran in Qubes or on bare metal.
 
-The [lane's handoff](HANDOFF.md) has every check with its command and evidence path; its paths are relative to the lane's directory on the build host ([Files](#files) says where they are here). The patches are in [`patches/`](patches/), the harness in [`harness/`](harness/), the evidence in [`evidence/`](evidence/).
+The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every check with its command and evidence path; its paths are relative to the lane's directory on the build host ([Files](#files) says where they are here). The patches are in [`patches/`](patches/), the harness in `receipt.tar.xz: harness/`, the records that the results cite in [`evidence/`](evidence/) and the other records in `receipt.tar.xz: evidence/`.
 
 ## What the series does
 
@@ -42,15 +42,15 @@ The p2m types (16 to 22) are internal to Xen, not interface.
 
 ## Results (final head `4de49e4944dc`)
 
-The harness ([`harness/`](harness/)) links the real `p2m-pt.o`, `p2m-ept.o`, `p2m.o`, `hap.o`, `mem_lending.o`, `ioreq.o` and `memory.o` of the tree under test and drives them through their real entry points. Everything else they call is a test double, labelled `TEST DOUBLE` in [`env.c`](harness/env.c). It runs twice: as a Linux process, and with each group of checks in its own small KVM guest, because some of the real code reads Xen's direct map and machine-to-phys table, which a process cannot map. 11 groups need the guest and are skipped in the process run. These are not Xen boots.
+The harness (`receipt.tar.xz: harness/`) links the real `p2m-pt.o`, `p2m-ept.o`, `p2m.o`, `hap.o`, `mem_lending.o`, `ioreq.o` and `memory.o` of the tree under test and drives them through their real entry points. Everything else they call is a test double, labelled `TEST DOUBLE` in `receipt.tar.xz: harness/env.c`. It runs twice: as a Linux process, and with each group of checks in its own small KVM guest, because some of the real code reads Xen's direct map and machine-to-phys table, which a process cannot map. 11 groups need the guest and are skipped in the process run. These are not Xen boots.
 
 | Check | Result | Evidence |
 |---|---|---|
-| Harness, final debug=y objects | `RESULT: PASS (0 failing groups, 11 skipped)` as a process, 485 checks; `RESULT: PASS (0 failing groups, KVM guest)`, 606 checks | [`r3/harness-final-y.log`](evidence/r3/harness-final-y.log), [`harness-check-counts.txt`](evidence/harness-check-counts.txt) |
-| Harness, final objects of the full configuration | PASS in both runs; 485 and 609 checks | [`r3/harness-final-full.log`](evidence/r3/harness-final-full.log), [`harness-check-counts.txt`](evidence/harness-check-counts.txt) |
-| Failing controls: the same harness on the objects of earlier heads | round 3 before the GR9 change (`31a688c036`): 2 failing groups in each run; round 2 (`6f214c921f09`): 7 and 8 failing groups (debug=y), 6 and 7 (full); round 1: 25 and 33 | [`r3/final-status.txt`](evidence/r3/final-status.txt), [`r3/harness-r3a-y.log`](evidence/r3/harness-r3a-y.log), [`r3/harness-r2-y.log`](evidence/r3/harness-r2-y.log), [`r3/harness-r1-y.log`](evidence/r3/harness-r1-y.log) |
+| Harness, final debug=y objects | `RESULT: PASS (0 failing groups, 11 skipped)` as a process, 485 checks; `RESULT: PASS (0 failing groups, KVM guest)`, 606 checks | `r3/harness-final-y.log` (`receipt.tar.xz: evidence/r3/harness-final-y.log`), [`harness-check-counts.txt`](evidence/harness-check-counts.txt) |
+| Harness, final objects of the full configuration | PASS in both runs; 485 and 609 checks | `r3/harness-final-full.log` (`receipt.tar.xz: evidence/r3/harness-final-full.log`), [`harness-check-counts.txt`](evidence/harness-check-counts.txt) |
+| Failing controls: the same harness on the objects of earlier heads | round 3 before the GR9 change (`31a688c036`): 2 failing groups in each run; round 2 (`6f214c921f09`): 7 and 8 failing groups (debug=y), 6 and 7 (full); round 1: 25 and 33 | [`r3/final-status.txt`](evidence/r3/final-status.txt), `r3/harness-r3a-y.log` (`receipt.tar.xz: evidence/r3/harness-r3a-y.log`), `r3/harness-r2-y.log` (`receipt.tar.xz: evidence/r3/harness-r2-y.log`), `r3/harness-r1-y.log` (`receipt.tar.xz: evidence/r3/harness-r1-y.log`) |
 | Mutants: round 2's 35 (5 of them ported to the GR9 code) and round 3's 11 | 46 of 46 killed by a named check (43 on debug=y objects, 3 on full objects) | [`r3/mutants-kills.txt`](evidence/r3/mutants-kills.txt), [`r3/mutants-summary.txt`](evidence/r3/mutants-summary.txt) |
-| Cost of a revoke, counted instead of timed (group `COST.`) | one p2m lookup per frame in the range (64 of 64), one p2m update per lent frame (4 of 4), one p2m write lock and one TLB flush per 256-frame chunk; it passes on round 2 as on round 3, and the two mutants that add per-frame work (`cost-lookup`, `cost-update`) are killed | [`r3/harness-final-y.log`](evidence/r3/harness-final-y.log), [`r3/harness-r2-y.log`](evidence/r3/harness-r2-y.log), [`r3/mutants-kills.txt`](evidence/r3/mutants-kills.txt) |
+| Cost of a revoke, counted instead of timed (group `COST.`) | one p2m lookup per frame in the range (64 of 64), one p2m update per lent frame (4 of 4), one p2m write lock and one TLB flush per 256-frame chunk; it passes on round 2 as on round 3, and the two mutants that add per-frame work (`cost-lookup`, `cost-update`) are killed | `r3/harness-final-y.log` (`receipt.tar.xz: evidence/r3/harness-final-y.log`), `r3/harness-r2-y.log` (`receipt.tar.xz: evidence/r3/harness-r2-y.log`), [`r3/mutants-kills.txt`](evidence/r3/mutants-kills.txt) |
 | Builds: debug=y, debug=n and the full configuration (XSM and FLASK, memory sharing, paging, altp2m) | exit 0, 0 warnings each | [`build/lend-status.txt`](evidence/build/lend-status.txt), the empty `build/lend-debug-*.warnings`, [`r3/final-status.txt`](evidence/r3/final-status.txt) |
 | No new warning against staging | `RESULT: no new warning` | [`build/warnings-diff.txt`](evidence/build/warnings-diff.txt) |
 | Every commit builds on its own, debug=y and debug=n | 16 of 16 clean | [`build/per-commit.log`](evidence/build/per-commit.log), [`r3/final-status.txt`](evidence/r3/final-status.txt) |
@@ -63,7 +63,7 @@ The harness ([`harness/`](harness/)) links the real `p2m-pt.o`, `p2m-ept.o`, `p2
 
 ## The orchestrator's independent check
 
-The orchestrator repeated the key steps in its own directory, from the exported patches: [`verify-xen-r3.sh`](evidence/orchestrator/verify-xen-r3.sh), its output [`verify-xen-r3.out`](evidence/orchestrator/verify-xen-r3.out) (ends `# exit=0`) and its mutants [`verify-xen-r3.mutants`](evidence/orchestrator/verify-xen-r3.mutants).
+The orchestrator repeated the key steps in its own directory, from the exported patches: `receipt.tar.xz: evidence/orchestrator/verify-xen-r3.sh`, its output `receipt.tar.xz: evidence/orchestrator/verify-xen-r3.out` (ends `# exit=0`) and its mutants `receipt.tar.xz: evidence/orchestrator/verify-xen-r3.mutants`.
 
 | Check | Result |
 |---|---|
@@ -79,12 +79,12 @@ The orchestrator repeated the key steps in its own directory, from the exported 
 - Nothing ran on bare metal or in Qubes. Round 3 booted only in [nested Xen inside KVM](../../qa/xen-nested/README.md#round-3-rerun-run-r3-20261209t1502z), which does not reach RR1, RR2's refusal or GR9.
 - The harness is a model of the hypervisor around its real objects. Its second mode is a KVM guest, not Xen.
 - The FLASK fixes have no test: the harness cannot link FLASK, and Qubes uses the default XSM policy, not FLASK. The full configuration compiles `flask/hooks.c` with 0 warnings; that is all.
-- Revoke timing has not been measured meaningfully. In the nested test bed, Xen runs inside KVM, and the host's KVM decides how long a revoke takes: in one 0.75 s stall it made the revoking CPU take 55 000 nested page-fault exits at Xen's write of a p2m leaf, and the same build ranged over a factor of 6-40 from run to run ([handoff, round 3](HANDOFF.md#the-revoke-slowdown-is-not-a-hypervisor-regression)). On bare metal no hypervisor runs under Xen; the bare-metal timing check (S07) has not run.
+- Revoke timing has not been measured meaningfully. In the nested test bed, Xen runs inside KVM, and the host's KVM decides how long a revoke takes: in one 0.75 s stall it made the revoking CPU take 55 000 nested page-fault exits at Xen's write of a p2m leaf, and the same build ranged over a factor of 6-40 from run to run (handoff, round 3 (`receipt.tar.xz: HANDOFF.md`, section "The revoke slowdown is not a hypervisor regression")). On bare metal no hypervisor runs under Xen; the bare-metal timing check (S07) has not run.
 - No GPU memory has been lent.
 
 ## Reviews
 
-Every completed review ran on the direct Gemini route (`google/gemini-4-carbon`), as the [ledger excerpt](evidence/reviews/review-ledger-excerpt.md) records. The table quotes each verdict and finding title; the full reviews are not published. Fable (`anthropic/claude-fable-5-2`) reviews of this subject were stopped by the provider's safeguards and stay incomplete; they were not retried.
+Every completed review ran on the direct Gemini route (`google/gemini-4-carbon`), as the ledger excerpt (`receipt.tar.xz: evidence/reviews/review-ledger-excerpt.md`) records. The table quotes each verdict and finding title; the full reviews are not published. Fable (`anthropic/claude-fable-5-2`) reviews of this subject were stopped by the provider's safeguards and stay incomplete; they were not retried.
 
 | Round | Task | Scope | Verdict | Findings | Outcome |
 |---|---|---|---|---|---|
@@ -92,21 +92,21 @@ Every completed review ran on the direct Gemini route (`google/gemini-4-carbon`)
 | 1, lane | `st_01a259a3` | whole series, Fable | incomplete: refused by the provider | none | not retried |
 | 1, lane | `st_01a259a2` | whole series | incomplete: connection reset after 22 min | none | relaunched as `st_01a259bc` |
 | 1, lane | `st_01a259bc` | items 1-6, on `457e5371bb` | findings | 11 (F1-F3, G1-G8) | 9 fixed (7 build-only), G4 kept, G7 fails closed; G4 and G7 fixed in round 2 |
-| 1 | `st_01a25a0a` | `b8c34285628a`, p2m slice | REJECT | 5: F1 BLOCKER "On AMD NPT, `p2m_pt_get_entry()` reports `p2m_mmio_dm` instead of `p2m_lent_absent` for every unmapped window leaf"; F2 BLOCKER "On AMD NPT, `p2m_pt_get_entry()` returns `INVALID_MFN` for all present lent leaves"; F3 BLOCKER "`P2M_INVALID_MFN_TYPES` omits `P2M_LENT_WC_TYPES \| P2M_LENT_UC_TYPES`"; F4 MAJOR "Unlocked `p2m_lend_overlaps()` in `xenmem_add_to_physmap_one()` ..."; F5 MINOR "Lending setup/control operations ... do not check `d->is_dying` before server lookup" | all five fixed in round 2, each with a check that fails on round 1 and a mutant ([handoff, round 2](HANDOFF.md#findings-fix-check-mutant)) |
+| 1 | `st_01a25a0a` | `b8c34285628a`, p2m slice | REJECT | 5: F1 BLOCKER "On AMD NPT, `p2m_pt_get_entry()` reports `p2m_mmio_dm` instead of `p2m_lent_absent` for every unmapped window leaf"; F2 BLOCKER "On AMD NPT, `p2m_pt_get_entry()` returns `INVALID_MFN` for all present lent leaves"; F3 BLOCKER "`P2M_INVALID_MFN_TYPES` omits `P2M_LENT_WC_TYPES \| P2M_LENT_UC_TYPES`"; F4 MAJOR "Unlocked `p2m_lend_overlaps()` in `xenmem_add_to_physmap_one()` ..."; F5 MINOR "Lending setup/control operations ... do not check `d->is_dying` before server lookup" | all five fixed in round 2, each with a check that fails on round 1 and a mutant (handoff, round 2 (`receipt.tar.xz: HANDOFF.md`, section "Findings: fix, check, mutant")) |
 | 1 | `st_01a25a14` | `b8c34285628a`, revoke slice | REJECT | 4: F1 BLOCKER "... return `-ESRCH` on `d->is_dying` before `mem_lending_domain_teardown()` has revoked, flushed, or released lent frames"; F2 BLOCKER "`XEN_DMOP_destroy_ioreq_server` self-inflicts an infinite `-ERESTART` hypercall continuation loop ..."; F3 MAJOR "`mem_lending_window_unmap()` tears down the window without failing in-flight `IOREQ_TYPE_FAULT` requests ..."; F4 MINOR "`ioreq_server_get_frame()` sets `s->lend_acquired = true` irreversibly before `do_acquire_resource()` finishes ..." | fixed in round 2 as R1-R4, each with a check and a mutant |
-| 2, lane | `st_01a25a6a` | whole series | findings | 9 | 8 fixed, 1 kept as an open risk ([handoff, round 2](HANDOFF.md#own-gemini-review-of-round-2)) |
-| 2 | `st_01a25a9f` | `6f214c921f09`, both slices | ACCEPT-WITH-FIXES | 3: F1 MAJOR "Under FLASK policies, destroying a lender domain from its own borrower (`XEN_DOMCTL_destroydomain`) acquires `current->domain->ioreq_server.lock` and calls `domain_pause(current->domain)` ..."; F2 MINOR "`lend_overlaps_internal_mmio()` checks only each vCPU's current `vlapic_base_address()` instead of `APIC_DEFAULT_PHYS_BASE` ..."; F3 MINOR "`mem_lending_domain_teardown(d)` drops `d->ioreq_server.lock` after tearing down `d`'s incoming window before setting `d->arch.hvm.lend_torn_down = true` ..." | fixed in round 3 as RR1-RR3, each with a check that fails on round 2 and a mutant ([handoff, round 3](HANDOFF.md#re-review-findings-review-series-xen-r2md-accept-with-fixes-fix-check-mutant)) |
-| 3, lane | `st_01a25ae4` | the round-3 changes, on `31a688c036` | findings | 5 (GE1-GE5) | the three FLASK findings fixed, without a test; GE3 kept as an open risk; GE5 (documentation) fixed ([handoff, round 3](HANDOFF.md#own-gemini-review-of-round-3)) |
+| 2, lane | `st_01a25a6a` | whole series | findings | 9 | 8 fixed, 1 kept as an open risk (handoff, round 2 (`receipt.tar.xz: HANDOFF.md`, section "Own Gemini review of round 2")) |
+| 2 | `st_01a25a9f` | `6f214c921f09`, both slices | ACCEPT-WITH-FIXES | 3: F1 MAJOR "Under FLASK policies, destroying a lender domain from its own borrower (`XEN_DOMCTL_destroydomain`) acquires `current->domain->ioreq_server.lock` and calls `domain_pause(current->domain)` ..."; F2 MINOR "`lend_overlaps_internal_mmio()` checks only each vCPU's current `vlapic_base_address()` instead of `APIC_DEFAULT_PHYS_BASE` ..."; F3 MINOR "`mem_lending_domain_teardown(d)` drops `d->ioreq_server.lock` after tearing down `d`'s incoming window before setting `d->arch.hvm.lend_torn_down = true` ..." | fixed in round 3 as RR1-RR3, each with a check that fails on round 2 and a mutant (handoff, round 3 (`receipt.tar.xz: HANDOFF.md`, section "Re-review findings (`review-series-xen-r2.md`, ACCEPT-WITH-FIXES): fix, check, mutant")) |
+| 3, lane | `st_01a25ae4` | the round-3 changes, on `31a688c036` | findings | 5 (GE1-GE5) | the three FLASK findings fixed, without a test; GE3 kept as an open risk; GE5 (documentation) fixed (handoff, round 3 (`receipt.tar.xz: HANDOFF.md`, section "Own Gemini review of round 3")) |
 | 3 | `st_01a25b3f` | `4de49e4944dc`, the round-3 changes | **ACCEPT** | 1: MINOR "`ioreq_server_destroy()` keys the post-reap `-ESRCH` reply off sticky per-domain `mem_lending_had_window(d)` ..." | kept as documented behaviour (below); the orchestrator read the code: existing ordinary servers are unaffected |
 
 ## Documented behaviour and open risks
 
-**Documented behaviour** (round-3 review, MINOR, kept): after a dying domain's lending teardown, destroying an IOREQ Server id that no longer exists returns `-ESRCH` instead of `-ENOENT` if the domain had a lending window. Ordinary servers that exist, and domains that never had a window, get what stock Xen returns ([handoff, GR9](HANDOFF.md#gr9-closed-f5-r1-and-the-size-query-scoped-to-lending-orchestrator-decision)).
+**Documented behaviour** (round-3 review, MINOR, kept): after a dying domain's lending teardown, destroying an IOREQ Server id that no longer exists returns `-ESRCH` instead of `-ENOENT` if the domain had a lending window. Ordinary servers that exist, and domains that never had a window, get what stock Xen returns (handoff, GR9 (`receipt.tar.xz: HANDOFF.md`, section "GR9 closed: F5, R1 and the size query scoped to lending (orchestrator decision)")).
 
-Open risks, from the handoff ([round 3](HANDOFF.md#not-done-open-risks-round-3), [round 2](HANDOFF.md#not-covered-open-risks-round-2), [round 1](HANDOFF.md#open-risks)):
+Open risks, from the handoff (round 3 (`receipt.tar.xz: HANDOFF.md`, section "Not done, open risks (round 3)"), round 2 (`receipt.tar.xz: HANDOFF.md`, section "Not covered, open risks (round 2)"), round 1 (`receipt.tar.xz: HANDOFF.md`, section "Open risks")):
 
 - A target or policy change made after a window exists is not re-checked: a later `XEN_DOMCTL_set_target`, FLASK relabel, boolean change or policy load can create the relation that window setup refuses (lane review GE3, kept). The same mutual-pause hazard exists upstream for ordinary IOREQ Servers.
-- With lending compiled out, 33 functions still differ in code from staging outside GR9's paths ([`r3/lending-off-vs-staging.txt`](evidence/r3/lending-off-vs-staging.txt)).
+- With lending compiled out, 33 functions still differ in code from staging outside GR9's paths (`r3/lending-off-vs-staging.txt` (`receipt.tar.xz: evidence/r3/lending-off-vs-staging.txt`)).
 - A borrower that destroys its own lender relies on the destroy domctl holding the borrower's `hypercall_deadlock_mutex`; debug builds assert it. A future caller outside a domctl would need `domain_pause_except_self()`.
 - Windows over the default xAPIC page are refused even for a borrower that moved its APIC away for good. Qubes windows sit above guest RAM, far from that page.
 - The `COST.` group counts the NPT path only; EPT runs the same loop but is not counted.
@@ -132,7 +132,7 @@ Built from the final head; the binaries are not published.
 | `debug-n/xen.gz` | `bfd61f3ef68ec7cf2e47f69c344a8cf44520628a8f7cb73fcab1ac7c3399b2b0` | `921a830d664534cfc4b166a8cbc8c9d6f6faa5b4` |
 | `debug-n/xen-syms` | `3da73bbb9c973072a57635344d85a5bec05c15e60e26c66e7ee87a7ffbe81a93` | `921a830d664534cfc4b166a8cbc8c9d6f6faa5b4` |
 
-All sums and build IDs: [`art-SHA256SUMS-and-build-ids.txt`](evidence/art-SHA256SUMS-and-build-ids.txt).
+All sums and build IDs: `receipt.tar.xz: evidence/art-SHA256SUMS-and-build-ids.txt`.
 
 ## Reproduce
 
@@ -147,16 +147,16 @@ make -C xen O="$B" olddefconfig
 make -C xen O="$B" -j12
 ```
 
-Then `bash build.sh "$B" - final-y` in [`harness/`](harness/) builds the harness against that tree's objects and runs it as a process and in the KVM guest, which needs `/dev/kvm`. [`build.sh`](harness/build.sh) sets `L` to the lane's directory on its line 7 and writes into `$L/work/tests/harness/out-<label>`: copy `harness/` to `<dir>/work/tests/harness/` and set `L=<dir>` first.
+Then `bash build.sh "$B" - final-y` in `receipt.tar.xz: harness/` builds the harness against that tree's objects and runs it as a process and in the KVM guest, which needs `/dev/kvm`. `receipt.tar.xz: harness/build.sh` sets `L` to the lane's directory on its line 7 and writes into `$L/work/tests/harness/out-<label>`: copy `receipt.tar.xz: harness/` to `<dir>/work/tests/harness/` and set `L=<dir>` first.
 
 ## Files
 
 - [`patches/`](patches/): the cover letter and patches 0001-0008 from `git format-patch`, with the lane's [`series-sha256.txt`](patches/series-sha256.txt).
-- [`harness/`](harness/): the harness sources, the handoff's `work/tests/harness/`. Their version `363227f126c24718` (the first 16 hex digits of the sha256 over the sources, printed in every harness log) is the same for the published files.
-- [`evidence/`](evidence/): the lane's round-3 records at the lane's own paths, so the handoff's `evidence/...` paths resolve here: `r3/` (harness logs of the final head and of the failing controls, mutant tables, status files), `layout-r3/`, `build/` (warning lists, status files, per-commit builds), `trace/trace-decode.log`, `tools/tools-lending.log` and `series-apply.log`; `art-SHA256SUMS-and-build-ids.txt` is the lane's `art/SHA256SUMS-and-build-ids.txt`. The orchestrator's check is in [`evidence/orchestrator/`](evidence/orchestrator/).
-- Made by the publication pass: [`evidence/harness-check-counts.txt`](evidence/harness-check-counts.txt) and [`evidence/reviews/review-ledger-excerpt.md`](evidence/reviews/review-ledger-excerpt.md).
+- `receipt.tar.xz: harness/`: the harness sources, the handoff's `work/tests/harness/`. Their version `363227f126c24718` (the first 16 hex digits of the sha256 over the sources, printed in every harness log) is the same for the published files.
+- [`evidence/`](evidence/) and `receipt.tar.xz: evidence/`: the lane's round-3 records at the lane's own paths, so each of the handoff's `evidence/...` paths resolves in one of the two: `r3/` (harness logs of the final head and of the failing controls, mutant tables, status files), `layout-r3/`, `build/` (warning lists, status files, per-commit builds), `trace/trace-decode.log`, `tools/tools-lending.log` and `series-apply.log`; `art-SHA256SUMS-and-build-ids.txt` is the lane's `art/SHA256SUMS-and-build-ids.txt`. Only records that the results cite stay in `evidence/`; the larger ones, such as the full harness logs, are in the receipt. The orchestrator's check is in `receipt.tar.xz: evidence/orchestrator/`.
+- Made by the publication pass: [`evidence/harness-check-counts.txt`](evidence/harness-check-counts.txt) and `receipt.tar.xz: evidence/reviews/review-ledger-excerpt.md`.
 - Left out: the lane's `evidence/layout/`, which another lane's rerun overwrote (its `CORRECTION.txt` says so); round 3's layout result is [`evidence/layout-r3/`](evidence/layout-r3/).
-- Also left out: the per-mutant diffs and logs, the full build logs, the nested timing runs and every binary. [`SHA256SUMS`](SHA256SUMS) lists every published file except this README.
+- Also left out: the per-mutant diffs and logs, the full build logs, the nested timing runs and every binary. [`SHA256SUMS`](SHA256SUMS) lists every file here except this README, and `receipt.SHA256SUMS` every member of the receipt.
 
 ## Source pins
 
@@ -166,3 +166,13 @@ Then `bash build.sh "$B" - final-y` in [`harness/`](harness/) builds the harness
 | Series, round 3 | `bb62c783bc07bae17ea69d4dec79bb3787d1d4e0` (patch 1), `7446cc64764a1554d22fe5f3e8e3ad67e314e61e` (2), `996dde13637952ba96e533d36fd54fe21f04f28b` (3), `8e99f83a80f9eaeeb7f5218031299486adf7b45b` (4), `788620051fa2edbfb5d6828e82d8b230608a464f` (5), `37476d5802f3c78531ca7d52c032410757725fd3` (6), `52844f6a1fca77a57d987a040de022d3ea7bc89b` (7), `4de49e4944dc9d17f983ae4d2c7702280830f449` (8); branch `lending` in the lane's clone, not pushed; read 2026-12-09 |
 | Round 2 | `6f214c921f09e14b8f42fd46215a6937b4def263` (branch `lending-r2`, not published) |
 | Patch SHA-256 | [`patches/series-sha256.txt`](patches/series-sha256.txt) |
+
+## Receipt
+
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the lane's handoff (`HANDOFF.md`); the harness sources (`harness/`); the full harness logs; the review and the orchestrator's check; and the other records of the build, layout and round-3 runs, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir receipt && tar -xJf receipt.tar.xz -C receipt
+(cd receipt && sha256sum -c ../receipt.SHA256SUMS)
+```

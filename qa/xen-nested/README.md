@@ -257,5 +257,5 @@ The image, its build scripts, the Xen build scripts and the lab keys (`image/`, 
 | | |
 |---|---|
 | Hypervisor | Xen staging `2886b63d36d2f51884bd70c3d6af10740657988f` (committed 2026-12-08, read 2026-12-09), unpatched |
-| Tools | libxl round 1, `dedf8c3055209a6a2f4f27c09db476e00889aeff`, tree `acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2` (its patches are in the [staging receipt](../../components/xen-pvh-layout/staging/evidence/receipt.tar.xz)) |
+| Tools | libxl round 1, `dedf8c3055209a6a2f4f27c09db476e00889aeff`, tree `acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2` (its patches are in `../../components/xen-pvh-layout/staging/receipt.tar.xz: evidence/receipt.tar.xz`) |
 | dom0 | Debian 13, kernel `6.12.121+deb13-amd64`, GRUB 2.12-9+deb13u4 |

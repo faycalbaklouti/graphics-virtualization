@@ -65,7 +65,7 @@ struct privcmd_lend_slot {
 
 - `IOCTL_PRIVCMD_LEND_OPEN` returns a new file descriptor for the window of domain `dom`: `nr` frames from guest frame `first_gfn`. The privcmd file must first be restricted to `dom` with `IOCTL_PRIVCMD_RESTRICT`. `flags` and `reserved` must be 0.
 - `IOCTL_PRIVCMD_LEND_SLOT` is valid only on that descriptor. `PRIVCMD_LEND_SLOT_ADD` creates slot `slot`, which backs the `nr` window frames at `gfn` with the `nr` pages at `userspace_addr`. Frames are lent read-only unless `flags` contains `PRIVCMD_LEND_F_WRITE`. `PRIVCMD_LEND_SLOT_DELETE` removes the slot; its other fields must be 0.
-- The header has 0 changed lines since round 1 ([`grep-forbidden-apis.txt`](evidence/grep-forbidden-apis.txt)), so round 1's layout check still applies: both structs have the same layout for x86_64 and i386 callers, and a copy of the i386 header with `__u64` instead of `__aligned_u64` fails it ([`uapi-compat-layout.log`](evidence/uapi-compat-layout.log)).
+- The header has 0 changed lines since round 1 (`receipt.tar.xz: evidence/grep-forbidden-apis.txt`), so round 1's layout check still applies: both structs have the same layout for x86_64 and i386 callers, and a copy of the i386 header with `__u64` instead of `__aligned_u64` fails it (`receipt.tar.xz: evidence/uapi-compat-layout.log`).
 
 ## Results of round 4 (final head `6a28b5578e0d`)
 
@@ -93,19 +93,19 @@ Not rerun in round 4, because the driver, the headers and the UAPI are byte-iden
 
 | Check | Result | Evidence |
 |---|---|---|
-| KUnit: `kunit.py run --kunitconfig=drivers/xen --arch=x86_64`, x86_64 QEMU with KVM; lockdep, KASAN, UBSAN and the atomic-sleep check from `drivers/xen/.kunitconfig` | 25 of 25 pass; no `BUG:`, `WARNING:`, lockdep, KASAN, UBSAN or sleeping-function line | [`kunit-final.log`](evidence/kunit-final.log), [`kunit-final-console.log`](evidence/kunit-final-console.log) |
-| Failing baseline: the final tests on round 2 (`6ced75c76b17`) plus the two call wrappers they hook | 24 pass, 1 fails: `lend_test_bind_close`, cases 1-3 (the port closed a second time; in cases 2 and 3 another user's binding closed) | [`kunit-round2-seams.log`](evidence/kunit-round2-seams.log), [`round2-seams.diff`](evidence/round2-seams.diff) |
-| Mutants: round 2's M01-M14 rerun, and M16-M20 | 19 of 19 killed, each by the test named for it | [`mutants-summary.txt`](evidence/mutants-summary.txt), table [`mutants.py`](evidence/mutants.py) |
-| The exported patches are the tested code | applied to `b83b037f` in a scratch index, they give the tree of `de92b31720a6`; every gate ran on that head (0 diff lines) | [`export-reproduces-branch.txt`](evidence/export-reproduces-branch.txt) (made by the publication pass), [`final-vs-verified.txt`](evidence/final-vs-verified.txt) |
-| Xen interface copy against the Xen lending series round 2 (`6f214c921f09`) | 11 blocks the same, 0 differences. Controls: round 2's copy shows 1 difference against Xen round 2 and 0 against Xen round 1, its source | [`xen-interface-mirror.log`](evidence/xen-interface-mirror.log), [`mirror-check-r2mirror-vs-xen-r2.log`](evidence/mirror-check-r2mirror-vs-xen-r2.log), [`mirror-check-r2mirror-vs-xen-r1.log`](evidence/mirror-check-r2mirror-vs-xen-r1.log), [`xen-header-sync.log`](evidence/xen-header-sync.log) |
-| `make W=1 drivers/xen/`: unpatched, final, and the series without its test patch | all exit 0 with the same single pre-existing warning, `manage.c:357` format truncation | [`w1-drivers-xen-base.log`](evidence/w1-drivers-xen-base.log), [`w1-drivers-xen-final.log`](evidence/w1-drivers-xen-final.log), [`w1-drivers-xen-commit2.log`](evidence/w1-drivers-xen-commit2.log), [`w1-final.warnings-diff.txt`](evidence/w1-final.warnings-diff.txt), [`w1-commit2.warnings-diff.txt`](evidence/w1-commit2.warnings-diff.txt) |
-| Full kernel build at the final head, `CONFIG_WERROR=y` | exit 0, 0 warnings | [`full-build-final.log`](evidence/full-build-final.log) |
-| sparse on `drivers/xen/`, unpatched and final | 52 and 53 files checked; the same 5 pre-existing warnings | [`sparse-drivers-xen-base.log`](evidence/sparse-drivers-xen-base.log), [`sparse-drivers-xen-lend.log`](evidence/sparse-drivers-xen-lend.log), [`sparse-final.warnings-diff.txt`](evidence/sparse-final.warnings-diff.txt) |
-| sparse negative control: `__user` dropped from the ioctl argument | `different address spaces` at `privcmd-lend.c:1314`; no warning after the restore | [`sparse-negative-control.log`](evidence/sparse-negative-control.log) |
-| `checkpatch.pl --strict` | 1 error per patch, the missing `Signed-off-by` that the submitter adds; 0 errors with `--no-signoff` | [`checkpatch-0001.log`](evidence/checkpatch-0001.log) to [`checkpatch-0003-nosignoff.log`](evidence/checkpatch-0003-nosignoff.log) |
-| No pin and no page reference on the lending path | no match for the pin and page-reference calls (`pin_user_pages`, `get_user_pages` and the others the handoff lists) in `privcmd-lend.c` | [`grep-forbidden-apis.txt`](evidence/grep-forbidden-apis.txt) |
-| Round 2's empty-bracket fix compiles to identical code (its equivalent mutant M15) | 4564 instructions compared, identical | [`xn1-object-equivalence.log`](evidence/xn1-object-equivalence.log) |
-| PV dom0 kernel for nested testing, built from the final head | release `7.4.0-rc6-privcmd-lending-gde92b31720a6`, KUnit off; `xen-privcmd.ko` byte-identical across a rebuild | [`art-config-check.txt`](evidence/art-config-check.txt), [`art-noop-rebuild.log`](evidence/art-noop-rebuild.log), [`art-BUILD-INFO.txt`](evidence/art-BUILD-INFO.txt) |
+| KUnit: `kunit.py run --kunitconfig=drivers/xen --arch=x86_64`, x86_64 QEMU with KVM; lockdep, KASAN, UBSAN and the atomic-sleep check from `drivers/xen/.kunitconfig` | 25 of 25 pass; no `BUG:`, `WARNING:`, lockdep, KASAN, UBSAN or sleeping-function line | `receipt.tar.xz: evidence/kunit-final.log`, `receipt.tar.xz: evidence/kunit-final-console.log` |
+| Failing baseline: the final tests on round 2 (`6ced75c76b17`) plus the two call wrappers they hook | 24 pass, 1 fails: `lend_test_bind_close`, cases 1-3 (the port closed a second time; in cases 2 and 3 another user's binding closed) | `receipt.tar.xz: evidence/kunit-round2-seams.log`, `receipt.tar.xz: evidence/round2-seams.diff` |
+| Mutants: round 2's M01-M14 rerun, and M16-M20 | 19 of 19 killed, each by the test named for it | `receipt.tar.xz: evidence/mutants-summary.txt`, table `receipt.tar.xz: evidence/mutants.py` |
+| The exported patches are the tested code | applied to `b83b037f` in a scratch index, they give the tree of `de92b31720a6`; every gate ran on that head (0 diff lines) | `receipt.tar.xz: evidence/export-reproduces-branch.txt` (made by the publication pass), `receipt.tar.xz: evidence/final-vs-verified.txt` |
+| Xen interface copy against the Xen lending series round 2 (`6f214c921f09`) | 11 blocks the same, 0 differences. Controls: round 2's copy shows 1 difference against Xen round 2 and 0 against Xen round 1, its source | `receipt.tar.xz: evidence/xen-interface-mirror.log`, `receipt.tar.xz: evidence/mirror-check-r2mirror-vs-xen-r2.log`, `receipt.tar.xz: evidence/mirror-check-r2mirror-vs-xen-r1.log`, `receipt.tar.xz: evidence/xen-header-sync.log` |
+| `make W=1 drivers/xen/`: unpatched, final, and the series without its test patch | all exit 0 with the same single pre-existing warning, `manage.c:357` format truncation | `receipt.tar.xz: evidence/w1-drivers-xen-base.log`, `receipt.tar.xz: evidence/w1-drivers-xen-final.log`, `receipt.tar.xz: evidence/w1-drivers-xen-commit2.log`, `receipt.tar.xz: evidence/w1-final.warnings-diff.txt`, `receipt.tar.xz: evidence/w1-commit2.warnings-diff.txt` |
+| Full kernel build at the final head, `CONFIG_WERROR=y` | exit 0, 0 warnings | `receipt.tar.xz: evidence/full-build-final.log` |
+| sparse on `drivers/xen/`, unpatched and final | 52 and 53 files checked; the same 5 pre-existing warnings | `receipt.tar.xz: evidence/sparse-drivers-xen-base.log`, `receipt.tar.xz: evidence/sparse-drivers-xen-lend.log`, `receipt.tar.xz: evidence/sparse-final.warnings-diff.txt` |
+| sparse negative control: `__user` dropped from the ioctl argument | `different address spaces` at `privcmd-lend.c:1314`; no warning after the restore | `receipt.tar.xz: evidence/sparse-negative-control.log` |
+| `checkpatch.pl --strict` | 1 error per patch, the missing `Signed-off-by` that the submitter adds; 0 errors with `--no-signoff` | `receipt.tar.xz: evidence/checkpatch-0001.log` to `receipt.tar.xz: evidence/checkpatch-0003-nosignoff.log` |
+| No pin and no page reference on the lending path | no match for the pin and page-reference calls (`pin_user_pages`, `get_user_pages` and the others the handoff lists) in `privcmd-lend.c` | `receipt.tar.xz: evidence/grep-forbidden-apis.txt` |
+| Round 2's empty-bracket fix compiles to identical code (its equivalent mutant M15) | 4564 instructions compared, identical | `receipt.tar.xz: evidence/xn1-object-equivalence.log` |
+| PV dom0 kernel for nested testing, built from the final head | release `7.4.0-rc6-privcmd-lending-gde92b31720a6`, KUnit off; `xen-privcmd.ko` byte-identical across a rebuild | `receipt.tar.xz: evidence/art-config-check.txt`, `receipt.tar.xz: evidence/art-noop-rebuild.log`, `receipt.tar.xz: evidence/art-BUILD-INFO.txt` |
 
 **Test doubles.** Every hypercall (`lend_dm_op`, `lend_hyp_map`, `lend_mmu_update`, `lend_evtchn_op`), the ioreq page mapping, the IRQ binding, the work queue and, in single tests, `lend_resolve`, `lend_classify`, `lend_slot_index` and `lend_slot_publish` are KUnit static stubs. The memory, the VMAs, the page tables, the MMU notifiers and the invalidations are the real core memory management of the test kernel. None of these results is a Xen result.
 
@@ -121,14 +121,14 @@ Not rerun in round 4, because the driver, the headers and the UAPI are byte-iden
 
 ## Reviews
 
-All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the [ledger excerpt](evidence/reviews/review-ledger-excerpt.md) records. No Fable review exists: the provider's safeguards stopped Fable reviews of this subject twice, so they are recorded as incomplete and are not retried (ledger, line 5).
+All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the ledger excerpt (`receipt.tar.xz: evidence/reviews/review-ledger-excerpt.md`) records. No Fable review exists: the provider's safeguards stopped Fable reviews of this subject twice, so they are recorded as incomplete and are not retried (ledger, line 5).
 
 | Round | Task | Scope | Verdict | Findings | Outcome | Review |
 |---|---|---|---|---|---|---|
-| 1 | `st_01a259be` | memory-management slice | REJECT | 6 (2 BLOCKER) | fixed in round 2 (handoff, round 2, section 4) | [`review-round1-mm.md`](evidence/reviews/review-round1-mm.md) |
-| 1 | `st_01a259bf` | Xen interface and lifetimes slice | REJECT | 9 (5 BLOCKER) | fixed in round 2; the Xen-side items went to the Xen lane | [`review-round1-xen.md`](evidence/reviews/review-round1-xen.md) |
-| 2 | `st_01a25a19` | whole series | REJECT | 2: 1 BLOCKER (Xen reported `-ESRCH` before its teardown had finished), 1 MINOR (the port closed twice when binding it to an IRQ failed) | BLOCKER fixed in Xen round 2 (`6f214c921f09`); MINOR fixed in round 3 with the new test `lend_test_bind_close` | [`review-round2.md`](evidence/reviews/review-round2.md) |
-| 3 | `st_01a25ac1` | whole series, with Xen round 2 | ACCEPT | 1 MINOR (the race below) | accepted as a documented open risk | [`review-round3.md`](evidence/reviews/review-round3.md) |
+| 1 | `st_01a259be` | memory-management slice | REJECT | 6 (2 BLOCKER) | fixed in round 2 (handoff, round 2, section 4) | `receipt.tar.xz: evidence/reviews/review-round1-mm.md` |
+| 1 | `st_01a259bf` | Xen interface and lifetimes slice | REJECT | 9 (5 BLOCKER) | fixed in round 2; the Xen-side items went to the Xen lane | `receipt.tar.xz: evidence/reviews/review-round1-xen.md` |
+| 2 | `st_01a25a19` | whole series | REJECT | 2: 1 BLOCKER (Xen reported `-ESRCH` before its teardown had finished), 1 MINOR (the port closed twice when binding it to an IRQ failed) | BLOCKER fixed in Xen round 2 (`6f214c921f09`); MINOR fixed in round 3 with the new test `lend_test_bind_close` | `receipt.tar.xz: evidence/reviews/review-round2.md` |
+| 3 | `st_01a25ac1` | whole series, with Xen round 2 | ACCEPT | 1 MINOR (the race below) | accepted as a documented open risk | `receipt.tar.xz: evidence/reviews/review-round3.md` |
 
 Round 4 changes only the test and had no review of its own.
 
@@ -148,7 +148,7 @@ These are the open risks of the handoff (`receipt.tar.xz: HANDOFF.md`) ("Open ri
 
 ## Builds
 
-The PV dom0 kernel for nested testing, built from round 3's head (`de92b31720a6`) with `x86_64_defconfig` plus [`dom0.config`](dom0.config), then `olddefconfig`; `CONFIG_XEN_PRIVCMD=m`, `CONFIG_XEN_PRIVCMD_LEND=y`, KUnit off. The binaries are not published; they are named by SHA-256 ([`art-SHA256SUMS.txt`](evidence/art-SHA256SUMS.txt), [`art-BUILD-INFO.txt`](evidence/art-BUILD-INFO.txt)):
+The PV dom0 kernel for nested testing, built from round 3's head (`de92b31720a6`) with `x86_64_defconfig` plus `receipt.tar.xz: dom0.config`, then `olddefconfig`; `CONFIG_XEN_PRIVCMD=m`, `CONFIG_XEN_PRIVCMD_LEND=y`, KUnit off. The binaries are not published; they are named by SHA-256 (`receipt.tar.xz: evidence/art-SHA256SUMS.txt`, `receipt.tar.xz: evidence/art-BUILD-INFO.txt`):
 
 | File | SHA-256 | Build ID |
 |---|---|---|
@@ -169,13 +169,13 @@ git am ../components/privcmd-lending/patches/000[123]-*.patch
 ./tools/testing/kunit/kunit.py run --kunitconfig=drivers/xen --arch=x86_64
 ```
 
-The lane ran the same command in its build container with `--build_dir=../build/kunit --jobs=6` ([`kunit-final.log`](evidence/kunit-final.log), first lines). Round 4's KUnit run used the same command ([`kunit-r4.log`](evidence/r4/kunit-r4.log), second line).
+The lane ran the same command in its build container with `--build_dir=../build/kunit --jobs=6` (`receipt.tar.xz: evidence/kunit-final.log`, first lines). Round 4's KUnit run used the same command ([`kunit-r4.log`](evidence/r4/kunit-r4.log), second line).
 
 ## Source pins
 
 | | |
 |---|---|
-| Linux | master `b83b037f934ea2bca81cc159e11e6814bb435ac7` (7.4-rc6, committed 2026-12-08; [`export-reproduces-branch.txt`](evidence/export-reproduces-branch.txt)) |
+| Linux | master `b83b037f934ea2bca81cc159e11e6814bb435ac7` (7.4-rc6, committed 2026-12-08; `receipt.tar.xz: evidence/export-reproduces-branch.txt`) |
 | Series, round 4 | `20243117089e8e1af741c48de1bae72f43fb7b89` (patch 1), `7a3a82474d2e959e6f5d7e73c2f2df0a11d61470` (patch 2), `6a28b5578e0d5816eccb53aa6f02277c9ae71bdd` (patch 3), branch `lending` in the lane's clone, not pushed |
 | Series, round 3 | patch 3 `de92b31720a6628c2a275dbb89212c2134835c94`, kept as branch `lending-r3`; its patches are in `receipt.tar.xz: patches-round3/` |
 | Xen interface source | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263`; the orchestrator's round-4 check finds the 8 mirrored constants the same in Xen round 3 (`4de49e4944dc`), published in [components/xen-lending](../xen-lending/README.md) |
@@ -183,7 +183,7 @@ The lane ran the same command in its build container with `--build_dir=../build/
 
 ## Receipt
 
-[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds round 3's patches (`patches-round3/`); the lane's handoff, updated for round 4 (`HANDOFF.md`), and its published round-3 version (`HANDOFF-round3.md`); round 4's scripts (`scratch/`), its mutation diff, the orchestrator's check script and round 4's other records. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds round 3's patches (`patches-round3/`); the lane's handoff (`HANDOFF.md`) and its published round-3 version (`HANDOFF-round3.md`); `dom0.config`; the reviews; the scripts (`scratch/`), the mutation diff, the orchestrator's check script and the other records of rounds 3 and 4, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
 
 ```sh
 sha256sum -c SHA256SUMS

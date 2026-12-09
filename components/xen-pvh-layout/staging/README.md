@@ -27,14 +27,14 @@ Without such entries nothing changes: those guests get the same memory map and X
 
 ## Results
 
-Every row comes from one run of [`bin/final-pass`](bin/final-pass) from clean trees on 2026-12-09, except the export and the comparison with round 2. Each evidence file starts with its command line and ends with `# exit=N`.
+Every row comes from one run of `receipt.tar.xz: bin/final-pass` from clean trees on 2026-12-09, except the export and the comparison with round 2. Each evidence file starts with its command line and ends with `# exit=N`.
 
 | Check | Result | Evidence |
 |---|---|---|
 | Build six trees from clean checkouts: staging, staging with 0001, staging with 0001 and 0002, round 1, round 2 and round 3 (Fedora 41 builder, 6 CPUs, 12 GiB, no network) | Exit 0 each. All six give the same warning list: one configure warning (`cannot find wget or ftp`) and no compiler warning | [`evidence/warnings-diff.txt`](evidence/warnings-diff.txt); build logs in the receipt |
-| [`test/ci.sh`](test/ci.sh): the series must pass every check, each other tree must fail exactly its listed scenarios, all other result sections must be identical, and every mutant must be caught | `CI PASS`. Round 3 passes 477 of 477 checks. Staging fails 264, exactly in its 52 named scenarios, and staging with 0001 gives identical results. Staging with 0001 and 0002 fails 75, exactly in the 24 window scenarios. Round 1 fails 69 in its 26 scenarios, round 2 fails 20 in the 5 scenarios of the round-3 fixes. 58 of 58 mutants are caught, each by named scenarios | [`evidence/harness-r3-ci.txt`](evidence/harness-r3-ci.txt) |
-| [`test/selftest.sh`](test/selftest.sh): the CI's checks against real results and fakes | `SELFTEST PASS`: 12 real results accepted, 26 fakes rejected | [`evidence/harness-r3-selftest.txt`](evidence/harness-r3-selftest.txt) |
-| Exported symbols ([`bin/abi.sh`](bin/abi.sh)) | All 22 installed libraries export the same symbols as staging (libxenlight: 1226), and libxenlight keeps the SONAME `libxenlight.so.4.23`. `abidiff` exits 4: `libxl_device_virtio` grows from 384 to 512 bits | [`evidence/abi-check.txt`](evidence/abi-check.txt) |
+| `receipt.tar.xz: test/ci.sh`: the series must pass every check, each other tree must fail exactly its listed scenarios, all other result sections must be identical, and every mutant must be caught | `CI PASS`. Round 3 passes 477 of 477 checks. Staging fails 264, exactly in its 52 named scenarios, and staging with 0001 gives identical results. Staging with 0001 and 0002 fails 75, exactly in the 24 window scenarios. Round 1 fails 69 in its 26 scenarios, round 2 fails 20 in the 5 scenarios of the round-3 fixes. 58 of 58 mutants are caught, each by named scenarios | `receipt.tar.xz: evidence/harness-r3-ci.txt` |
+| `receipt.tar.xz: test/selftest.sh`: the CI's checks against real results and fakes | `SELFTEST PASS`: 12 real results accepted, 26 fakes rejected | [`evidence/harness-r3-selftest.txt`](evidence/harness-r3-selftest.txt) |
+| Exported symbols (`receipt.tar.xz: bin/abi.sh`) | All 22 installed libraries export the same symbols as staging (libxenlight: 1226), and libxenlight keeps the SONAME `libxenlight.so.4.23`. `abidiff` exits 4: `libxl_device_virtio` grows from 384 to 512 bits | [`evidence/abi-check.txt`](evidence/abi-check.txt) |
 | Comparison with round 2 | Same warning lists; all 22 libraries export the same symbols with the same SONAMEs | [`evidence/compare-round2.txt`](evidence/compare-round2.txt) |
 | Golang bindings | The regenerated files equal the committed ones | [`evidence/golang-regen.txt`](evidence/golang-regen.txt) |
 | Non-x86 lines of `libxl_virtio.c` | Compile with `-Werror` with the 4 x86 blocks disabled; a control with an unused variable is rejected. This is not an Arm build | [`evidence/nonx86-compile.txt`](evidence/nonx86-compile.txt) |
@@ -43,15 +43,15 @@ Every row comes from one run of [`bin/final-pass`](bin/final-pass) from clean tr
 | Files changed | 13 files, +595/-17 | [`evidence/series-files.txt`](evidence/series-files.txt) |
 | What round 3 changed (`git range-diff` against round 2) | 0001 is unchanged, 0002 carries both fixes, 0003 is only rebased | [`evidence/range-diff.txt`](evidence/range-diff.txt) |
 
-**Test doubles.** [`test/pvh_virtio_test.c`](test/pvh_virtio_test.c) builds the real libxl sources with AddressSanitizer and UndefinedBehaviorSanitizer and replaces the hypercalls and the XenStore transport with in-memory stand-ins through the linker's `--wrap`. These are not Xen results.
+**Test doubles.** `receipt.tar.xz: test/pvh_virtio_test.c` builds the real libxl sources with AddressSanitizer and UndefinedBehaviorSanitizer and replaces the hypercalls and the XenStore transport with in-memory stand-ins through the linker's `--wrap`. These are not Xen results.
 
 ## Reviews
 
 | Round reviewed | Reviewer and route | Verdict | Findings | What happened |
 |---|---|---|---|---|
-| Round 1 (`dedf8c3055209a6a2f4f27c09db476e00889aeff`) | Gemini (`gemini-4-carbon`) through a gateway (`ai-gateway-google`) | REJECT | 6: 1 BLOCKER, 4 MAJOR, 1 MINOR | Round 2 confirmed and fixed five, refuted two sub-claims (the soft-reset path, which staging already refuses for PVH guests, and 32-bit `strtoul` on x86_64) and changed no code for the ABI finding. The reviewer's final write never ran; its text was recovered from the task log: [`evidence/review-round1-gateway.md`](evidence/review-round1-gateway.md) |
-| Round 2 (`57daac5e38798cc54eb9c641ab5f1fc478f0072f`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT-WITH-FIXES | 3: 1 MAJOR, 2 MINOR | Round 3 fixed F1 (the page search wrapped at the top of the 64-bit address space) and F2 (the device list and the read-back) in 0002. Each fix has checks that fail on round 2 and mutants that undo it (m51 to m58). F3 (the ABI) needs no code: packages must carry versioned dependencies. [`evidence/review-round2-direct.md`](evidence/review-round2-direct.md) |
-| Round 3 (`5b6baa52f2e4fee4359c6168468456e144606faf`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT | 3 MINOR | It found round 2's F1 and F2 fixed and kept round 2's F3 as its own F3. Round 3 stays the final round; the three findings are known issues for the series' next version, [listed below](#known-issues-for-the-next-version). [`evidence/review-round3-direct.md`](evidence/review-round3-direct.md) |
+| Round 1 (`dedf8c3055209a6a2f4f27c09db476e00889aeff`) | Gemini (`gemini-4-carbon`) through a gateway (`ai-gateway-google`) | REJECT | 6: 1 BLOCKER, 4 MAJOR, 1 MINOR | Round 2 confirmed and fixed five, refuted two sub-claims (the soft-reset path, which staging already refuses for PVH guests, and 32-bit `strtoul` on x86_64) and changed no code for the ABI finding. The reviewer's final write never ran; its text was recovered from the task log: `receipt.tar.xz: evidence/review-round1-gateway.md` |
+| Round 2 (`57daac5e38798cc54eb9c641ab5f1fc478f0072f`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT-WITH-FIXES | 3: 1 MAJOR, 2 MINOR | Round 3 fixed F1 (the page search wrapped at the top of the 64-bit address space) and F2 (the device list and the read-back) in 0002. Each fix has checks that fail on round 2 and mutants that undo it (m51 to m58). F3 (the ABI) needs no code: packages must carry versioned dependencies. `receipt.tar.xz: evidence/review-round2-direct.md` |
+| Round 3 (`5b6baa52f2e4fee4359c6168468456e144606faf`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT | 3 MINOR | It found round 2's F1 and F2 fixed and kept round 2's F3 as its own F3. Round 3 stays the final round; the three findings are known issues for the series' next version, [listed below](#known-issues-for-the-next-version). `receipt.tar.xz: evidence/review-round3-direct.md` |
 
 A gateway route does not count as the required direct review, so the next round was reviewed directly. The published review copies differ from the originals only by the build host's name.
 
@@ -59,7 +59,7 @@ A gateway route does not count as the required direct review, so the next round 
 
 The round-3 review found these by reading the code; none of them was run.
 
-- **(a) The virtio type string is not checked on x86 PVH.** For an x86 PVH guest, `libxl__virtio_check_config()` does not look at `virtio->type`. A NULL type reaches a `%s` format, and a malformed type is written to XenStore and makes a later step fail. The unchecked format is upstream code that predates the series: line 62 of staging's `libxl_virtio.c`, which serves upstream's virtio devices on Arm ([`review-round3-type-format.txt`](evidence/review-round3-type-format.txt)). The series makes it reachable on x86 PVH.
+- **(a) The virtio type string is not checked on x86 PVH.** For an x86 PVH guest, `libxl__virtio_check_config()` does not look at `virtio->type`. A NULL type reaches a `%s` format, and a malformed type is written to XenStore and makes a later step fail. The unchecked format is upstream code that predates the series: line 62 of staging's `libxl_virtio.c`, which serves upstream's virtio devices on Arm (`receipt.tar.xz: evidence/review-round3-type-format.txt`). The series makes it reachable on x86 PVH.
 - **(b) The address-width check ignores a 32-bit guest without PAE.** The window's address width comes from CPUID leaf `0x80000008`, which overrides the 32-bit limit of a `pae=0` guest. Such a guest could get a window above 4 GiB that it cannot reach. Its GPU device is then unusable; isolation is not affected, because the window is only address space of that guest.
 - **(c) `libxl_device_virtio` grows from 48 to 64 bytes on x86-64.** Upstream's SONAME changes with every release (`libxenlight.so.4.23` here), so upstream builds are not affected. The R4.3 backport keeps 4.19's SONAME and pairs its packages through the virtual provide `libxenlight(pvh-virtio-shm)`, which the patched libvirt requires (`../../qubes-lending/receipt.tar.xz: evidence/r2/libvirt/b4-spec-checks.log`). So the package manager refuses patched libvirt with stock xen-libs; that install check is in the records of the R4.3 package lanes, which a later pass publishes.
 
@@ -79,7 +79,7 @@ The round-3 review found these by reading the code; none of them was run.
 
 On the build host, in `/srv/qubes-lab/runs/lending.QfgOPc8i/libxl` (the scripts use that path, and read the staging clone `../src/xen-staging`):
 
-Build the image `localhost/lending-libxl-builder` from [`builder/`](builder/Containerfile), then run the gate. The lane's image build was not logged, so the first line is an example:
+Build the image `localhost/lending-libxl-builder` from `receipt.tar.xz: builder/Containerfile`, then run the gate. The lane's image build was not logged, so the first line is an example:
 
 ```sh
 podman build --cpu-period=100000 --cpu-quota=600000 --memory=12g -t localhost/lending-libxl-builder builder
@@ -95,7 +95,7 @@ bin/final-pass        # builds the six trees below, then runs test/ci.sh, test/s
 | `xen-r2` | round 2, `57daac5e38798cc54eb9c641ab5f1fc478f0072f` (tree `02aed253eda62761bd568cdfb00f95f70e4dd927`) |
 | `xen` | round 3, branch `lending` at `5b6baa52f2e4fee4359c6168468456e144606faf` |
 
-Rounds 1 and 2 are not upstream. Their patch files are in [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) (`receipt/patches-round1/`, `receipt/patches-round2/`); applied to staging they give exactly the two trees above (checked with `git apply --cached` on 2026-12-09). The harness works like the one [one directory up](../README.md#reproduce): `test/run.sh TREE NAME` exits 0 if every check passed, 1 if checks failed, 2 if the build failed and 3 if a sanitizer stopped it; `test/mutate.sh` applies each `test/mutants/*.json` to scratch copies only. The receipt also holds the raw build logs, the harness outputs and the lane's handoff; it is not needed for review.
+Rounds 1 and 2 are not upstream. Their patch files are in `receipt.tar.xz: evidence/receipt.tar.xz` (`receipt/patches-round1/`, `receipt/patches-round2/`); applied to staging they give exactly the two trees above (checked with `git apply --cached` on 2026-12-09). The harness in `receipt.tar.xz: test/` works like the one [one directory up](../README.md#reproduce): `test/run.sh TREE NAME` exits 0 if every check passed, 1 if checks failed, 2 if the build failed and 3 if a sanitizer stopped it; `receipt.tar.xz: test/mutate.sh` applies each `test/mutants/*.json` to scratch copies only. That inner receipt also holds the raw build logs, the harness outputs and the lane's handoff; it is not needed for review.
 
 ## Source pins
 
@@ -103,5 +103,15 @@ Rounds 1 and 2 are not upstream. Their patch files are in [`evidence/receipt.tar
 |---|---|
 | Xen base | upstream staging `2886b63d36d2f51884bd70c3d6af10740657988f` (committed 2026-12-08, read 2026-12-09), 4.23.0-unreleased |
 | Series | branch `lending` of the build-host clone `/srv/qubes-lab/runs/lending.QfgOPc8i/libxl/xen`, not pushed; `git format-patch --base=2886b63d36d2f51884bd70c3d6af10740657988f`; the three files applied with `git am` give tree `927f7561cd032c1dda375da22c21aa174a11df20` |
-| Built library | `libxenlight.so.4.23.0` SHA-256 `57f72e5ece1585a7d2fe15dfc68623208a2043534274ff2f429a70e3b0685add`, build ID `e131d47623604bfe667d3c90baabe77f87712987`; `xl` SHA-256 `42c992288a83094f107ea82ca6d940741058d14cc3599ca8af460a3f6ea95c80` ([`evidence/dist-info.txt`](evidence/dist-info.txt)); kept on the build host, not published |
-| Toolchain | Fedora 41 (`fedora@sha256:893f7eef...`), the Qubes R4.3 dom0 build root, plus libabigail: [`builder/Containerfile`](builder/Containerfile) |
+| Built library | `libxenlight.so.4.23.0` SHA-256 `57f72e5ece1585a7d2fe15dfc68623208a2043534274ff2f429a70e3b0685add`, build ID `e131d47623604bfe667d3c90baabe77f87712987`; `xl` SHA-256 `42c992288a83094f107ea82ca6d940741058d14cc3599ca8af460a3f6ea95c80` (`receipt.tar.xz: evidence/dist-info.txt`); kept on the build host, not published |
+| Toolchain | Fedora 41 (`fedora@sha256:893f7eef...`), the Qubes R4.3 dom0 build root, plus libabigail: `receipt.tar.xz: builder/Containerfile` |
+
+## Receipt
+
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the builder (`builder/`), the helper scripts (`bin/`), the test harness and its mutants (`test/`), the full harness output, the reviews, and the earlier receipt (`evidence/receipt.tar.xz`), unchanged. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir receipt && tar -xJf receipt.tar.xz -C receipt
+(cd receipt && sha256sum -c ../receipt.SHA256SUMS)
+```
