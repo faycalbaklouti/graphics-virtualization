@@ -1,0 +1,624 @@
+From c130e9ed6b7fa6b6801d425bfc760179d6e7adf7 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:30:33 +0000
+Subject: [PATCH 2/3] tools/libxl: Set up virtio-mmio devices for x86 PVH
+ guests
+
+libxl only places virtio-mmio devices for Arm guests: libxl_arm.c picks
+a base address and an SPI and describes the device in the device tree.
+On x86, a "virtio" entry of a PVH guest gets base 0 and irq 0 in
+xenstore, and nothing in the guest's memory map keeps the guest from
+using that address range.
+
+A PVH guest has neither a device tree nor an emulated interrupt
+controller.  Instead it can find the device through xenbus, under the
+frontend name "virtio-mmio", read "base" and "size" from the backend
+directory, and provide an event channel for interrupts.
+
+For each virtio entry with transport "mmio" of an x86 PVH guest:
+- domain_construct_memmap() takes the first free page in the MMIO hole
+  below 4GB, avoiding RAM, RDM, ACPI, special pages, the local APIC,
+  the guest's iomem ranges and other virtio devices, and adds it to the
+  memory map as Reserved;
+- the frontend directory is device/virtio-mmio/<devid>, with its own
+  device kind so that the device ID and later removal use that path;
+  device IDs come from one sequence for both virtio kinds, whose backend
+  directories are all in backend/virtio/<domid>;
+- the backend directory, still backend/virtio/<domid>/<devid>, also
+  gets "size".
+
+On x86, a configuration fails with ERROR_INVAL if a guest other than
+PVH has a virtio entry with transport "mmio", or a PVH guest has one
+with another transport.  The domain build fails if one of the guest's
+iomem ranges ends beyond the 64-bit address space, or if no page below
+4GB is free.
+
+Restore does not rebuild the memory map of a guest, and a saved guest
+does not carry the layout of these devices.  So saving, suspending and
+migrating (including Remus and COLO) a guest with such devices, and
+restoring one, fail with ERROR_INVAL before anything is changed.
+
+The saved configuration of a guest now records the device ID and base
+of its virtio devices.  libxl's device list finds virtio devices under
+the device kind of their frontend, and reads every key of a device,
+including "base", from libxl's own copy of its backend directory, which
+the backend cannot write to.  Otherwise nothing changes for HVM, PV and
+Arm guests, or for PVH guests without virtio entries.
+LIBXL_HAVE_PVH_VIRTIO_MMIO tells callers such as libvirt that this is
+available.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/man/xl.cfg.5.pod.in                  |   5 +
+ tools/include/libxl.h                     |  15 ++
+ tools/libs/light/libxl_create.c           |   8 ++
+ tools/libs/light/libxl_device.c           |  14 +-
+ tools/libs/light/libxl_domain.c           |   9 ++
+ tools/libs/light/libxl_internal.h         |  10 ++
+ tools/libs/light/libxl_types_internal.idl |   1 +
+ tools/libs/light/libxl_virtio.c           | 161 ++++++++++++++++++++--
+ tools/libs/light/libxl_x86.c              | 112 +++++++++++++++
+ 9 files changed, 323 insertions(+), 12 deletions(-)
+
+diff --git a/docs/man/xl.cfg.5.pod.in b/docs/man/xl.cfg.5.pod.in
+index f36288b907..5a10fe3712 100644
+--- a/docs/man/xl.cfg.5.pod.in
++++ b/docs/man/xl.cfg.5.pod.in
+@@ -1698,6 +1698,11 @@ hexadecimal format, without the "0x" prefix and all in lower case, like
+ Specifies the transport mechanism for the Virtio device, only "mmio" is
+ supported for now.
+ 
++On x86, Virtio devices are only supported for PVH guests, with
++B<transport=mmio>.  These find the devices through xenbus, as "virtio-mmio"
++devices, rather than a Device Tree.  Such a guest cannot be saved, migrated
++or restored.
++
+ =item B<grant_usage=BOOLEAN>
+ 
+ If this option is B<true>, the Xen grants are always enabled.
+diff --git a/tools/include/libxl.h b/tools/include/libxl.h
+index d294fb36bd..9b9c2e3077 100644
+--- a/tools/include/libxl.h
++++ b/tools/include/libxl.h
+@@ -616,6 +616,21 @@
+  */
+ #define LIBXL_HAVE_DISK_GRANT_USAGE 1
+ 
++/*
++ * LIBXL_HAVE_PVH_VIRTIO_MMIO indicates that on x86, libxl_device_virtio
++ * entries with transport "mmio" are set up for PVH guests.  Each device gets
++ * one page of guest physical address space below 4GB.  The page is reserved
++ * in the guest's memory map and given as "base" and "size" in the backend
++ * directory backend/virtio/<domid>/<devid>.  The guest finds the device
++ * through the xenbus frontend directory device/virtio-mmio/<devid>, where it
++ * provides an event channel ("event-channel") instead of an interrupt line,
++ * so "irq" is not used.  On x86, a configuration with such an entry for any
++ * other guest type, or with any other virtio entry for a PVH guest, fails
++ * with ERROR_INVAL.  So does saving, suspending, migrating or restoring a
++ * PVH guest with such devices.
++ */
++#define LIBXL_HAVE_PVH_VIRTIO_MMIO 1
++
+ /*
+  * LIBXL_HAVE_CONSOLE_ADD_XENSTORE indicates presence of the function
+  * libxl_console_add_xenstore() in libxl.
+diff --git a/tools/libs/light/libxl_create.c b/tools/libs/light/libxl_create.c
+index 63cac52708..b3bc7a9ee3 100644
+--- a/tools/libs/light/libxl_create.c
++++ b/tools/libs/light/libxl_create.c
+@@ -1181,6 +1181,9 @@ int libxl__domain_config_setdefault(libxl__gc *gc,
+     assert(c_info->passthrough != LIBXL_PASSTHROUGH_DEFAULT);
+     assert(c_info->passthrough != LIBXL_PASSTHROUGH_ENABLED);
+ 
++    ret = libxl__virtio_check_config(gc, domid, d_config);
++    if (ret) goto error_out;
++
+     /* If target_memkb is smaller than max_memkb, the subsequent call
+      * to libxc when building HVM domain will enable PoD mode.
+      */
+@@ -1304,6 +1307,11 @@ static void initiate_domain_create(libxl__egc *egc,
+     ret = libxl__domain_config_setdefault(gc,d_config,domid);
+     if (ret) goto error_out;
+ 
++    if (dbs->restore) {
++        ret = libxl__virtio_check_restore(gc, domid, d_config);
++        if (ret) goto error_out;
++    }
++
+     ret = libxl__domain_make(gc, d_config, dbs, &domid, dcs->soft_reset);
+     if (ret) {
+         LOGD(ERROR, domid, "cannot make domain: %d", ret);
+diff --git a/tools/libs/light/libxl_device.c b/tools/libs/light/libxl_device.c
+index 42d71c17bc..83152d2889 100644
+--- a/tools/libs/light/libxl_device.c
++++ b/tools/libs/light/libxl_device.c
+@@ -18,6 +18,15 @@
+ 
+ #include "libxl_internal.h"
+ 
++/* Kind names cannot contain the dash of this xenbus device name. */
++static const char *frontend_kind_name(libxl__device_kind kind)
++{
++    if (kind == LIBXL__DEVICE_KIND_VIRTIO_MMIO)
++        return "virtio-mmio";
++
++    return libxl__device_kind_to_string(kind);
++}
++
+ static char *libxl__device_frontend_path(libxl__gc *gc, libxl__device *device)
+ {
+     char *dom_path = libxl__xs_get_dompath(gc, device->domid);
+@@ -33,8 +42,7 @@ static char *libxl__device_frontend_path(libxl__gc *gc, libxl__device *device)
+                          device->devid);
+ 
+     return GCSPRINTF("%s/device/%s/%d", dom_path,
+-                     libxl__device_kind_to_string(device->kind),
+-                     device->devid);
++                     frontend_kind_name(device->kind), device->devid);
+ }
+ 
+ char *libxl__domain_device_frontend_path(libxl__gc *gc, uint32_t domid, uint32_t devid,
+@@ -43,7 +51,7 @@ char *libxl__domain_device_frontend_path(libxl__gc *gc, uint32_t domid, uint32_t
+     char *dom_path = libxl__xs_get_dompath(gc, domid);
+ 
+     return GCSPRINTF("%s/device/%s/%d", dom_path,
+-                     libxl__device_kind_to_string(device_kind), devid);
++                     frontend_kind_name(device_kind), devid);
+ }
+ 
+ char *libxl__device_backend_path(libxl__gc *gc, libxl__device *device)
+diff --git a/tools/libs/light/libxl_domain.c b/tools/libs/light/libxl_domain.c
+index 6e332cfed7..d9d8ca8784 100644
+--- a/tools/libs/light/libxl_domain.c
++++ b/tools/libs/light/libxl_domain.c
+@@ -417,6 +417,9 @@ int libxl_domain_remus_start(libxl_ctx *ctx, libxl_domain_remus_info *info,
+         goto out;
+     }
+ 
++    rc = libxl__virtio_check_save(gc, domid);
++    if (rc) goto out;
++
+     /* The caller must set this defbool */
+     if (libxl_defbool_is_default(info->colo)) {
+         LOGD(ERROR, domid, "Colo mode must be enabled/disabled");
+@@ -516,6 +519,9 @@ int libxl_domain_suspend(libxl_ctx *ctx, uint32_t domid, int fd, int flags,
+         goto out_err;
+     }
+ 
++    rc = libxl__virtio_check_save(gc, domid);
++    if (rc) goto out_err;
++
+     libxl__domain_save_state *dss;
+     GCNEW(dss);
+ 
+@@ -561,6 +567,9 @@ int libxl_domain_suspend_only(libxl_ctx *ctx, uint32_t domid,
+         goto out_err;
+     }
+ 
++    rc = libxl__virtio_check_save(gc, domid);
++    if (rc) goto out_err;
++
+     GCNEW(dsps);
+     dsps->ao = ao;
+     dsps->domid = domid;
+diff --git a/tools/libs/light/libxl_internal.h b/tools/libs/light/libxl_internal.h
+index f4fde8009e..f39b364af3 100644
+--- a/tools/libs/light/libxl_internal.h
++++ b/tools/libs/light/libxl_internal.h
+@@ -166,6 +166,9 @@
+ #define VIRTIO_DEVICE_TYPE_I2C       "virtio,device22"
+ #define VIRTIO_DEVICE_TYPE_GPIO      "virtio,device29"
+ 
++/* Size of the virtio-mmio region of an x86 PVH guest, see libxl_x86.c */
++#define VIRTIO_MMIO_PVH_SIZE         XC_PAGE_SIZE
++
+ /* logging */
+ _hidden void libxl__logv(libxl_ctx *ctx, xentoollog_level msglevel, int errnoval,
+              const char *file /* may be 0 */, int line /* ignored if !file */,
+@@ -1543,6 +1546,13 @@ _hidden int libxl__device_nextid(libxl__gc *gc, uint32_t domid,
+ _hidden int libxl__resolve_domid(libxl__gc *gc, const char *name,
+                                  uint32_t *domid);
+ 
++/* virtio devices: checks of a configuration, and before save and restore */
++_hidden int libxl__virtio_check_config(libxl__gc *gc, uint32_t domid,
++                                       const libxl_domain_config *d_config);
++_hidden int libxl__virtio_check_save(libxl__gc *gc, uint32_t domid);
++_hidden int libxl__virtio_check_restore(libxl__gc *gc, uint32_t domid,
++                                        const libxl_domain_config *d_config);
++
+ /*
+  * For each aggregate type which can be used as an input we provide:
+  *
+diff --git a/tools/libs/light/libxl_types_internal.idl b/tools/libs/light/libxl_types_internal.idl
+index ab4ee92870..45a8c68ea2 100644
+--- a/tools/libs/light/libxl_types_internal.idl
++++ b/tools/libs/light/libxl_types_internal.idl
+@@ -37,6 +37,7 @@ libxl__device_kind = Enumeration("device_kind", [
+     (18, "VIRTIO"),
+     (19, "VBD3"),
+     (20, "XEN_9PFS"),
++    (21, "VIRTIO_MMIO"),
+     ])
+ 
+ libxl__console_backend = Enumeration("console_backend", [
+diff --git a/tools/libs/light/libxl_virtio.c b/tools/libs/light/libxl_virtio.c
+index e5e321adc5..ce5e7da29a 100644
+--- a/tools/libs/light/libxl_virtio.c
++++ b/tools/libs/light/libxl_virtio.c
+@@ -2,7 +2,7 @@
+  * Setup VirtIO backend. This is intended to interact with a VirtIO
+  * backend that is watching xenstore, and create new VirtIO devices
+  * with the parameter found in xenstore (VirtIO frontend don't
+- * interact with xenstore.)
++ * interact with xenstore, except on x86 PVH, see virtio_fe_kind().)
+  *
+  * Copyright (C) 2022 Linaro Ltd.
+  *
+@@ -35,6 +35,117 @@ static int libxl__device_virtio_setdefault(libxl__gc *gc, uint32_t domid,
+     return 0;
+ }
+ 
++/*
++ * x86 PVH guests have neither a device tree nor an emulated interrupt
++ * controller.  They find virtio-mmio devices through xenbus instead, and
++ * provide an event channel for interrupts.
++ */
++static libxl__device_kind virtio_fe_kind(libxl__gc *gc, uint32_t domid,
++                                         const libxl_device_virtio *virtio)
++{
++#if defined(__i386__) || defined(__x86_64__)
++    if (virtio->transport == LIBXL_VIRTIO_TRANSPORT_MMIO &&
++        libxl__domain_type(gc, domid) == LIBXL_DOMAIN_TYPE_PVH)
++        return LIBXL__DEVICE_KIND_VIRTIO_MMIO;
++#endif
++
++    return LIBXL__DEVICE_KIND_VIRTIO;
++}
++
++/*
++ * Both kinds of device have their backend directory in backend/virtio, so
++ * their device IDs come from one sequence.
++ */
++static int libxl__device_virtio_update_devid(libxl__gc *gc, uint32_t domid,
++                                             libxl_device_virtio *virtio)
++{
++    if (virtio->devid == -1) {
++        int virtio_id = libxl__device_nextid(gc, domid,
++                                             LIBXL__DEVICE_KIND_VIRTIO);
++        int mmio_id = libxl__device_nextid(gc, domid,
++                                           LIBXL__DEVICE_KIND_VIRTIO_MMIO);
++
++        virtio->devid = max(virtio_id, mmio_id);
++    }
++    if (virtio->devid < 0)
++        return ERROR_FAIL;
++
++    return 0;
++}
++
++/*
++ * On x86, only PVH guests have virtio-mmio devices, see virtio_fe_kind(), and
++ * they have no other kind of virtio device.
++ */
++int libxl__virtio_check_config(libxl__gc *gc, uint32_t domid,
++                               const libxl_domain_config *d_config)
++{
++#if defined(__i386__) || defined(__x86_64__)
++    bool pvh = d_config->c_info.type == LIBXL_DOMAIN_TYPE_PVH;
++    int i;
++
++    for (i = 0; i < d_config->num_virtios; i++) {
++        if (pvh != (d_config->virtios[i].transport ==
++                    LIBXL_VIRTIO_TRANSPORT_MMIO)) {
++            LOGD(ERROR, domid,
++                 "virtio device %d: on x86, PVH guests need transport mmio, and other guests cannot have it",
++                 i);
++            return ERROR_INVAL;
++        }
++    }
++#endif
++
++    return 0;
++}
++
++/*
++ * libxl lays out the virtio-mmio devices of an x86 PVH guest when it builds
++ * the guest, see libxl_x86.c.  Restoring a guest does not build it, and a
++ * saved guest does not carry that layout, so such a guest can be neither
++ * saved, suspended nor restored.
++ */
++static int virtio_mmio_cannot_save(libxl__gc *gc, uint32_t domid)
++{
++    LOGD(ERROR, domid,
++         "A guest with x86 PVH virtio-mmio devices cannot be saved, suspended, migrated or restored");
++    return ERROR_INVAL;
++}
++
++/* Before saving or suspending a guest */
++int libxl__virtio_check_save(libxl__gc *gc, uint32_t domid)
++{
++    const char *path = GCSPRINTF("%s/device/%s",
++                                 libxl__xs_libxl_path(gc, domid),
++                                 libxl__device_kind_to_string(
++                                     LIBXL__DEVICE_KIND_VIRTIO_MMIO));
++    unsigned int n = 0;
++
++    if (!libxl__xs_directory(gc, XBT_NULL, path, &n)) {
++        if (errno == ENOENT)
++            return 0;
++        LOGED(ERROR, domid, "Failed to read %s", path);
++        return ERROR_FAIL;
++    }
++
++    return n ? virtio_mmio_cannot_save(gc, domid) : 0;
++}
++
++/* Before restoring a guest with configuration d_config */
++int libxl__virtio_check_restore(libxl__gc *gc, uint32_t domid,
++                                const libxl_domain_config *d_config)
++{
++#if defined(__i386__) || defined(__x86_64__)
++    int i;
++
++    for (i = 0; i < d_config->num_virtios; i++)
++        if (d_config->c_info.type == LIBXL_DOMAIN_TYPE_PVH &&
++            d_config->virtios[i].transport == LIBXL_VIRTIO_TRANSPORT_MMIO)
++            return virtio_mmio_cannot_save(gc, domid);
++#endif
++
++    return 0;
++}
++
+ static int libxl__device_from_virtio(libxl__gc *gc, uint32_t domid,
+                                      libxl_device_virtio *virtio,
+                                      libxl__device *device)
+@@ -45,7 +156,7 @@ static int libxl__device_from_virtio(libxl__gc *gc, uint32_t domid,
+     device->domid           = domid;
+ 
+     device->backend_kind    = LIBXL__DEVICE_KIND_VIRTIO;
+-    device->kind            = LIBXL__DEVICE_KIND_VIRTIO;
++    device->kind            = virtio_fe_kind(gc, domid, virtio);
+ 
+     return 0;
+ }
+@@ -59,6 +170,9 @@ static int libxl__set_xenstore_virtio(libxl__gc *gc, uint32_t domid,
+ 
+     flexarray_append_pair(back, "irq", GCSPRINTF("%u", virtio->irq));
+     flexarray_append_pair(back, "base", GCSPRINTF("%#"PRIx64, virtio->base));
++    if (virtio_fe_kind(gc, domid, virtio) == LIBXL__DEVICE_KIND_VIRTIO_MMIO)
++        flexarray_append_pair(back, "size",
++                              GCSPRINTF("%#lx", VIRTIO_MMIO_PVH_SIZE));
+     flexarray_append_pair(back, "type", GCSPRINTF("%s", virtio->type));
+     flexarray_append_pair(back, "transport", GCSPRINTF("%s", transport));
+     flexarray_append_pair(back, "grant_usage",
+@@ -84,8 +198,9 @@ static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+     rc = libxl__backendpath_parse_domid(gc, be_path, &virtio->backend_domid);
+     if (rc) goto out;
+ 
++    /* Not from the backend directory, which the backend can write to */
+     rc = libxl__xs_read_checked(gc, XBT_NULL,
+-				GCSPRINTF("%s/irq", be_path), &tmp);
++				GCSPRINTF("%s/irq", libxl_path), &tmp);
+     if (rc) goto out;
+ 
+     if (tmp) {
+@@ -94,16 +209,16 @@ static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+ 
+     tmp = NULL;
+     rc = libxl__xs_read_checked(gc, XBT_NULL,
+-				GCSPRINTF("%s/base", be_path), &tmp);
++				GCSPRINTF("%s/base", libxl_path), &tmp);
+     if (rc) goto out;
+ 
+     if (tmp) {
+-        virtio->base = strtoul(tmp, NULL, 0);
++        virtio->base = strtoull(tmp, NULL, 0);
+     }
+ 
+     tmp = NULL;
+     rc = libxl__xs_read_checked(gc, XBT_NULL,
+-				GCSPRINTF("%s/transport", be_path), &tmp);
++				GCSPRINTF("%s/transport", libxl_path), &tmp);
+     if (rc) goto out;
+ 
+     if (tmp) {
+@@ -116,7 +231,7 @@ static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+ 
+     tmp = NULL;
+     rc = libxl__xs_read_checked(gc, XBT_NULL,
+-                                GCSPRINTF("%s/grant_usage", be_path), &tmp);
++                                GCSPRINTF("%s/grant_usage", libxl_path), &tmp);
+     if (rc) goto out;
+ 
+     if (tmp) {
+@@ -125,7 +240,7 @@ static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+ 
+     tmp = NULL;
+     rc = libxl__xs_read_checked(gc, XBT_NULL,
+-				GCSPRINTF("%s/type", be_path), &tmp);
++				GCSPRINTF("%s/type", libxl_path), &tmp);
+     if (rc) goto out;
+ 
+     if (tmp) {
+@@ -142,12 +257,40 @@ out:
+     return rc;
+ }
+ 
+-static LIBXL_DEFINE_UPDATE_DEVID(virtio)
++/* What libxl chose when it built the guest, for the saved configuration */
++static void libxl__update_config_virtio(libxl__gc *gc,
++                                        libxl_device_virtio *dst,
++                                        const libxl_device_virtio *src)
++{
++    dst->devid = src->devid;
++    dst->base = src->base;
++}
++
++/*
++ * libxl's copy of a device is under the device kind of its frontend:
++ * virtio_mmio for the virtio devices of an x86 PVH guest, which all have
++ * transport mmio (see libxl__virtio_check_config()), and virtio otherwise.
++ */
++static int libxl__virtio_get_path(libxl__gc *gc, uint32_t domid, char **path)
++{
++    libxl__device_kind kind = LIBXL__DEVICE_KIND_VIRTIO;
++
++#if defined(__i386__) || defined(__x86_64__)
++    if (libxl__domain_type(gc, domid) == LIBXL_DOMAIN_TYPE_PVH)
++        kind = LIBXL__DEVICE_KIND_VIRTIO_MMIO;
++#endif
++
++    *path = GCSPRINTF("%s/device/%s", libxl__xs_libxl_path(gc, domid),
++                      libxl__device_kind_to_string(kind));
++    return 0;
++}
+ 
+ #define libxl__add_virtios NULL
+ #define libxl_device_virtio_compare NULL
+ 
+ DEFINE_DEVICE_TYPE_STRUCT(virtio, VIRTIO, virtios,
++    .get_path = libxl__virtio_get_path,
++    .update_config = (device_update_config_fn_t)libxl__update_config_virtio,
+     .set_xenstore_config = (device_set_xenstore_config_fn_t)
+                            libxl__set_xenstore_virtio,
+     .from_xenstore = (device_from_xenstore_fn_t)libxl__virtio_from_xenstore,
+diff --git a/tools/libs/light/libxl_x86.c b/tools/libs/light/libxl_x86.c
+index 9e8b48372d..ee9a170447 100644
+--- a/tools/libs/light/libxl_x86.c
++++ b/tools/libs/light/libxl_x86.c
+@@ -662,6 +662,87 @@ int libxl__arch_domain_map_irq(libxl__gc *gc, uint32_t domid, int irq)
+     return ret;
+ }
+ 
++/*
++ * The guest's iomem ranges are not in its memory map, so the virtio-mmio
++ * devices of a PVH guest avoid them separately.  Refuse a range that ends
++ * beyond the 64-bit address space.
++ */
++static int pvh_check_iomem(libxl__gc *gc, uint32_t domid,
++                           const libxl_domain_build_info *info)
++{
++    const uint64_t max_pfn = UINT64_MAX >> XC_PAGE_SHIFT;
++    int i;
++
++    for (i = 0; i < info->num_iomem; i++) {
++        const libxl_iomem_range *io = &info->iomem[i];
++
++        if (io->number > max_pfn || io->gfn > max_pfn - io->number) {
++            LOGD(ERROR, domid,
++                 "iomem range at gfn %#"PRIx64" ends beyond the address space",
++                 io->gfn);
++            return ERROR_INVAL;
++        }
++    }
++
++    return 0;
++}
++
++/*
++ * Find a free page for a virtio-mmio device of a PVH guest.  It is taken from
++ * the MMIO hole below 4GB that already holds the ACPI tables, the local APIC
++ * and the special pages, so guest RAM does not move.
++ */
++static int pvh_virtio_mmio_base(libxl__gc *gc, uint32_t domid,
++                                const struct xc_dom_image *dom,
++                                const libxl_domain_build_info *info,
++                                const struct e820entry *e820,
++                                unsigned int nr, uint64_t *base)
++{
++    const uint64_t size = VIRTIO_MMIO_PVH_SIZE;
++    uint64_t addr = (dom->mmio_start + size - 1) & ~(size - 1), end;
++    unsigned int i;
++
++    while (addr + size <= GB(4)) {
++        /* The local APIC is emulated by Xen, but not in the memory map. */
++        end = 0;
++        if (addr < LAPIC_BASE_ADDRESS + XC_PAGE_SIZE &&
++            LAPIC_BASE_ADDRESS < addr + size)
++            end = LAPIC_BASE_ADDRESS + XC_PAGE_SIZE;
++
++        for (i = 0; i < nr && !end; i++)
++            if (addr < e820[i].addr + e820[i].size &&
++                e820[i].addr < addr + size)
++                end = e820[i].addr + e820[i].size;
++
++        /* Neither are iomem ranges, see pvh_check_iomem(). */
++        for (i = 0; i < info->num_iomem && !end; i++) {
++            const libxl_iomem_range *io = &info->iomem[i];
++            uint64_t io_start = io->gfn << XC_PAGE_SHIFT;
++            uint64_t io_end = (io->gfn + io->number) << XC_PAGE_SHIFT;
++
++            if (addr < io_end && io_start < addr + size)
++                end = io_end;
++        }
++
++        if (!end) {
++            *base = addr;
++            return 0;
++        }
++
++        /*
++         * Stop at 4GB before rounding up: an end at the top of the address
++         * space, which an iomem range can have, would wrap.  This also keeps
++         * addr + size from wrapping.
++         */
++        if (end > GB(4) - size)
++            break;
++        addr = (end + size - 1) & ~(size - 1);
++    }
++
++    LOGD(ERROR, domid, "No room below 4GB for a virtio-mmio device");
++    return ERROR_INVAL;
++}
++
+ /*
+  * Here we're just trying to set these kinds of e820 mappings:
+  *
+@@ -705,6 +786,12 @@ static int domain_construct_memmap(libxl__gc *gc,
+     if (d_config->b_info.type == LIBXL_DOMAIN_TYPE_PVH)
+         e820_entries++;
+ 
++    /* Add a RESERVED page for each virtio-mmio device of a PVH guest. */
++    if (d_config->b_info.type == LIBXL_DOMAIN_TYPE_PVH)
++        for (i = 0; i < d_config->num_virtios; i++)
++            if (d_config->virtios[i].transport == LIBXL_VIRTIO_TRANSPORT_MMIO)
++                e820_entries++;
++
+     /* If we should have a highmem range. */
+     if (highmem_size)
+         e820_entries++;
+@@ -767,6 +854,31 @@ static int domain_construct_memmap(libxl__gc *gc,
+         }
+     }
+ 
++    /* virtio-mmio devices of a PVH guest, avoiding all of the above */
++    if (d_config->b_info.type == LIBXL_DOMAIN_TYPE_PVH &&
++        d_config->num_virtios) {
++        rc = pvh_check_iomem(gc, domid, &d_config->b_info);
++        if (rc)
++            goto out;
++
++        for (i = 0; i < d_config->num_virtios; i++) {
++            libxl_device_virtio *virtio = &d_config->virtios[i];
++
++            if (virtio->transport != LIBXL_VIRTIO_TRANSPORT_MMIO)
++                continue;
++
++            rc = pvh_virtio_mmio_base(gc, domid, dom, &d_config->b_info,
++                                      e820, nr, &virtio->base);
++            if (rc)
++                goto out;
++
++            e820[nr].addr = virtio->base;
++            e820[nr].size = VIRTIO_MMIO_PVH_SIZE;
++            e820[nr].type = E820_RESERVED;
++            nr++;
++        }
++    }
++
+     /* High memory */
+     if (highmem_size) {
+         e820[nr].addr = ((uint64_t)1 << 32);
+-- 
+2.47.3
+

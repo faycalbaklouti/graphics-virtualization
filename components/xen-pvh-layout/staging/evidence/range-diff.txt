@@ -1,0 +1,175 @@
+$ /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/bin/range-diff.sh
+# started 2026-12-09T08:58:45Z
+57daac5e38 tools/libxl: Give x86 PVH virtio devices a shared memory window
+384f56d759 tools/libxl: Set up virtio-mmio devices for x86 PVH guests
+dfdccb509a tools/libxl: Fail domain creation when adding a virtio device fails
+
+5b6baa52f2 tools/libxl: Give x86 PVH virtio devices a shared memory window
+c130e9ed6b tools/libxl: Set up virtio-mmio devices for x86 PVH guests
+dfdccb509a tools/libxl: Fail domain creation when adding a virtio device fails
+
+1:  dfdccb509a = 1:  dfdccb509a tools/libxl: Fail domain creation when adding a virtio device fails
+2:  384f56d759 ! 2:  c130e9ed6b tools/libxl: Set up virtio-mmio devices for x86 PVH guests
+    @@ Commit message
+         On x86, a configuration fails with ERROR_INVAL if a guest other than
+         PVH has a virtio entry with transport "mmio", or a PVH guest has one
+         with another transport.  The domain build fails if one of the guest's
+    -    iomem ranges ends beyond the 64-bit address space.
+    +    iomem ranges ends beyond the 64-bit address space, or if no page below
+    +    4GB is free.
+     
+         Restore does not rebuild the memory map of a guest, and a saved guest
+         does not carry the layout of these devices.  So saving, suspending and
+    @@ Commit message
+         restoring one, fail with ERROR_INVAL before anything is changed.
+     
+         The saved configuration of a guest now records the device ID and base
+    -    of its virtio devices, and libxl reads "base" back from its own copy of
+    -    the backend directory, which the backend cannot write to.  Otherwise
+    -    nothing changes for HVM, PV and Arm guests, or for PVH guests without
+    -    virtio entries.  LIBXL_HAVE_PVH_VIRTIO_MMIO tells callers such as
+    -    libvirt that this is available.
+    +    of its virtio devices.  libxl's device list finds virtio devices under
+    +    the device kind of their frontend, and reads every key of a device,
+    +    including "base", from libxl's own copy of its backend directory, which
+    +    the backend cannot write to.  Otherwise nothing changes for HVM, PV and
+    +    Arm guests, or for PVH guests without virtio entries.
+    +    LIBXL_HAVE_PVH_VIRTIO_MMIO tells callers such as libvirt that this is
+    +    available.
+     
+         Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+     
+    @@ tools/libs/light/libxl_virtio.c: static int libxl__set_xenstore_virtio(libxl__gc
+          flexarray_append_pair(back, "transport", GCSPRINTF("%s", transport));
+          flexarray_append_pair(back, "grant_usage",
+     @@ tools/libs/light/libxl_virtio.c: static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+    -         virtio->irq = strtoul(tmp, NULL, 0);
+    -     }
+    +     rc = libxl__backendpath_parse_domid(gc, be_path, &virtio->backend_domid);
+    +     if (rc) goto out;
+      
+     +    /* Not from the backend directory, which the backend can write to */
+    +     rc = libxl__xs_read_checked(gc, XBT_NULL,
+    +-				GCSPRINTF("%s/irq", be_path), &tmp);
+    ++				GCSPRINTF("%s/irq", libxl_path), &tmp);
+    +     if (rc) goto out;
+    + 
+    +     if (tmp) {
+    +@@ tools/libs/light/libxl_virtio.c: static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+    + 
+          tmp = NULL;
+          rc = libxl__xs_read_checked(gc, XBT_NULL,
+     -				GCSPRINTF("%s/base", be_path), &tmp);
+    @@ tools/libs/light/libxl_virtio.c: static int libxl__virtio_from_xenstore(libxl__g
+          }
+      
+          tmp = NULL;
+    +     rc = libxl__xs_read_checked(gc, XBT_NULL,
+    +-				GCSPRINTF("%s/transport", be_path), &tmp);
+    ++				GCSPRINTF("%s/transport", libxl_path), &tmp);
+    +     if (rc) goto out;
+    + 
+    +     if (tmp) {
+    +@@ tools/libs/light/libxl_virtio.c: static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+    + 
+    +     tmp = NULL;
+    +     rc = libxl__xs_read_checked(gc, XBT_NULL,
+    +-                                GCSPRINTF("%s/grant_usage", be_path), &tmp);
+    ++                                GCSPRINTF("%s/grant_usage", libxl_path), &tmp);
+    +     if (rc) goto out;
+    + 
+    +     if (tmp) {
+    +@@ tools/libs/light/libxl_virtio.c: static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+    + 
+    +     tmp = NULL;
+    +     rc = libxl__xs_read_checked(gc, XBT_NULL,
+    +-				GCSPRINTF("%s/type", be_path), &tmp);
+    ++				GCSPRINTF("%s/type", libxl_path), &tmp);
+    +     if (rc) goto out;
+    + 
+    +     if (tmp) {
+     @@ tools/libs/light/libxl_virtio.c: out:
+          return rc;
+      }
+    @@ tools/libs/light/libxl_virtio.c: out:
+     +{
+     +    dst->devid = src->devid;
+     +    dst->base = src->base;
+    ++}
+    ++
+    ++/*
+    ++ * libxl's copy of a device is under the device kind of its frontend:
+    ++ * virtio_mmio for the virtio devices of an x86 PVH guest, which all have
+    ++ * transport mmio (see libxl__virtio_check_config()), and virtio otherwise.
+    ++ */
+    ++static int libxl__virtio_get_path(libxl__gc *gc, uint32_t domid, char **path)
+    ++{
+    ++    libxl__device_kind kind = LIBXL__DEVICE_KIND_VIRTIO;
+    ++
+    ++#if defined(__i386__) || defined(__x86_64__)
+    ++    if (libxl__domain_type(gc, domid) == LIBXL_DOMAIN_TYPE_PVH)
+    ++        kind = LIBXL__DEVICE_KIND_VIRTIO_MMIO;
+    ++#endif
+    ++
+    ++    *path = GCSPRINTF("%s/device/%s", libxl__xs_libxl_path(gc, domid),
+    ++                      libxl__device_kind_to_string(kind));
+    ++    return 0;
+     +}
+      
+      #define libxl__add_virtios NULL
+      #define libxl_device_virtio_compare NULL
+      
+      DEFINE_DEVICE_TYPE_STRUCT(virtio, VIRTIO, virtios,
+    ++    .get_path = libxl__virtio_get_path,
+     +    .update_config = (device_update_config_fn_t)libxl__update_config_virtio,
+          .set_xenstore_config = (device_set_xenstore_config_fn_t)
+                                 libxl__set_xenstore_virtio,
+    @@ tools/libs/light/libxl_x86.c: int libxl__arch_domain_map_irq(libxl__gc *gc, uint
+     +            return 0;
+     +        }
+     +
+    ++        /*
+    ++         * Stop at 4GB before rounding up: an end at the top of the address
+    ++         * space, which an iomem range can have, would wrap.  This also keeps
+    ++         * addr + size from wrapping.
+    ++         */
+    ++        if (end > GB(4) - size)
+    ++            break;
+     +        addr = (end + size - 1) & ~(size - 1);
+     +    }
+     +
+     +    LOGD(ERROR, domid, "No room below 4GB for a virtio-mmio device");
+    -+    return ERROR_FAIL;
+    ++    return ERROR_INVAL;
+     +}
+     +
+      /*
+3:  57daac5e38 ! 3:  5b6baa52f2 tools/libxl: Give x86 PVH virtio devices a shared memory window
+    @@ tools/libs/light/libxl_virtio.c: static int libxl__virtio_from_xenstore(libxl__g
+     +
+          tmp = NULL;
+          rc = libxl__xs_read_checked(gc, XBT_NULL,
+    - 				GCSPRINTF("%s/transport", be_path), &tmp);
+    + 				GCSPRINTF("%s/transport", libxl_path), &tmp);
+     @@ tools/libs/light/libxl_virtio.c: static void libxl__update_config_virtio(libxl__gc *gc,
+      {
+          dst->devid = src->devid;
+    @@ tools/libs/light/libxl_virtio.c: static void libxl__update_config_virtio(libxl__
+     +    dst->shm_base = src->shm_base;
+      }
+      
+    - #define libxl__add_virtios NULL
+    + /*
+     
+      ## tools/libs/light/libxl_x86.c ##
+     @@ tools/libs/light/libxl_x86.c: int libxl__arch_domain_map_irq(libxl__gc *gc, uint32_t domid, int irq)
+    @@ tools/libs/light/libxl_x86.c: int libxl__arch_domain_map_irq(libxl__gc *gc, uint
+      static int pvh_check_iomem(libxl__gc *gc, uint32_t domid,
+                                 const libxl_domain_build_info *info)
+     @@ tools/libs/light/libxl_x86.c: static int pvh_virtio_mmio_base(libxl__gc *gc, uint32_t domid,
+    -     return ERROR_FAIL;
+    +     return ERROR_INVAL;
+      }
+      
+     +/*
+# exit=0 finished 2026-12-09T08:58:45Z

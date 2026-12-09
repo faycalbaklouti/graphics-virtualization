@@ -1,0 +1,103 @@
+$ /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/bin/charness xen bash /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/bin/abi.sh
+# started 2026-12-09T08:58:43Z
+SYMBOLS SAME  libxencall.so.1.3 (19 defined dynamic symbols)
+SYMBOLS SAME  libxenctrl.so.4.23 (410 defined dynamic symbols)
+SYMBOLS SAME  libxenctrl.so.4.23.0 (410 defined dynamic symbols)
+SYMBOLS SAME  libxendevicemodel.so.1.4 (31 defined dynamic symbols)
+SYMBOLS SAME  libxenevtchn.so.1.2 (15 defined dynamic symbols)
+SYMBOLS SAME  libxenforeignmemory.so.1.4 (14 defined dynamic symbols)
+SYMBOLS SAME  libxengnttab.so.1.2 (23 defined dynamic symbols)
+SYMBOLS SAME  libxenguest.so.4.23 (178 defined dynamic symbols)
+SYMBOLS SAME  libxenguest.so.4.23.0 (178 defined dynamic symbols)
+SYMBOLS SAME  libxenhypfs.so.1.0 (7 defined dynamic symbols)
+SYMBOLS SAME  libxenlight.so.4.23 (1226 defined dynamic symbols)
+SYMBOLS SAME  libxenlight.so.4.23.0 (1226 defined dynamic symbols)
+SYMBOLS SAME  libxenmanage.so.1.0 (5 defined dynamic symbols)
+SYMBOLS SAME  libxenstat.so.4.23 (57 defined dynamic symbols)
+SYMBOLS SAME  libxenstat.so.4.23.0 (57 defined dynamic symbols)
+SYMBOLS SAME  libxenstore.so.4.2 (50 defined dynamic symbols)
+SYMBOLS SAME  libxentoolcore.so.1.0 (5 defined dynamic symbols)
+SYMBOLS SAME  libxentoollog.so.1.0 (9 defined dynamic symbols)
+SYMBOLS SAME  libxenvchan.so.4.23 (14 defined dynamic symbols)
+SYMBOLS SAME  libxenvchan.so.4.23.0 (14 defined dynamic symbols)
+SYMBOLS SAME  libxlutil.so.4.23 (100 defined dynamic symbols)
+SYMBOLS SAME  libxlutil.so.4.23.0 (100 defined dynamic symbols)
+SONAME base:  0x000000000000000e (SONAME)             Library soname: [libxenlight.so.4.23]
+SONAME dist:  0x000000000000000e (SONAME)             Library soname: [libxenlight.so.4.23]
+== installed headers that differ
+Files /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/base/usr/include/_libxl_types.h and /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/dist/usr/include/_libxl_types.h differ
+Files /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/base/usr/include/libxl.h and /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/dist/usr/include/libxl.h differ
+== libxl.h
+--- /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/base/usr/include/libxl.h	2026-12-09 05:13:26.429492489 +0000
++++ /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/dist/usr/include/libxl.h	2026-12-09 08:41:27.891364569 +0000
+@@ -617,6 +617,36 @@
+ #define LIBXL_HAVE_DISK_GRANT_USAGE 1
+ 
+ /*
++ * LIBXL_HAVE_PVH_VIRTIO_MMIO indicates that on x86, libxl_device_virtio
++ * entries with transport "mmio" are set up for PVH guests.  Each device gets
++ * one page of guest physical address space below 4GB.  The page is reserved
++ * in the guest's memory map and given as "base" and "size" in the backend
++ * directory backend/virtio/<domid>/<devid>.  The guest finds the device
++ * through the xenbus frontend directory device/virtio-mmio/<devid>, where it
++ * provides an event channel ("event-channel") instead of an interrupt line,
++ * so "irq" is not used.  On x86, a configuration with such an entry for any
++ * other guest type, or with any other virtio entry for a PVH guest, fails
++ * with ERROR_INVAL.  So does saving, suspending, migrating or restoring a
++ * PVH guest with such devices.
++ */
++#define LIBXL_HAVE_PVH_VIRTIO_MMIO 1
++
++/*
++ * LIBXL_HAVE_DEVICE_VIRTIO_SHM indicates that libxl_device_virtio has
++ * shm_size and shm_base.  On x86, an entry with transport "mmio" of a PVH
++ * guest asks for a shared memory window by setting shm_size, a multiple of
++ * 2MB.  libxl takes guest physical address space above all of the guest's
++ * RAM and iomem ranges, starting at a 1GB boundary and ending within the
++ * physical address width of the guest's CPUs, reserves it in the guest's
++ * memory map, sets shm_base to its address and gives both as "shm_base" and
++ * "shm_size" in the backend directory backend/virtio/<domid>/<devid>.  The
++ * guest needs HAP, and the default shadow_memkb grows by the p2m tables of
++ * the window.  A shm_size on any other entry, guest type or architecture,
++ * or without HAP, fails with ERROR_INVAL.
++ */
++#define LIBXL_HAVE_DEVICE_VIRTIO_SHM 1
++
++/*
+  * LIBXL_HAVE_CONSOLE_ADD_XENSTORE indicates presence of the function
+  * libxl_console_add_xenstore() in libxl.
+  */
+== _libxl_types.h
+--- /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/base/usr/include/_libxl_types.h	2026-12-09 08:53:02.104250480 +0000
++++ /srv/qubes-lab/runs/lending.QfgOPc8i/libxl/art-round3/dist/usr/include/_libxl_types.h	2026-12-09 08:55:31.010379239 +0000
+@@ -1019,6 +1019,8 @@
+     libxl_devid devid;
+     uint32_t irq;
+     uint64_t base;
++    uint64_t shm_size;
++    uint64_t shm_base;
+ } libxl_device_virtio;
+ void libxl_device_virtio_dispose(libxl_device_virtio *p);
+ void libxl_device_virtio_copy(libxl_ctx *ctx, libxl_device_virtio *dst, const libxl_device_virtio *src);
+== abidiff libxenlight (public headers only)
+Functions changes summary: 0 Removed, 1 Changed (37 filtered out), 0 Added functions
+Variables changes summary: 0 Removed, 0 Changed (20 filtered out), 0 Added variables
+
+1 function with some indirect sub-type change:
+
+  [C] 'function void device_add_domain_config(libxl__gc*, libxl_domain_config*, const libxl__device_type*, void*)' at libxl_device.c:1887:1 has some indirect sub-type changes:
+    parameter 2 of type 'libxl_domain_config*' has sub-type changes:
+      in pointed to type 'typedef libxl_domain_config' at _libxl_types.h:1453:1:
+        underlying type 'struct libxl_domain_config' at _libxl_types.h:1411:1 changed:
+          type size hasn't changed
+          1 data member change:
+            type of 'libxl_device_virtio* virtios' changed:
+              in pointed to type 'typedef libxl_device_virtio' at _libxl_types.h:1024:1:
+                underlying type 'struct libxl_device_virtio' at _libxl_types.h:1013:1 changed:
+                  type size changed from 384 to 512 (in bits)
+                  2 data member insertions:
+                    'uint64_t shm_size', at offset 384 (in bits) at _libxl_types.h:1022:1
+                    'uint64_t shm_base', at offset 448 (in bits) at _libxl_types.h:1023:1
+
+abidiff exit=4 (bit 2 = ABI change, bit 3 = incompatible change)
+# exit=0 finished 2026-12-09T08:58:44Z

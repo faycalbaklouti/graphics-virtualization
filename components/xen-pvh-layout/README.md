@@ -4,6 +4,8 @@
 
 [Patch 0002](#patch-0002-a-shared-memory-window) adds a shared memory window to such a device, for [host-visible memory](../xen-hostmem/README.md).
 
+[`staging/`](staging/README.md) is the version of both patches for upstream Xen staging, made for memory lending. After two independent reviews it also refuses save, migration and restore of such a guest, keeps clear of the guest's `iomem` ranges, checks the window against the guest's physical address width and reads device keys only from libxl's own copy. Its first patch fixes an upstream libxl bug. It has its own harness (477 checks, 58 mutants) and has not run on Xen.
+
 ## What the patch does
 
 [`0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch`](0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch) changes libxl only. For each `virtio` entry with `transport=mmio` of an x86 PVH guest:
@@ -67,7 +69,7 @@ With a `shm_size`, other x86 guest types and transports fail to build; Arm ignor
 | The previous version of 0002 | Fails exactly the two scenarios its review found: a memory map that ends in the top 1 GiB of the address space put the window at address 0, on top of RAM, and the read-back returned no window. 4 of 336 checks fail | [`evidence/shm-before-fix.txt`](evidence/shm-before-fix.txt) |
 | Live, with a port of 0002 to Debian's Xen 4.20 | XenStore had `shm_base` and `shm_size`, and the guest's memory map showed the window as reserved | [qa/xen-native](../../qa/xen-native/README.md) |
 
-**Limits of 0002.** The window is not checked against the CPU's physical address width. No libxl code lists virtio devices back today; 0001 records PVH devices under `virtio_mmio`, which such a list would also need to read. The 4.19.6 libxl with 0002 was built only as the harness builds it: the two changed files with the Qubes R4.3 flags. The live runs used the 4.20 port.
+**Limits of 0002.** The window is not checked against the CPU's physical address width (the [staging series](staging/README.md) checks it). No libxl code lists virtio devices back today; 0001 records PVH devices under `virtio_mmio`, which such a list would also need to read. The 4.19.6 libxl with 0002 was built only as the harness builds it: the two changed files with the Qubes R4.3 flags. The live runs used the 4.20 port.
 
 ## Who supplies the device list
 

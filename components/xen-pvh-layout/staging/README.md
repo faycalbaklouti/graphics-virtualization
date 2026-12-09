@@ -1,0 +1,99 @@
+# Xen staging: the libxl series for memory lending (round 3)
+
+**Outcome:** three libxl patches on upstream Xen staging give an x86 PVH guest a virtio-mmio device and, on request, a shared memory window: guest address space into which a backend can later lend memory. They also refuse what such a guest cannot do, such as being saved, migrated or restored. The tests run the real libxl sources against in-memory stand-ins for the hypervisor and XenStore. No Xen host ran, no domain was created and no memory was lent.
+
+This is the upstream-staging form of [patches 0001 and 0002 of this component](../README.md), which target Qubes R4.3's Xen 4.19.6. It went through three rounds, two of them after independent reviews ([Reviews](#reviews)). It has not been submitted upstream.
+
+## The patches
+
+| Patch | Commit | SHA-256 |
+|---|---|---|
+| [`0001-tools-libxl-Fail-domain-creation-when-adding-a-virti.patch`](0001-tools-libxl-Fail-domain-creation-when-adding-a-virti.patch) | `dfdccb509a9de92728aee4a5dd863562f015aacc` | `28f7f52700860f72b60ac3525387d0793707f8192c4d4dfc3b8f5f2f3e73dc45` |
+| [`0002-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch`](0002-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch) | `c130e9ed6b7fa6b6801d425bfc760179d6e7adf7` | `cf9ecce48b3e277e1cc3dcc6d75a0abf59dbb58c23049492743e8d8e6f15b502` |
+| [`0003-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch`](0003-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch) | `5b6baa52f2e4fee4359c6168468456e144606faf` | `cef4184cf09aab623230770cefefe1a9aef690f98e52bf1f4d31ed7955dd6dbd` |
+
+[`series`](series) gives the order and [`series-sha256.txt`](series-sha256.txt) the hashes.
+
+- **0001** fixes an upstream bug. `domcreate_launch_dm()` ignored the return value of `libxl__device_add()` for virtio devices, so a domain whose device could not be added was still created, and the caller was told that it succeeded (since `43ba5202e2ee`).
+- **0002** sets up each `virtio` entry with `transport=mmio` of an x86 PVH guest:
+  - one 4 KiB page in the MMIO hole below 4 GiB, avoiding RAM, reserved device memory, the ACPI tables, the special pages, the local APIC, the guest's `iomem` ranges and other virtio devices, marked `Reserved` in the guest's memory map;
+  - the frontend directory `device/virtio-mmio/<devid>`, device IDs from one sequence for both virtio kinds, and `size` next to `base` in the backend directory;
+  - libxl reads every key of a device back from its own copy under `/libxl`, which the backend cannot write, and its device list finds PVH devices under `virtio_mmio`.
+
+  It refuses with `ERROR_INVAL` a guest other than PVH with `transport=mmio`, a PVH virtio entry with another transport, and saving, suspending, migrating (Remus and COLO included) or restoring a guest with such devices, because a restore does not rebuild the memory map. `LIBXL_HAVE_PVH_VIRTIO_MMIO` tells callers such as libvirt that this exists.
+- **0003** adds `shm_size` and `shm_base` to `libxl_device_virtio` (in `xl`: `shm_size=1G`, a multiple of 2 MiB). libxl reserves the window at the lowest 1 GiB boundary at or above 4 GiB that lies above every memory-map entry, earlier window and `iomem` range, and refuses it unless it ends within the physical address width of the guest's CPUs. It writes `shm_base` and `shm_size` to the backend directory and grows the default paging pool by the window's page tables. A window needs an x86 PVH guest with HAP and `transport=mmio`. `xl.cfg` says that a memory-lending backend accepts windows of at most 1 GiB. `LIBXL_HAVE_DEVICE_VIRTIO_SHM` names the new fields.
+
+Without such entries nothing changes: those guests get the same memory map and XenStore entries as on unpatched staging (the comparisons in the table below).
+
+## Results
+
+Every row comes from one run of [`bin/final-pass`](bin/final-pass) from clean trees on 2026-12-09, except the export and the comparison with round 2. Each evidence file starts with its command line and ends with `# exit=N`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Build six trees from clean checkouts: staging, staging with 0001, staging with 0001 and 0002, round 1, round 2 and round 3 (Fedora 41 builder, 6 CPUs, 12 GiB, no network) | Exit 0 each. All six give the same warning list: one configure warning (`cannot find wget or ftp`) and no compiler warning | [`evidence/warnings-diff.txt`](evidence/warnings-diff.txt); build logs in the receipt |
+| [`test/ci.sh`](test/ci.sh): the series must pass every check, each other tree must fail exactly its listed scenarios, all other result sections must be identical, and every mutant must be caught | `CI PASS`. Round 3 passes 477 of 477 checks. Staging fails 264, exactly in its 52 named scenarios, and staging with 0001 gives identical results. Staging with 0001 and 0002 fails 75, exactly in the 24 window scenarios. Round 1 fails 69 in its 26 scenarios, round 2 fails 20 in the 5 scenarios of the round-3 fixes. 58 of 58 mutants are caught, each by named scenarios | [`evidence/harness-r3-ci.txt`](evidence/harness-r3-ci.txt) |
+| [`test/selftest.sh`](test/selftest.sh): the CI's checks against real results and fakes | `SELFTEST PASS`: 12 real results accepted, 26 fakes rejected | [`evidence/harness-r3-selftest.txt`](evidence/harness-r3-selftest.txt) |
+| Exported symbols ([`bin/abi.sh`](bin/abi.sh)) | All 22 installed libraries export the same symbols as staging (libxenlight: 1226), and libxenlight keeps the SONAME `libxenlight.so.4.23`. `abidiff` exits 4: `libxl_device_virtio` grows from 384 to 512 bits | [`evidence/abi-check.txt`](evidence/abi-check.txt) |
+| Comparison with round 2 | Same warning lists; all 22 libraries export the same symbols with the same SONAMEs | [`evidence/compare-round2.txt`](evidence/compare-round2.txt) |
+| Golang bindings | The regenerated files equal the committed ones | [`evidence/golang-regen.txt`](evidence/golang-regen.txt) |
+| Non-x86 lines of `libxl_virtio.c` | Compile with `-Werror` with the 4 x86 blocks disabled; a control with an unused variable is rejected. This is not an Arm build | [`evidence/nonx86-compile.txt`](evidence/nonx86-compile.txt) |
+| Whitespace (`git diff --check`) | No output | [`evidence/diff-check.txt`](evidence/diff-check.txt) |
+| Export | `git am` of the three files on pristine staging reproduces the series tree; 0 `Signed-off-by` lines | [`evidence/export-check.txt`](evidence/export-check.txt) |
+| Files changed | 13 files, +595/-17 | [`evidence/series-files.txt`](evidence/series-files.txt) |
+| What round 3 changed (`git range-diff` against round 2) | 0001 is unchanged, 0002 carries both fixes, 0003 is only rebased | [`evidence/range-diff.txt`](evidence/range-diff.txt) |
+
+**Test doubles.** [`test/pvh_virtio_test.c`](test/pvh_virtio_test.c) builds the real libxl sources with AddressSanitizer and UndefinedBehaviorSanitizer and replaces the hypercalls and the XenStore transport with in-memory stand-ins through the linker's `--wrap`. These are not Xen results.
+
+## Reviews
+
+| Round reviewed | Reviewer and route | Verdict | Findings | What happened |
+|---|---|---|---|---|
+| Round 1 (`dedf8c3055209a6a2f4f27c09db476e00889aeff`) | Gemini (`gemini-4-carbon`) through a gateway (`ai-gateway-google`) | REJECT | 6: 1 BLOCKER, 4 MAJOR, 1 MINOR | Round 2 confirmed and fixed five, refuted two sub-claims (the soft-reset path, which staging already refuses for PVH guests, and 32-bit `strtoul` on x86_64) and changed no code for the ABI finding. The reviewer's final write never ran; its text was recovered from the task log: [`evidence/review-round1-gateway.md`](evidence/review-round1-gateway.md) |
+| Round 2 (`57daac5e38798cc54eb9c641ab5f1fc478f0072f`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT-WITH-FIXES | 3: 1 MAJOR, 2 MINOR | Round 3 fixed F1 (the page search wrapped at the top of the 64-bit address space) and F2 (the device list and the read-back) in 0002. Each fix has checks that fail on round 2 and mutants that undo it (m51 to m58). F3 (the ABI) needs no code: packages must carry versioned dependencies. [`evidence/review-round2-direct.md`](evidence/review-round2-direct.md) |
+| Round 3 (`5b6baa52f2e4fee4359c6168468456e144606faf`) | none yet | - | - | Not reviewed |
+
+A gateway route does not count as the required direct review, so the next round was reviewed directly. The published review copies differ from the originals only by the build host's name.
+
+## What this does not show
+
+- No Xen host ran and no domain was created. The window is reserved address space only; nothing was lent into it. The lending hypervisor and dom0 kernel are separate series.
+- Arm was not built.
+- 0001 has no check or mutant: `domcreate_launch_dm()` runs only after a domain is built, which the harness does not reach.
+- The save, suspend, Remus and restore checks stop at the first call that would change state. They show that the refusal comes first, not that a whole save or restore works.
+- Unmodified staging already refuses a soft reset of a PVH guest, before the series' code, and logs nothing.
+- No libxl caller lists virtio devices today. The list works for the day one does.
+- `libxl_device_virtio` grows from 48 to 64 bytes with an unchanged SONAME. Every program that allocates it, libvirt included, must be rebuilt against the new `libxl.h`, and packages need versioned dependencies.
+
+**Open risks.** The width comes from the guest's CPUID policy; reviewers may prefer another source. A window goes above every `iomem` range, so a guest with a high `iomem` range may find no room below its address width and fail to build. One of the two wrap sites fixed in round 3, a memory-map entry that ends inside the last page, is reachable only with a hand-made memory map.
+
+## Reproduce
+
+On the build host, in `/srv/qubes-lab/runs/lending.QfgOPc8i/libxl` (the scripts use that path, and read the staging clone `../src/xen-staging`):
+
+Build the image `localhost/lending-libxl-builder` from [`builder/`](builder/Containerfile), then run the gate. The lane's image build was not logged, so the first line is an example:
+
+```sh
+podman build --cpu-period=100000 --cpu-quota=600000 --memory=12g -t localhost/lending-libxl-builder builder
+bin/final-pass        # builds the six trees below, then runs test/ci.sh, test/selftest.sh and the other checks
+```
+
+| Tree | Commit |
+|---|---|
+| `xen-base` | staging `2886b63d36d2f51884bd70c3d6af10740657988f` |
+| `xen-s1` | 0001, `dfdccb509a9de92728aee4a5dd863562f015aacc` |
+| `xen-s2` | 0001 and 0002, `c130e9ed6b7fa6b6801d425bfc760179d6e7adf7` |
+| `xen-r1` | round 1, `dedf8c3055209a6a2f4f27c09db476e00889aeff` (tree `acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2`) |
+| `xen-r2` | round 2, `57daac5e38798cc54eb9c641ab5f1fc478f0072f` (tree `02aed253eda62761bd568cdfb00f95f70e4dd927`) |
+| `xen` | round 3, branch `lending` at `5b6baa52f2e4fee4359c6168468456e144606faf` |
+
+Rounds 1 and 2 are not upstream. Their patch files are in [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) (`receipt/patches-round1/`, `receipt/patches-round2/`); applied to staging they give exactly the two trees above (checked with `git apply --cached` on 2026-12-09). The harness works like the one [one directory up](../README.md#reproduce): `test/run.sh TREE NAME` exits 0 if every check passed, 1 if checks failed, 2 if the build failed and 3 if a sanitizer stopped it; `test/mutate.sh` applies each `test/mutants/*.json` to scratch copies only. The receipt also holds the raw build logs, the harness outputs and the lane's handoff; it is not needed for review.
+
+## Source pins
+
+| | |
+|---|---|
+| Xen base | upstream staging `2886b63d36d2f51884bd70c3d6af10740657988f` (committed 2026-12-08, read 2026-12-09), 4.23.0-unreleased |
+| Series | branch `lending` of the build-host clone `/srv/qubes-lab/runs/lending.QfgOPc8i/libxl/xen`, not pushed; `git format-patch --base=2886b63d36d2f51884bd70c3d6af10740657988f`; the three files applied with `git am` give tree `927f7561cd032c1dda375da22c21aa174a11df20` |
+| Built library | `libxenlight.so.4.23.0` SHA-256 `57f72e5ece1585a7d2fe15dfc68623208a2043534274ff2f429a70e3b0685add`, build ID `e131d47623604bfe667d3c90baabe77f87712987`; `xl` SHA-256 `42c992288a83094f107ea82ca6d940741058d14cc3599ca8af460a3f6ea95c80` ([`evidence/dist-info.txt`](evidence/dist-info.txt)); kept on the build host, not published |
+| Toolchain | Fedora 41 (`fedora@sha256:893f7eef...`), the Qubes R4.3 dom0 build root, plus libabigail: [`builder/Containerfile`](builder/Containerfile) |

@@ -1,0 +1,18 @@
+#!/bin/bash
+# rec NAME CMD [ARG...]: run CMD and write evidence/round3/NAME.txt with the exact
+# command line, its full output (stdout and stderr) and its exit status.
+set -u
+E=/srv/qubes-lab/runs/lending.QfgOPc8i/libxl/evidence/round3
+mkdir -p "$E"
+name=$1
+shift
+out=$E/$name.txt
+{
+    printf '$'
+    printf ' %q' "$@"
+    printf '\n# started %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$out"
+"$@" >> "$out" 2>&1
+st=$?
+printf '# exit=%d finished %s\n' "$st" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$out"
+exit "$st"
