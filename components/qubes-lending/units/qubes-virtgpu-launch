@@ -1,0 +1,247 @@
+#!/usr/bin/python3
+#
+# The Qubes OS Project, https://www.qubes-os.org/
+#
+# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, see <https://www.gnu.org/licenses/>.
+
+"""Hand the Xen devices of one virtio GPU instance to its service.
+
+usage: qubes-virtgpu-launch xenstore|server|frontend|xenstore-stopped XID
+
+Runs as root from ExecStartPre=+ of qubes-virtgpu-xenstore@XID.service,
+qubes-virtgpu-host@XID.service and xen-vhost-frontend@XID.service, whose
+processes run as dynamic users that may open no Xen device. It checks that
+qubesd started the instance for domain XID, opens the devices of that
+service and restricts each one the kernel can restrict to domain XID. Then
+it checks that Xen's UUID of domain XID (its domain handle) is the qube's
+UUID in qubesd's record, and puts the devices into the unit's file
+descriptor store (FDSTORE=1). systemd passes them to the service with
+LISTEN_FDS and LISTEN_FDNAMES (sd_listen_fds_with_names(3)):
+
+    xenstore: xenbus, which the XenStore filter restricts to what the
+              frontend of domain XID needs, and listen, a socket listening
+              on /run/qubes-virtgpu-xs/XID/sock, in a directory that only
+              root may enter
+    server:   gntdev, restricted to XID
+    frontend: privcmd, evtchn and gntdev, each restricted to XID, and
+              xenbus, a connection to that socket
+
+Nothing is stored unless every device was opened and restricted, and the
+domain is the qube.
+
+xenstore-stopped, from ExecStopPost=+ of qubes-virtgpu-xenstore@XID.service,
+removes that socket and its directory once the unit stopped or failed to
+start.
+"""
+
+import contextlib
+import fcntl
+import os
+import re
+import socket
+import struct
+import sys
+import uuid
+
+# dom0's Xen bindings (python3-xen), absent from build containers
+import xen.lowlevel.xc  # pylint: disable=import-error
+
+#: qubesd (qubes/ext/virtio_gpu.py) writes the qube's UUID to <xid> here
+INSTANCE_DIR = "/run/qubes-virtio-gpu"
+#: The XenStore filter of domain XID listens on <xid>/sock here. Only root
+#: may enter, and no sandbox has the directory.
+FILTER_DIR = "/run/qubes-virtgpu-xs"
+#: DOMID_FIRST_RESERVED, xen/include/public/xen.h
+DOMID_FIRST_RESERVED = 0x7FF0
+#: _IOC(_IOC_NONE, 'P', 6, sizeof(domid_t)), include/uapi/xen/privcmd.h
+IOCTL_PRIVCMD_RESTRICT = 0x00025006
+#: _IOC(_IOC_NONE, 'E', 6, sizeof(struct ioctl_evtchn_restrict_domid)),
+#: include/uapi/xen/evtchn.h
+IOCTL_EVTCHN_RESTRICT_DOMID = 0x00024506
+#: _IOC(_IOC_NONE, 'G', 13, sizeof(struct ioctl_gntdev_restrict_domid)),
+#: include/uapi/xen/gntdev.h (the memory lending kernel series)
+IOCTL_GNTDEV_RESTRICT_DOMID = 0x0002470D
+#: Name, device node, and the ioctl that restricts it to one domain. The
+#: kernel cannot restrict xenbus: the XenStore filter does.
+DEVICES = {
+    "xenstore": (("xenbus", "/dev/xen/xenbus", None),),
+    "server": (("gntdev", "/dev/xen/gntdev", IOCTL_GNTDEV_RESTRICT_DOMID),),
+    "frontend": (
+        ("privcmd", "/dev/xen/privcmd", IOCTL_PRIVCMD_RESTRICT),
+        ("evtchn", "/dev/xen/evtchn", IOCTL_EVTCHN_RESTRICT_DOMID),
+        ("gntdev", "/dev/xen/gntdev", IOCTL_GNTDEV_RESTRICT_DOMID),
+    ),
+}
+
+
+class LaunchError(Exception):
+    """The instance must not start"""
+
+
+def parse_xid(arg):
+    """The domain ID in ARG: ASCII digits without a leading zero, neither
+    dom0 nor a reserved ID"""
+    if (
+        re.fullmatch("[1-9][0-9]{0,4}", arg) is None
+        or int(arg) >= DOMID_FIRST_RESERVED
+    ):
+        raise LaunchError(f"not a domain other than dom0: {arg!r}")
+    return int(arg)
+
+
+def recorded_uuid(xid):
+    """The UUID of the qube that qubesd started an instance for"""
+    try:
+        with open(
+            os.path.join(INSTANCE_DIR, str(xid)), encoding="ascii"
+        ) as record:
+            return record.read().strip()
+    except FileNotFoundError:
+        raise LaunchError(
+            f"qubesd started no virtio GPU instance for domain {xid}"
+        ) from None
+
+
+def domain_uuid(xid):
+    """The UUID that Xen has for domain XID: its domain handle"""
+    info = xen.lowlevel.xc.xc().domain_getinfo(xid, 1)
+    # domain_getinfo starts at XID: without that domain, it gives the next
+    if not info or info[0]["domid"] != xid or info[0]["dying"]:
+        raise LaunchError(f"there is no domain {xid}")
+    return str(uuid.UUID(bytes=bytes(info[0]["handle"])))
+
+
+def open_devices(kind, xid):
+    """Open and restrict the devices of KIND: (name, fd) pairs, or none"""
+    fds = []
+    try:
+        for name, device, restrict in DEVICES[kind]:
+            fds.append((name, os.open(device, os.O_RDWR | os.O_CLOEXEC)))
+            if restrict is not None:
+                fcntl.ioctl(fds[-1][1], restrict, struct.pack("=H", xid))
+    except BaseException:
+        for _, fd in fds:
+            os.close(fd)
+        raise
+    return fds
+
+
+def filter_socket(xid):
+    """A socket listening on FILTER_DIR/XID/sock, for the connection that
+    systemd opens for the frontend of domain XID"""
+    directory = os.path.join(FILTER_DIR, str(xid))
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    os.chmod(FILTER_DIR, 0o700)
+    os.chmod(directory, 0o700)
+    path = os.path.join(directory, "sock")
+    # left by the filter of an earlier domain with this ID
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    listener = socket.socket(
+        socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC
+    )
+    try:
+        listener.bind(path)
+        listener.listen(1)
+    except BaseException:
+        listener.close()
+        raise
+    return listener.detach()
+
+
+def remove_filter_socket(xid):
+    """Remove what filter_socket(XID) made, as far as it is there"""
+    directory = os.path.join(FILTER_DIR, str(xid))
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(directory, "sock"))
+    with contextlib.suppress(FileNotFoundError):
+        os.rmdir(directory)
+
+
+def filter_connection(xid):
+    """A connection to the XenStore filter of domain XID. The directory of
+    its socket is in no sandbox, the private /run of the frontend's unit
+    included: connect from the mount namespace of the service manager."""
+    host = os.open("/proc/1/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.setns(host, os.CLONE_NEWNS)
+    finally:
+        os.close(host)
+    sock = socket.socket(
+        socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC
+    )
+    try:
+        sock.connect(os.path.join(FILTER_DIR, str(xid), "sock"))
+    except BaseException:
+        sock.close()
+        raise
+    return sock.detach()
+
+
+def store(fds):
+    """Put (name, fd) pairs into the unit's file descriptor store"""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        raise LaunchError(
+            "NOTIFY_SOCKET is unset: the unit needs NotifyAccess=all"
+        )
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(
+        socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC
+    ) as sock:
+        sock.connect(address)
+        for name, fd in fds:
+            message = f"FDSTORE=1\nFDNAME={name}\nFDPOLL=0\n".encode("ascii")
+            if socket.send_fds(sock, [message], [fd]) != len(message):
+                raise LaunchError("short write to the notification socket")
+
+
+def main(argv):
+    """Exit status: 0 stored or removed, 1 refused or failed, 2 usage"""
+    if len(argv) != 3 or argv[1] not in (*DEVICES, "xenstore-stopped"):
+        print(__doc__.splitlines()[2], file=sys.stderr)
+        return 2
+    try:
+        xid = parse_xid(argv[2])
+        if argv[1] == "xenstore-stopped":
+            remove_filter_socket(xid)
+            return 0
+        qube = recorded_uuid(xid)
+        fds = open_devices(argv[1], xid)
+        try:
+            # Checked after the restrictions, which hold the domain ID:
+            # libxl gives an ID to a new domain only after it has not been
+            # used for LIBXL_DOMID_REUSE_TIMEOUT (60 s), and qubesd stops
+            # the units when the domain stops.
+            if domain_uuid(xid) != qube:
+                raise LaunchError(f"domain {xid} is not the qube {qube}")
+            if argv[1] == "xenstore":
+                fds.append(("listen", filter_socket(xid)))
+            if argv[1] == "frontend":
+                fds.append(("xenbus", filter_connection(xid)))
+            store(fds)
+        finally:
+            for _, fd in fds:
+                os.close(fd)
+    except (LaunchError, OSError, xen.lowlevel.xc.Error) as err:
+        print(f"qubes-virtgpu-launch: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

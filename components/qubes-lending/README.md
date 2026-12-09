@@ -1,0 +1,127 @@
+# Qubes integration of memory lending: a per-qube virtio GPU (round 4)
+
+**Outcome:** patches to qubes-core-admin and libvirt, and the units, launcher and XenStore filter that run a qube's virtio GPU, so that one qube that opts in gets a virtio GPU whose memory window the GPU server can lend memory into. Round 4 is the final round of the Qubes side. Its tests pass: 172 core-admin tests, 438 tests of the launcher and the filter, `systemd-analyze verify`, and 28 of 28 checks of the units under systemd 256. Each of 10 mutants is killed by the test named for it. **Everything ran against test doubles on a build host without Xen: nothing here ran on Xen or in Qubes.** The last independent review (Gemini, direct route) accepted round 4 with no findings.
+
+This component replaces the extension of [components/gpu-lifecycle](../gpu-lifecycle/README.md), from the earlier xen-hostmem design. Both are the qubesd extension that runs the GPU server of an opted-in qube while its domain exists. gpu-lifecycle's starts the server alone, for a qube with the lab feature `lab.virtgpu`. This one also starts the XenStore filter and the frontend, binds the opt-in to the qube's UUID, and does not read `lab.virtgpu`: a test of patch `0001` checks that it selects nothing. The `0001` patch of each libvirt tree is the libvirt patch of [components/pvh-config](../pvh-config/README.md), carried.
+
+The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every check with its command line, newest round first. The patches are in [`patches/`](patches/) (round 3's in `receipt.tar.xz: patches-round3/`), the units, launcher and filter in [`units/`](units/) (round 3's in `receipt.tar.xz: build/r3/units/`), the scripts and the systemd harness in `receipt.tar.xz: build/`, and the files that the round-4 results cite in [`evidence/r4/`](evidence/r4/).
+
+## What it does
+
+- **Opt-in, per qube, bound to its UUID** (core-admin patch [`0001`](patches/core-admin/0001-templates-add-a-virtio-GPU-to-a-PVH-qube-that-opts-i.patch)). A PVH qube gets a virtio GPU with blob resources in its libvirt XML only when its own feature `virtio-gpu` is `native:<uuid>`, with the qube's own UUID in lowercase. Disposables and clones copy the features of the qube they are made from, so a copied value names another qube and selects nothing. Only dom0 sets or removes the feature, through the Admin API. A qube without the feature gets nothing new.
+- **Lifecycle** (core-admin patch [`0002`](patches/core-admin/0002-ext-virtio_gpu-run-the-virtio-GPU-units-of-a-qube-wi.patch), `qubes/ext/virtio_gpu.py`). While the new domain is paused, qubesd checks in XenStore that libxl really created the virtio GPU with its 1 GiB memory window. Then it starts three units in order, each start returning once that unit is ready. If a check or a start fails, or the start is cancelled, qubesd stops all three, logs a failed stop, and the qube does not start. When the domain stops, the units stop too.
+- **The launcher** ([`units/qubes-virtgpu-launch`](units/qubes-virtgpu-launch)). It runs as root before each unit's process. It opens the device files that the unit needs, restricts each one to the qube's domain (`IOCTL_PRIVCMD_RESTRICT`, `IOCTL_EVTCHN_RESTRICT_DOMID`, `IOCTL_GNTDEV_RESTRICT_DOMID` from [components/gntdev-restrict](../gntdev-restrict/README.md)) and hands them over by name. It refuses to start a unit when a restriction fails. After the filter stops, `xenstore-stopped <xid>` removes the filter's socket and its directory.
+- **The XenStore filter** ([`units/qubes-virtgpu-xenstore`](units/qubes-virtgpu-xenstore)). The frontend gets no XenStore connection of its own; it talks to this filter, which allows only the paths of its own qube and answers everything else with an error. XenStore has at most one request of the frontend at a time. Requests that arrive meanwhile wait in the filter, at most 16 of them and 64 KiB; replies reach the frontend in request order. At most 256 KiB wait for a frontend that does not read, while the filter keeps reading XenStore. Beyond those bounds the filter exits with a logged reason, which stops all three units.
+- **Three systemd units** ([`units/`](units/)): `qubes-virtgpu-xenstore@.service` (the filter), `qubes-virtgpu-host@.service` (the GPU server) and `xen-vhost-frontend@.service` (the frontend). All three run as a `DynamicUser=yes` user of their own. The frontend unit binds the other two, so stopping or losing any of them stops all three. The filter's socket lives in `/run/qubes-virtgpu-xs/<xid>/`, owned by root with mode 0700, and its `ExecStopPost=` removes it after a stop or a failed start. A udev rule and a sysusers file come with them.
+- **libvirt.** On x86 PVH, a virtio video device with blob resources becomes a libxl virtio GPU with a shared memory window ([components/xen-pvh-layout](../xen-pvh-layout/README.md) has the libxl side). The 10.5.0 driver refuses the GVT-g video settings for such a device, and the RPM requires a libxenlight that provides the window, `libxenlight(pvh-virtio-shm)`.
+
+| Tree | Patches |
+|---|---|
+| qubes-core-admin | [`core-admin/`](patches/core-admin/): `0001` template, `0002` lifecycle extension |
+| libvirt 12.8.0 | [`libvirt-12.8.0/`](patches/libvirt-12.8.0/): `0001` virtio GPU for PVH, `0002` memory window for blob resources |
+| libvirt 10.5.0 | [`libvirt-10.5.0-3/`](patches/libvirt-10.5.0-3/): the same two, `0003` refuses the GVT-g settings |
+| qubes-core-libvirt, main (12.8.0-2) | [`qubes-core-libvirt-main/`](patches/qubes-core-libvirt-main/): the same two, `0003` RPM requirement |
+| qubes-core-libvirt, v10.5.0-3 | [`qubes-core-libvirt-v10.5.0-3/`](patches/qubes-core-libvirt-v10.5.0-3/): the same three, `0004` RPM requirement |
+
+Patch sums: [`patches/SHA256SUMS`](patches/SHA256SUMS), 14 patches; unit sums: [`units/SHA256SUMS`](units/SHA256SUMS), 9 files.
+
+## Round 4: what changed
+
+The Gemini review of round 3 asked for three fixes, F1-F3, and one scheduled item, S11, was due. Only core-admin patch `0002`, the filter, the launcher, the filter's unit and the tests changed; the libvirt patches are unchanged since round 2.
+
+- **F1, pipelined requests.** The filter sends XenStore one request of the frontend at a time and queues the rest, within the bounds above. A dom0 process that pipelines requests on `/dev/xen/xenbus` can block dom0's XenStore thread (see "Upstream follow-ups"); the frontend now cannot do that through the filter.
+- **F2, a frontend that stops reading.** The filter never waits for the frontend: what it has not read waits in the filter, at most 256 KiB, while the filter keeps reading XenStore.
+- **F3, the error of a failed rollback.** The stop that undoes a failed start now always logs its error, also when the start is cancelled again while the stop fails.
+- **S11, the filter's socket directory.** It is removed after a stop and after a failed start.
+- **Transport round 4.** The filter's tests replay the requests of the frontend at transport round 4 (`57a04f4`) for 1 and for 8 devices.
+
+## What was tested, and how
+
+Round 4, on the build host, with test doubles (see "What this does not show"):
+
+| Check | Result | Evidence |
+|---|---|---|
+| core-admin modules `qubes.tests.vm.qubesvm`, `qubes.tests.vm.dispvm` and `qubes.tests.ext_virtio_gpu` on `3a14e08d` | 172 tests OK, 7 skipped (round 3: 171) | [`core-admin-modules-postfix.log`](evidence/r4/core-admin-modules-postfix.log) |
+| Launcher and filter tests, `pytest` in a Fedora 41 container | 438 passed: 57 launcher and 381 filter tests (round 3: 52 and 372) | `receipt.tar.xz: evidence/r4/units-pytest-postfix.log` |
+| `systemd-analyze verify` of the three units; `systemd-analyze security` | verify exit 0; exposure 2.3, 2.5 and 2.3, "OK" | [`units-systemd-analyze-verify.log`](evidence/r4/units-systemd-analyze-verify.log) |
+| The units under systemd 256 as PID 1, in a container with Xen test doubles | 28 of 28 checks pass, round 3's 24 and four S11 checks | [`units-systemd256-postfix.log`](evidence/r4/units-systemd256-postfix.log), harness `receipt.tar.xz: build/systemd-r4/` |
+| Mutants, one per fix site (`receipt.tar.xz: build/scripts/r4/mutate-r4.py`, `receipt.tar.xz: build/scripts/r4/mutants-r4.json`) | 10 of 10 killed, each by its named test or check; 0 survived; the three control runs pass | [`mutations-r4.log`](evidence/r4/mutations-r4.log), `receipt.tar.xz: evidence/r4/mutations/` |
+| Failing baselines: round 4's tests on round 3's code | core-admin: 31 tests, 1 failure (`test_086`); filter: 8 failed, 5 passed; launcher: 5 failed; units under systemd 256: 25 pass, 3 fail (the S11 checks) | [`core-admin-ext-prefix-r3.log`](evidence/r4/core-admin-ext-prefix-r3.log), [`filter-pytest-prefix-r3.log`](evidence/r4/filter-pytest-prefix-r3.log), [`launcher-pytest-prefix-r3.log`](evidence/r4/launcher-pytest-prefix-r3.log), [`units-systemd256-prefix-r3.log`](evidence/r4/units-systemd256-prefix-r3.log) |
+| Control for `test_086`: the event loop does report an exception that nobody retrieved | `CONTROL PASS` | [`never-retrieved-control.log`](evidence/r4/never-retrieved-control.log) |
+| Style | `black` unchanged; `pylint` 10.00/10 for core-admin and for the units | [`core-admin-black.log`](evidence/r4/core-admin-black.log), [`core-admin-pylint.log`](evidence/r4/core-admin-pylint.log), [`units-lint.log`](evidence/r4/units-lint.log) |
+| Export | only `core-admin/0002` differs from round 3 | [`export.log`](evidence/r4/export.log) |
+
+**The orchestrator's own check** (`receipt.tar.xz: evidence/orchestrator/verify-qubes-r4.out`, script `receipt.tar.xz: evidence/orchestrator/verify-qubes-r4.sh`): patch sums 14 OK and unit sums 9 OK; the patches apply and give the lane's core-admin tree; 172 tests OK (7 skipped) and 438 passed. Its own 4 one-site mutants are each killed by named tests:
+
+| Mutant | Killed by |
+|---|---|
+| F3: the rollback's done callback does nothing | `test_085_failed_rollback_is_logged_and_the_cancel_goes_on`, `test_086_rollback_failing_as_the_start_is_cancelled_again` |
+| F1: a forwarded request never marks XenStore busy | 6 filter tests, among them `test_relay_forwards_a_watch_only_after_the_read_before_it_is_answered` |
+| F1: no bound on waiting requests | `test_main_fails_when_more_requests_wait[17-requests]`, `[65552-bytes]` |
+| F2: no bound on bytes waiting for the frontend | `test_main_fails_when_the_frontend_stops_reading`, `test_relay_keeps_reading_when_the_frontend_took_part_of_a_write` |
+
+Earlier rounds' results, the libvirt builds and tests of round 2 included, are in the handoff's sections "Round 3" and "Round 2" and under [`evidence/`](evidence/).
+
+## What this does not show
+
+- Everything ran against test doubles: the filter talked to socket pairs and to a xenstored test double, qubesd to a systemctl test double, and the units ran under systemd 256 in a container with Xen test doubles.
+- Nothing ran on Xen or in Qubes. The filter never met a real `/dev/xen/xenbus` or xenstored, qubesd never handled a real domain, and no qube drew a frame.
+- The second half of F3 did not reproduce. The review expected round 3 to leave the stop's exception unretrieved; with Python 3.13.9 it does not. The missing log did reproduce, and the control above shows that the test can fail.
+- Round 4 did not rerun the libvirt checks or round 3's mutants. The libvirt patches are unchanged since round 2; several round-3 mutants edit code that round 4 rewrote.
+
+## Reviews
+
+All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the ledger excerpt (`receipt.tar.xz: evidence/reviews/review-ledger-excerpt.md`) records. The Fable review is incomplete: Fable reviews of this subject were stopped by the provider's safeguards, and they are not retried (ledger, line 5).
+
+| Round | Task | Verdict | Findings | Outcome | Review |
+|---|---|---|---|---|---|
+| 1 | `st_01a2598e` | REJECT | 14 (4 BLOCKER) | addressed in round 2 and by the gntdev restriction series | `receipt.tar.xz: evidence/reviews/review-round1.md` |
+| 2 | `st_01a25a28` | ACCEPT-WITH-FIXES | 5 (2 MAJOR: the rollback left the domain-ID lock early; the filter had no watch or transaction limits) | fixed in round 3 | `receipt.tar.xz: evidence/reviews/review-round2.md` |
+| 3 | `st_01a25af9` | ACCEPT-WITH-FIXES | 3: F1 (MAJOR) pipelined requests could deadlock dom0's XenStore thread, and two transactions could overlap; F2 (MAJOR) blocking writes to the frontend let the kernel's read buffers grow without bound; F3 (MINOR) the exception of a failed rollback stop was not retrieved | fixed in round 4, with S11 | `receipt.tar.xz: evidence/reviews/review-round3.md` |
+| 4 | `st_01a25b58` | ACCEPT | 0 | final | `receipt.tar.xz: evidence/reviews/review-round4.md` |
+
+The copies of rounds 1, 2 and 4 differ from the originals only by the build host's name, replaced by `<build-host>`; round 3's copy is unchanged.
+
+## Upstream follow-ups (found by reading, not run)
+
+Both concern dom0's `/dev/xen/xenbus` in Linux, `drivers/xen/xenbus/xenbus_dev_frontend.c`, and are for the Linux Xen maintainers. Nothing was run, and neither must be tried in a real dom0.
+
+- **Deadlock with pipelined requests.** In Linux `b83b037f`, `xenbus_file_write()` (`xenbus_dev_frontend.c:574-645`) holds `u->msgbuffer_mutex` while an `XS_WATCH` or `XS_UNWATCH` waits for xenstored (`:628`, `:524`). The reply to an earlier request of the same open file reaches `xenbus_dev_queue_reply()` from `xenbus_thread` (`xenbus_xs.c:306`, `xenbus_comms.c:311`), which takes the same mutex (`:372`). So a dom0 process that writes a request and then a watch without waiting for the first reply can block `xenbus_thread`, and with it every XenStore reply of dom0. The orchestrator confirmed these lines by reading the source (handoff (`receipt.tar.xz: HANDOFF.md`, section "Upstream follow-up: a lock inversion in Linux's /dev/xen/xenbus (found by reading, not run)")).
+- **Unbounded read buffers.** While a process does not read its `/dev/xen/xenbus` file, the kernel keeps queueing replies and watch events for it in kernel memory, with no limit (round-3 review, F2: `xenbus_dev_frontend.c:189-211` and `:266-304`).
+
+The filter avoids both. It keeps at most one request of the frontend outstanding at XenStore, and it keeps reading `/dev/xen/xenbus` when the frontend does not read. Any other dom0 process with `/dev/xen/xenbus` open could still cause the deadlock (handoff).
+
+## Open risks
+
+- The kernel's side was read, not run: that `/dev/xen/xenbus` never needs `msgbuffer_mutex` twice with one request in flight was read in the source, not observed.
+- While the filter waits in `write()` for a watch or an unwatch, it reads neither side; events wait in the kernel for that time, which xenstored bounds.
+- A frontend that legitimately had more than 16 requests waiting would be stopped. The frontend at `57a04f4` has one request in flight per connection.
+- The filter's memory per domain is bounded: at most 64 KiB of waiting requests, 256 KiB for the frontend, one read of 64 KiB and one incomplete message.
+- `ExecStopPost=` runs as root. It removes one fixed name and one directory below `/run/qubes-virtgpu-xs`, named by a domain ID that the launcher parsed as a plain decimal number.
+- Round 3's open risks 3, 4 and 5 stand (handoff (`receipt.tar.xz: HANDOFF.md`), "Open risks (round 4)").
+
+## Not published here
+
+The libvirt module that round 2 built (`art/`, binaries), the lane's build trees, containers and work trees, its draft handoff text, its check script `build/scripts/r4/final-check.sh` (its own search pattern contains a provider name that the publication scan blocks), and round 2's patch export (`patches-round2/`; the handoff lists its sums).
+
+## Source pins
+
+Read 2026-12-09 in the lane's checkouts (`receipt.tar.xz: evidence/source-pins.txt`):
+
+| | |
+|---|---|
+| qubes-core-admin | base `cbc49fc8033bfa8bc15f89bb7ec3ebd5f91942aa` (committed 2026-12-08); series `8caa269f61343542d07f69b449010691d20af079` (patch 1), `3a14e08d39dd73cfc3f2a1e94e00c4cd0ec526da` (patch 2), branch `lending` in the lane's clone, not pushed; round 3's patch 2 was `958f5281` |
+| libvirt 12.8.0 source | the lane's tree at `302e02ae6c7f0ca1be202a4258358c3de31881ad` (committed 2026-12-09) |
+| libvirt 10.5.0 source | the lane's tree at `777a049b1250d1ca7d04310541801913a06eed17` (committed 2026-12-09) |
+| qubes-core-libvirt | main at `7f449469129cf52cea946e9bde23bd582232e9fd` ("version 12.8.0-2", 2026-11-26); `v10.5.0-3` at `6075db6be6e742790b767891ac7233937d904a87` ("version 10.5.0-3", 2026-04-29) |
+| Frontend whose requests the filter's tests replay | xen-vhost-frontend transport round 4, `57a04f4ddb50f1b4aaddbe91ebd37243526bdb40` (not published in this pass) |
+
+## Receipt
+
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the lane's handoff (`HANDOFF.md`); round 3's patches (`patches-round3/`); the build and test scripts, the systemd harness and round 3's units (`build/`); the reviews; and the other records of rounds 2 to 4, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir receipt && tar -xJf receipt.tar.xz -C receipt
+(cd receipt && sha256sum -c ../receipt.SHA256SUMS)
+```

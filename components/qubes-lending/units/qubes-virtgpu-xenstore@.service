@@ -1,0 +1,72 @@
+# The XenStore filter of the virtio device frontend of the Xen domain with
+# ID %i.
+#
+# qubesd (qubes/ext/virtio_gpu.py) starts this unit first, while the domain
+# of a qube whose virtio-gpu feature selects a GPU is still paused, then
+# qubes-virtgpu-host@%i.service and xen-vhost-frontend@%i.service, and stops
+# them when the domain stops. The frontend reaches XenStore only through
+# this filter, which forwards only what the frontend of domain %i needs.
+# Stopping or the failure of any one of the three units stops the other two:
+# xen-vhost-frontend@%i.service holds the dependencies.
+[Unit]
+Description=XenStore filter for the virtio device frontend of Xen domain %i
+
+[Service]
+Type=exec
+# As root: check that domain %i is the qube that qubesd started this
+# instance for, open dom0's XenStore device, and listen on
+# /run/qubes-virtgpu-xs/%i/sock, in a directory that only root may enter.
+# The socket listens before the filter runs, so the frontend's connection
+# waits in its backlog. Like every process of the unit, the launcher runs in
+# its cgroup: hence DeviceAllow= of the XenStore device.
+ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch xenstore %i
+ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore %i
+# As root, after the unit stopped and after a failed start: remove the socket
+# and its directory. Not RuntimeDirectory=: with DynamicUser=yes the
+# directory would belong to the filter's user instead of root.
+ExecStopPost=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch xenstore-stopped %i
+TimeoutStartSec=30
+TimeoutStopSec=10
+Restart=no
+# The launcher stores both descriptors here, and systemd passes them on with
+# LISTEN_FDS and LISTEN_FDNAMES=xenbus:listen. The store is emptied when
+# the unit stops, so that a new start gets the launcher's new descriptors.
+NotifyAccess=all
+FileDescriptorStoreMax=2
+FileDescriptorStorePreserve=no
+
+DynamicUser=yes
+User=qubes-virtgpu-xenstore-%i
+# The filter works on the descriptors it was passed and may create no
+# socket (RestrictAddressFamilies=none), so it can reach nothing in /run,
+# which it sees read-only (ProtectSystem=strict); it cannot enter the
+# directory of the socket either. /run stays visible: the launcher creates
+# the socket in the host's /run, and a TemporaryFileSystem= would apply to
+# it too, while InaccessiblePaths=/run breaks the namespace setup of
+# systemd 256 (exit status 226).
+UMask=0077
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+PrivateDevices=yes
+DevicePolicy=closed
+DeviceAllow=/dev/xen/xenbus rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

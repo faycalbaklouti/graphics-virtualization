@@ -1,0 +1,56 @@
+From 1c3cf3605897d1b61f4cd4cefcc8686da395e9df Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:47:37 +0000
+Subject: [PATCH 4/4] rpm: require a libxenlight with the PVH virtio shared
+ memory window
+
+The PVH virtio GPU patches fill in shm_size and shm_base of
+libxl_device_virtio, which only a libxenlight with the shared memory
+window of virtio devices has: next to another libxenlight, the driver
+would write past the structure that library knows. Require that
+libxenlight by its capability, and tell the packages that use the
+virtio GPU with blob resources that this driver supports it.
+
+Refuse to build the driver against a libxl.h without
+LIBXL_HAVE_DEVICE_VIRTIO_SHM, where the driver refuses blob resources
+and the capability would not hold.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ libvirt.spec.in | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/libvirt.spec.in b/libvirt.spec.in
+index 1bf9c12..1413050 100644
+--- a/libvirt.spec.in
++++ b/libvirt.spec.in
+@@ -966,6 +966,10 @@ Requires: libvirt-daemon-common = %{epoch}:%{version}-%{release}
+ Requires: libvirt-libs = %{epoch}:%{version}-%{release}
+ Obsoletes: libvirt-daemon-driver-xen < 4.3.0
+ Requires: xen-libs >= 2001:4.14.5-7
++# The PVH virtio GPU fills in the shared memory window of libxl_device_virtio,
++# which only a libxenlight with that window has
++Requires: libxenlight(pvh-virtio-shm) = 1
++Provides: libvirt-libxl(pvh-virtio-gpu-blob) = 1
+ # type=pvh syntax change
+ Conflicts: qubes-core-dom0 < 4.0.20-1
+ 
+@@ -1249,6 +1253,15 @@ echo "This RPM requires either Fedora >= %{min_fedora} or RHEL >= %{min_rhel}"
+ exit 1
+ %endif
+ 
++%if %{with_libxl}
++# libvirt-libxl(pvh-virtio-gpu-blob) holds only with a libxl.h that has the
++# shared memory window of virtio devices; without it the driver refuses blob
++if ! grep -q '^#define LIBXL_HAVE_DEVICE_VIRTIO_SHM 1$' %{_includedir}/libxl.h; then
++    echo "libxl.h lacks LIBXL_HAVE_DEVICE_VIRTIO_SHM: build against a Xen with the PVH virtio shared memory window"
++    exit 1
++fi
++%endif
++
+ %if %{with_qemu}
+     %define arg_qemu -Ddriver_qemu=enabled
+ %else
+-- 
+2.47.3
+

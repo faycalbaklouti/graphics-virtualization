@@ -1,0 +1,137 @@
+From 624a5c7d07dfc4f6066874c76a057e1bc8f5c364 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:46:07 +0000
+Subject: [PATCH 3/3] libxl: refuse the GVT-g video settings for a PVH virtio
+ GPU
+
+The Qubes libvirt 10.5.0 package carries the GVT-g video attributes
+low_gm_sz, high_gm_sz and fence_sz, which libxl uses only for an HVM
+domain's vGPU. On a PVH virtio GPU they were silently ignored. Refuse
+them like the other display and memory settings that the PVH virtio GPU
+does not support.
+
+Upstream libvirt has no such attributes, so this change is for the
+Qubes 10.5.0 package only.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/libxl/libxl_conf.c                        |  1 +
+ .../virtio-gpu-pvh-fence.xml                  | 21 +++++++++++++++++++
+ .../virtio-gpu-pvh-high-gm.xml                | 21 +++++++++++++++++++
+ .../virtio-gpu-pvh-low-gm.xml                 | 21 +++++++++++++++++++
+ tests/libxlxml2domconfigtest.c                |  3 +++
+ 5 files changed, 67 insertions(+)
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-fence.xml
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-high-gm.xml
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-low-gm.xml
+
+diff --git a/src/libxl/libxl_conf.c b/src/libxl/libxl_conf.c
+index c7882ea..a0629a8 100644
+--- a/src/libxl/libxl_conf.c
++++ b/src/libxl/libxl_conf.c
+@@ -2424,6 +2424,7 @@ libxlMakeVideoPVH(virDomainDef *def,
+ #ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
+     if (video->heads != 1 || video->vram || video->accel || video->res ||
+         video->driver ||
++        video->low_gm_sz || video->high_gm_sz || video->fence_sz ||
+         video->info.type != VIR_DOMAIN_DEVICE_ADDRESS_TYPE_NONE) {
+         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                        _("virtio video for PVH domains supports no display, memory, acceleration, driver or address settings"));
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-fence.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-fence.xml
+new file mode 100644
+index 0000000..e8116a7
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-fence.xml
+@@ -0,0 +1,21 @@
++<domain type='xen'>
++  <name>test-pvh</name>
++  <uuid>039e9ee6-4a84-3055-4c81-8ba426ae2656</uuid>
++  <memory>524288</memory>
++  <currentMemory>524288</currentMemory>
++  <vcpu>4</vcpu>
++  <os>
++    <type arch='x86_64' machine='xenpvh'>xenpvh</type>
++    <kernel>/boot/vmlinuz</kernel>
++    <initrd>/boot/initrd.img</initrd>
++  </os>
++  <clock offset='utc'/>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <video>
++      <model type='virtio' fence_sz='4'/>
++    </video>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-high-gm.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-high-gm.xml
+new file mode 100644
+index 0000000..c4b023a
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-high-gm.xml
+@@ -0,0 +1,21 @@
++<domain type='xen'>
++  <name>test-pvh</name>
++  <uuid>039e9ee6-4a84-3055-4c81-8ba426ae2656</uuid>
++  <memory>524288</memory>
++  <currentMemory>524288</currentMemory>
++  <vcpu>4</vcpu>
++  <os>
++    <type arch='x86_64' machine='xenpvh'>xenpvh</type>
++    <kernel>/boot/vmlinuz</kernel>
++    <initrd>/boot/initrd.img</initrd>
++  </os>
++  <clock offset='utc'/>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <video>
++      <model type='virtio' high_gm_sz='384'/>
++    </video>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-low-gm.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-low-gm.xml
+new file mode 100644
+index 0000000..5b4acf4
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-low-gm.xml
+@@ -0,0 +1,21 @@
++<domain type='xen'>
++  <name>test-pvh</name>
++  <uuid>039e9ee6-4a84-3055-4c81-8ba426ae2656</uuid>
++  <memory>524288</memory>
++  <currentMemory>524288</currentMemory>
++  <vcpu>4</vcpu>
++  <os>
++    <type arch='x86_64' machine='xenpvh'>xenpvh</type>
++    <kernel>/boot/vmlinuz</kernel>
++    <initrd>/boot/initrd.img</initrd>
++  </os>
++  <clock offset='utc'/>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <video>
++      <model type='virtio' low_gm_sz='128'/>
++    </video>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigtest.c b/tests/libxlxml2domconfigtest.c
+index f9f255d..d3c1674 100644
+--- a/tests/libxlxml2domconfigtest.c
++++ b/tests/libxlxml2domconfigtest.c
+@@ -212,6 +212,9 @@ mymain(void)
+ #   endif
+     DO_TEST("virtio-gpu-pvh-blob-off");
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-heads");
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-low-gm");
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-high-gm");
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-fence");
+ #  else
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh");
+ #  endif
+-- 
+2.47.3
+

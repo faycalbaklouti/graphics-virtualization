@@ -1,5 +1,7 @@
 # Run the virtio-GPU server of an opted-in qube while its domain exists
 
+> **Superseded by [components/qubes-lending](../qubes-lending/README.md).** Its qubesd extension `ext/virtio_gpu` replaces this one: it also starts the XenStore filter and the frontend, and it binds the opt-in to the qube's UUID with the feature `virtio-gpu` instead of `lab.virtgpu`. The page below is kept unchanged as the record of the earlier, xen-hostmem-era extension.
+
 [`0002-ext-virtgpu-run-the-virtio-GPU-server-of-an-opted-in.patch`](0002-ext-virtgpu-run-the-virtio-GPU-server-of-an-opted-in.patch) adds a qubesd extension to [qubes-core-admin](https://github.com/QubesOS/qubes-core-admin). It applies on top of the [template patch 0001](../pvh-config/0001-templates-add-a-virtio-GPU-only-for-an-explicitly-op.patch) and uses the same opt-in rule: a PVH qube whose own `lab.virtgpu` feature is `cross-domain:<its UUID>` or `native:<its UUID>`. Every other qube is left alone.
 
 **What it does:**

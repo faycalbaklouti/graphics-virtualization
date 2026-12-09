@@ -1,0 +1,259 @@
+# command: timeout -k 10 900 podman run --rm --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/qubes/build/wt/units-prefix-r4:/u -w /u localhost/lending-qubes-build:1 python3 -m pytest -v -p no:cacheprovider -rfE -k only_after\ or\ in_the_order_of\ or\ requests_wait\ or\ 64_kib_wait\ or\ stops_reading\ or\ took_part_of_a_write\ or\ one_transaction\ or\ 17th_watch\ or\ second_watch\ or\ what_the_frontend_asks test_qubes_virtgpu_xenstore.py 
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/qubes
+# date: 2026-12-09T14:35:53Z (UTC), host: the AMD build host
+============================= test session starts ==============================
+platform linux -- Python 3.13.9, pytest-8.3.4, pluggy-1.5.0 -- /usr/bin/python3
+rootdir: /u
+collecting ... collected 381 items / 368 deselected / 13 selected
+
+test_qubes_virtgpu_xenstore.py::test_relay_refuses_a_17th_watch PASSED   [  7%]
+test_qubes_virtgpu_xenstore.py::test_relay_refuses_a_second_watch_of_a_path_and_token PASSED [ 15%]
+test_qubes_virtgpu_xenstore.py::test_relay_allows_one_transaction_at_a_time FAILED [ 23%]
+test_qubes_virtgpu_xenstore.py::test_relay_forwards_a_watch_only_after_the_read_before_it_is_answered FAILED [ 30%]
+test_qubes_virtgpu_xenstore.py::test_relay_forwards_a_start_only_after_the_end_before_it_is_answered FAILED [ 38%]
+test_qubes_virtgpu_xenstore.py::test_relay_answers_in_the_order_of_the_requests FAILED [ 46%]
+test_qubes_virtgpu_xenstore.py::test_relay_forwards_what_the_frontend_asks_for[one-device] PASSED [ 53%]
+test_qubes_virtgpu_xenstore.py::test_relay_forwards_what_the_frontend_asks_for[8-devices] PASSED [ 61%]
+test_qubes_virtgpu_xenstore.py::test_main_lets_16_requests_of_64_kib_wait PASSED [ 69%]
+test_qubes_virtgpu_xenstore.py::test_main_fails_when_more_requests_wait[17-requests] FAILED [ 76%]
+test_qubes_virtgpu_xenstore.py::test_main_fails_when_more_requests_wait[65552-bytes] qubes-virtgpu-xenstore: refused a request of type 2 (E2BIG): b'/local/domain/0/backend/virtio/42/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+FAILED [ 84%]
+test_qubes_virtgpu_xenstore.py::test_main_fails_when_the_frontend_stops_reading FAILED [ 92%]
+test_qubes_virtgpu_xenstore.py::test_relay_keeps_reading_when_the_frontend_took_part_of_a_write FAILED [100%]
+
+=================================== FAILURES ===================================
+_________________ test_relay_allows_one_transaction_at_a_time __________________
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5d260>)
+
+    def test_relay_allows_one_transaction_at_a_time(relay):
+        def start(req_id):
+            return message(TRANSACTION_START, b"\0", req_id)
+    
+        def answer(kind, payload, req_id, tx_id=0):
+            relay.xenstore.sendall(message(kind, payload, req_id, tx_id))
+    
+        relay.frontend.sendall(start(1) + start(2))  # 2 waits for 1's reply
+        assert recv_message(relay.xenstore)[:2] == (TRANSACTION_START, 1)
+        answer(TRANSACTION_START, b"7\0", 1)
+>       assert recv_message(relay.frontend) == (TRANSACTION_START, 1, 0, b"7\0")
+E       AssertionError: assert (16, 2, 0, b'ENOSPC\x00') == (6, 1, 0, b'7\x00')
+E         
+E         At index 0 diff: 16 != 6
+E         
+E         Full diff:
+E           (
+E         -     6,
+E         +     16,...
+E         
+E         ...Full output truncated (11 lines hidden), use '-vv' to show
+
+test_qubes_virtgpu_xenstore.py:424: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-xenstore: refused a request of type 6 (ENOSPC): b'\x00'
+____ test_relay_forwards_a_watch_only_after_the_read_before_it_is_answered _____
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5cea0>)
+
+    def test_relay_forwards_a_watch_only_after_the_read_before_it_is_answered(
+        relay,
+    ):
+        probe(relay)
+        watch = DEVICE + b"\0dev\0"
+        relay.frontend.sendall(
+            message(READ, VM + b"\0", req_id=1) + message(WATCH, watch, req_id=2)
+        )  # one write(2)
+        assert recv_message(relay.xenstore) == (READ, 1, 0, VM + b"\0")
+>       assert_nothing_more_asked(relay)
+
+test_qubes_virtgpu_xenstore.py:485: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5cea0>)
+
+    def assert_nothing_more_asked(relay):
+        """XenStore has no request left to read. The filter handles what it
+        reads in turn, so once an event of the probe watch, sent now, reached
+        the frontend, the filter is done with the frontend's write before."""
+        fired = event(BACKEND + b"/0/state", b"probe")
+        relay.xenstore.sendall(message(WATCH_EVENT, fired, 0))
+        assert recv_message(relay.frontend) == (WATCH_EVENT, 0, 0, fired)
+        relay.xenstore.setblocking(False)
+        try:
+>           with pytest.raises(BlockingIOError):
+E           Failed: DID NOT RAISE <class 'BlockingIOError'>
+
+test_qubes_virtgpu_xenstore.py:470: Failed
+_____ test_relay_forwards_a_start_only_after_the_end_before_it_is_answered _____
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5d8a0>)
+
+    def test_relay_forwards_a_start_only_after_the_end_before_it_is_answered(
+        relay,
+    ):
+        probe(relay)
+        relay.frontend.sendall(message(TRANSACTION_START, b"\0", req_id=1))
+        assert recv_message(relay.xenstore)[:2] == (TRANSACTION_START, 1)
+        relay.xenstore.sendall(message(TRANSACTION_START, b"5\0", req_id=1))
+        assert recv_message(relay.frontend) == (TRANSACTION_START, 1, 0, b"5\0")
+        relay.frontend.sendall(
+            message(TRANSACTION_END, b"T\0", req_id=2, tx_id=5)
+            + message(TRANSACTION_START, b"\0", req_id=3)
+        )  # one write(2)
+        assert recv_message(relay.xenstore) == (TRANSACTION_END, 2, 5, b"T\0")
+>       assert_nothing_more_asked(relay)
+
+test_qubes_virtgpu_xenstore.py:506: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5d8a0>)
+
+    def assert_nothing_more_asked(relay):
+        """XenStore has no request left to read. The filter handles what it
+        reads in turn, so once an event of the probe watch, sent now, reached
+        the frontend, the filter is done with the frontend's write before."""
+        fired = event(BACKEND + b"/0/state", b"probe")
+        relay.xenstore.sendall(message(WATCH_EVENT, fired, 0))
+        assert recv_message(relay.frontend) == (WATCH_EVENT, 0, 0, fired)
+        relay.xenstore.setblocking(False)
+        try:
+>           with pytest.raises(BlockingIOError):
+E           Failed: DID NOT RAISE <class 'BlockingIOError'>
+
+test_qubes_virtgpu_xenstore.py:470: Failed
+_______________ test_relay_answers_in_the_order_of_the_requests ________________
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5db20>)
+
+    def test_relay_answers_in_the_order_of_the_requests(relay):
+        relay.frontend.sendall(
+            message(READ, VM + b"\0", req_id=1)
+            + message(GET_DOMAIN_PATH, b"0\0", req_id=2)
+        )  # one write(2); the filter refuses the second request itself
+        assert recv_message(relay.xenstore) == (READ, 1, 0, VM + b"\0")
+        relay.xenstore.sendall(message(READ, b"vm", req_id=1))
+>       assert recv_message(relay.frontend) == (READ, 1, 0, b"vm")
+E       AssertionError: assert (16, 2, 0, b'EACCES\x00') == (2, 1, 0, b'vm')
+E         
+E         At index 0 diff: 16 != 2
+E         
+E         Full diff:
+E           (
+E         +     16,
+E               2,...
+E         
+E         ...Full output truncated (5 lines hidden), use '-vv' to show
+
+test_qubes_virtgpu_xenstore.py:521: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-xenstore: refused a request of type 10 (EACCES): b'0\x00'
+_____________ test_main_fails_when_more_requests_wait[17-requests] _____________
+
+passed = (<socket.socket fd=11, family=1, type=1, proto=0>, '/tmp/pytest-of-root/pytest-0/test_main_fails_when_more_requ0/sock')
+capsys = <_pytest.capture.CaptureFixture object at 0x7fed6110c1a0>
+sizes = [36, 36, 36, 36, 36, 36, ...]
+
+    @pytest.mark.parametrize(
+        "sizes",
+        [[36] * 17, [4080] * 15 + [4096]],
+        ids=["17-requests", "65552-bytes"],
+    )
+    def test_main_fails_when_more_requests_wait(passed, capsys, sizes):
+        xenstore, path = passed
+        thread, result = run_main(["qubes-virtgpu-xenstore", "42"])
+        with connect(path) as frontend:
+            frontend.sendall(waiting_reads(sizes))
+            assert recv_message(xenstore)[:2] == (READ, 0)
+>           assert xenstore.recv(16) == b""  # closed: nothing else forwarded
+E           AssertionError: assert b'\x02\x00\x0...$\x00\x00\x00' == b''
+E             
+E             Full diff:
+E             - b''
+E             + (b'\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00$\x00\x00\x00')
+
+test_qubes_virtgpu_xenstore.py:798: AssertionError
+_____________ test_main_fails_when_more_requests_wait[65552-bytes] _____________
+
+passed = (<socket.socket fd=11, family=1, type=1, proto=0>, '/tmp/pytest-of-root/pytest-0/test_main_fails_when_more_requ1/sock')
+capsys = <_pytest.capture.CaptureFixture object at 0x7fed6155b9d0>
+sizes = [4080, 4080, 4080, 4080, 4080, 4080, ...]
+
+    @pytest.mark.parametrize(
+        "sizes",
+        [[36] * 17, [4080] * 15 + [4096]],
+        ids=["17-requests", "65552-bytes"],
+    )
+    def test_main_fails_when_more_requests_wait(passed, capsys, sizes):
+        xenstore, path = passed
+        thread, result = run_main(["qubes-virtgpu-xenstore", "42"])
+        with connect(path) as frontend:
+            frontend.sendall(waiting_reads(sizes))
+            assert recv_message(xenstore)[:2] == (READ, 0)
+>           assert xenstore.recv(16) == b""  # closed: nothing else forwarded
+E           AssertionError: assert b'\x02\x00\x0...0\x0f\x00\x00' == b''
+E             
+E             Full diff:
+E             - b''
+E             + (b'\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\xf0\x0f\x00\x00')
+
+test_qubes_virtgpu_xenstore.py:798: AssertionError
+_______________ test_main_fails_when_the_frontend_stops_reading ________________
+
+passed = (<socket.socket fd=11, family=1, type=1, proto=0>, '/tmp/pytest-of-root/pytest-0/test_main_fails_when_the_front0/sock')
+capsys = <_pytest.capture.CaptureFixture object at 0x7fed6155bc50>
+
+    def test_main_fails_when_the_frontend_stops_reading(passed, capsys):
+        xenstore, path = passed
+        # The XenStore double gets at most its send buffer (32 KiB) ahead of
+        # the filter: a send that finds it full waits for the filter to read,
+        # for at most the socket's timeout of 10 s.
+        xenstore.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+        thread, result = run_main(["qubes-virtgpu-xenstore", "42"])
+        fired = message(WATCH_EVENT, event(BACKEND + b"/0/state", b"be"), 0)
+        sent = 0
+        with connect(path) as frontend:
+            frontend.sendall(message(WATCH, BACKEND + b"\0be\0", req_id=1))
+            assert recv_message(xenstore)[:2] == (WATCH, 1)
+            xenstore.sendall(message(WATCH, b"OK\0", req_id=1))
+            assert recv_message(frontend) == (WATCH, 1, 0, b"OK\0")
+            # The frontend reads no more, and the guest writes the watched node
+            # again and again. The filter keeps reading XenStore, and gives up
+            # once 256 KiB would wait for the frontend, after the frontend's
+            # socket took what it holds (208 KiB by default): before 4 MiB.
+            with pytest.raises((BrokenPipeError, ConnectionResetError)):
+                while sent < 4 << 20:
+>                   xenstore.sendall(fired)
+E                   TimeoutError: timed out
+
+test_qubes_virtgpu_xenstore.py:824: TimeoutError
+_______ test_relay_keeps_reading_when_the_frontend_took_part_of_a_write ________
+
+relay = namespace(frontend=<socket.socket fd=11, family=1, type=1, proto=0>, xenstore=<socket.socket fd=13, family=1, type=1, ...et.socket fd=12, family=1, type=1, proto=0>, error=None, finished=<function relay.<locals>.finished at 0x7fed60e5f2e0>)
+
+    def test_relay_keeps_reading_when_the_frontend_took_part_of_a_write(relay):
+        # The filter's end of the frontend's socket takes about 4.5 KiB that the
+        # frontend has not read. The XenStore double gets at most its send
+        # buffer (32 KiB) ahead of the filter, for at most its timeout of 10 s.
+        relay.filter_end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1)
+        relay.xenstore.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+        relay.frontend.sendall(message(WATCH, BACKEND + b"\0be\0", req_id=1))
+        assert recv_message(relay.xenstore)[:2] == (WATCH, 1)
+        relay.xenstore.sendall(message(WATCH, b"OK\0", req_id=1))
+        assert recv_message(relay.frontend) == (WATCH, 1, 0, b"OK\0")
+        fired = message(WATCH_EVENT, event(BACKEND + b"/0/state", b"be"), 0)
+        for _ in range(1000):
+>           relay.xenstore.sendall(fired)
+E           TimeoutError: timed out
+
+test_qubes_virtgpu_xenstore.py:844: TimeoutError
+=========================== short test summary info ============================
+FAILED test_qubes_virtgpu_xenstore.py::test_relay_allows_one_transaction_at_a_time
+FAILED test_qubes_virtgpu_xenstore.py::test_relay_forwards_a_watch_only_after_the_read_before_it_is_answered
+FAILED test_qubes_virtgpu_xenstore.py::test_relay_forwards_a_start_only_after_the_end_before_it_is_answered
+FAILED test_qubes_virtgpu_xenstore.py::test_relay_answers_in_the_order_of_the_requests
+FAILED test_qubes_virtgpu_xenstore.py::test_main_fails_when_more_requests_wait[17-requests]
+FAILED test_qubes_virtgpu_xenstore.py::test_main_fails_when_more_requests_wait[65552-bytes]
+FAILED test_qubes_virtgpu_xenstore.py::test_main_fails_when_the_frontend_stops_reading
+FAILED test_qubes_virtgpu_xenstore.py::test_relay_keeps_reading_when_the_frontend_took_part_of_a_write
+================= 8 failed, 5 passed, 368 deselected in 20.27s =================
+# exit status: 1

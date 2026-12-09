@@ -1,0 +1,97 @@
+# command: timeout -k 10 900 podman run --rm --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/qubes/build/wt/units-prefix-r4:/u -w /u localhost/lending-qubes-build:1 python3 -m pytest -v -p no:cacheprovider -rfE -k xenstore_stopped test_qubes_virtgpu_launch.py 
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/qubes
+# date: 2026-12-09T14:36:13Z (UTC), host: the AMD build host
+============================= test session starts ==============================
+platform linux -- Python 3.13.9, pytest-8.3.4, pluggy-1.5.0 -- /usr/bin/python3
+rootdir: /u
+collecting ... collected 57 items / 52 deselected / 5 selected
+
+test_qubes_virtgpu_launch.py::test_xenstore_stopped_removes_the_socket_and_its_directory FAILED [ 20%]
+test_qubes_virtgpu_launch.py::test_xenstore_stopped_after_a_start_that_made_nothing FAILED [ 40%]
+test_qubes_virtgpu_launch.py::test_xenstore_stopped_refuses_what_is_no_domain_id[0] FAILED [ 60%]
+test_qubes_virtgpu_launch.py::test_xenstore_stopped_refuses_what_is_no_domain_id[../42] FAILED [ 80%]
+test_qubes_virtgpu_launch.py::test_xenstore_stopped_refuses_what_is_no_domain_id[32752] FAILED [100%]
+
+=================================== FAILURES ===================================
+__________ test_xenstore_stopped_removes_the_socket_and_its_directory __________
+
+host = <test_qubes_virtgpu_launch.Host object at 0x7fd48afb3620>
+
+    def test_xenstore_stopped_removes_the_socket_and_its_directory(host):
+        host.qube(42)
+        assert launch.main(["launch", "xenstore", "42"]) == 0
+        (host.filter_dir / "43").mkdir()  # another domain's
+>       assert launch.main(["launch", "xenstore-stopped", "42"]) == 0
+E       AssertionError: assert 2 == 0
+E        +  where 2 = <function main at 0x7fd48adbf560>(['launch', 'xenstore-stopped', '42'])
+E        +    where <function main at 0x7fd48adbf560> = launch.main
+
+test_qubes_virtgpu_launch.py:280: AssertionError
+----------------------------- Captured stderr call -----------------------------
+usage: qubes-virtgpu-launch xenstore|server|frontend XID
+____________ test_xenstore_stopped_after_a_start_that_made_nothing _____________
+
+host = <test_qubes_virtgpu_launch.Host object at 0x7fd48b026350>
+
+    def test_xenstore_stopped_after_a_start_that_made_nothing(host):
+>       assert launch.main(["launch", "xenstore-stopped", "42"]) == 0
+E       AssertionError: assert 2 == 0
+E        +  where 2 = <function main at 0x7fd48adbf560>(['launch', 'xenstore-stopped', '42'])
+E        +    where <function main at 0x7fd48adbf560> = launch.main
+
+test_qubes_virtgpu_launch.py:285: AssertionError
+----------------------------- Captured stderr call -----------------------------
+usage: qubes-virtgpu-launch xenstore|server|frontend XID
+____________ test_xenstore_stopped_refuses_what_is_no_domain_id[0] _____________
+
+host = <test_qubes_virtgpu_launch.Host object at 0x7fd48b0265d0>, arg = '0'
+
+    @pytest.mark.parametrize("arg", ["0", "../42", "32752"])
+    def test_xenstore_stopped_refuses_what_is_no_domain_id(host, arg):
+        (host.filter_dir / "42").mkdir(parents=True)
+>       assert launch.main(["launch", "xenstore-stopped", arg]) == 1
+E       AssertionError: assert 2 == 1
+E        +  where 2 = <function main at 0x7fd48adbf560>(['launch', 'xenstore-stopped', '0'])
+E        +    where <function main at 0x7fd48adbf560> = launch.main
+
+test_qubes_virtgpu_launch.py:295: AssertionError
+----------------------------- Captured stderr call -----------------------------
+usage: qubes-virtgpu-launch xenstore|server|frontend XID
+__________ test_xenstore_stopped_refuses_what_is_no_domain_id[../42] ___________
+
+host = <test_qubes_virtgpu_launch.Host object at 0x7fd48afceb10>, arg = '../42'
+
+    @pytest.mark.parametrize("arg", ["0", "../42", "32752"])
+    def test_xenstore_stopped_refuses_what_is_no_domain_id(host, arg):
+        (host.filter_dir / "42").mkdir(parents=True)
+>       assert launch.main(["launch", "xenstore-stopped", arg]) == 1
+E       AssertionError: assert 2 == 1
+E        +  where 2 = <function main at 0x7fd48adbf560>(['launch', 'xenstore-stopped', '../42'])
+E        +    where <function main at 0x7fd48adbf560> = launch.main
+
+test_qubes_virtgpu_launch.py:295: AssertionError
+----------------------------- Captured stderr call -----------------------------
+usage: qubes-virtgpu-launch xenstore|server|frontend XID
+__________ test_xenstore_stopped_refuses_what_is_no_domain_id[32752] ___________
+
+host = <test_qubes_virtgpu_launch.Host object at 0x7fd48afcc8a0>, arg = '32752'
+
+    @pytest.mark.parametrize("arg", ["0", "../42", "32752"])
+    def test_xenstore_stopped_refuses_what_is_no_domain_id(host, arg):
+        (host.filter_dir / "42").mkdir(parents=True)
+>       assert launch.main(["launch", "xenstore-stopped", arg]) == 1
+E       AssertionError: assert 2 == 1
+E        +  where 2 = <function main at 0x7fd48adbf560>(['launch', 'xenstore-stopped', '32752'])
+E        +    where <function main at 0x7fd48adbf560> = launch.main
+
+test_qubes_virtgpu_launch.py:295: AssertionError
+----------------------------- Captured stderr call -----------------------------
+usage: qubes-virtgpu-launch xenstore|server|frontend XID
+=========================== short test summary info ============================
+FAILED test_qubes_virtgpu_launch.py::test_xenstore_stopped_removes_the_socket_and_its_directory
+FAILED test_qubes_virtgpu_launch.py::test_xenstore_stopped_after_a_start_that_made_nothing
+FAILED test_qubes_virtgpu_launch.py::test_xenstore_stopped_refuses_what_is_no_domain_id[0]
+FAILED test_qubes_virtgpu_launch.py::test_xenstore_stopped_refuses_what_is_no_domain_id[../42]
+FAILED test_qubes_virtgpu_launch.py::test_xenstore_stopped_refuses_what_is_no_domain_id[32752]
+======================= 5 failed, 52 deselected in 0.07s =======================
+# exit status: 1

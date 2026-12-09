@@ -1,0 +1,9 @@
+# command: timeout -k 10 900 podman run --rm --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/qubes/units:/units:ro localhost/lending-qubes-build:1 sh -c $'\nset -e\nmkdir -p /usr/libexec/qubes-virtgpu\ncp /units/qubes-virtgpu-launch /units/qubes-virtgpu-xenstore /usr/libexec/qubes-virtgpu/\nfor b in qubes-virtgpu-host xen-vhost-frontend; do printf "#!/bin/sh\\n# STAND-IN executable for systemd-analyze verify\\n" > /usr/bin/$b; chmod +x /usr/bin/$b; done\ncd /tmp && for t in qubes-virtgpu-xenstore qubes-virtgpu-host xen-vhost-frontend; do cp /units/$t@.service /etc/systemd/system/; done\nsystemd-sysusers /units/qubes-virtgpu.sysusers\nsystemd-analyze verify qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service; echo verify=$?\nfor u in qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service; do systemd-analyze security --offline=yes --no-pager $u 2>/dev/null | tail -1; done' 
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/qubes
+# date: 2026-12-09T14:37:08Z (UTC), host: the AMD build host
+Creating group 'qubes-virtgpu' with GID 997.
+verify=0
+→ Overall exposure level for qubes-virtgpu-xenstore@42.service: 2.3 OK :-)
+→ Overall exposure level for qubes-virtgpu-host@42.service: 2.5 OK :-)
+→ Overall exposure level for xen-vhost-frontend@42.service: 2.3 OK :-)
+# exit status: 0

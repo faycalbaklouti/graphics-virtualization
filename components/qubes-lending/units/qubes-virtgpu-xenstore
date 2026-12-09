@@ -1,0 +1,556 @@
+#!/usr/bin/python3
+#
+# The Qubes OS Project, https://www.qubes-os.org/
+#
+# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, see <https://www.gnu.org/licenses/>.
+
+"""Give the virtio device frontend of one domain the XenStore access it needs.
+
+usage: qubes-virtgpu-xenstore XID
+
+The main process of qubes-virtgpu-xenstore@XID.service, a dynamic user
+without capabilities that sees no file. Its root launcher
+(qubes-virtgpu-launch xenstore XID) hands it two descriptors, which systemd
+passes with LISTEN_FDS and LISTEN_FDNAMES (sd_listen_fds_with_names(3)):
+
+    xenbus: dom0's /dev/xen/xenbus
+    listen: a stream socket listening on /run/qubes-virtgpu-xs/XID/sock, in
+            a directory that only root may enter
+
+The filter takes the first connection from root on it: the one that the
+launcher of xen-vhost-frontend@XID.service opens and hands to the frontend
+as "xenbus". Then it relays XenStore messages (struct xsd_sockmsg,
+xen/include/public/io/xs_wire.h) between that connection and xenbus, and
+forwards only the requests that the frontend of domain XID needs:
+
+    read, directory, watch     /local/domain/XID/device/virtio-mmio
+    read                       /local/domain/XID/vm
+    read, rm, directory, watch /local/domain/0/backend/virtio/XID
+    write, mkdir               /local/domain/0/backend/virtio/XID/DEV/state,
+                               the state of device DEV, from 0 to 7
+    unwatch                    a watch that the filter forwarded
+    transaction start and end  the requests of a transaction are filtered
+                               like the others
+
+A path covers its node and every node below it, except /local/domain/XID/vm
+and the state nodes, which are one node each. XenStore resolves a relative
+path against /local/domain/0, the home of a connection of dom0, and so does
+the filter. Every other request, of any other type or for any other path,
+gets an XS_ERROR reply "EACCES" and goes nowhere.
+
+XenStore exempts dom0's connections from its quotas, so the filter keeps
+quotas of its own for the frontend. A request beyond them gets the XS_ERROR
+reply named here and goes nowhere either:
+
+    E2BIG   more than 4080 bytes of payload, which /dev/xen/xenbus cannot
+            take with the 16-byte header; a written value of more than
+            256 bytes
+    EINVAL  a watch token of more than 64 bytes, so that every watch event
+            (a path of at most 3072 bytes, and the token) fits a message
+    EEXIST  a second watch of one path with one token, as xenstored answers
+    ENOSPC  a 17th watch; a transaction start while a transaction is open or
+            starting
+
+A watch event reaches the frontend only for a watch that the filter
+forwarded, with its request and transaction IDs 0.
+
+XenStore gets one request at a time: the filter forwards the next request
+only after the reply to the one before it came back and was queued for the
+frontend. /dev/xen/xenbus needs this: a watch or an unwatch waits in
+write() for its reply while it holds a lock of the open file that the reply
+to an earlier request needs too, so two requests in flight can deadlock the
+kernel's xenbus thread, and XenStore with it, for all of dom0. Requests
+that the frontend sends meanwhile wait in the filter, at most 16 of them and
+64 KiB. Replies reach the frontend in the order of the requests, the
+filter's own refusals included; watch events reach it at any time.
+
+The filter never waits for the frontend. What the frontend has not read
+yet waits in the filter, at most 256 KiB, and the filter keeps reading
+xenbus meanwhile, so that the kernel never keeps watch events for a
+frontend that does not read them.
+
+The filter exits with status 1, which stops the other two units of the
+domain, when more requests or more bytes for the frontend would wait than
+that, and when a message is larger than XENSTORE_PAYLOAD_MAX. When the
+frontend closes its connection, also while the filter sends to it, the
+filter exits with status 0.
+"""
+
+import collections
+import os
+import re
+import select
+import socket
+import struct
+import sys
+
+#: struct xsd_sockmsg (type, req_id, tx_id, len), its types and its payload
+#: limit: xen/include/public/io/xs_wire.h
+HEADER = struct.Struct("=4I")
+XENSTORE_PAYLOAD_MAX = 4096
+XS_DIRECTORY = 1
+XS_READ = 2
+XS_WATCH = 4
+XS_UNWATCH = 5
+XS_TRANSACTION_START = 6
+XS_TRANSACTION_END = 7
+XS_WRITE = 11
+XS_MKDIR = 12
+XS_RM = 13
+XS_WATCH_EVENT = 15
+XS_ERROR = 16
+#: DOMID_FIRST_RESERVED, xen/include/public/xen.h
+DOMID_FIRST_RESERVED = 0x7FF0
+#: Where XenStore resolves the relative paths of a connection of dom0
+HOME = "/local/domain/0"
+#: A node name as XenStore accepts it (valid_chars(), xenstored_core.c):
+#: hence no "." or ".." component
+NAME = "[A-Za-z0-9_@-]+"
+ABSOLUTE = re.compile(f"(/{NAME})+")
+RELATIVE = re.compile(f"{NAME}(/{NAME})*")
+#: The first descriptor that systemd passes (SD_LISTEN_FDS_START)
+LISTEN_FDS_START = 3
+#: The only user that may connect: the socket's directory is root's alone
+ROOT = 0
+#: The most payload of a request that dom0's /dev/xen/xenbus takes: its
+#: buffer holds XENSTORE_PAYLOAD_MAX bytes with the header
+#: (xenbus_dev_frontend.c)
+REQUEST_MAX = XENSTORE_PAYLOAD_MAX - HEADER.size
+#: The filter's quotas: watches, bytes of a watch token, bytes of a value
+WATCHES_MAX = 16
+TOKEN_MAX = 64
+VALUE_MAX = 256
+#: The requests that may wait while XenStore has one, and their bytes with
+#: the headers
+WAITING_MAX = 16
+WAITING_BYTES_MAX = 64 * 1024
+#: The bytes that may wait for the frontend to read them
+UNSENT_MAX = 256 * 1024
+#: The filter's XS_ERROR replies
+REFUSED = b"EACCES\0"
+TOO_BIG = b"E2BIG\0"
+INVALID = b"EINVAL\0"
+DUPLICATE = b"EEXIST\0"
+NO_SPACE = b"ENOSPC\0"
+
+
+class FilterError(Exception):
+    """The filter cannot go on"""
+
+
+def parse_xid(arg):
+    """The domain ID in ARG: ASCII digits without a leading zero, neither
+    dom0 nor a reserved ID"""
+    if (
+        re.fullmatch("[1-9][0-9]{0,4}", arg) is None
+        or int(arg) >= DOMID_FIRST_RESERVED
+    ):
+        raise FilterError(f"not a domain other than dom0: {arg!r}")
+    return int(arg)
+
+
+def canonical(path):
+    """The absolute path that PATH (bytes) names, or None if XenStore would
+    refuse it or if it is not ASCII"""
+    text = path.decode("ascii", "replace")
+    if ABSOLUTE.fullmatch(text):
+        return text
+    if RELATIVE.fullmatch(text):
+        return f"{HOME}/{text}"
+    return None
+
+
+def below(path, top):
+    """Whether PATH is TOP or a node below it"""
+    return path == top or path.startswith(top + "/")
+
+
+def strings(payload, count):
+    """PAYLOAD as COUNT strings that each end with NUL, or None"""
+    if not payload.endswith(b"\0"):
+        return None
+    parts = payload[:-1].split(b"\0")
+    return parts if len(parts) == count else None
+
+
+class Transactions:
+    """The transaction of the frontend: one at a time, known by the ID that
+    XenStore gave it. XenStore answers the requests of a connection in the
+    order it got them, so the reply to a forwarded start is the one after
+    the replies to the requests forwarded before it."""
+
+    def __init__(self):
+        #: The ID of the open transaction, or None
+        self.open = None
+        #: The number of requests forwarded and not answered yet
+        self.unanswered = 0
+        #: While a start is forwarded: the number of replies up to its own
+        self.starting = None
+
+    def busy(self):
+        """Whether a transaction is open or starting"""
+        return self.open is not None or self.starting is not None
+
+    def forwarded(self, kind):
+        """Note a request of type KIND forwarded to XenStore"""
+        self.unanswered += 1
+        if kind == XS_TRANSACTION_START:
+            self.starting = self.unanswered
+
+    def answered(self, kind, payload):
+        """Note a reply from XenStore, of type KIND"""
+        self.unanswered -= 1
+        if self.starting is None:
+            return
+        self.starting -= 1
+        if self.starting > 0:
+            return
+        self.starting = None
+        started = strings(payload, 1)
+        if (
+            kind == XS_TRANSACTION_START
+            and started is not None
+            and re.fullmatch(b"[1-9][0-9]{0,9}", started[0])
+        ):
+            self.open = int(started[0])
+
+
+class Policy:
+    """What the frontend of domain XID may ask XenStore, and the watches and
+    transaction that it has"""
+
+    def __init__(self, xid):
+        self.device = f"/local/domain/{xid}/device/virtio-mmio"
+        self.vm = f"/local/domain/{xid}/vm"
+        self.backend = f"{HOME}/backend/virtio/{xid}"
+        #: The nodes that the frontend writes: the state of each of its
+        #: devices, whose IDs are below 8
+        self.states = re.compile(re.escape(self.backend) + "/[0-7]/state")
+        #: (path, token) of each watch that the filter forwarded -> the
+        #: absolute path watched
+        self.watches = {}
+        self.transaction = Transactions()
+        self.checks = {
+            XS_READ: self.may_read,
+            XS_DIRECTORY: self.may_list,
+            XS_MKDIR: self.may_write,
+            XS_RM: self.may_remove,
+        }
+
+    def may_read(self, path):
+        """read"""
+        return (
+            below(path, self.device)
+            or path == self.vm
+            or below(path, self.backend)
+        )
+
+    def may_list(self, path):
+        """directory and watch"""
+        return below(path, self.device) or below(path, self.backend)
+
+    def may_write(self, path):
+        """write and mkdir"""
+        return self.states.fullmatch(path) is not None
+
+    def may_remove(self, path):
+        """rm"""
+        return below(path, self.backend)
+
+    @staticmethod
+    def allows(check, path):
+        """Whether PATH is canonical and passes CHECK"""
+        path = canonical(path)
+        return path is not None and check(path)
+
+    def refusal(self, kind, tx_id, payload):
+        """The error with which the filter answers a request of type KIND,
+        or None: then the filter forwards it to XenStore"""
+        if len(payload) > REQUEST_MAX:
+            return TOO_BIG
+        error = self.judge(kind, tx_id, payload)
+        if error is None:
+            self.transaction.forwarded(kind)
+        return error
+
+    def judge(self, kind, tx_id, payload):
+        """The error that refuses a request of type KIND, or None"""
+        if kind == XS_TRANSACTION_START:
+            return self.start(tx_id, payload)
+        if tx_id not in (0, self.transaction.open):
+            return REFUSED
+        if kind == XS_TRANSACTION_END:
+            return self.end(tx_id, payload)
+        if kind in (XS_WATCH, XS_UNWATCH):
+            return self.watch(kind, payload) if tx_id == 0 else REFUSED
+        if kind == XS_WRITE:
+            return self.write(payload)
+        check, args = self.checks.get(kind), strings(payload, 1)
+        allowed = check is not None and args is not None
+        return None if allowed and self.allows(check, args[0]) else REFUSED
+
+    def start(self, tx_id, payload):
+        """A transaction start, not inside one: one transaction at a time"""
+        if tx_id != 0 or payload != b"\0":
+            return REFUSED
+        return NO_SPACE if self.transaction.busy() else None
+
+    def end(self, tx_id, payload):
+        """The end of the open transaction, TX_ID, then forgotten"""
+        if tx_id == 0 or payload not in (b"T\0", b"F\0"):
+            return REFUSED
+        self.transaction.open = None
+        return None
+
+    def write(self, payload):
+        """A write of a state node, of at most VALUE_MAX bytes"""
+        path, nul, value = payload.partition(b"\0")
+        if nul != b"\0" or not self.allows(self.may_write, path):
+            return REFUSED
+        return TOO_BIG if len(value) > VALUE_MAX else None
+
+    def watch(self, kind, payload):
+        """A watch or an unwatch, which it notes"""
+        args = strings(payload, 2)
+        if args is None:
+            return REFUSED
+        key = tuple(args)
+        if kind == XS_UNWATCH:
+            return None if self.watches.pop(key, None) is not None else REFUSED
+        path = canonical(args[0])
+        if path is None or not self.may_list(path):
+            return REFUSED
+        error = self.quota(path, args[1])
+        if error is None:
+            self.watches[key] = path
+        return error
+
+    def quota(self, path, token):
+        """The error that refuses another watch of PATH with TOKEN, or None"""
+        if len(token) > TOKEN_MAX:
+            return INVALID
+        if (path, token) in ((w, t) for (_, t), w in self.watches.items()):
+            return DUPLICATE
+        return NO_SPACE if len(self.watches) >= WATCHES_MAX else None
+
+    def reply(self, kind, payload):
+        """Whether to pass a message from XenStore on to the frontend"""
+        if kind != XS_WATCH_EVENT:
+            self.transaction.answered(kind, payload)
+            return True
+        event = strings(payload, 2)
+        path = canonical(event[0]) if event is not None else None
+        return path is not None and any(
+            token == event[1] and below(path, watched)
+            for (_, token), watched in self.watches.items()
+        )
+
+
+def split(data):
+    """The whole messages at the start of DATA, as (type, req_id, tx_id,
+    payload), and the bytes after them"""
+    messages = []
+    while len(data) >= HEADER.size:
+        kind, req_id, tx_id, size = HEADER.unpack_from(data)
+        if size > XENSTORE_PAYLOAD_MAX:
+            raise FilterError(
+                f"a message of {size} bytes, more than {XENSTORE_PAYLOAD_MAX}"
+            )
+        end = HEADER.size + size
+        if len(data) < end:
+            break
+        messages.append((kind, req_id, tx_id, data[HEADER.size : end]))
+        data = data[end:]
+    return messages, data
+
+
+def pack(kind, req_id, tx_id, payload):
+    """One message"""
+    return HEADER.pack(kind, req_id, tx_id, len(payload)) + payload
+
+
+class Relay:
+    """The messages between the frontend and XenStore"""
+
+    def __init__(self, policy, frontend, xenbus):
+        self.policy = policy
+        self.frontend = frontend
+        self.xenbus = xenbus
+        #: The bytes read after the last whole message, by descriptor
+        self.partial = {frontend: b"", xenbus: b""}
+        #: The requests of the frontend that wait while XenStore has one
+        self.waiting = collections.deque()
+        #: Whether XenStore has a request that it has not answered yet
+        self.asked = False
+        #: The bytes for the frontend that it has not read yet
+        self.unsent = bytearray()
+
+    def run(self):
+        """Relay until the frontend closes its connection"""
+        os.set_blocking(self.frontend, False)
+        while True:
+            ready = select.select(
+                [self.frontend, self.xenbus],
+                [self.frontend] if self.unsent else [],
+                [],
+            )
+            if ready[1] and not self.flush():
+                return  # the frontend is gone
+            for fd in ready[0]:
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                except ConnectionResetError:
+                    chunk = b""
+                if not chunk and fd == self.frontend:
+                    return
+                if not chunk:
+                    raise FilterError("XenStore closed the connection")
+                received, self.partial[fd] = split(self.partial[fd] + chunk)
+                if fd == self.xenbus:
+                    self.from_xenstore(received)
+                else:
+                    self.waiting.extend(received)
+                self.next_request()
+                self.check_waiting()
+
+    def from_xenstore(self, received):
+        """Pass the replies and watch events in RECEIVED to the frontend"""
+        for kind, req_id, tx_id, payload in received:
+            if not self.policy.reply(kind, payload):
+                continue
+            if kind == XS_WATCH_EVENT:
+                # Linux sets neither (watch_fired(), xenbus_dev_frontend.c)
+                req_id = tx_id = 0
+            else:
+                self.asked = False
+            self.answer(kind, req_id, tx_id, payload)
+
+    def next_request(self):
+        """Answer or forward the waiting requests in turn, until XenStore
+        has one"""
+        while self.waiting and not self.asked:
+            kind, req_id, tx_id, payload = self.waiting.popleft()
+            error = self.policy.refusal(kind, tx_id, payload)
+            if error is None:
+                data = pack(kind, req_id, tx_id, payload)
+                while data:
+                    data = data[os.write(self.xenbus, data) :]
+                self.asked = True
+                continue
+            print(
+                "qubes-virtgpu-xenstore: refused a request of type"
+                f" {kind} ({error[:-1].decode()}): {payload[:120]!r}",
+                file=sys.stderr,
+                flush=True,
+            )
+            self.answer(XS_ERROR, req_id, tx_id, error)
+
+    def check_waiting(self):
+        """Fail when more requests wait than the filter keeps"""
+        size = sum(HEADER.size + len(request[3]) for request in self.waiting)
+        if len(self.waiting) > WAITING_MAX or size > WAITING_BYTES_MAX:
+            raise FilterError(
+                f"the frontend has {len(self.waiting)} requests of {size}"
+                " bytes waiting for XenStore, more than"
+                f" {WAITING_MAX} or {WAITING_BYTES_MAX} bytes"
+            )
+
+    def answer(self, kind, req_id, tx_id, payload):
+        """Queue a message for the frontend, after the ones before it"""
+        data = pack(kind, req_id, tx_id, payload)
+        if len(self.unsent) + len(data) > UNSENT_MAX:
+            raise FilterError(
+                "the frontend does not read: more than"
+                f" {UNSENT_MAX} bytes would wait for it"
+            )
+        self.unsent += data
+
+    def flush(self):
+        """Write what the frontend takes now; False when it is gone"""
+        try:
+            written = os.write(self.frontend, self.unsent)
+        except BlockingIOError:
+            return True
+        except (BrokenPipeError, ConnectionResetError):
+            return False
+        del self.unsent[:written]
+        return True
+
+
+def relay(policy, frontend, xenbus):
+    """Relay messages between the descriptors FRONTEND and XENBUS until the
+    frontend closes its connection"""
+    Relay(policy, frontend, xenbus).run()
+
+
+def accept(listener):
+    """The first connection from root on LISTENER: the frontend's"""
+    while True:
+        connection, _ = listener.accept()
+        _, uid, _ = struct.unpack(
+            "=iII",
+            connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
+        )
+        if uid == ROOT:
+            return connection
+        print(
+            f"qubes-virtgpu-xenstore: refused a connection of uid {uid}",
+            file=sys.stderr,
+            flush=True,
+        )
+        connection.close()
+
+
+def passed_fds():
+    """The descriptors that systemd passed, by name"""
+    names = os.environ.get("LISTEN_FDNAMES", "").split(":")
+    if (
+        os.environ.get("LISTEN_PID") != str(os.getpid())
+        or os.environ.get("LISTEN_FDS") != str(len(names))
+        or sorted(names) != ["listen", "xenbus"]
+    ):
+        raise FilterError(
+            "systemd must pass exactly the descriptors xenbus and listen"
+        )
+    return {name: LISTEN_FDS_START + i for i, name in enumerate(names)}
+
+
+def main(argv):
+    """Exit status: 0 when the frontend closed its connection, 1 on errors,
+    2 usage"""
+    if len(argv) != 2:
+        print(__doc__.splitlines()[2], file=sys.stderr)
+        return 2
+    try:
+        xid = parse_xid(argv[1])
+        fds = passed_fds()
+        with socket.socket(fileno=fds["listen"]) as listener:
+            frontend = accept(listener)
+        with frontend:
+            try:
+                relay(Policy(xid), frontend.fileno(), fds["xenbus"])
+            finally:
+                os.close(fds["xenbus"])
+    except (FilterError, OSError) as err:
+        print(f"qubes-virtgpu-xenstore: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

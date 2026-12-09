@@ -1,0 +1,81 @@
+# The virtio device frontend of the Xen domain with ID %i.
+#
+# qubesd (qubes/ext/virtio_gpu.py) starts this unit after
+# qubes-virtgpu-xenstore@%i.service and qubes-virtgpu-host@%i.service, while
+# the domain is still paused, and the start returns once the frontend
+# reports that it is ready on the host side (sd_notify READY=1). The
+# frontend serves only domain %i, reaches XenStore only through the filter
+# of domain %i, and connects to /run/qubes-virtgpu/%i/gpu.sock0.
+#
+# Stopping or the failure of any one of the three units stops the other two:
+# this unit stops when the filter or the server stops (BindsTo=), and its
+# own stop, also when its process dies, stops both of them
+# (PropagatesStopTo=).
+[Unit]
+Description=virtio device frontend for Xen domain %i
+BindsTo=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-host@%i.service
+After=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-host@%i.service
+PropagatesStopTo=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-host@%i.service
+
+[Service]
+Type=notify
+# As root: check that domain %i is the qube that qubesd started this
+# instance for, open privcmd, evtchn and gntdev, restrict each to domain %i,
+# connect to the XenStore filter of domain %i, and store all four for the
+# frontend. Like every process of the unit, the launcher runs in its cgroup
+# and mount namespace: hence DeviceAllow= of these devices, and the
+# notification socket and qubesd's record bound into the private /run. The
+# filter's socket is in no sandbox: the launcher connects to it from the
+# mount namespace of the service manager.
+ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend %i
+ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i
+TimeoutStartSec=30
+TimeoutStopSec=10
+Restart=no
+# systemd passes the stored descriptors with LISTEN_FDS and LISTEN_FDNAMES
+# (privcmd, evtchn, gntdev, xenbus). The frontend opens none. The store is
+# emptied when the unit stops, so that a new start gets the launcher's new
+# descriptors.
+NotifyAccess=all
+FileDescriptorStoreMax=4
+FileDescriptorStorePreserve=no
+
+DynamicUser=yes
+User=xen-vhost-frontend-%i
+# The group of the server sockets: this namespace holds only the socket
+# directory of domain %i
+SupplementaryGroups=qubes-virtgpu
+TemporaryFileSystem=/run
+BindPaths=/run/qubes-virtgpu/%i
+BindReadOnlyPaths=/run/systemd/notify /run/qubes-virtio-gpu/%i
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+# The frontend's /dev holds only the pseudo devices: PrivateDevices= does
+# not apply to the launcher (ExecStartPre=+), which opens these nodes.
+# Without capabilities, the frontend could not open the root-owned nodes
+# either.
+PrivateDevices=yes
+DevicePolicy=closed
+DeviceAllow=/dev/xen/privcmd rw
+DeviceAllow=/dev/xen/evtchn rw
+DeviceAllow=/dev/xen/gntdev rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

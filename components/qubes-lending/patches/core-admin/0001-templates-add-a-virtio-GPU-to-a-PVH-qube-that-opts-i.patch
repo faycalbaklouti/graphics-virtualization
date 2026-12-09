@@ -1,0 +1,241 @@
+From 8caa269f61343542d07f69b449010691d20af079 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 05:21:18 +0000
+Subject: [PATCH 1/2] templates: add a virtio GPU to a PVH qube that opts in
+ with virtio-gpu
+
+Emit <video><model type="virtio" blob="on"/></video> for a PVH qube
+whose own virtio-gpu feature is "native:<uuid>", where <uuid> is the
+qube's own UUID in canonical lowercase form. With blob resources the
+GPU can map host memory into the guest, and libvirt gives the device a
+shared memory window of a fixed size for that.
+
+The value names the qube itself because disposables and clones copy the
+features of the qube they are made from: a copied value names that
+qube, not the new one, and selects nothing. An empty value, a bare or
+other mode, an uppercase UUID, the feature of the template an app qube
+is based on, and HVM and PV qubes add nothing either.
+
+Unpatched libvirt ignores <video> for PVH domains, so such a qube would
+start without a GPU and without an error.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/tests/vm/dispvm.py  |  53 ++++++++++++++++++
+ qubes/tests/vm/qubesvm.py | 112 ++++++++++++++++++++++++++++++++++++++
+ templates/libvirt/xen.xml |   8 +++
+ 3 files changed, 173 insertions(+)
+
+diff --git a/qubes/tests/vm/dispvm.py b/qubes/tests/vm/dispvm.py
+index be395441..11e3d8d2 100644
+--- a/qubes/tests/vm/dispvm.py
++++ b/qubes/tests/vm/dispvm.py
+@@ -25,6 +25,8 @@ from unittest import mock
+ 
+ import asyncio
+ 
++import lxml.etree
++
+ import qubes.events
+ import qubes.vm.dispvm
+ import qubes.vm.appvm
+@@ -1023,3 +1025,54 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
+         self.appvm_alt.template_for_dispvms = True
+         dispvm.default_dispvm = self.appvm_alt
+         dispvm.management_dispvm = self.appvm_alt
++
++    def test_040_virtio_gpu_names_own_uuid(self):
++        self.app.default_kernel = "dummy"
++
++        def video_models(vm):
++            # storage is not tested here
++            volumes = {
++                name: mock.Mock(
++                    **{
++                        "kernels_dir": "/tmp/qubes-test/vm-kernels/dummy",
++                        "block_device.return_value": None,
++                    }
++                )
++                for name in vm.volumes
++            }
++            with mock.patch.dict(vm.volumes, volumes):
++                xml = lxml.etree.XML(vm.create_config_file())
++            return [
++                dict(model.attrib)
++                for model in xml.findall("devices/video/model")
++            ]
++
++        gpu = [{"type": "virtio", "blob": "on"}]
++        self.appvm.template_for_dispvms = True
++        self.appvm.virt_mode = "pvh"
++        # the feature of the template an app qube is based on is not used
++        self.template.features["virtio-gpu"] = "native:" + str(self.appvm.uuid)
++        self.assertEqual(video_models(self.appvm), [])
++        self.appvm.features["virtio-gpu"] = "native:" + str(self.appvm.uuid)
++        self.assertEqual(video_models(self.appvm), gpu)
++
++        orig_getitem = self.app.domains.__getitem__
++        with mock.patch.object(
++            self.app, "domains", wraps=self.app.domains
++        ) as mock_domains:
++            mock_domains.configure_mock(
++                **{
++                    "get_new_unused_dispid": mock.Mock(return_value=42),
++                    "__getitem__.side_effect": orig_getitem,
++                }
++            )
++            dispvm = self.app.add_new_vm(
++                qubes.vm.dispvm.DispVM, name="test-dispvm", template=self.appvm
++            )
++        # the disposable copied the value, which names its template
++        self.assertEqual(
++            dispvm.features["virtio-gpu"], self.appvm.features["virtio-gpu"]
++        )
++        self.assertEqual(video_models(dispvm), [])
++        dispvm.features["virtio-gpu"] = "native:" + str(dispvm.uuid)
++        self.assertEqual(video_models(dispvm), gpu)
+diff --git a/qubes/tests/vm/qubesvm.py b/qubes/tests/vm/qubesvm.py
+index a1740eda..bf3dbf25 100644
+--- a/qubes/tests/vm/qubesvm.py
++++ b/qubes/tests/vm/qubesvm.py
+@@ -1669,6 +1669,118 @@ class TC_90_QubesVM(QubesVMTestsMixin, qubes.tests.QubesTestCase):
+             lxml.etree.XML(libvirt_xml), lxml.etree.XML(expected)
+         )
+ 
++    def test_600_libvirt_xml_pvh_virtio_gpu(self):
++        my_uuid = "7db78950-c467-4863-94d1-af59806384ea"
++        other_uuid = "f2c3d7b4-5d9e-4c8f-8a61-0c2f8e9b7a13"
++        virtio_gpu = """<video>
++                <model type="virtio" blob="on"/>
++            </video>"""
++
++        def expected(video):
++            return f"""<domain type="xen">
++        <name>test-inst-test</name>
++        <uuid>7db78950-c467-4863-94d1-af59806384ea</uuid>
++        <memory unit="MiB">500</memory>
++        <currentMemory unit="MiB">400</currentMemory>
++        <vcpu placement="static">2</vcpu>
++        <cpu mode='host-passthrough'>
++            <!-- disable nested HVM -->
++            <feature name='vmx' policy='disable'/>
++            <feature name='svm' policy='disable'/>
++            <!-- let the guest know the TSC is safe to use (no migration) -->
++            <feature name='invtsc' policy='require'/>
++        </cpu>
++        <os>
++            <type arch="x86_64" machine="xenpvh">xenpvh</type>
++            <kernel>/tmp/qubes-test/vm-kernels/dummy/vmlinuz</kernel>
++            <initrd>/tmp/qubes-test/vm-kernels/dummy/initramfs</initrd>
++            <cmdline>systemd.machine_id={UUID(my_uuid).hex} root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++        </os>
++        <features>
++            <pae/>
++            <acpi/>
++            <apic/>
++            <viridian/>
++        </features>
++        <clock offset='utc' adjustment='reset'>
++            <timer name="tsc" mode="native"/>
++        </clock>
++        <on_poweroff>destroy</on_poweroff>
++        <on_reboot>destroy</on_reboot>
++        <on_crash>destroy</on_crash>
++        <devices>
++            <disk type="block" device="disk">
++                <driver name="phy" />
++                <source dev="/tmp/qubes-test/vm-kernels/dummy/modules.img" />
++                <target dev="xvdd" />
++                <backenddomain name="dom0" />
++                <script path="/etc/xen/scripts/qubes-block" />
++            </disk>
++            {video}
++            <console type="pty">
++                <target type="xen" port="0"/>
++            </console>
++        </devices>
++        </domain>
++        """
++
++        vm = self.get_vm(uuid=my_uuid)
++        vm.netvm = None
++        vm.virt_mode = "pvh"
++        with unittest.mock.patch(
++            "qubes.config.qubes_base_dir", "/tmp/qubes-test"
++        ):
++            kernel_dir = "/tmp/qubes-test/vm-kernels/dummy"
++            os.makedirs(kernel_dir, exist_ok=True)
++            open(os.path.join(kernel_dir, "vmlinuz"), "w").close()
++            open(os.path.join(kernel_dir, "initramfs"), "w").close()
++            self.addCleanup(shutil.rmtree, "/tmp/qubes-test")
++            vm.kernel = "dummy"
++            # tests for storage are later
++            vm.volumes["kernel"] = unittest.mock.Mock(
++                **{
++                    "kernels_dir": "/tmp/qubes-test/vm-kernels/dummy",
++                    "block_device.return_value.domain": "dom0",
++                    "block_device.return_value.path": "/tmp/qubes-test/vm-kernels/dummy/modules.img",
++                    "block_device.return_value.devtype": "disk",
++                    "block_device.return_value.name": "kernel",
++                    "ephemeral": False,
++                }
++            )
++            for feature, value, video in (
++                (None, None, ""),
++                ("virtio-gpu", "native:" + my_uuid, virtio_gpu),
++                ("virtio-gpu", "", ""),
++                ("virtio-gpu", "native", ""),
++                ("virtio-gpu", "native:" + my_uuid.upper(), ""),
++                # the value that a disposable or a clone copies names the
++                # qube it was made from
++                ("virtio-gpu", "native:" + other_uuid, ""),
++                ("virtio-gpu", "cross-domain:" + my_uuid, ""),
++                # the name of the earlier lab feature is not read
++                ("lab.virtgpu", "native:" + my_uuid, ""),
++            ):
++                with self.subTest(feature=feature, value=value):
++                    for name in ("virtio-gpu", "lab.virtgpu"):
++                        if name in vm.features:
++                            del vm.features[name]
++                    if feature is not None:
++                        vm.features[feature] = value
++                    self.assertXMLEqual(
++                        lxml.etree.XML(vm.create_config_file()),
++                        lxml.etree.XML(expected(video)),
++                    )
++            for virt_mode in ("hvm", "pv"):
++                with self.subTest(virt_mode=virt_mode):
++                    vm.virt_mode = virt_mode
++                    vm.features["virtio-gpu"] = "native:" + my_uuid
++                    opted_in = vm.create_config_file()
++                    del vm.features["virtio-gpu"]
++                    self.assertXMLEqual(
++                        lxml.etree.XML(opted_in),
++                        lxml.etree.XML(vm.create_config_file()),
++                    )
++
+     def test_600_libvirt_xml_hvm_pcidev(self):
+         my_uuid = "7db78950-c467-4863-94d1-af59806384ea"
+         expected = """<domain type="xen">
+diff --git a/templates/libvirt/xen.xml b/templates/libvirt/xen.xml
+index d529d30a..b4d1b959 100644
+--- a/templates/libvirt/xen.xml
++++ b/templates/libvirt/xen.xml
+@@ -245,6 +245,14 @@
+                         />
+                     {% endif %}
+                 {% endif %}
++            {% endif %}
++            {# The value names this qube's own UUID: disposables and clones
++               copy the features of the qube they are made from. #}
++            {% if vm.virt_mode == 'pvh' and vm.features.get('virtio-gpu') ==
++                    'native:' + (vm.uuid | string) %}
++                <video>
++                    <model type="virtio" blob="on"/>
++                </video>
+             {% endif %}
+                 <console type="pty">
+                     <target type="xen" port="0"/>
+-- 
+2.47.3
+

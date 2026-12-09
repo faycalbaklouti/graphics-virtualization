@@ -1,0 +1,6 @@
+# A fixed name for the render node of the AMD GPU, the only device node that
+# the per-qube virtio-GPU servers may open: DeviceAllow= in
+# qubes-virtgpu-host@.service needs a path that does not depend on the
+# order in which the kernel probed the GPUs. With several AMD GPUs the
+# name points to one of them.
+SUBSYSTEM=="drm", KERNEL=="renderD*", DRIVERS=="amdgpu", SYMLINK+="dri/qubes-virtgpu-render"

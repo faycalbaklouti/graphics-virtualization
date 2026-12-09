@@ -1,0 +1,12 @@
+# command: timeout -k 10 900 podman run --rm --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/qubes/units:/units:ro localhost/lending-qubes-build:1 sh -c cd\ /units\ \&\&\ black\ -l80\ --check\ --diff\ qubes-virtgpu-launch\ qubes-virtgpu-xenstore\ test_qubes_virtgpu_launch.py\ test_qubes_virtgpu_xenstore.py\;\ echo\ black=\$\?\;\ cp\ -r\ /units\ /tmp/u\ \&\&\ cd\ /tmp/u\ \&\&\ cp\ qubes-virtgpu-launch\ qubes_virtgpu_launch.py\ \&\&\ cp\ qubes-virtgpu-xenstore\ qubes_virtgpu_xenstore.py\ \&\&\ python3\ -m\ pylint\ --disable=fixme\ qubes_virtgpu_launch.py\ qubes_virtgpu_xenstore.py\ test_qubes_virtgpu_launch.py\ test_qubes_virtgpu_xenstore.py\;\ echo\ pylint=\$\? 
+# cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/qubes
+# date: 2026-12-09T14:37:05Z (UTC), host: the AMD build host
+All done! ✨ 🍰 ✨
+4 files would be left unchanged.
+black=0
+
+------------------------------------
+Your code has been rated at 10.00/10
+
+pylint=0
+# exit status: 0

@@ -1,0 +1,527 @@
+From 441e8e9bcca8abc1a2fcb6e329525147519d46fe Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:14:24 +0000
+Subject: [PATCH 2/3] libxl: give a PVH virtio GPU with blob resources a memory
+ window
+
+With blob resources, a virtio GPU maps host memory into the guest, so
+the device needs a window in the guest physical address space for
+those mappings. libxl places such a window for a virtio-mmio device of
+an x86 PVH guest when shm_size is set: above the guest's RAM, reserved
+in the guest's memory map, with its address and size published to the
+backend.
+
+Translate blob='on' on the virtio video device of a PVH domain into a
+window of a fixed size, 1 GiB. The size is not taken from the
+configuration: vram and the other memory settings stay refused.
+blob='off', like no blob setting, keeps the device without a window,
+as before.
+
+blob='on' is refused with VIR_ERR_CONFIG_UNSUPPORTED unless libxl
+defines LIBXL_HAVE_DEVICE_VIRTIO_SHM, and for a domain that is not
+x86, where libxl ignores shm_size, instead of starting the domain with
+a GPU that has no window.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ ...-virtio-GPU-with-blob-resources-a-me.patch | 475 ++++++++++++++++++
+ libvirt.spec.in                               |   1 +
+ 2 files changed, 476 insertions(+)
+ create mode 100644 0022-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch
+
+diff --git a/0022-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch b/0022-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch
+new file mode 100644
+index 0000000..c9c8e25
+--- /dev/null
++++ b/0022-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch
+@@ -0,0 +1,475 @@
++From 086646554d43e15b96999ed9c506eb8da2f84043 Mon Sep 17 00:00:00 2001
++From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++Date: Wed, 9 Dec 2026 05:58:36 +0000
++Subject: [PATCH] libxl: give a PVH virtio GPU with blob resources a memory
++ window
++
++With blob resources, a virtio GPU maps host memory into the guest, so
++the device needs a window in the guest physical address space for
++those mappings. libxl places such a window for a virtio-mmio device of
++an x86 PVH guest when shm_size is set: above the guest's RAM, reserved
++in the guest's memory map, with its address and size published to the
++backend.
++
++Translate blob='on' on the virtio video device of a PVH domain into a
++window of a fixed size, 1 GiB. The size is not taken from the
++configuration: vram and the other memory settings stay refused.
++blob='off', like no blob setting, keeps the device without a window,
++as before.
++
++blob='on' is refused with VIR_ERR_CONFIG_UNSUPPORTED unless libxl
++defines LIBXL_HAVE_DEVICE_VIRTIO_SHM, and for a domain that is not
++x86, where libxl ignores shm_size, instead of starting the domain with
++a GPU that has no window.
++
++Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++---
++ src/libxl/libxl_conf.c                        |  25 ++++-
++ .../virtio-gpu-pvh-blob-off.json              | 102 +++++++++++++++++
++ .../virtio-gpu-pvh-blob-off.xml               |  69 ++++++++++++
++ .../virtio-gpu-pvh-blob.json                  | 103 ++++++++++++++++++
++ .../virtio-gpu-pvh-blob.xml                   |  69 ++++++++++++
++ tests/libxlxml2domconfigtest.c                |   6 +
++ 6 files changed, 373 insertions(+), 1 deletion(-)
++ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.json
++ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.xml
++ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.json
++ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.xml
++
++diff --git a/src/libxl/libxl_conf.c b/src/libxl/libxl_conf.c
++index 62496dd..bcd19e9 100644
++--- a/src/libxl/libxl_conf.c
+++++ b/src/libxl/libxl_conf.c
++@@ -2517,7 +2517,6 @@ libxlMakeVideoPVH(virDomainDef *def,
++ 
++ #ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
++     if (video->heads != 1 || video->vram || video->accel || video->res ||
++-        video->blob != VIR_TRISTATE_SWITCH_ABSENT ||
++         video->edid != VIR_TRISTATE_SWITCH_ABSENT ||
++         video->virtiodevice != VIR_DOMAIN_VIDEO_VIRTIO_DEVICE_DEFAULT ||
++         video->driver ||
++@@ -2527,6 +2526,25 @@ libxlMakeVideoPVH(virDomainDef *def,
++         return -1;
++     }
++ 
+++    /*
+++     * Blob resources need a window in the guest physical address space into
+++     * which the backend maps host memory. libxl places it above the guest's
+++     * RAM, on x86 only, and gives its address and size to the backend.
+++     */
+++    if (video->blob == VIR_TRISTATE_SWITCH_ON) {
+++# ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+++        if (!ARCH_IS_X86(def->os.arch)) {
+++            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+++                           _("blob resources of virtio video are supported only for x86 PVH domains"));
+++            return -1;
+++        }
+++# else
+++        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+++                       _("blob resources of virtio video for PVH domains require libxl support for a shared memory window of virtio devices"));
+++        return -1;
+++# endif
+++    }
+++
++     d_config->virtios = g_renew(libxl_device_virtio, d_config->virtios,
++                                 d_config->num_virtios + 1);
++     virtio = &d_config->virtios[d_config->num_virtios++];
++@@ -2536,6 +2554,11 @@ libxlMakeVideoPVH(virDomainDef *def,
++     virtio->transport = LIBXL_VIRTIO_TRANSPORT_MMIO;
++     /* Share guest memory only through grants, also with a dom0 backend */
++     libxl_defbool_set(&virtio->grant_usage, true);
+++# ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+++    /* A fixed size, 1 GiB, not one the configuration chooses */
+++    if (video->blob == VIR_TRISTATE_SWITCH_ON)
+++        virtio->shm_size = 1ULL << 30;
+++# endif
++ 
++     return 0;
++ #else
++diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.json b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.json
++new file mode 100644
++index 0000000..38dedef
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.json
++@@ -0,0 +1,102 @@
+++{
+++    "c_info": {
+++        "type": "pvh",
+++        "name": "gpu-work",
+++        "uuid": "1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21"
+++    },
+++    "b_info": {
+++        "max_vcpus": 2,
+++        "avail_vcpus": [
+++            0,
+++            1
+++        ],
+++        "tsc_mode": "native",
+++        "max_memkb": 4096000,
+++        "target_memkb": 409600,
+++        "shadow_memkb": 1234,
+++        "disable_migrate": "True",
+++        "cpuid": {
+++            "cpuid": [
+++                {
+++                    "leaf": 2147483649,
+++                    "ecx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx0xx"
+++                },
+++                {
+++                    "leaf": 2147483655,
+++                    "edx": "xxxxxxxxxxxxxxxxxxxxxxx1xxxxxxxx"
+++                }
+++            ],
+++            "msr": [
+++
+++            ]
+++        },
+++        "sched_params": {
+++
+++        },
+++        "kernel": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz",
+++        "cmdline": "systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048",
+++        "ramdisk": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs",
+++        "nested_hvm": "False",
+++        "type.pvh": {
+++
+++        },
+++        "arch_arm": {
+++
+++        },
+++        "arch_x86": {
+++
+++        }
+++    },
+++    "disks": [
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-root-snap",
+++            "vdev": "xvda",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-private-snap",
+++            "vdev": "xvdb",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-volatile",
+++            "vdev": "xvdc",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img",
+++            "vdev": "xvdd",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "trusted": "False"
+++        }
+++    ],
+++    "virtios": [
+++        {
+++            "type": "virtio,device16",
+++            "transport": "mmio",
+++            "grant_usage": "True"
+++        }
+++    ]
+++}
++diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.xml
++new file mode 100644
++index 0000000..707fb47
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob-off.xml
++@@ -0,0 +1,69 @@
+++<domain type="xen">
+++  <name>gpu-work</name>
+++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
+++  <memory unit="MiB">4000</memory>
+++  <currentMemory unit="MiB">400</currentMemory>
+++  <vcpu placement="static">2</vcpu>
+++  <cpu mode="host-passthrough">
+++    <!-- disable nested HVM -->
+++    <feature name="vmx" policy="disable"/>
+++    <feature name="svm" policy="disable"/>
+++    <!-- let the guest know the TSC is safe to use (no migration) -->
+++    <feature name="invtsc" policy="require"/>
+++  </cpu>
+++  <os>
+++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
+++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
+++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
+++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
+++  </os>
+++  <features>
+++    <pae/>
+++    <acpi/>
+++    <apic/>
+++    <viridian/>
+++  </features>
+++  <clock offset="utc" adjustment="reset">
+++    <timer name="tsc" mode="native"/>
+++  </clock>
+++  <on_poweroff>destroy</on_poweroff>
+++  <on_reboot>destroy</on_reboot>
+++  <on_crash>destroy</on_crash>
+++  <devices>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
+++      <target dev="xvda"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
+++      <target dev="xvdb"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
+++      <target dev="xvdc"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
+++      <target dev="xvdd"/>
+++      <readonly/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <video>
+++      <model type="virtio" blob="off"/>
+++    </video>
+++    <console type="pty">
+++      <target type="xen" port="0"/>
+++    </console>
+++  </devices>
+++</domain>
++diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.json b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.json
++new file mode 100644
++index 0000000..6443155
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.json
++@@ -0,0 +1,103 @@
+++{
+++    "c_info": {
+++        "type": "pvh",
+++        "name": "gpu-work",
+++        "uuid": "1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21"
+++    },
+++    "b_info": {
+++        "max_vcpus": 2,
+++        "avail_vcpus": [
+++            0,
+++            1
+++        ],
+++        "tsc_mode": "native",
+++        "max_memkb": 4096000,
+++        "target_memkb": 409600,
+++        "shadow_memkb": 1234,
+++        "disable_migrate": "True",
+++        "cpuid": {
+++            "cpuid": [
+++                {
+++                    "leaf": 2147483649,
+++                    "ecx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx0xx"
+++                },
+++                {
+++                    "leaf": 2147483655,
+++                    "edx": "xxxxxxxxxxxxxxxxxxxxxxx1xxxxxxxx"
+++                }
+++            ],
+++            "msr": [
+++
+++            ]
+++        },
+++        "sched_params": {
+++
+++        },
+++        "kernel": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz",
+++        "cmdline": "systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048",
+++        "ramdisk": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs",
+++        "nested_hvm": "False",
+++        "type.pvh": {
+++
+++        },
+++        "arch_arm": {
+++
+++        },
+++        "arch_x86": {
+++
+++        }
+++    },
+++    "disks": [
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-root-snap",
+++            "vdev": "xvda",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-private-snap",
+++            "vdev": "xvdb",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-volatile",
+++            "vdev": "xvdc",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img",
+++            "vdev": "xvdd",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "trusted": "False"
+++        }
+++    ],
+++    "virtios": [
+++        {
+++            "type": "virtio,device16",
+++            "transport": "mmio",
+++            "grant_usage": "True",
+++            "shm_size": 1073741824
+++        }
+++    ]
+++}
++diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.xml
++new file mode 100644
++index 0000000..a01efa9
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-blob.xml
++@@ -0,0 +1,69 @@
+++<domain type="xen">
+++  <name>gpu-work</name>
+++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
+++  <memory unit="MiB">4000</memory>
+++  <currentMemory unit="MiB">400</currentMemory>
+++  <vcpu placement="static">2</vcpu>
+++  <cpu mode="host-passthrough">
+++    <!-- disable nested HVM -->
+++    <feature name="vmx" policy="disable"/>
+++    <feature name="svm" policy="disable"/>
+++    <!-- let the guest know the TSC is safe to use (no migration) -->
+++    <feature name="invtsc" policy="require"/>
+++  </cpu>
+++  <os>
+++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
+++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
+++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
+++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
+++  </os>
+++  <features>
+++    <pae/>
+++    <acpi/>
+++    <apic/>
+++    <viridian/>
+++  </features>
+++  <clock offset="utc" adjustment="reset">
+++    <timer name="tsc" mode="native"/>
+++  </clock>
+++  <on_poweroff>destroy</on_poweroff>
+++  <on_reboot>destroy</on_reboot>
+++  <on_crash>destroy</on_crash>
+++  <devices>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
+++      <target dev="xvda"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
+++      <target dev="xvdb"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
+++      <target dev="xvdc"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
+++      <target dev="xvdd"/>
+++      <readonly/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <video>
+++      <model type="virtio" blob="on"/>
+++    </video>
+++    <console type="pty">
+++      <target type="xen" port="0"/>
+++    </console>
+++  </devices>
+++</domain>
++diff --git a/tests/libxlxml2domconfigtest.c b/tests/libxlxml2domconfigtest.c
++index f6fdb79..bc5d33f 100644
++--- a/tests/libxlxml2domconfigtest.c
+++++ b/tests/libxlxml2domconfigtest.c
++@@ -205,6 +205,12 @@ mymain(void)
++     DO_TEST("basic-pvh");
++ #  ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
++     DO_TEST("virtio-gpu-pvh");
+++#   ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+++    DO_TEST("virtio-gpu-pvh-blob");
+++#   else
+++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-blob");
+++#   endif
+++    DO_TEST("virtio-gpu-pvh-blob-off");
++     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-vga");
++     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-heads");
++ #  else
++-- 
++2.47.3
++
+diff --git a/libvirt.spec.in b/libvirt.spec.in
+index f4c7b3e..c6c6283 100644
+--- a/libvirt.spec.in
++++ b/libvirt.spec.in
+@@ -383,6 +383,7 @@ Patch0018: 0018-build-set-firewall_backend_priority-regardless-of-dr.patch
+ Patch0019: 0019-virpci-fix-handling-newline-in-PCI-device-class.patch
+ Patch0020: 0020-libxl-Propagate-reboot-stopped-reason.patch
+ Patch0021: 0021-libxl-add-a-virtio-GPU-to-PVH-domains.patch
++Patch0022: 0022-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch
+ 
+ Requires: libvirt-daemon = %{epoch}:%{version}-%{release}
+ %if %{with_network}
+-- 
+2.47.3
+
