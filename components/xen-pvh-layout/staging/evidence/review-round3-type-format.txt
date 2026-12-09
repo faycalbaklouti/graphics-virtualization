@@ -1,0 +1,23 @@
+# Publication pass publish-4, 2026-12-09: where the round-3 review's F1 meets upstream code. Read-only, in a clone of upstream Xen staging.
+$ git show 2886b63d36d2f51884bd70c3d6af10740657988f:tools/libs/light/libxl_virtio.c | awk 'NR>=53 && NR<=66 {print NR ":" $0}'
+53:static int libxl__set_xenstore_virtio(libxl__gc *gc, uint32_t domid,
+54:                                      libxl_device_virtio *virtio,
+55:                                      flexarray_t *back, flexarray_t *front,
+56:                                      flexarray_t *ro_front)
+57:{
+58:    const char *transport = libxl_virtio_transport_to_string(virtio->transport);
+59:
+60:    flexarray_append_pair(back, "irq", GCSPRINTF("%u", virtio->irq));
+61:    flexarray_append_pair(back, "base", GCSPRINTF("%#"PRIx64, virtio->base));
+62:    flexarray_append_pair(back, "type", GCSPRINTF("%s", virtio->type));
+63:    flexarray_append_pair(back, "transport", GCSPRINTF("%s", transport));
+64:    flexarray_append_pair(back, "grant_usage",
+65:                          libxl_defbool_val(virtio->grant_usage) ? "1" : "0");
+66:
+# exit=0
+$ git grep -n -E 'libxl__set_xenstore_virtio|make_virtio_mmio_node\(' 2886b63d36d2f51884bd70c3d6af10740657988f -- tools/libs/light
+2886b63d36d2f51884bd70c3d6af10740657988f:tools/libs/light/libxl_arm.c:1020:static int make_virtio_mmio_node(libxl__gc *gc, void *fdt, uint64_t base,
+2886b63d36d2f51884bd70c3d6af10740657988f:tools/libs/light/libxl_arm.c:1425:                FDT( make_virtio_mmio_node(gc, fdt, disk->base, disk->irq,
+2886b63d36d2f51884bd70c3d6af10740657988f:tools/libs/light/libxl_virtio.c:53:static int libxl__set_xenstore_virtio(libxl__gc *gc, uint32_t domid,
+2886b63d36d2f51884bd70c3d6af10740657988f:tools/libs/light/libxl_virtio.c:152:                           libxl__set_xenstore_virtio,
+# exit=0

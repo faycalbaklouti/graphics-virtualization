@@ -2,7 +2,7 @@
 
 **Outcome:** three libxl patches on upstream Xen staging give an x86 PVH guest a virtio-mmio device and, on request, a shared memory window: guest address space into which a backend can later lend memory. They also refuse what such a guest cannot do, such as being saved, migrated or restored. The tests run the real libxl sources against in-memory stand-ins for the hypervisor and XenStore. No Xen host ran, no domain was created and no memory was lent.
 
-This is the upstream-staging form of [patches 0001 and 0002 of this component](../README.md), which target Qubes R4.3's Xen 4.19.6. It went through three rounds, two of them after independent reviews ([Reviews](#reviews)). It has not been submitted upstream.
+This is the upstream-staging form of [patches 0001 and 0002 of this component](../README.md), which target Qubes R4.3's Xen 4.19.6. It went through three rounds, two of them after independent reviews. The direct review of round 3 accepted it with three minor findings, kept as known issues for the next version ([Reviews](#reviews)). It has not been submitted upstream.
 
 ## The patches
 
@@ -51,9 +51,17 @@ Every row comes from one run of [`bin/final-pass`](bin/final-pass) from clean tr
 |---|---|---|---|---|
 | Round 1 (`dedf8c3055209a6a2f4f27c09db476e00889aeff`) | Gemini (`gemini-4-carbon`) through a gateway (`ai-gateway-google`) | REJECT | 6: 1 BLOCKER, 4 MAJOR, 1 MINOR | Round 2 confirmed and fixed five, refuted two sub-claims (the soft-reset path, which staging already refuses for PVH guests, and 32-bit `strtoul` on x86_64) and changed no code for the ABI finding. The reviewer's final write never ran; its text was recovered from the task log: [`evidence/review-round1-gateway.md`](evidence/review-round1-gateway.md) |
 | Round 2 (`57daac5e38798cc54eb9c641ab5f1fc478f0072f`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT-WITH-FIXES | 3: 1 MAJOR, 2 MINOR | Round 3 fixed F1 (the page search wrapped at the top of the 64-bit address space) and F2 (the device list and the read-back) in 0002. Each fix has checks that fail on round 2 and mutants that undo it (m51 to m58). F3 (the ABI) needs no code: packages must carry versioned dependencies. [`evidence/review-round2-direct.md`](evidence/review-round2-direct.md) |
-| Round 3 (`5b6baa52f2e4fee4359c6168468456e144606faf`) | none yet | - | - | Not reviewed |
+| Round 3 (`5b6baa52f2e4fee4359c6168468456e144606faf`) | Gemini (`google/gemini-4-carbon`), direct | ACCEPT | 3 MINOR | It found round 2's F1 and F2 fixed and kept round 2's F3 as its own F3. Round 3 stays the final round; the three findings are known issues for the series' next version, [listed below](#known-issues-for-the-next-version). [`evidence/review-round3-direct.md`](evidence/review-round3-direct.md) |
 
 A gateway route does not count as the required direct review, so the next round was reviewed directly. The published review copies differ from the originals only by the build host's name.
+
+### Known issues for the next version
+
+The round-3 review found these by reading the code; none of them was run.
+
+- **(a) The virtio type string is not checked on x86 PVH.** For an x86 PVH guest, `libxl__virtio_check_config()` does not look at `virtio->type`. A NULL type reaches a `%s` format, and a malformed type is written to XenStore and makes a later step fail. The unchecked format is upstream code that predates the series: line 62 of staging's `libxl_virtio.c`, which serves upstream's virtio devices on Arm ([`review-round3-type-format.txt`](evidence/review-round3-type-format.txt)). The series makes it reachable on x86 PVH.
+- **(b) The address-width check ignores a 32-bit guest without PAE.** The window's address width comes from CPUID leaf `0x80000008`, which overrides the 32-bit limit of a `pae=0` guest. Such a guest could get a window above 4 GiB that it cannot reach. Its GPU device is then unusable; isolation is not affected, because the window is only address space of that guest.
+- **(c) `libxl_device_virtio` grows from 48 to 64 bytes on x86-64.** Upstream's SONAME changes with every release (`libxenlight.so.4.23` here), so upstream builds are not affected. The R4.3 backport keeps 4.19's SONAME and pairs its packages through the virtual provide `libxenlight(pvh-virtio-shm)`, which the patched libvirt requires (`../../qubes-lending/receipt.tar.xz: evidence/r2/libvirt/b4-spec-checks.log`). So the package manager refuses patched libvirt with stock xen-libs; that install check is in the records of the R4.3 package lanes, which a later pass publishes.
 
 ## What this does not show
 
