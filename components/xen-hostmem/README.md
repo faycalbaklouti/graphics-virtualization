@@ -1,5 +1,7 @@
 # Host-visible memory for virtio on Xen: the "Map" primitive
 
+> **Superseded by memory lending.** This pinned, non-revocable mapping stack is superseded by memory lending, and it is the class of change that the Xen and Qubes maintainers will not take. Memory lending replaces it: [xen-lending](../xen-lending/README.md) in the hypervisor, [privcmd-lending](../privcmd-lending/README.md) in the dom0 kernel, [transport-lending](../transport-lending/README.md) in the frontend and the GPU server, and [qubes-lending](../qubes-lending/README.md) in Qubes. The page below is kept unchanged as the record of the earlier stack.
+
 This component lets a virtio backend in dom0 map its own buffers into a guest under Xen and take them back. The Qubes maintainers list this as the first Xen primitive that GPU virtualization is missing ("Map" and "Revoke" in [Demi Marie Obenour's xen-devel message](https://www.mail-archive.com/xen-devel@lists.xenproject.org/msg184083.html)).
 
 **Outcome:** with these patches, a guest's Mesa native context drew a frame on a real AMD GPU through the Qubes virtio-GPU device under Xen 4.20 (Debian, not Qubes). A checker outside the guest found 0 of 32,768 pixels different and 3 GPU command submissions accepted by the host ([qa/xen-native](../../qa/xen-native/README.md)). Without host-visible memory, the same guest stopped at its first buffer and fell back to software rendering.
