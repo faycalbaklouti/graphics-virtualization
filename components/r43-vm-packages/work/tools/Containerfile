@@ -1,0 +1,4 @@
+# Helper image of the r43-vm lane: tools to unpack the ISO's template RPM and
+# to run libdnf5 checks. Not used for any "fresh container" verification.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install e2fsprogs util-linux cpio file python3-libdnf5 && dnf clean all

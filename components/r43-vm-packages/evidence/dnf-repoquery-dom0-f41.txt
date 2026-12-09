@@ -1,0 +1,104 @@
+# 2026-12-09T07:47:52Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/dom0-fc41-vm:/home/user/QubesIncoming/dom0/dom0-fc41-vm:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/virtgpu-lab-vmkernel.repo:/in/virtgpu-lab-vmkernel.repo:ro registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf bash /check/dnf.sh virtgpu-lab-vmkernel 
+dnf5-5.2.17.0-1.fc41.x86_64
+rpm-4.20.1-1.fc41.x86_64
+librepo-1.20.0-1.fc41.x86_64
+[virtgpu-lab-vmkernel]
+name=Qubes virtio-GPU lab VM kernel (R4.3 dom0, fc41)
+baseurl=file:///home/user/QubesIncoming/dom0/dom0-fc41-vm
+enabled=0
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+metadata_expire=0
+skip_if_unavailable=False
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vmkernel repo info virtgpu-lab-vmkernel
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   3.3 MiB/s |   3.3 KiB |  00m00s
+Repositories loaded.
+Repo ID              : virtgpu-lab-vmkernel
+Name                 : Qubes virtio-GPU lab VM kernel (R4.3 dom0, fc41)
+Status               : enabled
+Priority             : 99
+Cost                 : 1000
+Type                 : available
+Metadata expire      : Instant (last: 2026-12-09 07:47:52)
+Skip if unavailable  : false
+Config file          : /scratch/repos.d/virtgpu-lab-vmkernel.repo
+URLs                 : 
+  Base URL           : file:///home/user/QubesIncoming/dom0/dom0-fc41-vm
+OpenPGP              : 
+  Keys               : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+  Verify repodata    : true
+  Verify packages    : true
+Repodata info        : 
+  Available packages : 1
+  Total packages     : 1
+  Size               : 140.4 MiB
+  Revision           : 1796801618
+  Updated            : 2026-12-09 07:33:38
+
+# exit status 0
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vmkernel repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   3.3 MiB/s |   3.3 KiB |  00m00s
+Repositories loaded.
+qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64
+# exit status 0
+repoquery lists 1 packages; published RPM files 1; identical sets: yes
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vmkernel --setopt=virtgpu-lab-vmkernel.baseurl=file:///scratch/copy repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   3.3 MiB/s |   3.3 KiB |  00m00s
+Repositories loaded.
+qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64
+# exit status 0
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vmkernel --setopt=virtgpu-lab-vmkernel.baseurl=file:///scratch/tampered repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Bad PGP signature              
+Failed to download metadata (baseurl: "file:///scratch/tampered") for repository "virtgpu-lab-vmkernel": repomd.xml GPG signature verification error: Bad PGP signature
+# exit status 1
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vmkernel --setopt=virtgpu-lab-vmkernel.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-10-primary repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x4EBFC273:
+ UserID     : "Fedora (10) <fedora@fedoraproject.org>"
+ Fingerprint: 61A8ABE091FF9FBBF4B07709BF226FCC4EBFC273
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-10-primary
+The key was successfully imported.
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Failed to download metadata (baseurl: "file:///home/user/QubesIncoming/dom0/dom0-fc41-vm") for repository "virtgpu-lab-vmkernel": repomd.xml GPG signature verification error: Signing key not found
+# exit status 1
+summary: info rc=0; query rc=0 identical=yes; copy rc=0; tampered rc=1 (mentions signature: yes); wrong key rc=1
+RESULT PASS
+# exit status 0

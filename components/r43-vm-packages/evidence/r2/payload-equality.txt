@@ -1,0 +1,97 @@
+# 2026-12-09T09:15:53Z
+# command: bin/verify-payload-equality.sh 
+image 1f8f6a26c8c4604c492e670180cc06af5aeaa72e7875c9c3096032ec80e4919c
+== tools
+cpio-2.15-2.fc41.x86_64
+rpm-4.20.1-1.fc41.x86_64
+rpm-sign-4.20.1-1.fc41.x86_64
+diffutils-3.10-8.fc41.x86_64
+python3-3.13.9-1.fc41.x86_64
+== 0. repo/ against round 1's repo.SHA256SUMS
+PASS repo/ is byte-identical to the tree round 1 verified: 27 files, none changed or added
+== 1. VM-kernel RPM, rpm2cpio | cpio, against the guest lane's current bundle manifest
+b4ee649892dfc8e30b59f061b364f2c4b268cc21fdf9e4fecdfe51ab285aa740  /repo/dom0-fc41-vm/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm
+d550ce1a69cfb183f263ec63482a5f69ccbe27789177762507d59d2dc75dbb7e  /gk/7.4.0-rc4-next-20261127-virtgpu-guest.SHA256SUMS
+5762d3a06b5ef7775d2dbe7e8ace9c2785c52004f275ff4a4f725e4762b20b51  7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt
+3506c52ea14eda3db14fe6639f3c0d086fa9b02d8d1e1971035ab25f418e94ad  7.4.0-rc4-next-20261127-virtgpu-guest/initramfs
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported
+108e29af814137e16fc3e734c98c51a3cd301f16d695a542f8ab14c54db13f4e  7.4.0-rc4-next-20261127-virtgpu-guest/modules.img
+29118d16db22fb8fa17e64e83fbbc8269ee88a2b6de28d64baf12a7022b64105  7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz
+/repo/dom0-fc41-vm/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm: digests OK
+PASS the RPM holds exactly the 5 files the manifest names
+7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/initramfs: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/modules.img: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz: OK
+PASS every extracted file matches the manifest sha256
+PASS every extracted file equals the guest lane's file byte for byte (cmp, 5 of 5)
+packaged kernel options: root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 
+xen_privcmd.unrestricted in the packaged options: 1 line(s)
+== 1n. negative control: one changed byte in a scratch copy
+bytes that differ from the extracted file: 1
+7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt: FAILED
+7.4.0-rc4-next-20261127-virtgpu-guest/initramfs: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/modules.img: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz: OK
+sha256sum: WARNING: 1 computed checksum did NOT match
+/m/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt /gk/7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt differ: char 1, line 1
+PASS the scratch copy fails the sha256 comparison (exit 1) and cmp (exit 1)
+== 2. Mesa: the guest lane's RPMs against guest/mesa/SHA256SUMS
+mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-dxil-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-filesystem-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libEGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libEGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libOpenCL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libOpenCL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libTeflon-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libgbm-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libgbm-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+PASS the guest lane's 13 Mesa RPMs match guest/mesa/SHA256SUMS
+PASS repo/vm-fc44 holds exactly those 13 RPM file names
+== 2b. each signed repository RPM against its guest original
+same content: mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 31894fff958b6599379b76e1e3460f4260c588f0c8e6f93b2371a2d18c6b93a6 56bcbf02649db8bb94bcff975efdac92ab25cc6af45a5359d59d9be9259cf547
+same content: mesa-dxil-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 0f28c99a80d4e56967c788c018a357f74827e2936bd6592784de66d34a155f4d b12dcfb5957ae859fb5ad6a52c1bed8434fe20faff4913eafc0ba03b26f19c38
+same content: mesa-filesystem-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 567451bc8b83b5ec40a8eaac8814c319c3acf7e89e276a88aeba4ba8487b550b 120fc2669968b14b4316e23d2ae38719701ac2d79e037e40d52b085c4dfaa032
+same content: mesa-libEGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm aa0e9a393a4370c621633e4106c8791d3abc3cebed6fa4a3db837b8266071b4e 91df3f55c269ef790fc982542def92040c8bdc43b6dfe9b634e1cd3447f15343
+same content: mesa-libEGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 617994e24d421051c8eef06bba2a4e126ae3b776736972f7cc454f7a8c5e4218 dc22571285b3a41a77c3f7c75352a85c85fc536ad0b901379532faebd0f0ea59
+same content: mesa-libGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 4bff616488f0890c8d810f42425b0c6ea478d8086a6c3b2139bbb60ee5bf1a0d 79150c7e317ed25b903341cae5d2a82e5cbdaeb9c97be30d9a1c2780de12c9be
+same content: mesa-libGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 699e5d15084c5c58b0ea133cd7463cc14f559b6a40bc8bd65652cc0f350b5f73 a5c802420edd4094be4342e1fefe614751ca91fc9098614fc8c6d61975bdb5f7
+same content: mesa-libOpenCL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 85902afb3e1c4edc79ea0272e5f9b11d14effe78f585a84673610690df41300e 3d0431f32af9cbe565c7813a74df3a431ecbe6a71ac0918382965779360c7f93
+same content: mesa-libOpenCL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 46f59cc43fdee88f9efc90f4e79fbde1a4392f2906821d505da0bf0867798a15 91bd2e4ca971edb28861ea5e586732c7bdaf40206d71c54a4a6cf55cfbb3647b
+same content: mesa-libTeflon-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 211b5ad035f8a503cefd4b44d4293ebb7371b148bdd61f2720d8684e9d831247 1084f479edd51054885f710f4beaf01070c487ee38d53cc042b4234ed3ddf8dd
+same content: mesa-libgbm-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 9ff5581f176494814f4ad5e5f48cad235447a0fb7f8cff64cacc10eb9b52f9c2 bbfd552f016873719ec7576eab107423104ad354348404bbc9763c32d2d6f36a
+same content: mesa-libgbm-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 6511249517a1be15a414bf9113ed80cfd63a66ca2e5c2936ad63ccd7e69bf1ce b104a6ea160b2db2e1cdaca8392e536d3b8d59916d64fed5287574c3989d6f73
+same content: mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm 8acd04129927f6b609833f102cce74be004eaf14993724405396f39034e820f8 d48c2e9de7755ffd80e2efc7575ffc1aac254a52e0250f58cc6cbff0f5a2baee
+PASS all 13 signed RPMs carry their guest original's header digest, payload digest and decompressed payload
+== 2c. signature removed from scratch copies, sha256 against guest/mesa/SHA256SUMS
+rpmsign --delsign exit 0
+mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-dxil-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-filesystem-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libEGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libEGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libOpenCL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libOpenCL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libTeflon-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libgbm-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-libgbm-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: OK
+PASS with the signature removed, all 13 scratch copies equal guest/mesa/SHA256SUMS byte for byte
+== 2n. negative controls: one changed byte in scratch copies
+smallest RPM: mesa-libOpenCL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm
+mesa-libOpenCL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+PASS a guest RPM copy with one changed byte fails the manifest comparison (exit 1)
+/tmp/s.rpm: DIGESTS NOT OK
+rpm -K --nosignature exit 1
+PASS a signed RPM copy with one changed byte fails the content comparison of 2b
+RESULT PASS
+# exit status 0

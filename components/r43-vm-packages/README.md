@@ -1,0 +1,62 @@
+# Qubes R4.3 guest packages: the guest kernel for dom0, Mesa for the template
+
+**Outcome:** two signed lab repositories that carry the guest-side builds to a Qubes R4.3 machine. One is a dom0 package that installs the [guest kernel bundle](../guest-kernel/BUILD.md#a-rebuild-for-the-memory-lending-work) as an extra VM kernel. The other is a template repository with the 13 [rebuilt Mesa](../guest-mesa/README.md) RPMs. Both are signed with the [lab key](../r43-dom0-packages/README.md). Every check ran in containers on the build host. Nothing ran in a dom0, an UpdateVM or a Qubes VM, and the kernel was not booted.
+
+## What is packaged
+
+- [`spec/qubes-virtgpu-vm-kernel.spec`](spec/qubes-virtgpu-vm-kernel.spec) builds `qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64`. It installs exactly the five verified bundle files into `/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/`, with the stock VM kernel's modes. `%prep` and `%check` both check them against the guest manifest.
+  - It does not provide `kernel-qubes-vm`, so dnf never counts it as the general VM kernel, and it has no `%post`: it never changes `default-kernel` or `/lib/modules`.
+  - Its `%preun` keeps the stock removal guard: removal is refused while a qube uses the kernel or it is the default VM kernel. It only reads `qubes-prefs` and `qvm-ls`.
+  - It requires `qubes-core-dom0`, which owns the parent directory, as the stock package does.
+- The template repository `vm-fc44` holds the 13 Mesa RPMs `26.2.8-1.fc44.amdvirtio1`, signed. Signing changed only their signature headers.
+- [`HOWTO-VM.md`](HOWTO-VM.md) has the exact commands: the dom0 install with `qubes-dom0-update`, the template's Mesa install with a version lock, and opting in one qube with `qvm-prefs <qube> kernel 7.4.0-rc4-next-20261127-virtgpu-guest`. The R4.3.2 ISO's `fedora-44-xfce` has six of the 13 Mesa packages, and the HOWTO replaces exactly those six.
+- [`virtgpu-lab-vmkernel.repo`](virtgpu-lab-vmkernel.repo) (dom0) and [`virtgpu-lab-vm.repo`](virtgpu-lab-vm.repo) (template): `gpgcheck=1`, `repo_gpgcheck=1`, the lab key. [`repo.SHA256SUMS`](repo.SHA256SUMS) names every file of both repositories by SHA-256; no RPM is published here.
+
+| Artifact | SHA-256 |
+|---|---|
+| VM-kernel RPM, unsigned | `8f45a38d19c53e02fc11782f957207af192d814b56978924c38cac68ced26bfd` |
+| VM-kernel RPM, signed (key ID `e3caca4e34fcb02f`) | `b4ee649892dfc8e30b59f061b364f2c4b268cc21fdf9e4fecdfe51ab285aa740` |
+| its five files | equal to the guest bundle's manifest: `vmlinuz` `29118d16...`, `initramfs` `3506c52e...`, `modules.img` `108e29af...`, `default-kernelopts-common.txt` `5762d3a0...`, `memory-hotplug-supported` `e3b0c442...` |
+
+## Known problem: release 1 blocks its own upgrade while in use
+
+Release 1's `%preun` skips the removal guard only when the same version is reinstalled. An upgrade runs the old package's `%preun` too, so while a qube uses this kernel, or it is the default VM kernel, a future upgrade fails, although the new package would keep every file. This comes from reading the scriptlet. It was not run, because no newer package exists.
+
+- **Workaround** until a fixed package is installed: before an upgrade, opt the qube out with `qvm-prefs --default <qube> kernel`, upgrade, then select the kernel again.
+- **Fix, not built and not tested:** [`0001-Let-an-upgrade-that-keeps-the-kernel-directory-pass-.patch`](0001-Let-an-upgrade-that-keeps-the-kernel-directory-pass-.patch) (commit `14768afb4f0e4b520d013302c399a2336f61ea32`, SHA-256 `c67726f65400a65ba0add51fcb7775e6b898f21232dd841ed6b5d22d4025c2e6`) skips the guard while another installed instance of the package owns the kernel directory. Removal, and an upgrade to a package without that directory, still meet the guard. It belongs in the next rebuild, together with an upgrade test. No package contains it.
+
+## Results
+
+Every evidence file carries its command line and exit status; [`evidence/checks-summary.txt`](evidence/checks-summary.txt) lists round 1's checks, all PASS.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Inputs copied by SHA-256 | 39 files equal their sources; bundle 5 of 5 and Mesa 13 of 13 match the guest manifests | [`evidence/inputs-copy.txt`](evidence/inputs-copy.txt) |
+| `rpmbuild` (`%prep` and `%check` hash checks) | exit 0; 5 of 5 OK | [`evidence/rpmbuild.txt`](evidence/rpmbuild.txt) |
+| Contents of the VM-kernel RPM against the stock VM kernel package | exactly the directory and 5 files, extracted hashes 5 of 5 OK, a one-byte change fails; modes and owners as stock; no `/boot` (the stock dom0 `kernel-latest` control has 5 such files); only `%preun`, which never writes `qubes-prefs` | [`evidence/vmkernel-rpm-content.txt`](evidence/vmkernel-rpm-content.txt) |
+| `rpm -K` with the lab key, and without it | 1 of 1 (Fedora 41) and 13 of 13 (Fedora 44) `digests signatures OK`; 14 of 14 rejected with an empty rpmdb; 14 of 14 unsigned originals rejected | [`evidence/rpmK-dom0-f41.txt`](evidence/rpmK-dom0-f41.txt), [`evidence/rpmK-vm-f44.txt`](evidence/rpmK-vm-f44.txt) |
+| `gpg --verify` of each signed `repomd.xml` | both good by the lab key; a one-byte change gives BADSIG | [`evidence/repomd-signatures.txt`](evidence/repomd-signatures.txt) |
+| dnf in fresh containers with `gpgcheck=1` and `repo_gpgcheck=1` | Fedora 41: 1 package; Fedora 44: 13; modified metadata and a wrong key refused in both | [`evidence/dnf-repoquery-dom0-f41.txt`](evidence/dnf-repoquery-dom0-f41.txt), [`evidence/dnf-repoquery-vm-f44.txt`](evidence/dnf-repoquery-vm-f44.txt) |
+| Install over Fedora's Mesa in fresh Fedora 44 | 13 stock packages replaced; `rpm -V` of all 13 empty; with the lock `distro-sync` changes nothing, without it it would replace them | [`evidence/install-mesa-f44.txt`](evidence/install-mesa-f44.txt) |
+| Install of the VM-kernel RPM in fresh Fedora 41 | dnf needs `qubes-core-dom0`; a labelled TEST DOUBLE provided it. Then the 5 files are installed and only the kernel directory changed; `%preun` refused removal while in use and while default, and allowed a reinstall and a removal when only another kernel was in use | [`evidence/install-vmkernel-f41.txt`](evidence/install-vmkernel-f41.txt) |
+| Replay of dom0's acceptance (`rpmcanon`, `rpmkeys -K`) | rejected before the key import, accepted after it; the unsigned build rejected | [`evidence/dom0-receive-replica.txt`](evidence/dom0-receive-replica.txt) |
+| The HOWTO's template steps on a container made from the ISO's `fedora-44-xfce` root filesystem, no network | only the six Mesa packages and the lab key entry change; `rpm -V` clean; the lock holds against a TEST DOUBLE `mesa-dri-drivers-99.0`, with dnf5 and with libdnf5, and the control without the lock offers it | [`evidence/template-howto.txt`](evidence/template-howto.txt) |
+| The tested command blocks equal the HOWTO | identical; a one-character change is detected | [`evidence/howto-blocks-match.txt`](evidence/howto-blocks-match.txt) |
+| Signing changes only signatures | 14 of 14 RPMs: same header and payload digests | [`evidence/signing-preserves-content.txt`](evidence/signing-preserves-content.txt) |
+| Round 2: both repositories still carry the guest lane's current outputs (nothing was rebuilt, because guest round 2 changed neither payload) | `RESULT PASS`, 11 PASS lines and 0 FAIL: `repo/` byte-identical to round 1; the signed RPM's files equal the current bundle; 13 of 13 Mesa RPMs equal the guest originals after removing the signature; one-byte changes caught | [`evidence/r2/payload-equality.txt`](evidence/r2/payload-equality.txt), [`evidence/r2/inputs-copy.txt`](evidence/r2/inputs-copy.txt), [`evidence/r2/inputs-diff-round1.txt`](evidence/r2/inputs-diff-round1.txt) |
+
+The first run of the checks had harness defects: `diff` and `cmp` are missing from fresh Fedora images, which made one predicate vacuous, and two template predicates were wrong. That run is kept unedited, with its reasons, in [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) (`receipt/run1-superseded/`), next to the lane's handoff.
+
+## What this does not show
+
+- No dom0, UpdateVM or template run, and no boot of the kernel; RADV over virtio did not run.
+- The UpdateVM download step was not replayed for these repositories; the [dom0 rebuild repository](../r43-dom0-packages/README.md), which uses the same pattern, was.
+- Dependency solving against a real dom0 rpmdb: `qubes-core-dom0` was a test double.
+- No source RPM (`rpmbuild -bb` only) and no independent review.
+- The version lock holds for dnf5 and libdnf5; the Qubes updater uses libdnf5 when `python3-libdnf5` is installed, as in the default template. While it holds, a later Fedora package that needs a newer Mesa fails to resolve; the HOWTO says how to remove the lock.
+- The six package names fit the ISO's `fedora-44-xfce`; another template needs `rpm -qa 'mesa-*'` first. The VM-kernel RPM is 147 MB and installs 717 MB.
+- The packaged kernel options keep Qubes' `xen_privcmd.unrestricted`, as decided in [guest-kernel](../guest-kernel/BUILD.md#kernel-options).
+
+## Reproduce
+
+On the build host, in the r43-vm lane directory `/srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm`, whose git branch `lending` holds `bin/`, `spec/`, `work/` and `HOWTO-VM.md` as published here ([`lane-files.SHA256SUMS`](lane-files.SHA256SUMS) is round 1's record of them): `bin/copy-inputs.sh` copies the guest outputs, `bin/build-rpm.sh` builds the RPM in the [dom0 rebuild](../r43-dom0-packages/README.md)'s Fedora 41 builder (`--network=none`, 6 CPUs, 12 GB), `bin/publish.sh` signs both repositories with that lane's unchanged `publish-repo.sh`, and `bin/run-checks.sh` and `bin/verify-payload-equality.sh` run the checks above.

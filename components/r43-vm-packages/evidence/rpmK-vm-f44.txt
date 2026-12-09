@@ -1,0 +1,81 @@
+# 2026-12-09T07:47:50Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/vm-fc44:/repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/inputs/guest/mesa/rpms:/unsigned:ro registry.fedoraproject.org/fedora:44 bash /check/rpmk.sh 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 
+$ rpm --version
+RPM version 6.0.2
+$ rpmkeys --root /scratch/db --import /key/RPM-GPG-KEY-virtgpu-lab
+# exit status 0
+$ rpm --root /scratch/db -Kv --define='_pkgverify_level all' /repo/*.rpm
+/repo/mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-dxil-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-filesystem-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libEGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libEGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libGL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libGL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libOpenCL-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libOpenCL-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libTeflon-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libgbm-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-libgbm-devel-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+/repo/mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm:
+    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+    Header SHA256 digest: OK
+    Payload SHA256 digest: OK
+    Legacy OpenPGP V4 RSA/SHA256 signature, key fingerprint: 483a4c3e8d82ced2ba2a33dde3caca4e34fcb02f: OK
+# exit status 0
+sample verdict, lab key:             /repo/mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: digests signatures OK
+sample verdict, no key (negative):   /repo/mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: digests SIGNATURES NOT OK
+sample verdict, unsigned (negative): /unsigned/mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64.rpm: digests SIGNATURES NOT OK
+published RPMs: 13; accepted with the lab key: 13; rpm -Kv names the lab key: 13
+negative control, empty rpmdb: 13 of 13 rejected
+negative control, unsigned originals with the lab key: 13 of 13 rejected
+RESULT PASS
+# exit status 0

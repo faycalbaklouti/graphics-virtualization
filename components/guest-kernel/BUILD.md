@@ -66,4 +66,4 @@ On 2026-12-09 this recipe built the same release again on the AMD build host. It
 | The delivered files equal the verified bundle | 5 of 5 `OK`; manifest [`guest-kernel-lending-bundle.sha256`](../../evidence/guest-kernel-lending-bundle.sha256) | [`guest-kernel-lending-delivered.txt`](../../evidence/guest-kernel-lending-delivered.txt) |
 | The guest's kernel requirements in the built configuration | `KERNEL_GUEST_REQUIREMENTS_PASS` | [`guest-kernel-lending-requirements.txt`](../../evidence/guest-kernel-lending-requirements.txt) |
 
-This rebuild has not booted in a qube. The kernel and bundle files are not published here.
+This rebuild has not booted in a qube. The kernel and bundle files are not published here; [r43-vm-packages](../r43-vm-packages/README.md) packages them for dom0 as an extra VM kernel.

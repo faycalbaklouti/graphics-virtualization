@@ -13,7 +13,7 @@ Two patches to the `mesa.spec` inside Fedora's signed `mesa-26.2.8-1.fc44.src.rp
 
 `%autorelease -e amdvirtio1` was not used: it puts the suffix before the dist tag, and `26.2.8-1.amdvirtio1.fc44` sorts below Fedora's `26.2.8-1.fc44`.
 
-The packages are `26.2.8-1.fc44.amdvirtio1`; [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) lists the 13 binary RPMs, the debuginfo RPMs and the SRPM by SHA-256. They are not published here. The driver libraries:
+The packages are `26.2.8-1.fc44.amdvirtio1`; [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) lists the 13 binary RPMs, the debuginfo RPMs and the SRPM by SHA-256. They are not published here; [r43-vm-packages](../r43-vm-packages/README.md) signs them into a lab repository for the template. The driver libraries:
 
 | Library | GNU build ID | SHA-256 |
 |---|---|---|

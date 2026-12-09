@@ -1,0 +1,23 @@
+# 2026-12-09T07:47:47Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/dom0-fc41-vm:/repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/build/rpms:/unsigned:ro registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf bash /check/rpmk.sh 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 
+$ rpm --version
+RPM version 4.20.1
+$ rpmkeys --root /scratch/db --import /key/RPM-GPG-KEY-virtgpu-lab
+# exit status 0
+$ rpm --root /scratch/db -Kv --define='_pkgverify_level all' /repo/*.rpm
+/repo/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm:
+    Header V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    Header SHA256 digest: OK
+    Header SHA1 digest: OK
+    Payload SHA256 digest: OK
+    V4 RSA/SHA256 Signature, key ID 34fcb02f: OK
+    MD5 digest: OK
+# exit status 0
+sample verdict, lab key:             /repo/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm: digests signatures OK
+sample verdict, no key (negative):   /repo/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm: digests SIGNATURES NOT OK
+sample verdict, unsigned (negative): /unsigned/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm: digests SIGNATURES NOT OK
+published RPMs: 1; accepted with the lab key: 1; rpm -Kv names the lab key: 1
+negative control, empty rpmdb: 1 of 1 rejected
+negative control, unsigned originals with the lab key: 1 of 1 rejected
+RESULT PASS
+# exit status 0

@@ -1,0 +1,183 @@
+# 2026-12-09T07:49:10Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/dom0-fc41-vm:/home/user/QubesIncoming/dom0/dom0-fc41-vm:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/virtgpu-lab-vmkernel.repo:/in/virtgpu-lab-vmkernel.repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/HOWTO-VM.md:/in/HOWTO-VM.md:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/inputs/guest/kernel/7.4.0-rc4-next-20261127-virtgpu-guest.SHA256SUMS:/in/manifest:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/work/testdoubles/rpms:/td:ro registry.fedoraproject.org/fedora@sha256:893f7eeffce8e3e2bb2bc62786ba5603fb1e0bd6ba07091acb892266b95bafdf bash /check/install-vmkernel-f41.sh 
+rpm-4.20.1-1.fc41.x86_64
+dnf5-5.2.17.0-1.fc41.x86_64
+$ dnf -y --repo=virtgpu-lab-vmkernel install qubes-virtgpu-vm-kernel
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   3.3 MiB/s |   3.3 KiB |  00m00s
+Repositories loaded.
+Failed to resolve the transaction:
+Problem: conflicting requests
+  - nothing provides qubes-core-dom0 needed by qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64 from virtgpu-lab-vmkernel
+You can try to add to command line:
+  --skip-broken to skip uninstallable packages
+# exit status 1
+PASS without a qubes-core-dom0 provider dnf refuses the install
+$ rpm -i /td/qubes-core-dom0-testdouble-0-1.noarch.rpm
+# exit status 0
+detector self-test, reported paths:
+/etc
+/etc/r43vm-selftest
+/etc/r43vm-selftest/probe
+PASS detector self-test: a file written outside the allowed paths is reported
+$ dnf -y --repo=virtgpu-lab-vmkernel install qubes-virtgpu-vm-kernel
+Updating and loading repositories:
+Repositories loaded.
+Package                  Arch   Version                                   Repository                Size
+Installing:
+ qubes-virtgpu-vm-kernel x86_64 7.4.0~rc4^next20261127-1.virtgpulab1.fc41 virtgpu-lab-vmkernel 684.3 MiB
+
+Transaction Summary:
+ Installing:         1 package
+
+Total size of inbound packages is 140 MiB. Need to download 140 MiB.
+After this operation, 684 MiB extra will be used (install 684 MiB, remove 0 B).
+[1/1] qubes-virtgpu-vm-kernel-0:7.4.0~r 100% | 688.2 MiB/s | 140.4 MiB |  00m00s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% | 688.2 MiB/s | 140.4 MiB |  00m00s
+Running transaction
+[1/3] Verify package files              100% |   1.0   B/s |   1.0   B |  00m01s
+[2/3] Prepare transaction               100% | 200.0   B/s |   1.0   B |  00m00s
+[3/3] Installing qubes-virtgpu-vm-kerne 100% | 485.0 MiB/s | 684.3 MiB |  00m01s
+Complete!
+# exit status 0
+PASS dnf install from the signed repository (gpgcheck=1, repo_gpgcheck=1)
+changed paths: 27; in the kernel directory:
+/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest
+/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt
+/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/initramfs
+/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported
+/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/modules.img
+/var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz
+outside the kernel directory and rpm/dnf state:
+PASS the transaction changed the kernel directory (6 paths) and otherwise only rpm/dnf state
+total 12
+drwxr-xr-x 3 root root 4096 Dec  9 07:49 .
+drwxr-xr-x 3 root root 4096 Dec  9 07:49 ..
+drwxr-xr-x 2 root root 4096 Dec  9 07:49 7.4.0-rc4-next-20261127-virtgpu-guest
+total 700748
+drwxr-xr-x 2 root root      4096 Dec  9 07:49 .
+drwxr-xr-x 3 root root      4096 Dec  9 07:49 ..
+-rw-r--r-- 1 root root       185 Dec  9 00:00 default-kernelopts-common.txt
+-rw-r--r-- 1 root root   8772908 Dec  9 00:00 initramfs
+-rw-r--r-- 1 root root         0 Dec  9 00:00 memory-hotplug-supported
+-rw-r--r-- 1 root root 693821440 Dec  9 00:00 modules.img
+-rw-r--r-- 1 root root  14951424 Dec  9 00:00 vmlinuz
+PASS 5 files in /var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest
+== HOWTO-VM.md dom0-check block
+rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}  %{SIGPGP:pgpsig}\n' qubes-virtgpu-vm-kernel
+rpm -V qubes-virtgpu-vm-kernel && echo "rpm -V clean"
+ls -l /var/lib/qubes/vm-kernels/7.4.0-rc4-next-20261127-virtgpu-guest
+(cd /var/lib/qubes/vm-kernels && sha256sum -c) <<'EOF'
+5762d3a06b5ef7775d2dbe7e8ace9c2785c52004f275ff4a4f725e4762b20b51  7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt
+3506c52ea14eda3db14fe6639f3c0d086fa9b02d8d1e1971035ab25f418e94ad  7.4.0-rc4-next-20261127-virtgpu-guest/initramfs
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported
+108e29af814137e16fc3e734c98c51a3cd301f16d695a542f8ab14c54db13f4e  7.4.0-rc4-next-20261127-virtgpu-guest/modules.img
+29118d16db22fb8fa17e64e83fbbc8269ee88a2b6de28d64baf12a7022b64105  7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz
+EOF
+$ bash -eu /scratch/dom0-check.sh
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64  RSA/SHA256, Wed Dec  9 07:33:38 2026, Key ID e3caca4e34fcb02f
+rpm -V clean
+total 700740
+-rw-r--r-- 1 root root       185 Dec  9 00:00 default-kernelopts-common.txt
+-rw-r--r-- 1 root root   8772908 Dec  9 00:00 initramfs
+-rw-r--r-- 1 root root         0 Dec  9 00:00 memory-hotplug-supported
+-rw-r--r-- 1 root root 693821440 Dec  9 00:00 modules.img
+-rw-r--r-- 1 root root  14951424 Dec  9 00:00 vmlinuz
+7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/initramfs: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/modules.img: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz: OK
+# exit status 0
+PASS HOWTO dom0-check: lab key, rpm -V clean, 5 hashes OK
+$ dnf -y remove qubes-virtgpu-vm-kernel
+Package                  Arch   Version                                   Repository                Size
+Removing:
+ qubes-virtgpu-vm-kernel x86_64 7.4.0~rc4^next20261127-1.virtgpulab1.fc41 virtgpu-lab-vmkernel 684.3 MiB
+
+Transaction Summary:
+ Removing:           1 package
+
+After this operation, 684 MiB will be freed (install 0 B, remove 684 MiB).
+Running transaction
+[1/2] Prepare transaction               100% |  30.0   B/s |   1.0   B |  00m00s
+>>> Running %preun scriptlet: qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-1
+>>> Error in %preun scriptlet: qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-
+>>> Scriptlet output:                                                           
+>>> This kernel version is used by at least one VM, cannot remove               
+>>>                                                                             
+>>> [RPM] %preun(qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc
+Transaction failed: Rpm transaction failed.
+# exit status 1
+PASS %preun refuses removal while a qube uses the kernel (dnf rc=1)
+$ dnf -y remove qubes-virtgpu-vm-kernel
+Package                  Arch   Version                                   Repository                Size
+Removing:
+ qubes-virtgpu-vm-kernel x86_64 7.4.0~rc4^next20261127-1.virtgpulab1.fc41 virtgpu-lab-vmkernel 684.3 MiB
+
+Transaction Summary:
+ Removing:           1 package
+
+After this operation, 684 MiB will be freed (install 0 B, remove 684 MiB).
+Running transaction
+[1/2] Prepare transaction               100% | 111.0   B/s |   1.0   B |  00m00s
+>>> Running %preun scriptlet: qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-1
+>>> Error in %preun scriptlet: qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-
+>>> Scriptlet output:                                                           
+>>> This kernel version is set as default VM kernel, cannot remove              
+>>>                                                                             
+>>> [RPM] %preun(qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc
+Transaction failed: Rpm transaction failed.
+# exit status 1
+PASS %preun refuses removal while it is the default VM kernel (dnf rc=1)
+$ dnf -y --repo=virtgpu-lab-vmkernel reinstall qubes-virtgpu-vm-kernel
+Updating and loading repositories:
+ Qubes virtio-GPU lab VM kernel (R4.3 d 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Repositories loaded.
+Package                              Arch   Version                                   Repository                Size
+Reinstalling:
+ qubes-virtgpu-vm-kernel             x86_64 7.4.0~rc4^next20261127-1.virtgpulab1.fc41 virtgpu-lab-vmkernel 684.3 MiB
+   replacing qubes-virtgpu-vm-kernel x86_64 7.4.0~rc4^next20261127-1.virtgpulab1.fc41 virtgpu-lab-vmkernel 684.3 MiB
+
+Transaction Summary:
+ Reinstalling:       1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 140 MiB. Need to download 140 MiB.
+After this operation, 0 B extra will be used (install 684 MiB, remove 684 MiB).
+[1/1] qubes-virtgpu-vm-kernel-0:7.4.0~r 100% | 398.8 MiB/s | 140.4 MiB |  00m00s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% | 398.8 MiB/s | 140.4 MiB |  00m00s
+Running transaction
+[1/4] Verify package files              100% |   2.0   B/s |   1.0   B |  00m00s
+[2/4] Prepare transaction               100% |   1.0 KiB/s |   2.0   B |  00m00s
+[3/4] Reinstalling qubes-virtgpu-vm-ker 100% | 381.7 MiB/s | 684.3 MiB |  00m02s
+[4/4] Removing qubes-virtgpu-vm-kernel- 100% | 193.0   B/s |   6.0   B |  00m00s
+Complete!
+# exit status 0
+PASS reinstall while in use succeeds; one instance, files intact
+$ dnf -y remove qubes-virtgpu-vm-kernel
+Package                  Arch   Version                                   Repository                Size
+Removing:
+ qubes-virtgpu-vm-kernel x86_64 7.4.0~rc4^next20261127-1.virtgpulab1.fc41 virtgpu-lab-vmkernel 684.3 MiB
+
+Transaction Summary:
+ Removing:           1 package
+
+After this operation, 684 MiB will be freed (install 0 B, remove 684 MiB).
+Running transaction
+[1/2] Prepare transaction               100% |  52.0   B/s |   1.0   B |  00m00s
+[2/2] Removing qubes-virtgpu-vm-kernel- 100% |  60.0   B/s |   6.0   B |  00m00s
+Complete!
+# exit status 0
+PASS removal allowed when only 7.4.0-rc4-next-20261127-virtgpu-guest2 is in use; directory gone
+RESULT PASS
+# exit status 0

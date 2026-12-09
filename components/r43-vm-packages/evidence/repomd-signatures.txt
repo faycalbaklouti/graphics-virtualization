@@ -1,0 +1,65 @@
+# 2026-12-09T07:47:52Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -e FPR=483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/dom0-fc41-vm:/repos/dom0-fc41-vm:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/vm-fc44:/repos/vm-fc44:ro localhost/lending-pkg-rpmbuild bash /check/repomd-sig.sh 
+gpg: keybox '/tmp/tmp.vtlc8H1HDA/pubring.kbx' created
+gpg: /tmp/tmp.vtlc8H1HDA/trustdb.gpg: trustdb created
+gpg: key E3CACA4E34FCB02F: public key "Qubes virtio-GPU lab packages <lab@invalid>" imported
+gpg: Total number processed: 1
+gpg:               imported: 1
+$ gpg --batch --status-fd 1 --verify /repos/dom0-fc41-vm/repodata/repomd.xml.asc /repos/dom0-fc41-vm/repodata/repomd.xml
+[GNUPG:] NEWSIG
+gpg: Signature made Wed Dec  9 07:33:39 2026 UTC
+gpg:                using RSA key 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] SIG_ID FTldUQFU+d8aj5D/u1VvXYkUyAw 2026-12-09 1796801619
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] GOODSIG E3CACA4E34FCB02F Qubes virtio-GPU lab packages <lab@invalid>
+gpg: Good signature from "Qubes virtio-GPU lab packages <lab@invalid>" [unknown]
+[GNUPG:] VALIDSIG 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 2026-12-09 1796801619 0 4 0 1 8 00 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+[GNUPG:] TRUST_UNDEFINED 0 pgp
+gpg: WARNING: This key is not certified with a trusted signature!
+gpg:          There is no indication that the signature belongs to the owner.
+Primary key fingerprint: 483A 4C3E 8D82 CED2 BA2A  33DD E3CA CA4E 34FC B02F
+# exit status 0
+PASS dom0-fc41-vm: valid signature by 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+changed bytes: 1
+$ gpg --batch --status-fd 1 --verify /scratch/dom0-fc41-vm/repomd.xml.asc /scratch/dom0-fc41-vm/repomd.xml
+[GNUPG:] NEWSIG
+gpg: Signature made Wed Dec  9 07:33:39 2026 UTC
+gpg:                using RSA key 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] BADSIG E3CACA4E34FCB02F Qubes virtio-GPU lab packages <lab@invalid>
+gpg: BAD signature from "Qubes virtio-GPU lab packages <lab@invalid>" [unknown]
+[GNUPG:] FAILURE gpg-exit 33554433
+# exit status 1
+PASS dom0-fc41-vm: one changed byte gives BADSIG
+$ gpg --batch --status-fd 1 --verify /repos/vm-fc44/repodata/repomd.xml.asc /repos/vm-fc44/repodata/repomd.xml
+[GNUPG:] NEWSIG
+gpg: Signature made Wed Dec  9 07:33:45 2026 UTC
+gpg:                using RSA key 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] SIG_ID 8hkK6Acfx5Rl/MhfKBpoDHDkQSc 2026-12-09 1796801625
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] GOODSIG E3CACA4E34FCB02F Qubes virtio-GPU lab packages <lab@invalid>
+gpg: Good signature from "Qubes virtio-GPU lab packages <lab@invalid>" [unknown]
+[GNUPG:] VALIDSIG 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 2026-12-09 1796801625 0 4 0 1 8 00 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+[GNUPG:] TRUST_UNDEFINED 0 pgp
+gpg: WARNING: This key is not certified with a trusted signature!
+gpg:          There is no indication that the signature belongs to the owner.
+Primary key fingerprint: 483A 4C3E 8D82 CED2 BA2A  33DD E3CA CA4E 34FC B02F
+# exit status 0
+PASS vm-fc44: valid signature by 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+changed bytes: 1
+$ gpg --batch --status-fd 1 --verify /scratch/vm-fc44/repomd.xml.asc /scratch/vm-fc44/repomd.xml
+[GNUPG:] NEWSIG
+gpg: Signature made Wed Dec  9 07:33:45 2026 UTC
+gpg:                using RSA key 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] KEY_CONSIDERED 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F 0
+[GNUPG:] BADSIG E3CACA4E34FCB02F Qubes virtio-GPU lab packages <lab@invalid>
+gpg: BAD signature from "Qubes virtio-GPU lab packages <lab@invalid>" [unknown]
+[GNUPG:] FAILURE gpg-exit 33554433
+# exit status 1
+PASS vm-fc44: one changed byte gives BADSIG
+RESULT PASS
+# exit status 0

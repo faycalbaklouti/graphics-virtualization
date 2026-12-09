@@ -1,0 +1,41 @@
+From 14768afb4f0e4b520d013302c399a2336f61ea32 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 09:06:44 +0000
+Subject: [PATCH] Let an upgrade that keeps the kernel directory pass the
+ removal guard
+
+Release 1's %preun skipped the guard only for a reinstall of the same NEVRA. An upgrade runs the old package's %preun with $1=1 and one instance of the old NEVRA, so it refused while a qube used the kernel or it was the default, although the new package keeps every file. Skip the guard while another installed instance owns the kernel directory; removal, and an upgrade to a package without this directory, still meet it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ spec/qubes-virtgpu-vm-kernel.spec | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/spec/qubes-virtgpu-vm-kernel.spec b/spec/qubes-virtgpu-vm-kernel.spec
+index f3046d7..c6b8fc0 100644
+--- a/spec/qubes-virtgpu-vm-kernel.spec
++++ b/spec/qubes-virtgpu-vm-kernel.spec
+@@ -70,13 +70,13 @@ sha256sum -c %{SOURCE5}
+ %preun
+ # The stock kernel-latest-qubes-vm guard: refuse to remove a VM kernel that is
+ # the default VM kernel or that a qube uses. It only reads qubes-prefs and
+-# qvm-ls. A reinstall of the same NEVRA may remove the replaced instance.
+-if [ "$1" -gt 0 ]; then
+-    nevra="%{name}-%{version}-%{release}.%{_arch}"
+-    instances="$(rpm -q "$nevra" 2>/dev/null)"
+-    if [ $? -eq 0 ] && [ "$(printf '%s\n' "$instances" | wc -l)" -gt 1 ]; then
+-        exit 0
+-    fi
++# qvm-ls. Every release of this package installs the same kernel directory, so
++# an upgrade or a reinstall keeps the kernel: while another installed package
++# instance also owns the directory, rpm leaves the shared files in place and
++# the guard does not apply. An upgrade to a package without this directory
++# still meets the guard.
++if [ "$1" -gt 0 ] && [ "$(rpm -qf %{kdir} 2>/dev/null | wc -l)" -gt 1 ]; then
++    exit 0
+ fi
+ 
+ if [ "$(qubes-prefs -g default-kernel)" == "%{kver}" ]; then
+-- 
+2.47.3
+

@@ -1,0 +1,15 @@
+# 2026-12-09T07:47:53Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/pkg/builder/check:/pkgcheck:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/dom0-fc41-vm:/repo:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/build:/unsigned/r43-vm/build:ro localhost/lending-pkg-dom0check bash /pkgcheck/receive-replica.sh 
+$ rpm -q qubes-rpm-oxide rpm
+qubes-rpm-oxide-0.2.9-1.fc41.x86_64
+rpm-4.20.1-1.fc41.x86_64
+negative sample, key not imported: REJECT rpmcanon qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm: Error canonicalizing file: No key available!
+$ rpmkeys --import /key/RPM-GPG-KEY-virtgpu-lab
+# exit status 0
+ACCEPT qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm
+negative sample, unsigned: REJECT rpmcanon qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-1.virtgpulab1.fc41.x86_64.rpm: Error canonicalizing file: header not signed
+negative control, published RPMs rejected before the key import: 1 of 1
+published RPMs accepted after the key import: 1 of 1
+negative control, unsigned build outputs rejected: 1 of 1
+RESULT PASS
+# exit status 0

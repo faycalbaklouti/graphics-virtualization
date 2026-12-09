@@ -1,0 +1,123 @@
+# 2026-12-09T07:47:52Z
+# command: podman run --network=none --rm --pull=never --cpus 6 --memory 12g -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/bin/check:/check:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/RPM-GPG-KEY-virtgpu-lab:/key/RPM-GPG-KEY-virtgpu-lab:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/vm-fc44:/home/user/QubesIncoming/dom0/vm-fc44:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/r43-vm/repo/virtgpu-lab-vm.repo:/in/virtgpu-lab-vm.repo:ro registry.fedoraproject.org/fedora:44 bash /check/dnf.sh virtgpu-lab-vm 
+dnf5-5.4.9.0-1.fc44.x86_64
+rpm-6.0.2-1.fc44.x86_64
+librepo-1.22.1-1.fc44.x86_64
+[virtgpu-lab-vm]
+name=Qubes virtio-GPU lab Mesa (Fedora 44 template)
+baseurl=file:///home/user/QubesIncoming/dom0/vm-fc44
+enabled=0
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+metadata_expire=0
+skip_if_unavailable=False
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vm repo info virtgpu-lab-vm
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   5.6 KiB |  00m00s
+Repositories loaded.
+Repo ID              : virtgpu-lab-vm
+Name                 : Qubes virtio-GPU lab Mesa (Fedora 44 template)
+Status               : enabled
+Priority             : 99
+Cost                 : 1000
+Type                 : available
+Metadata expire      : Instant (last: 2026-12-09 07:47:53)
+Skip if unavailable  : false
+Config file          : /scratch/repos.d/virtgpu-lab-vm.repo
+URLs                 : 
+  Base URL           : file:///home/user/QubesIncoming/dom0/vm-fc44
+OpenPGP              : 
+  Keys               : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+  Verify repodata    : true
+  Verify packages    : true
+Repodata info        : 
+  Available packages : 13
+  Total packages     : 13
+  Size               : 70.6 MiB
+  Revision           : 1796801625
+  Updated            : 2026-12-09 07:33:45
+
+# exit status 0
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vm repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   5.5 MiB/s |   5.6 KiB |  00m00s
+Repositories loaded.
+mesa-dri-drivers-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-dxil-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-filesystem-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libEGL-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libEGL-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libGL-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libGL-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libOpenCL-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libOpenCL-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libTeflon-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libgbm-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libgbm-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-vulkan-drivers-0:26.2.8-1.fc44.amdvirtio1.x86_64
+# exit status 0
+repoquery lists 13 packages; published RPM files 13; identical sets: yes
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vm --setopt=virtgpu-lab-vm.baseurl=file:///scratch/copy repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   5.5 MiB/s |   5.6 KiB |  00m00s
+Repositories loaded.
+mesa-dri-drivers-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-dxil-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-filesystem-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libEGL-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libEGL-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libGL-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libGL-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libOpenCL-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libOpenCL-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libTeflon-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libgbm-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-libgbm-devel-0:26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-vulkan-drivers-0:26.2.8-1.fc44.amdvirtio1.x86_64
+# exit status 0
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vm --setopt=virtgpu-lab-vm.baseurl=file:///scratch/tampered repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.4 KiB |  00m00s
+Importing OpenPGP key 0x34FCB02F:
+ UserID     : "Qubes virtio-GPU lab packages <lab@invalid>"
+ Fingerprint: 483A4C3E8D82CED2BA2A33DDE3CACA4E34FCB02F
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.4 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Bad PGP signature
+Failed to download metadata (baseurl: "file:///scratch/tampered") for repository "virtgpu-lab-vm": repomd.xml GPG signature verification error: Bad PGP signature
+# exit status 1
+$ dnf -y --setopt=reposdir=/scratch/repos.d --repo=virtgpu-lab-vm --setopt=virtgpu-lab-vm.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-10-primary repoquery
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0x4EBFC273:
+ UserID     : "Fedora (10) <fedora@fedoraproject.org>"
+ Fingerprint: 61A8ABE091FF9FBBF4B07709BF226FCC4EBFC273
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-10-primary
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.3 KiB |  00m00s
+>>> repomd.xml GPG signature verification error: Signing key not found
+Failed to download metadata (baseurl: "file:///home/user/QubesIncoming/dom0/vm-fc44") for repository "virtgpu-lab-vm": repomd.xml GPG signature verification error: Signing key not found
+# exit status 1
+summary: info rc=0; query rc=0 identical=yes; copy rc=0; tampered rc=1 (mentions signature: yes); wrong key rc=1
+RESULT PASS
+# exit status 0
