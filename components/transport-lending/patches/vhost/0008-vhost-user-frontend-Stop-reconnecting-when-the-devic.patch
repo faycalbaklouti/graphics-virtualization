@@ -1,0 +1,168 @@
+From c5d6b61b5ae200d04a22816b207465b98d594982 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:58:11 +0000
+Subject: [PATCH 08/24] vhost-user-frontend: Stop reconnecting when the device
+ is stopped
+
+When the backend goes away, the vhost-user thread tries to connect to
+it again for a minute. It did not look at its kill event meanwhile, so
+a reset or a removal of the device waited for that minute to pass, and
+the thread could connect to a new backend at the same socket path after
+the device was gone.
+
+Give connect_vhost_user() an event that stops the retries, and pass the
+kill event of the thread when it reconnects. The retries still end
+after a minute.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs     |  9 +++--
+ .../vhost-user-frontend/src/vhost_user/mod.rs | 17 +++++++++-
+ .../src/vhost_user/vu_common_ctrl.rs          | 34 ++++++++++++++-----
+ 3 files changed, 49 insertions(+), 11 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index 963b7a3..6ec626c 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -96,8 +96,13 @@ impl Generic {
+     ) -> Result<Generic> {
+         let num_queues = vu_cfg.num_queues;
+ 
+-        let vu =
+-            VhostUserHandle::connect_vhost_user(false, &vu_cfg.socket, num_queues as u64, false)?;
++        let vu = VhostUserHandle::connect_vhost_user(
++            false,
++            &vu_cfg.socket,
++            num_queues as u64,
++            false,
++            None,
++        )?;
+         let device_features = vu.device_features()?;
+ 
+         Ok(Generic {
+diff --git a/crates/vhost-user-frontend/src/vhost_user/mod.rs b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+index c88dd9c..aec76f7 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -242,6 +242,7 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+             &self.socket_path,
+             self.queues.len() as u64,
+             true,
++            Some(&self.kill_evt),
+         )
+         .map_err(|e| {
+             EpollHelperError::IoError(std::io::Error::new(
+@@ -651,6 +652,7 @@ impl VhostUserCommon {
+             &self.socket_path,
+             self.vu_num_queues as u64,
+             false,
++            None,
+         )?;
+ 
+         vu.set_protocol_features_vhost_user(acked_features, self.acked_protocol_features)?;
+@@ -984,7 +986,7 @@ mod tests {
+         let path = path.to_str().unwrap();
+         // Stands for the backend: the connection is never used.
+         let _listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+-        let vu = VhostUserHandle::connect_vhost_user(false, path, 1, false).unwrap();
++        let vu = VhostUserHandle::connect_vhost_user(false, path, 1, false, None).unwrap();
+ 
+         let recorder = Arc::new(Recorder::default());
+         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+@@ -1033,4 +1035,17 @@ mod tests {
+         assert_eq!(*recorder.0.lock().unwrap(), [(0, 0x1000)]);
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
++
++    #[test]
++    fn connecting_ends_when_the_device_is_stopped() {
++        let stop = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++        stop.write(1).unwrap();
++        let (done, failed) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            let path = "/nonexistent/vhost-user-frontend.sock";
++            let connected = VhostUserHandle::connect_vhost_user(false, path, 1, false, Some(&stop));
++            done.send(connected.is_err())
++        });
++        assert_eq!(failed.recv_timeout(Duration::from_secs(10)), Ok(true));
++    }
+ }
+diff --git a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 9f87326..b8a1c72 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -28,6 +28,26 @@ use virtio_queue::{desc::Descriptor, Queue, QueueT};
+ use vm_memory::{Address, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
+ use vmm_sys_util::eventfd::EventFd;
+ 
++/// Waits for `timeout`, or less if `stop` is signalled meanwhile, and returns whether it was.
++/// The signal stays for the next one who waits for it.
++fn signalled(stop: Option<&EventFd>, timeout: Duration) -> bool {
++    let stop = match stop {
++        Some(stop) => stop,
++        None => {
++            sleep(timeout);
++            return false;
++        }
++    };
++    let mut fds = [libc::pollfd {
++        fd: stop.as_raw_fd(),
++        events: libc::POLLIN,
++        revents: 0,
++    }];
++    // SAFETY: poll() reads and writes the one pollfd of fds, which outlives the call.
++    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, timeout.as_millis() as libc::c_int) };
++    ready > 0 && fds[0].revents & libc::POLLIN != 0
++}
++
+ // Size of a dirty page for vhost-user.
+ #[cfg(not(feature = "xen"))]
+ const VHOST_LOG_PAGE: u64 = 0x1000;
+@@ -343,11 +363,14 @@ impl VhostUserHandle {
+         )
+     }
+ 
++    /// Connects to the backend at `socket_path`. As a client, it tries again for a minute, or
++    /// until `stop` is signalled.
+     pub fn connect_vhost_user(
+         server: bool,
+         socket_path: &str,
+         num_queues: u64,
+         unlink_socket: bool,
++        stop: Option<&EventFd>,
+     ) -> Result<Self> {
+         if server {
+             if unlink_socket {
+@@ -372,7 +395,7 @@ impl VhostUserHandle {
+         } else {
+             let now = Instant::now();
+ 
+-            // Retry connecting for a full minute
++            // Retry connecting for a full minute, unless stopped first.
+             let err = loop {
+                 let err = match Frontend::connect(socket_path, num_queues) {
+                     Ok(m) => {
+@@ -389,17 +412,12 @@ impl VhostUserHandle {
+                     }
+                     Err(e) => e,
+                 };
+-                sleep(Duration::from_millis(100));
+-
+-                if now.elapsed().as_secs() >= 60 {
++                if signalled(stop, Duration::from_millis(100)) || now.elapsed().as_secs() >= 60 {
+                     break err;
+                 }
+             };
+ 
+-            error!(
+-                "Failed connecting the backend after trying for 1 minute: {:?}",
+-                err
+-            );
++            error!("Failed connecting the backend: {:?}", err);
+             Err(Error::VhostUserConnect)
+         }
+     }
+-- 
+2.47.3
+

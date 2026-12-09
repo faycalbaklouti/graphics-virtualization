@@ -1,0 +1,414 @@
+From 28df707871d2db238ee0c8b8d790fbdc26dffd3f Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:02:21 +0000
+Subject: [PATCH 17/35] End the session when the frontend does not answer a
+ request
+
+The worker waited without end for the frontend's answer to each
+SHMEM_MAP and SHMEM_UNMAP. A frontend that kept the backend request
+channel open but never answered stopped the worker for good, and the
+guest's GPU with it.
+
+Give the channel a receive deadline of 5 seconds. A request that gets no
+answer from the frontend, in time or at all, leaves the channel
+unusable, since a late answer would be taken for the answer to the next
+request: mark the channel failed and end the session by closing the
+connection to the frontend. The server then stops its workers and
+exits with an error. A refusal from the frontend is an answer and ends
+nothing.
+
+The renderer sends its requests through the trait that the channel
+implements, instead of through vhost's Backend.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs       | 157 +++++++++++++++++++++++++--
+ vhost-device-gpu/src/lib.rs          |   8 ++
+ vhost-device-gpu/src/renderer.rs     |  14 ++-
+ vhost-device-gpu/tests/vhost_user.rs |  33 +++++-
+ 4 files changed, 197 insertions(+), 15 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 702e37d..08c6ed6 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -40,12 +40,16 @@ macro_rules! handle_adapter {
+ use std::{
+     cell::RefCell,
+     io::{self, Result as IoResult},
+-    os::fd::AsRawFd,
++    os::{
++        fd::{AsRawFd, BorrowedFd},
++        unix::net::UnixStream,
++    },
+     sync::{
+         self,
+         mpsc::{sync_channel, SyncSender},
+         Arc, Mutex,
+     },
++    time::Duration,
+ };
+ #[cfg(feature = "xen")]
+ use std::{fs::File, os::fd::OwnedFd};
+@@ -54,10 +58,14 @@ use log::{debug, info, trace, warn};
+ use rutabaga_gfx::RutabagaFence;
+ use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+-    message::{VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserVirtioFeatures},
+-    Backend,
++    message::{
++        VhostUserMMap, VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserVirtioFeatures,
++    },
++    Backend, Error as VhostUserError, HandlerResult, VhostUserFrontendReqHandler,
++};
++use vhost_user_backend::{
++    ShutdownHandle, VhostUserBackend, VringEpollHandler, VringRwLock, VringT,
+ };
+-use vhost_user_backend::{VhostUserBackend, VringEpollHandler, VringRwLock, VringT};
+ use virtio_bindings::{
+     bindings::{
+         virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_RING_RESET, VIRTIO_F_VERSION_1},
+@@ -149,17 +157,102 @@ impl From<Error> for io::Error {
+ #[derive(Clone)]
+ struct VhostUserGpuBackendInner {
+     event_idx_enabled: bool,
+-    backend: Option<Backend>,
++    backend: Option<Channel>,
+     mem: Option<GuestMemoryAtomic<GuestMemoryMmap>>,
+     acked_features: u64,
+ }
+ 
++/// How long the frontend may take to answer a request on the backend request channel.
++const REPLY_DEADLINE: Duration = Duration::from_secs(5);
++
++/// The session with the frontend, which ends early when the frontend stops answering requests.
++#[derive(Default)]
++struct Session(Mutex<SessionState>);
++
++#[derive(Default)]
++struct SessionState {
++    /// Closes the connection to the frontend.
++    connection: Option<ShutdownHandle>,
++    /// Why the session ended early, if it did.
++    lost_frontend: Option<io::Error>,
++}
++
++impl Session {
++    fn connected(&self, connection: ShutdownHandle) {
++        let mut state = self.0.lock().unwrap();
++        if state.lost_frontend.is_some() {
++            connection.shutdown();
++        }
++        state.connection = Some(connection);
++    }
++
++    fn lose_frontend(&self, error: io::Error) {
++        let mut state = self.0.lock().unwrap();
++        if let Some(connection) = &state.connection {
++            connection.shutdown();
++        }
++        state.lost_frontend.get_or_insert(error);
++    }
++}
++
++/// The backend request channel. A request that the frontend does not answer, in time or at all,
++/// leaves the channel unusable and ends the session.
++#[derive(Clone)]
++struct Channel {
++    backend: Backend,
++    session: Arc<Session>,
++}
++
++impl Channel {
++    fn request(&self, request: impl FnOnce(&Backend) -> HandlerResult<u64>) -> HandlerResult<u64> {
++        let result = request(&self.backend);
++        if let Err(e) = &result {
++            if lost_frontend(e) {
++                // A late answer would be taken for the answer to the next request.
++                self.backend.set_failed(libc::EIO);
++                self.session
++                    .lose_frontend(io::Error::new(e.kind(), e.to_string()));
++            }
++        }
++        result
++    }
++}
++
++impl VhostUserFrontendReqHandler for Channel {
++    fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
++        self.request(|backend| backend.shmem_map(req, fd))
++    }
++
++    fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
++        self.request(|backend| backend.shmem_unmap(req))
++    }
++}
++
++/// Whether a failed request leaves the backend request channel unusable: the frontend did not
++/// answer it, in time or with an answer to it. A refusal is an answer, and a request that was
++/// never sent leaves the channel as it was.
++fn lost_frontend(error: &io::Error) -> bool {
++    error
++        .get_ref()
++        .and_then(|e| e.downcast_ref::<VhostUserError>())
++        .is_some_and(|e| !matches!(e, VhostUserError::FrontendInternalError))
++}
++
++/// Ends each receive on the backend request channel after `timeout`.
++fn set_receive_timeout(backend: &Backend, timeout: Duration) -> IoResult<()> {
++    // SAFETY: `backend` keeps its socket open while it is borrowed here.
++    let socket = unsafe { BorrowedFd::borrow_raw(backend.as_raw_fd()) };
++    // The timeout belongs to the socket, which the copy shares.
++    UnixStream::from(socket.try_clone_to_owned()?).set_read_timeout(Some(timeout))
++}
++
+ pub struct VhostUserGpuBackend {
+     inner: Mutex<VhostUserGpuBackendInner>,
+     virtio_cfg: VirtioGpuConfig,
+     gpu_config: GpuConfig,
+     exit_consumer: EventConsumer,
+     exit_notifier: EventNotifier,
++    session: Arc<Session>,
+     // this uses sync::Weak to avoid a reference cycle
+     epoll_handler: Mutex<sync::Weak<VringEpollHandler<Arc<Self>>>>,
+     poll_event_fd: Mutex<Option<EventFd>>,
+@@ -191,6 +284,7 @@ impl VhostUserGpuBackend {
+             gpu_config,
+             exit_consumer,
+             exit_notifier,
++            session: Arc::default(),
+             epoll_handler: Mutex::new(sync::Weak::new()),
+             poll_event_fd: Mutex::new(None),
+             started: Mutex::new(None),
+@@ -211,6 +305,16 @@ impl VhostUserGpuBackend {
+         *handler = Arc::downgrade(&epoll_handlers[0]);
+     }
+ 
++    /// Ends the session through `connection` when the frontend stops answering requests.
++    pub fn set_connection(&self, connection: ShutdownHandle) {
++        self.session.connected(connection);
++    }
++
++    /// Why the session ended early, if the frontend stopped answering requests.
++    pub fn lost_frontend(&self) -> Option<io::Error> {
++        self.session.0.lock().unwrap().lost_frontend.take()
++    }
++
+     /// Ends the worker threads, as VhostUserDaemon::serve() does once the frontend is gone.
+     pub fn stop_workers(&self) {
+         if let Err(e) = self.exit_notifier.notify() {
+@@ -249,7 +353,7 @@ impl VhostUserGpuBackend {
+ impl VhostUserGpuBackendInner {
+     fn process_gpu_command(
+         renderer: &mut Renderer,
+-        backend: Option<&Backend>,
++        backend: Option<&dyn VhostUserFrontendReqHandler>,
+         mem: &GuestMemoryMmap,
+         hdr: virtio_gpu_ctrl_hdr,
+         cmd: GpuCommand,
+@@ -403,7 +507,9 @@ impl VhostUserGpuBackendInner {
+                 let cmd_name = gpu_cmd.command_name();
+                 let response_result = Self::process_gpu_command(
+                     renderer,
+-                    self.backend.as_ref(),
++                    self.backend
++                        .as_ref()
++                        .map(|channel| channel as &dyn VhostUserFrontendReqHandler),
+                     &mem,
+                     ctrl_hdr,
+                     gpu_cmd,
+@@ -723,7 +829,15 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         // every request waits for the answer. vhost-user-backend asks for answers only when
+         // REPLY_ACK was negotiated, and it does not tell the backend whether it was.
+         backend.set_reply_ack_flag(true);
+-        self.inner.lock().unwrap().backend = Some(backend);
++        // A frontend that does not answer must not stop the worker for good.
++        if let Err(e) = set_receive_timeout(&backend, REPLY_DEADLINE) {
++            warn!("Failed to set a deadline for the frontend's answers: {e}");
++            backend.set_failed(libc::EIO);
++        }
++        self.inner.lock().unwrap().backend = Some(Channel {
++            backend,
++            session: self.session.clone(),
++        });
+     }
+ 
+     fn get_config(&self, offset: u32, size: u32) -> Vec<u8> {
+@@ -969,4 +1083,31 @@ mod tests {
+         // The server saw the frontend's refusal, so it waited for the answer.
+         assert!(unmap.join().unwrap().is_err());
+     }
++
++    #[test]
++    fn the_frontend_has_a_deadline_for_its_answers() {
++        let (ours, _theirs) = UnixStream::pair().unwrap();
++        let probe = ours.try_clone().unwrap();
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        dev.set_backend_req_fd(Backend::from_stream(ours));
++        assert_eq!(probe.read_timeout().unwrap(), Some(REPLY_DEADLINE));
++    }
++
++    #[test]
++    fn only_a_request_without_an_answer_loses_the_frontend() {
++        let lost = |e: VhostUserError| lost_frontend(&e.into());
++        assert!(!lost(VhostUserError::FrontendInternalError));
++        let timeout = io::Error::from_raw_os_error(libc::EAGAIN);
++        assert!(lost(VhostUserError::SocketRetry(timeout)));
++        assert!(lost(VhostUserError::PartialMessage));
++        assert!(lost(VhostUserError::Disconnected));
++        // A request that was refused before it was sent.
++        assert!(!lost_frontend(&io::Error::other(
++            "SHMEM feature not negotiated"
++        )));
++    }
+ }
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 7d85ed0..de6653c 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -319,6 +319,8 @@ pub enum StartError {
+     CouldNotNotify(io::Error),
+     #[error("Fatal error: {0}")]
+     ServeFailed(vhost_user_backend::Error),
++    #[error("The frontend did not answer a request: {0}")]
++    LostFrontend(io::Error),
+ }
+ 
+ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartError> {
+@@ -344,8 +346,14 @@ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartE
+     daemon
+         .start(&mut listener)
+         .map_err(StartError::ServeFailed)?;
++    if let Some(connection) = daemon.shutdown_handle() {
++        backend.set_connection(connection);
++    }
+     let result = daemon.wait();
+     backend.stop_workers();
++    if let Some(e) = backend.lost_frontend() {
++        return Err(StartError::LostFrontend(e));
++    }
+     // As VhostUserDaemon::serve(): a frontend that went away is no error.
+     match result {
+         Ok(())
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index b899d3e..5bde069 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -25,7 +25,7 @@ use rutabaga_gfx::{
+ use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+     message::{VhostUserMMap, VhostUserMMapFlags},
+-    Backend, VhostUserFrontendReqHandler,
++    VhostUserFrontendReqHandler,
+ };
+ use vhost_user_backend::{VringRwLock, VringT as _};
+ use virtio_bindings::virtio_gpu::{
+@@ -257,7 +257,7 @@ impl Renderer {
+ 
+     pub fn unref_resource(
+         &mut self,
+-        backend: Option<&Backend>,
++        backend: Option<&dyn VhostUserFrontendReqHandler>,
+         resource_id: u32,
+     ) -> VirtioGpuResult {
+         let mapped = self
+@@ -513,7 +513,7 @@ impl Renderer {
+ 
+     pub fn resource_map_blob(
+         &mut self,
+-        backend: &Backend,
++        backend: &dyn VhostUserFrontendReqHandler,
+         resource_id: u32,
+         offset: u64,
+     ) -> VirtioGpuResult {
+@@ -556,7 +556,11 @@ impl Renderer {
+         })
+     }
+ 
+-    pub fn resource_unmap_blob(&mut self, backend: &Backend, resource_id: u32) -> VirtioGpuResult {
++    pub fn resource_unmap_blob(
++        &mut self,
++        backend: &dyn VhostUserFrontendReqHandler,
++        resource_id: u32,
++    ) -> VirtioGpuResult {
+         let resource = self
+             .resources
+             .get_mut(&resource_id)
+@@ -623,7 +627,7 @@ mod tests {
+         RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM, RUTABAGA_CAPSET_VIRGL2,
+         RUTABAGA_MAP_ACCESS_WRITE,
+     };
+-    use vhost::vhost_user::{FrontendReqHandler, HandlerResult};
++    use vhost::vhost_user::{Backend, FrontendReqHandler, HandlerResult};
+     use virtio_bindings::virtio_gpu::{
+         VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE, VIRTIO_GPU_BLOB_MEM_GUEST,
+     };
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 76230c7..5e82740 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -13,7 +13,7 @@ use std::{
+         fd::{AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd},
+         unix::{fs::FileExt as _, net::UnixDatagram},
+     },
+-    process::{Child, Command, Stdio},
++    process::{Child, Command, ExitStatus, Stdio},
+     sync::{mpsc, Arc, Mutex},
+     thread,
+     time::{Duration, Instant},
+@@ -397,6 +397,17 @@ impl FrontendDouble {
+         self.server.try_wait().unwrap().is_none()
+     }
+ 
++    /// The server's exit status, if it exits within `timeout`.
++    fn exit_status(&mut self, timeout: Duration) -> Option<ExitStatus> {
++        let pid = libc::c_long::from(self.server.id());
++        // SAFETY: pidfd_open() takes a process id and flags, and returns a new descriptor.
++        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
++        assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
++        // SAFETY: nothing else owns the new descriptor.
++        let pidfd = unsafe { OwnedFd::from_raw_fd(i32::try_from(fd).unwrap()) };
++        readable(&pidfd, timeout).then(|| self.server.wait().unwrap())
++    }
++
+     fn log(&self) -> String {
+         fs::read_to_string(self.dir.path().join("server.log")).unwrap_or_default()
+     }
+@@ -487,7 +498,8 @@ fn the_server_answers_the_frontend_while_a_request_waits() {
+     let waits = frontend.channel.has_request(STEP);
+     assert!(waits, "no SHMEM_MAP came\n{}", frontend.log());
+     // Neither GET_CONFIG, which reads the device's configuration, nor SET_FEATURES, which records
+-    // the acked features, may wait for the worker.
++    // the acked features, may wait for the worker. The bound is shorter than the server's 5-second
++    // deadline for the frontend's answers.
+     let mut vu = frontend.vu.clone();
+     let (tx, rx) = mpsc::channel();
+     thread::spawn(move || {
+@@ -506,3 +518,20 @@ fn the_server_answers_the_frontend_while_a_request_waits() {
+     assert_eq!(frontend.channel.requests.0.lock().unwrap().maps.len(), 1);
+     assert!(frontend.running(), "{}", frontend.log());
+ }
++
++/// A frontend that never answers a request ends the session once the server's 5-second deadline
++/// has passed: the server stops waiting and exits.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn a_frontend_that_never_answers_ends_the_session() {
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    frontend.native_context(1, 1);
++    frontend.send(&map_blob(1, 0), MAP_INFO_LEN);
++    let waits = frontend.channel.has_request(STEP);
++    assert!(waits, "no SHMEM_MAP came\n{}", frontend.log());
++    let Some(status) = frontend.exit_status(Duration::from_secs(30)) else {
++        panic!("the server still waits\n{}", frontend.log());
++    };
++    assert_eq!(status.code(), Some(1), "{}", frontend.log());
++}
+-- 
+2.47.3
+

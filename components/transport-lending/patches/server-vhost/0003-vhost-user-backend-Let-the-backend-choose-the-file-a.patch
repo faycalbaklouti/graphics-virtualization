@@ -1,0 +1,261 @@
+From 69568b21edda21bca0dc630527352f643a328370 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:41:27 +0000
+Subject: [PATCH 03/10] vhost-user-backend: Let the backend choose the file a
+ region is mapped through
+
+The handler maps every region of a SET_MEM_TABLE or ADD_MEM_REG request
+through the file that the frontend sent for it, publishes the new
+memory to the vrings, and only then calls update_memory(). A backend
+that must not map memory through the frontend's files, for example one
+that maps Xen grants only through a grant device that it was given
+itself, can refuse the memory only after it was mapped, and while the
+vrings may already use it.
+
+Add VhostUserBackend::memory_region_file(), called with each region and
+the frontend's file before any region of the request is mapped. It
+returns the file to map the region through, by default the frontend's,
+or an error that refuses the request.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md   |  4 ++
+ vhost-user-backend/src/backend.rs | 56 +++++++++++++++++++++++-
+ vhost-user-backend/src/handler.rs | 71 +++++++++++++++++++++++++++++++
+ 3 files changed, 129 insertions(+), 2 deletions(-)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index 3d8813e..65bda24 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -3,6 +3,10 @@
+ ## [Unreleased]
+ 
+ ### Added
++- `VhostUserBackend::memory_region_file()` lets a backend refuse a region of guest memory, or
++  choose the file that the region is mapped through, before any region of a SET_MEM_TABLE or
++  ADD_MEM_REG request is mapped.
++
+ ### Changed
+ ### Deprecated
+ ### Fixed
+diff --git a/vhost-user-backend/src/backend.rs b/vhost-user-backend/src/backend.rs
+index cc7232c..dfffb5a 100644
+--- a/vhost-user-backend/src/backend.rs
++++ b/vhost-user-backend/src/backend.rs
+@@ -24,8 +24,8 @@ use std::ops::Deref;
+ use std::sync::{Arc, Mutex, RwLock};
+ 
+ use vhost::vhost_user::message::{
+-    VhostTransferStateDirection, VhostTransferStatePhase, VhostUserProtocolFeatures,
+-    VhostUserShMemConfig, VhostUserSharedMsg,
++    VhostTransferStateDirection, VhostTransferStatePhase, VhostUserMemoryRegion,
++    VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserSharedMsg,
+ };
+ use vhost::vhost_user::Backend;
+ use vm_memory::bitmap::Bitmap;
+@@ -84,6 +84,18 @@ pub trait VhostUserBackend: Send + Sync {
+         Ok(())
+     }
+ 
++    /// Choose the file through which a region of guest memory is mapped.
++    ///
++    /// Called with each region of a SET_MEM_TABLE or ADD_MEM_REG request and the file that the
++    /// frontend sent for it, before any region of the request is mapped. An error refuses the
++    /// request. A backend can map a region through a file of its own, for example a Xen grant
++    /// device that it opened, instead of through the frontend's.
++    ///
++    /// A default implementation is provided, which maps the region through the frontend's file.
++    fn memory_region_file(&self, _region: &VhostUserMemoryRegion, file: File) -> Result<File> {
++        Ok(file)
++    }
++
+     /// Update guest memory regions.
+     fn update_memory(&self, mem: GM<Self::Bitmap>) -> Result<()>;
+ 
+@@ -234,6 +246,18 @@ pub trait VhostUserBackendMut: Send + Sync {
+         Ok(())
+     }
+ 
++    /// Choose the file through which a region of guest memory is mapped.
++    ///
++    /// Called with each region of a SET_MEM_TABLE or ADD_MEM_REG request and the file that the
++    /// frontend sent for it, before any region of the request is mapped. An error refuses the
++    /// request. A backend can map a region through a file of its own, for example a Xen grant
++    /// device that it opened, instead of through the frontend's.
++    ///
++    /// A default implementation is provided, which maps the region through the frontend's file.
++    fn memory_region_file(&self, _region: &VhostUserMemoryRegion, file: File) -> Result<File> {
++        Ok(file)
++    }
++
+     /// Update guest memory regions.
+     fn update_memory(&mut self, mem: GM<Self::Bitmap>) -> Result<()>;
+ 
+@@ -378,6 +402,10 @@ impl<T: VhostUserBackend> VhostUserBackend for Arc<T> {
+         self.deref().set_config(offset, buf)
+     }
+ 
++    fn memory_region_file(&self, region: &VhostUserMemoryRegion, file: File) -> Result<File> {
++        self.deref().memory_region_file(region, file)
++    }
++
+     fn update_memory(&self, mem: GM<Self::Bitmap>) -> Result<()> {
+         self.deref().update_memory(mem)
+     }
+@@ -471,6 +499,10 @@ impl<T: VhostUserBackendMut> VhostUserBackend for Mutex<T> {
+         self.lock().unwrap().set_config(offset, buf)
+     }
+ 
++    fn memory_region_file(&self, region: &VhostUserMemoryRegion, file: File) -> Result<File> {
++        self.lock().unwrap().memory_region_file(region, file)
++    }
++
+     fn update_memory(&self, mem: GM<Self::Bitmap>) -> Result<()> {
+         self.lock().unwrap().update_memory(mem)
+     }
+@@ -567,6 +599,10 @@ impl<T: VhostUserBackendMut> VhostUserBackend for RwLock<T> {
+         self.write().unwrap().set_config(offset, buf)
+     }
+ 
++    fn memory_region_file(&self, region: &VhostUserMemoryRegion, file: File) -> Result<File> {
++        self.read().unwrap().memory_region_file(region, file)
++    }
++
+     fn update_memory(&self, mem: GM<Self::Bitmap>) -> Result<()> {
+         self.write().unwrap().update_memory(mem)
+     }
+@@ -637,6 +673,10 @@ pub mod tests {
+         event_idx: bool,
+         acked_features: u64,
+         exit_event_fds: Vec<(EventConsumer, EventNotifier)>,
++        /// The file that memory regions are mapped through instead of the frontend's.
++        pub region_file: Option<File>,
++        /// Whether memory regions are refused.
++        pub refuse_regions: bool,
+     }
+ 
+     impl MockVhostBackend {
+@@ -646,6 +686,8 @@ pub mod tests {
+                 event_idx: false,
+                 acked_features: 0,
+                 exit_event_fds: vec![],
++                region_file: None,
++                refuse_regions: false,
+             };
+ 
+             // Create a event_fd for each thread. We make it NONBLOCKing in
+@@ -715,6 +757,16 @@ pub mod tests {
+             Ok(())
+         }
+ 
++        fn memory_region_file(&self, _region: &VhostUserMemoryRegion, file: File) -> Result<File> {
++            if self.refuse_regions {
++                return Err(std::io::ErrorKind::InvalidInput.into());
++            }
++            match &self.region_file {
++                Some(own) => own.try_clone(),
++                None => Ok(file),
++            }
++        }
++
+         fn update_memory(&mut self, _atomic_mem: GuestMemoryAtomic<GuestMemoryMmap>) -> Result<()> {
+             Ok(())
+         }
+diff --git a/vhost-user-backend/src/handler.rs b/vhost-user-backend/src/handler.rs
+index 0a7969b..c687d0c 100644
+--- a/vhost-user-backend/src/handler.rs
++++ b/vhost-user-backend/src/handler.rs
+@@ -337,6 +337,15 @@ where
+         let mut regions = Vec::new();
+         let mut mappings: Vec<AddrMapping> = Vec::new();
+ 
++        // The backend may refuse a region, or choose another file to map it through: ask about
++        // every region before any is mapped.
++        let files = ctx
++            .iter()
++            .zip(files)
++            .map(|(region, file)| self.backend.memory_region_file(region, file))
++            .collect::<io::Result<Vec<_>>>()
++            .map_err(VhostUserError::ReqHandlerError)?;
++
+         for (region, file) in ctx.iter().zip(files) {
+             let guest_region = GuestRegionMmap::new(
+                 region.mmap_region(file)?,
+@@ -619,6 +628,10 @@ where
+         region: &VhostUserSingleMemoryRegion,
+         file: File,
+     ) -> VhostUserResult<()> {
++        let file = self
++            .backend
++            .memory_region_file(region, file)
++            .map_err(VhostUserError::ReqHandlerError)?;
+         let guest_region = Arc::new(
+             GuestRegionMmap::new(
+                 region.mmap_region(file)?,
+@@ -868,4 +881,62 @@ mod tests {
+         let events = backend.lock().unwrap().events();
+         assert_eq!(events, 1, "Backend SHOULD have been kicked after enabling");
+     }
++
++    #[test]
++    fn test_backend_chooses_the_file_of_a_region() {
++        use std::io::Write;
++        use vm_memory::Bytes;
++        use vmm_sys_util::tempfile::TempFile;
++
++        let file = |content: &[u8]| {
++            let mut file = TempFile::new().unwrap().into_file();
++            file.write_all(content).unwrap();
++            file.set_len(0x2000).unwrap();
++            file
++        };
++        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::<()>::new());
++        let backend = Arc::new(Mutex::new(MockVhostBackend::new()));
++        let mut handler = VhostUserHandler::new(backend.clone(), mem.clone()).unwrap();
++        #[cfg(not(feature = "xen"))]
++        let (table, added, refused) = (
++            VhostUserMemoryRegion::new(0x100000, 0x1000, 0x100000, 0),
++            VhostUserSingleMemoryRegion::new(0x200000, 0x1000, 0x200000, 0x1000),
++            VhostUserSingleMemoryRegion::new(0x300000, 0x1000, 0x300000, 0),
++        );
++        #[cfg(feature = "xen")]
++        let (table, added, refused) = (
++            VhostUserMemoryRegion::with_xen(0x100000, 0x1000, 0x100000, 0, 0, 0),
++            VhostUserSingleMemoryRegion::new(0x200000, 0x1000, 0x200000, 0x1000, 0, 0),
++            VhostUserSingleMemoryRegion::new(0x300000, 0x1000, 0x300000, 0, 0, 0),
++        );
++
++        // The backend maps the regions through a file of its own: the frontend's file,
++        // /dev/null, cannot be mapped at all.
++        backend.lock().unwrap().region_file = Some(file(b"backend"));
++        handler
++            .set_mem_table(&[table], vec![File::open("/dev/null").unwrap()])
++            .unwrap();
++        handler
++            .add_mem_region(&added, File::open("/dev/null").unwrap())
++            .unwrap();
++        let mut start = [0; 7];
++        mem.memory()
++            .read_slice(&mut start, GuestAddress(0x100000))
++            .unwrap();
++        assert_eq!(&start, b"backend");
++
++        // Refused regions are not mapped, although the frontend's file could be.
++        backend.lock().unwrap().refuse_regions = true;
++        handler
++            .set_mem_table(&[table], vec![file(b"frontend")])
++            .unwrap_err();
++        handler
++            .add_mem_region(&refused, file(b"frontend"))
++            .unwrap_err();
++        assert_eq!(mem.memory().num_regions(), 2);
++        mem.memory()
++            .read_slice(&mut start, GuestAddress(0x100000))
++            .unwrap();
++        assert_eq!(&start, b"backend");
++    }
+ }
+-- 
+2.47.3
+

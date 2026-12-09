@@ -1,0 +1,145 @@
+From 930c9098cba7e7285bc7190dbb2eb962064bf6a2 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:30:41 +0000
+Subject: [PATCH 26/35] Return a request at once when its fence is refused
+
+A request with VIRTIO_GPU_FLAG_FENCE whose fence the renderer refused
+got the renderer's error as its response, but was then kept for a fence
+completion that never comes: create_fence() had failed, and
+process_fence() recorded the descriptor anyway. Its descriptors never
+returned to the guest, and a guest that keeps sending such requests
+grows the list of kept descriptors without bound.
+
+Keep a request for its fence only if the renderer created the fence;
+return it at once with the error otherwise. The response keeps the
+fence flag and id, so the guest's driver signals its fence.
+
+The same code is in vhost-device-gpu at the upstream base, b81683f9.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs       | 21 ++++++++----
+ vhost-device-gpu/tests/vhost_user.rs | 50 +++++++++++++++++++++++++++-
+ 2 files changed, 63 insertions(+), 8 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 804c045..655b713 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -618,6 +618,8 @@ impl VhostUserGpuBackendInner {
+         let mut ctx_id = 0;
+         let mut flags = 0;
+         let mut ring_idx = 0;
++        // Whether the response waits for a fence that the renderer created.
++        let mut fenced = false;
+ 
+         if let Some(ctrl_hdr) = ctrl_hdr {
+             if <Le32 as Into<u32>>::into(ctrl_hdr.flags) & VIRTIO_GPU_FLAG_FENCE != 0 {
+@@ -632,12 +634,17 @@ impl VhostUserGpuBackendInner {
+                     ctx_id,
+                     ring_idx,
+                 };
+-                if let Err(fence_response) = renderer.create_fence(fence) {
+-                    warn!(
+-                        "Failed to create fence: fence_id: {fence_id} fence_response: \
+-                         {fence_response}"
+-                    );
+-                    response = fence_response;
++                match renderer.create_fence(fence) {
++                    Ok(_) => fenced = true,
++                    // A fence that the renderer refused never completes: the request returns at
++                    // once, with the error.
++                    Err(fence_response) => {
++                        warn!(
++                            "Failed to create fence: fence_id: {fence_id} fence_response: \
++                             {fence_response}"
++                        );
++                        response = fence_response;
++                    }
+                 }
+             }
+         }
+@@ -662,7 +669,7 @@ impl VhostUserGpuBackendInner {
+             return Ok(());
+         };
+ 
+-        let add_to_queue = if flags & VIRTIO_GPU_FLAG_FENCE != 0 {
++        let add_to_queue = if fenced {
+             let ring = match flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
+                 0 => VirtioGpuRing::Global,
+                 _ => VirtioGpuRing::ContextSpecific { ctx_id, ring_idx },
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 16d0e26..4a77bd5 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -26,7 +26,8 @@ use std::{
+ use qubes_virtgpu_host::protocol::{
+     virtio_gpu_cmd_submit, virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_ctx_resource,
+     virtio_gpu_get_capset_info, virtio_gpu_mem_entry, virtio_gpu_resource_attach_backing,
+-    virtio_gpu_resource_create_blob, virtio_gpu_resource_map_blob,
++    virtio_gpu_resource_create_blob, virtio_gpu_resource_map_blob, VIRTIO_GPU_FLAG_FENCE,
++    VIRTIO_GPU_FLAG_INFO_RING_IDX,
+ };
+ use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM};
+ use tempfile::TempDir;
+@@ -499,6 +500,23 @@ impl FrontendDouble {
+         self.response().0
+     }
+ 
++    /// The response to the request sent last: its type, flags and fence id.
++    fn fenced_response(&mut self) -> (u32, u32, u64) {
++        let Some(len) = self.control.wait_used(&self.mem) else {
++            panic!("no response\n{}", self.log());
++        };
++        assert!(len >= HDR_LEN, "{len} bytes\n{}", self.log());
++        let hdr = self.mem.read(RESPONSE, HDR_LEN as usize);
++        let field = |range: std::ops::Range<usize>| {
++            let mut bytes = [0; 8];
++            bytes[..range.len()].copy_from_slice(&hdr[range]);
++            u64::from_le_bytes(bytes)
++        };
++        let type_ = u32::try_from(field(0..4)).unwrap();
++        let flags = u32::try_from(field(4..8)).unwrap();
++        (type_, flags, field(8..16))
++    }
++
+     /// Creates the native context `ctx` and its shared memory, resource `resource`, as Mesa's
+     /// amdgpu driver does.
+     fn native_context(&mut self, ctx: u32, resource: u32) {
+@@ -1193,3 +1211,33 @@ fn a_request_that_declares_more_than_it_carries_gets_an_error_and_the_server_goe
+     }
+     assert!(failures.is_empty(), "{}", failures.join("\n"));
+ }
++
++/// `request` with the fence `fence_id`, of the global ring or of the ring (context, index). The
++/// header's fields: flags at 4, fence_id at 8, ctx_id at 16, ring_idx at 20.
++fn fenced(request: &[u8], fence_id: u64, ring: Option<(u32, u8)>) -> Vec<u8> {
++    let mut request = request.to_vec();
++    let mut flags = VIRTIO_GPU_FLAG_FENCE;
++    if let Some((ctx_id, ring_idx)) = ring {
++        flags |= VIRTIO_GPU_FLAG_INFO_RING_IDX;
++        request[16..20].copy_from_slice(&ctx_id.to_le_bytes());
++        request[20] = ring_idx;
++    }
++    request[4..8].copy_from_slice(&flags.to_le_bytes());
++    request[8..16].copy_from_slice(&fence_id.to_le_bytes());
++    request
++}
++
++/// A fence that the renderer refuses, here of a context that does not exist, is not waited for:
++/// the request returns at once with the renderer's error and its fence, and the server goes on.
++#[test]
++fn a_request_whose_fence_is_refused_returns_at_once_with_an_error() {
++    let mut frontend = FrontendDouble::start(&["--capset", "cross-domain"]);
++    frontend.activate();
++    frontend.send(&fenced(&capset_info(0), 7, Some((77, 1))), CAPSET_INFO_LEN);
++    let response = frontend.fenced_response();
++    let flags = VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX;
++    assert_eq!(response, (ERR_UNSPEC, flags, 7), "{}", frontend.log());
++    let type_ = frontend.command(&capset_info(0), CAPSET_INFO_LEN);
++    assert_eq!(type_, OK_CAPSET_INFO, "{}", frontend.log());
++    assert!(frontend.running(), "{}", frontend.log());
++}
+-- 
+2.47.3
+

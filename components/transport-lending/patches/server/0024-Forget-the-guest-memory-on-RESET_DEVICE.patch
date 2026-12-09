@@ -1,0 +1,352 @@
+From eebd3edfe0393eb436ef920549ad498635e187ec Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:11:40 +0000
+Subject: [PATCH 24/35] Forget the guest memory on RESET_DEVICE
+
+A reset kept the guest memory table, the acked features and the
+EVENT_IDX setting until the frontend set the device up again. The
+guest's pages stayed mapped all that time, with Xen grants included:
+after a reset the guest driver revokes its grants and reuses its pages,
+and grants that a backend still maps cannot be taken back.
+
+Drop the device's copy of the guest memory, the acked features and the
+EVENT_IDX setting once the worker has reset the renderer. With
+vhost-user-backend forgetting the memory table on RESET_DEVICE too,
+nothing maps the guest's pages until the next SET_MEM_TABLE.
+
+The test counts the server's mappings of a grant device double:
+/dev/zero, passed as systemd passes the grant device, with a preloaded
+ioctl() that answers the two gntdev requests that vm-memory makes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs         |  26 ++++++
+ vhost-device-gpu/tests/gntdev-double.c |  76 +++++++++++++++++
+ vhost-device-gpu/tests/vhost_user.rs   | 111 +++++++++++++++++++++++--
+ 3 files changed, 204 insertions(+), 9 deletions(-)
+ create mode 100644 vhost-device-gpu/tests/gntdev-double.c
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index c300c13..804c045 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -930,6 +930,12 @@ impl VhostUserBackend for VhostUserGpuBackend {
+             error!("Failed to reset the device, ending the session: {e}");
+             self.session.end(SessionEnd::ResetFailed(e));
+         }
++        // The frontend sends the guest's memory table and the features again when it sets the
++        // device up. vhost-user-backend forgets the memory too, which unmaps the guest's pages.
++        let mut inner = self.inner.lock().unwrap();
++        inner.mem = None;
++        inner.acked_features = 0;
++        inner.event_idx_enabled = false;
+     }
+ 
+     fn get_config(&self, offset: u32, size: u32) -> Vec<u8> {
+@@ -1358,6 +1364,26 @@ mod tests {
+         assert!(dev.session_end().is_none());
+     }
+ 
++    #[test]
++    fn a_reset_forgets_the_guest_memory_and_the_features() {
++        use vm_memory::GuestAddress;
++
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
++        dev.update_memory(GuestMemoryAtomic::new(mem)).unwrap();
++        dev.acked_features(1 << VIRTIO_F_VERSION_1);
++        dev.set_event_idx(true);
++        dev.reset_device();
++        let inner = dev.inner.lock().unwrap();
++        assert!(inner.mem.is_none());
++        assert_eq!(inner.acked_features, 0);
++        assert!(!inner.event_idx_enabled);
++    }
++
+     #[test]
+     fn a_reset_after_the_worker_ended_ends_the_session() {
+         let config = GpuConfigBuilder::default()
+diff --git a/vhost-device-gpu/tests/gntdev-double.c b/vhost-device-gpu/tests/gntdev-double.c
+new file mode 100644
+index 0000000..e8fc4a4
+--- /dev/null
++++ b/vhost-device-gpu/tests/gntdev-double.c
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++//
++// TEST DOUBLE of the Xen grant device, for tests/vhost_user.rs. The test gives the server /dev/zero
++// as its grant device, a character device as the real one is, and preloads this ioctl(), which
++// answers the two requests that vm-memory makes on it: IOCTL_GNTDEV_MAP_GRANT_REF gives offset 0,
++// where a shared mapping of /dev/zero starts its own anonymous memory, and
++// IOCTL_GNTDEV_UNMAP_GRANT_REF succeeds. Every other ioctl() goes to the C library. The mappings
++// are not the guest's memory: the test counts them.
++// Nothing here involves Xen.
++
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <limits.h>
++#include <stdarg.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++// include/uapi/xen/gntdev.h
++struct ioctl_gntdev_grant_ref {
++	uint32_t domid;
++	uint32_t ref;
++};
++
++struct ioctl_gntdev_map_grant_ref {
++	uint32_t count;
++	uint32_t pad;
++	uint64_t index;
++	struct ioctl_gntdev_grant_ref refs[1];
++};
++
++#define GNTDEV_MAP_GRANT_REF 0
++#define GNTDEV_UNMAP_GRANT_REF 1
++
++static const char double_name[] = "/dev/zero";
++
++static int is_the_double(int fd)
++{
++	char link[64], target[PATH_MAX];
++	ssize_t len;
++
++	snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++	len = readlink(link, target, sizeof(target) - 1);
++	if (len < 0)
++		return 0;
++	target[len] = '\0';
++	return strcmp(target, double_name) == 0;
++}
++
++int ioctl(int fd, unsigned long request, ...)
++{
++	static int (*next)(int, unsigned long, ...);
++	va_list args;
++	void *arg;
++
++	va_start(args, request);
++	arg = va_arg(args, void *);
++	va_end(args);
++
++	if (_IOC_TYPE(request) == 'G' && is_the_double(fd)) {
++		struct ioctl_gntdev_map_grant_ref *map = arg;
++
++		switch (_IOC_NR(request)) {
++		case GNTDEV_MAP_GRANT_REF:
++			map->index = 0;
++			return 0;
++		case GNTDEV_UNMAP_GRANT_REF:
++			return 0;
++		}
++	}
++	if (!next)
++		next = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT, "ioctl");
++	return next(fd, request, arg);
++}
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 234d591..06b4384 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -13,6 +13,7 @@ use std::{
+         fd::{AsRawFd, BorrowedFd, FromRawFd as _, OwnedFd},
+         unix::{fs::FileExt as _, net::UnixDatagram},
+     },
++    path::{Path, PathBuf},
+     process::{Child, Command, ExitStatus, Stdio},
+     sync::{
+         atomic::{AtomicBool, Ordering},
+@@ -130,7 +131,13 @@ fn readable(fd: &impl AsRawFd, timeout: Duration) -> bool {
+ }
+ 
+ /// TEST DOUBLE of the guest's memory: a memfd that the server maps.
+-struct GuestMemory(File);
++struct GuestMemory {
++    file: File,
++    /// The guest-physical address at the start of the file.
++    base: u64,
++    #[cfg(feature = "xen")]
++    xen_mmap_flags: u32,
++}
+ 
+ impl GuestMemory {
+     fn new() -> Self {
+@@ -140,20 +147,39 @@ impl GuestMemory {
+         // SAFETY: nothing else owns the new descriptor.
+         let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+         file.set_len(MEM_SIZE).unwrap();
+-        Self(file)
++        Self {
++            file,
++            base: MEM_BASE,
++            #[cfg(feature = "xen")]
++            xen_mmap_flags: 0,
++        }
++    }
++
++    /// The guest's memory as Xen grants that the frontend lets the server map in advance.
++    #[cfg(feature = "xen")]
++    fn grants() -> Self {
++        Self {
++            xen_mmap_flags: vm_memory::MmapXenFlags::GRANT.bits(),
++            ..Self::new()
++        }
+     }
+ 
+     fn try_clone(&self) -> Self {
+-        Self(self.0.try_clone().unwrap())
++        Self {
++            file: self.file.try_clone().unwrap(),
++            ..*self
++        }
+     }
+ 
+     fn write(&self, addr: u64, bytes: &[u8]) {
+-        self.0.write_all_at(bytes, addr - MEM_BASE).unwrap();
++        self.file.write_all_at(bytes, addr - self.base).unwrap();
+     }
+ 
+     fn read(&self, addr: u64, len: usize) -> Vec<u8> {
+         let mut bytes = vec![0; len];
+-        self.0.read_exact_at(&mut bytes, addr - MEM_BASE).unwrap();
++        self.file
++            .read_exact_at(&mut bytes, addr - self.base)
++            .unwrap();
+         bytes
+     }
+ 
+@@ -163,9 +189,9 @@ impl GuestMemory {
+             memory_size: MEM_SIZE,
+             userspace_addr: MEM_BASE,
+             mmap_offset: 0,
+-            mmap_handle: self.0.as_raw_fd(),
++            mmap_handle: self.file.as_raw_fd(),
+             #[cfg(feature = "xen")]
+-            xen_mmap_flags: 0,
++            xen_mmap_flags: self.xen_mmap_flags,
+             #[cfg(feature = "xen")]
+             xen_mmap_data: 0,
+         }
+@@ -329,13 +355,37 @@ impl FrontendDouble {
+     /// Starts the server with `args`, connects once it is ready, takes ownership and negotiates
+     /// the protocol features, once for the connection.
+     fn start(args: &[&str]) -> Self {
++        Self::spawn(args, GuestMemory::new(), false)
++    }
++
++    /// Starts the server as start() does, with the guest's memory as grants, and /dev/zero as
++    /// the grant device with the preloaded ioctl() of tests/gntdev-double.c: a TEST DOUBLE,
++    /// passed as systemd passes the real one.
++    #[cfg(feature = "xen")]
++    fn start_with_grants(args: &[&str]) -> Self {
++        Self::spawn(args, GuestMemory::grants(), true)
++    }
++
++    fn spawn(args: &[&str], mem: GuestMemory, grant_device: bool) -> Self {
+         let dir = tempfile::tempdir().unwrap();
+         let socket = dir.path().join("gpu.sock");
+         let notify_path = dir.path().join("notify");
+         let notify = UnixDatagram::bind(&notify_path).unwrap();
+         notify.set_read_timeout(Some(STEP)).unwrap();
+         let log = File::create(dir.path().join("server.log")).unwrap();
+-        let server = Command::new(SERVER)
++        let mut command = Command::new(SERVER);
++        if grant_device {
++            // LISTEN_FDNAMES=gntdev on descriptor 3, with LISTEN_PID the server's own.
++            command = Command::new("sh");
++            command
++                .arg("-c")
++                .arg(r#"exec 3<>/dev/zero && export LISTEN_PID=$$ && exec "$0" "$@""#)
++                .arg(SERVER)
++                .env("LISTEN_FDS", "1")
++                .env("LISTEN_FDNAMES", "gntdev")
++                .env("LD_PRELOAD", gntdev_double(dir.path()));
++        }
++        let server = command
+             .arg("--socket-path")
+             .arg(&socket)
+             .args(args)
+@@ -377,7 +427,7 @@ impl FrontendDouble {
+         Self {
+             server,
+             vu,
+-            mem: GuestMemory::new(),
++            mem,
+             control: Queue::new(MEM_BASE),
+             cursor: Queue::new(MEM_BASE + 0x2000),
+             channel: Channel::new(),
+@@ -526,6 +576,15 @@ impl FrontendDouble {
+             .collect()
+     }
+ 
++    /// The server's mappings of the TEST DOUBLE of the grant device, /dev/zero.
++    #[cfg(feature = "xen")]
++    fn grant_mappings(&self) -> usize {
++        let maps = fs::read_to_string(format!("/proc/{}/maps", self.server.id())).unwrap();
++        maps.lines()
++            .filter(|line| line.contains(" /dev/zero"))
++            .count()
++    }
++
+     /// Resets the device as the frontend does when the guest writes 0 to Status: stops each
+     /// ring, then sends RESET_DEVICE and waits for the answer. No pages are lent here, so there
+     /// are none to take back first.
+@@ -582,6 +641,22 @@ impl Drop for FrontendDouble {
+     }
+ }
+ 
++/// Builds the TEST DOUBLE of the grant device's ioctl() (tests/gntdev-double.c) into `dir`.
++fn gntdev_double(dir: &Path) -> PathBuf {
++    let library = dir.join("libgntdev-double.so");
++    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gntdev-double.c");
++    let status = Command::new("cc")
++        .args([
++            "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror", "-o",
++        ])
++        .arg(&library)
++        .arg(&source)
++        .status()
++        .unwrap();
++    assert!(status.success(), "cc: {status}");
++    library
++}
++
+ /// A split virtqueue descriptor for the buffer (address, length).
+ fn descriptor((addr, len): (u64, u32), flags: u32, next: u16) -> Vec<u8> {
+     let flags = u16::try_from(flags).unwrap();
+@@ -958,6 +1033,24 @@ fn a_server_whose_worker_ended_ends_the_session() {
+     );
+ }
+ 
++/// A reset leaves the server no mapping of the guest's grants: the server forgets the guest's
++/// memory, which the frontend lets it map in advance, until the next SET_MEM_TABLE. The grant
++/// device is a TEST DOUBLE, /dev/zero with the preloaded ioctl() of tests/gntdev-double.c, and its
++/// mappings are counted in the server's /proc/PID/maps.
++#[test]
++#[cfg(feature = "xen")]
++fn after_a_reset_the_server_keeps_no_mapping_of_the_guests_grants() {
++    let mut frontend = FrontendDouble::start_with_grants(&["--capset", "cross-domain"]);
++    let before = frontend.grant_mappings();
++    frontend.activate();
++    assert_eq!(frontend.grant_mappings(), before + 1, "{}", frontend.log());
++    frontend.reset();
++    assert_eq!(frontend.grant_mappings(), before, "{}", frontend.log());
++    frontend.activate();
++    assert_eq!(frontend.grant_mappings(), before + 1, "{}", frontend.log());
++    assert!(frontend.running(), "{}", frontend.log());
++}
++
+ /// A reset forgets every context and resource: on the same connection, the guest sets the device
+ /// up again and creates them with the same ids, and the server goes on.
+ #[test]
+-- 
+2.47.3
+

@@ -1,0 +1,18 @@
+## 2026-12-09T19:35:56Z vm-memory: git clone https://github.com/rust-vmm/vm-memory (this lane's checkout, /srv/qubes-lab/runs/lending.QfgOPc8i/transport/vm-memory)
+## upstream main: 4837300812be77e9071b3cf0abeaa6c8390a6431 (2026-06-24)
+## v0.18.0: b6404d240d639a231abcd2b2db5a4b79ca43059c
+## commits v0.18.0..main: 6
+##   4837300 docs: fix typo 'seperate' -> 'separate' in TODO
+##   6de1c4b build(deps): bump rust-vmm-ci from `65d339d` to `112dd9f`
+##   d7b67dc build(deps): bump rust-vmm-ci from `e34c504` to `65d339d`
+##   62ff3ca build(deps): bump rust-vmm-ci from `b4bb768` to `e34c504`
+##   a14dd5c clippy: remove assertions on result states
+##   72ecd90 clippy: use variables directly in format! string
+## main, src/mmap/xen.rs: the on-demand map still unwraps:
+##   1012:            Some(mmap_xen) => mmap_xen.mmap.mmap_slice(addr, prot, len).unwrap(),
+## main, src/mmap/xen.rs mmap_range: no release of the map when mmap fails:
+##   831:    fn mmap_range(&self, addr: GuestAddress, size: usize, prot: i32) -> Result<(MmapUnix, u64)> {
+##   832-        let (count, size) = pages(size);
+##   833-        let index = self.mmap_ioctl(addr, count)?;
+##   834-        let unix_mmap = MmapUnix::new(size, prot, self.flags, self.as_raw_fd(), index)?;
+##   835-

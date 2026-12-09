@@ -1,0 +1,263 @@
+From 62245d67f09f74aa04c77d59b016243ae243309f Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:24:23 +0000
+Subject: [PATCH 28/43] xs: Hold the connection weakly in the thread that hands
+ out events
+
+The thread that hands out watch events held the connection, so dropping
+every user of it ended neither the connection nor the thread. Its end
+reached only the handles that existed when it came: a handle made later
+waited forever for an event, and a handle that went away after a
+filter half-closed the connection waited forever to remove its second
+watch.
+
+Let the thread hold the connection weakly and the Xen Store handle
+strongly; dropping the last user ends the handle's connection, which
+ends the thread. Remember that the connection ended, so that a handle
+made later learns it at once, and wake every waiter. With xen-store's
+end of the connection kept as a state, removing watches no longer
+waits on a connection that the other end half-closed.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/fake_xs.rs |  29 +++++++++++
+ src/xs.rs      | 128 +++++++++++++++++++++++++++++++++++++++----------
+ 2 files changed, 132 insertions(+), 25 deletions(-)
+
+diff --git a/src/fake_xs.rs b/src/fake_xs.rs
+index 58454b4..3596ad8 100644
+--- a/src/fake_xs.rs
++++ b/src/fake_xs.rs
+@@ -290,6 +290,8 @@ impl Inner {
+         let mut state = self.state.lock().unwrap();
+         state.conns[id].open = false;
+         state.conns[id].watches.clear();
++        drop(state);
++        self.changed.notify_all();
+     }
+ 
+     fn change(&self, f: impl FnOnce(&mut State) -> Vec<Event>) {
+@@ -392,6 +394,33 @@ impl FakeStore {
+         }
+     }
+ 
++    /// Stops answering, as a filter that half-closes its end of each connection while it waits
++    /// for the frontend to exit: the frontend reads the end of the connection, and what it sends
++    /// is never answered.
++    pub fn half_close(&self) {
++        let state = self.inner.state.lock().unwrap();
++        for conn in state.conns.iter().filter(|conn| conn.open) {
++            let _ = conn.stream.lock().unwrap().shutdown(Shutdown::Write);
++        }
++    }
++
++    /// Waits until the other end closed every connection, for at most `timeout`. Returns whether
++    /// it did.
++    pub fn wait_until_closed(&self, timeout: Duration) -> bool {
++        let deadline = Instant::now() + timeout;
++        let mut state = self.inner.state.lock().unwrap();
++        loop {
++            if state.conns.iter().all(|conn| !conn.open) {
++                return true;
++            }
++            let left = deadline.saturating_duration_since(Instant::now());
++            if left.is_zero() {
++                return false;
++            }
++            state = self.inner.changed.wait_timeout(state, left).unwrap().0;
++        }
++    }
++
+     /// Makes the next `n` commits of a transaction fail with EAGAIN.
+     pub fn conflict_next_commits(&self, n: usize) {
+         self.inner.state.lock().unwrap().conflicts = n;
+diff --git a/src/xs.rs b/src/xs.rs
+index a30585a..4369dc1 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -31,13 +31,22 @@ const TRANSACTION_ATTEMPTS: usize = 16;
+ 
+ /// The connection of the frontend to Xen Store, which every XsHandle shares: a confined frontend
+ /// gets only one (see XenFiles). Xen Store sends the events of all the watches of a connection
+-/// down that connection, so a thread hands each event to the handles that watch its path.
++/// down that connection, so a thread hands each event to the handles that watch its path. The
++/// thread holds the connection only weakly: dropping the last user ends the connection, and with
++/// it the thread.
+ pub struct XsConnection {
+-    store: XenStoreHandle,
+-    watchers: Mutex<Vec<Weak<Watcher>>>,
++    store: Arc<XenStoreHandle>,
++    watchers: Mutex<Watchers>,
+     tokens: AtomicU64,
+ }
+ 
++/// The handles that watch paths on the connection, and whether the connection ended.
++#[derive(Default)]
++struct Watchers {
++    list: Vec<Weak<Watcher>>,
++    ended: bool,
++}
++
+ /// The watch events of one XsHandle: the paths it watches, and the events under them.
+ #[derive(Default)]
+ struct Watcher {
+@@ -65,37 +74,26 @@ impl XsConnection {
+ 
+     fn new(store: XenStoreHandle) -> Result<Arc<Self>> {
+         let conn = Arc::new(Self {
+-            store,
+-            watchers: Mutex::new(Vec::new()),
++            store: Arc::new(store),
++            watchers: Mutex::default(),
+             tokens: AtomicU64::new(0),
+         });
+-        let router = conn.clone();
++        let store = conn.store.clone();
++        let router = Arc::downgrade(&conn);
+         Builder::new()
+             .name("xenstore watches".to_string())
+-            .spawn(move || router.route())
++            .spawn(move || route(&store, &router))
+             .map_err(Error::XenIoctlError)?;
+         Ok(conn)
+     }
+ 
+-    fn route(&self) {
+-        loop {
+-            match self.store.read_watch(xs_watch_type_XS_WATCH_PATH) {
+-                Ok(path) => self.deliver(Some(&path)),
+-                Err(e) => {
+-                    println!("Xen Store connection ended: {}", e);
+-                    self.deliver(None);
+-                    return;
+-                }
+-            }
+-        }
+-    }
+-
+     /// Hands the event at `path` to every handle that watches it, or, without a path, tells every
+-    /// handle that the connection ended.
++    /// handle, now and later, that the connection ended.
+     fn deliver(&self, path: Option<&str>) {
+         let mut watchers = self.watchers.lock().unwrap();
+-        watchers.retain(|watcher| watcher.strong_count() > 0);
+-        for watcher in watchers.iter().filter_map(Weak::upgrade) {
++        watchers.list.retain(|watcher| watcher.strong_count() > 0);
++        watchers.ended |= path.is_none();
++        for watcher in watchers.list.iter().filter_map(Weak::upgrade) {
+             match path {
+                 Some(path) if watcher.watches(path) => watcher.push(path),
+                 Some(_) => {}
+@@ -125,7 +123,7 @@ impl Watcher {
+ 
+     fn end(&self) {
+         self.events.lock().unwrap().ended = true;
+-        self.arrived.notify_one();
++        self.arrived.notify_all();
+     }
+ 
+     fn next(&self) -> Result<String> {
+@@ -144,6 +142,32 @@ impl Watcher {
+     }
+ }
+ 
++impl Drop for XsConnection {
++    fn drop(&mut self) {
++        // Ends the wait of the thread that hands out the events.
++        self.store.shutdown();
++    }
++}
++
++/// Hands each watch event of `store` to the handles of `conn` that watch its path, until the
++/// connection ends or nobody uses it any more.
++fn route(store: &XenStoreHandle, conn: &Weak<XsConnection>) {
++    loop {
++        let event = store.read_watch(xs_watch_type_XS_WATCH_PATH);
++        let Some(conn) = conn.upgrade() else {
++            return;
++        };
++        match event {
++            Ok(path) => conn.deliver(Some(&path)),
++            Err(e) => {
++                println!("Xen Store connection ended: {}", e);
++                conn.deliver(None);
++                return;
++            }
++        }
++    }
++}
++
+ fn under(path: &str, dir: &str) -> bool {
+     path.strip_prefix(dir)
+         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+@@ -171,7 +195,13 @@ pub struct XsHandle {
+ impl XsHandle {
+     pub fn new(conn: &Arc<XsConnection>) -> Self {
+         let watcher = Arc::new(Watcher::default());
+-        conn.watchers.lock().unwrap().push(Arc::downgrade(&watcher));
++        let mut watchers = conn.watchers.lock().unwrap();
++        // A handle made after the connection ended learns it at once.
++        if watchers.ended {
++            watcher.end();
++        }
++        watchers.list.push(Arc::downgrade(&watcher));
++        drop(watchers);
+         Self {
+             conn: conn.clone(),
+             watcher,
+@@ -564,4 +594,52 @@ mod tests {
+         drop(store);
+         assert!(a.read_path().is_err());
+     }
++
++    #[test]
++    fn a_user_that_comes_after_the_connection_ended_learns_it_at_once() {
++        let store = FakeStore::new();
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let mut first = XsHandle::new(&conn);
++        first.watch("/local/domain/5/a").unwrap();
++        assert_eq!(first.read_path().unwrap(), "/local/domain/5/a");
++
++        drop(store);
++        assert!(first.read_path().is_err());
++        let (done, ended) = mpsc::channel();
++        thread::spawn(move || done.send(XsHandle::new(&conn).read_path().is_err()));
++        assert_eq!(ended.recv_timeout(TIMEOUT), Ok(true));
++    }
++
++    #[test]
++    fn the_connection_ends_with_its_last_user() {
++        let store = FakeStore::new();
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let mut xsh = XsHandle::new(&conn);
++        xsh.watch("/local/domain/5/a").unwrap();
++
++        drop(conn);
++        drop(xsh);
++        // The thread that hands out the events does not keep it: Xen Store sees it end.
++        assert!(store.wait_until_closed(TIMEOUT));
++    }
++
++    #[test]
++    fn a_user_that_goes_away_does_not_wait_on_a_half_closed_connection() {
++        let store = FakeStore::new();
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let mut xsh = XsHandle::new(&conn);
++        for path in ["/local/domain/5/a", "/local/domain/5/b"] {
++            xsh.watch(path).unwrap();
++            assert_eq!(xsh.read_path().unwrap(), path);
++        }
++
++        // The filter half-closes its end while it waits for the frontend to exit.
++        store.half_close();
++        let (done, dropped) = mpsc::channel();
++        thread::spawn(move || {
++            drop(xsh);
++            done.send(())
++        });
++        assert_eq!(dropped.recv_timeout(TIMEOUT), Ok(()));
++    }
+ }
+-- 
+2.47.3
+

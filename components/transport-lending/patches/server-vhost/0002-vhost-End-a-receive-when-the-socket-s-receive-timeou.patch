@@ -1,0 +1,100 @@
+From 29697117fd2718bd612230e884a4c879e1d9fd65 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:38:28 +0000
+Subject: [PATCH 02/10] vhost: End a receive when the socket's receive timeout
+ expires
+
+recv_into_iovec_all() retries every SocketRetry error. On a blocking
+socket, EAGAIN means that a receive timeout set on the socket
+(SO_RCVTIMEO) expired, so the retry makes the receive wait without end,
+whatever the timeout. A backend that sets a timeout on its request
+channel, so that it does not wait forever for the frontend's reply,
+waits forever all the same.
+
+Retry EINTR and the other SocketRetry errors as before, but end the
+receive when the timeout expires: with SocketRetry if nothing was
+received, and otherwise with the bytes received so far, as when the peer
+closes the socket, so that the caller reports a partial message.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost/CHANGELOG.md                 |  2 ++
+ vhost/src/vhost_user/connection.rs | 37 +++++++++++++++++++++++++++++-
+ 2 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/vhost/CHANGELOG.md b/vhost/CHANGELOG.md
+index 055d9f3..eb24571 100644
+--- a/vhost/CHANGELOG.md
++++ b/vhost/CHANGELOG.md
+@@ -9,6 +9,8 @@
+ ### Changed
+ ### Deprecated
+ ### Fixed
++- A receive on an `Endpoint` ends when a receive timeout set on its socket expires, instead of
++  being retried without end.
+ 
+ ## v0.17.0
+ 
+diff --git a/vhost/src/vhost_user/connection.rs b/vhost/src/vhost_user/connection.rs
+index d985918..8e91bfc 100644
+--- a/vhost/src/vhost_user/connection.rs
++++ b/vhost/src/vhost_user/connection.rs
+@@ -361,7 +361,9 @@ impl<H: MsgHeader> Endpoint<H> {
+     /// Note that this function wraps received file descriptors as `File`.
+     ///
+     /// # Return:
+-    /// * - (number of bytes received, [received fds]) on success
++    /// * - (number of bytes received, [received fds]) on success. Fewer bytes than requested
++    ///     were received if the peer closed the socket or a receive timeout expired.
++    /// * - SocketRetry: a receive timeout set on the socket expired before any byte arrived.
+     /// * - SocketBroken: the underline socket is broken.
+     /// * - SocketError: other socket related errors.
+     ///
+@@ -404,6 +406,14 @@ impl<H: MsgHeader> Endpoint<H> {
+                     data_read += n;
+                 }
+                 Err(e) => match e {
++                    // A receive timeout set on the socket (SO_RCVTIMEO) expired: retrying
++                    // would wait without end.
++                    Error::SocketRetry(ref err) if err.kind() == ErrorKind::WouldBlock => {
++                        if data_read == 0 {
++                            return Err(e);
++                        }
++                        return Ok((data_read, rfds));
++                    }
+                     Error::SocketRetry(_) => {}
+                     _ => return Err(e),
+                 },
+@@ -914,4 +924,29 @@ mod tests {
+ 
+         assert!(matches!(backend.recv_header(), Err(Error::Disconnected)));
+     }
++
++    #[test]
++    fn receive_timeout() {
++        let (sock, frontend) = UnixStream::pair().unwrap();
++        sock.set_read_timeout(Some(std::time::Duration::from_millis(100)))
++            .unwrap();
++        let mut backend = Endpoint::<VhostUserMsgHeader<FrontendReq>>::from_stream(sock);
++
++        // Nothing arrives, then a part of a header: neither receive may wait without end. A
++        // receive that does not end fails the test after 10 seconds instead of hanging it.
++        let (tx, rx) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            let nothing = backend.recv_header();
++            (&frontend).write_all(b"a").unwrap();
++            let part = backend.recv_header();
++            tx.send((nothing, part)).unwrap();
++        });
++        let (nothing, part) = rx
++            .recv_timeout(std::time::Duration::from_secs(10))
++            .expect("a receive did not end");
++        assert!(
++            matches!(nothing, Err(Error::SocketRetry(ref e)) if e.kind() == ErrorKind::WouldBlock)
++        );
++        assert!(matches!(part, Err(Error::PartialMessage)));
++    }
+ }
+-- 
+2.47.3
+

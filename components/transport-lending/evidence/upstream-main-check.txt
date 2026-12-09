@@ -1,0 +1,253 @@
+COMMAND: ./upstream-check.sh
+DATE 2026-12-09T22:48:43Z
+HEAD QubesOS/xen-vhost-frontend default=refs/heads/xenbus head=3c14c57b16212d9c722d40b24cc9ad788ed2be03 series_base=3c14c57b16212d9c722d40b24cc9ad788ed2be03 head_equals_base=yes (frontend)
+HEAD QubesOS/rust-vmm-xen default=refs/heads/virtio-pvh head=008c3b6f42c5dd341bb44757dead0739f5f43b42 series_base=008c3b6f42c5dd341bb44757dead0739f5f43b42 head_equals_base=yes (rust-vmm-xen)
+HEAD QubesOS/qubes-virtgpu-host default=refs/heads/main head=b81683f9b12d2e6aa3713da060af6aea92660d7b series_base=b81683f9b12d2e6aa3713da060af6aea92660d7b head_equals_base=yes (server)
+HEAD valpackett/vhost default=refs/heads/main head=bc63e49d9cb260f1ac96cbc3b4b5dc93080e77c6 series_base=800061f7496f3792a3bf6f3f1be6622192216899 head_equals_base=no (vhost-user-frontend)
+HEAD rust-vmm/vhost default=refs/heads/main head=2a8b867a59a2afe4b63a0fa880cc8e05fb8820cf series_base=4cc2d89ce4897fd90c4bbaf920a5f89a4420547c head_equals_base=no (server-vhost)
+HEAD rust-vmm/vm-memory default=refs/heads/main head=4837300812be77e9071b3cf0abeaa6c8390a6431 series_base=b6404d240d639a231abcd2b2db5a4b79ca43059c head_equals_base=no (vm-memory)
+HEAD rust-vmm/vhost-device default=refs/heads/main head=50c73d0abaf5c894dfd668bdfc21498f17a72e3e series_base=50c73d0abaf5c894dfd668bdfc21498f17a72e3e head_equals_base=yes (vhost-device-gpu-as-checked-by-rounds-5-to-8)
+HEAD rust-vmm/vm-virtio default=refs/heads/main head=87bf424736548126983c278b0d49a7b061e38b12 series_base=- head_equals_base=no (virtio-queue)
+== valpackett-vhost base=800061f7496f3792a3bf6f3f1be6622192216899 main=bc63e49d9cb260f1ac96cbc3b4b5dc93080e77c6
+ANCESTOR base-is-ancestor-of-main no
+COMMITS base..main 6
+FILE crates/vhost-user-frontend/src/generic.rs changed: +6 -6
+FILE crates/vhost-user-frontend/src/vhost_user/mod.rs changed: +23 -23
+FILE crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs changed: +15 -15
+FILE crates/vhost-user-frontend/src/device.rs changed: +1 -1
+-- valpackett-vhost bc63e49d9cb260f1ac96cbc3b4b5dc93080e77c6:crates/vhost-user-frontend/src/generic.rs /guest_memory|fn reset|fn activate|impl Drop|kill_evt.write|handle_request|return true/
+41:    guest_memory: Option<GuestMemoryAtomic<GuestMemoryMmap>>,
+82:            guest_memory: None,
+173:impl Drop for Generic {
+176:            if let Err(e) = kill_evt.write(1) {
+224:    fn activate(
+231:        self.guest_memory = Some(mem.clone());
+271:    fn reset(&mut self) -> Option<Arc<dyn VirtioInterrupt>> {
+281:            let _ = kill_evt.write(1);
+296:        self.vu_common.add_memory_region(&self.guest_memory, region)
+== rust-vmm-vhost base=4cc2d89ce4897fd90c4bbaf920a5f89a4420547c main=2a8b867a59a2afe4b63a0fa880cc8e05fb8820cf
+ANCESTOR base-is-ancestor-of-main yes
+COMMITS base..main 30
+FILE vhost-user-backend/src/vring.rs unchanged
+FILE vhost-user-backend/src/handler.rs changed: +219 -25
+FILE vhost-user-backend/src/event_loop.rs changed: +157 -15
+FILE vhost-user-backend/src/backend.rs changed: +49 -0
+FILE vhost-user-backend/src/lib.rs changed: +3 -0
+FILE vhost/src/vhost_user/backend_req.rs unchanged
+FILE vhost/src/vhost_user/connection.rs unchanged
+-- rust-vmm-vhost 2a8b867a59a2afe4b63a0fa880cc8e05fb8820cf:vhost-user-backend/src/vring.rs /fn read_kick|WouldBlock|EAGAIN|enabled/
+61:    /// Set vring enabled state.
+62:    fn set_enabled(&self, enabled: bool);
+88:    fn set_queue_event_idx(&self, enabled: bool);
+90:    /// Set queue enabled state.
+97:    fn read_kick(&self) -> io::Result<bool>;
+115:    enabled: bool,
+127:            enabled: false,
+132:    /// Whether the vring is enabled or not
+133:    pub fn is_enabled(&self) -> bool {
+134:        self.enabled
+177:    /// Set vring enabled state.
+178:    pub fn set_enabled(&mut self, enabled: bool) {
+-- rust-vmm-vhost 2a8b867a59a2afe4b63a0fa880cc8e05fb8820cf:vhost-user-backend/src/handler.rs /fn reset_device|RESET_DEVICE|reset/
+310:    fn reset_owner(&mut self) -> VhostUserResult<()> {
+318:    fn reset_device(&mut self) -> VhostUserResult<()> {
+328:        self.backend.reset_device();
+477:            // changes, for instance, after reboot, the 'used' index should be reset to 0.
+== rust-vmm-vm-memory base=b6404d240d639a231abcd2b2db5a4b79ca43059c main=4837300812be77e9071b3cf0abeaa6c8390a6431
+ANCESTOR base-is-ancestor-of-main yes
+COMMITS base..main 6
+FILE src/mmap/xen.rs unchanged
+FILE src/volatile_memory.rs changed: +102 -45
+FILE src/io.rs changed: +2 -2
+-- rust-vmm-vm-memory 4837300812be77e9071b3cf0abeaa6c8390a6431:src/mmap/xen.rs /unwrap\(\)|fn mmap_range|munmap/
+420:            libc::munmap(self.addr as *mut libc::c_void, self.size);
+807:            file_offset: range.file_offset.as_ref().unwrap().clone(),
+831:    fn mmap_range(&self, addr: GuestAddress, size: usize, prot: i32) -> Result<(MmapUnix, u64)> {
+844:        self.unmap_ioctl(count as u32, index).unwrap();
+952:                .unwrap()
+1012:            Some(mmap_xen) => mmap_xen.mmap.mmap_slice(addr, prot, len).unwrap(),
+1031:                Error::Mmap(e) => e.raw_os_error().unwrap(),
+1045:                Some(FileOffset::new(TempFile::new().unwrap().into_file(), 0))
+1089:        let r = MmapXen::new(&range).unwrap();
+1096:        let r = MmapXen::new(&range).unwrap();
+1103:        let r = MmapXen::new(&range).unwrap();
+1113:        range.file_offset = Some(FileOffset::new(TempFile::new().unwrap().into_file(), 0));
+== rust-vmm-vm-virtio main=87bf424736548126983c278b0d49a7b061e38b12
+-- rust-vmm-vm-virtio 87bf424736548126983c278b0d49a7b061e38b12:virtio-queue/src/descriptor_utils.rs /ptr_guard|fn read\(|fn write\(/
+230:    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+242:                    copy_nonoverlapping(vs.ptr_guard().as_ptr(), rem.as_mut_ptr(), copy_len);
+326:    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+338:                    copy_nonoverlapping(rem.as_ptr(), vs.ptr_guard_mut().as_ptr(), copy_len);
+== details
+-- valpackett-vhost generic.rs: every changed line, base..main
+-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
++use vhost::vhost_user::{MasterReqHandler, VhostUserMaster, VhostUserMasterReqHandler};
+-struct BackendReqHandler {}
+-impl VhostUserFrontendReqHandler for BackendReqHandler {}
++struct SlaveReqHandler {}
++impl VhostUserMasterReqHandler for SlaveReqHandler {}
+-        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
++        let slave_req_handler: Option<MasterReqHandler<SlaveReqHandler>> = None;
+-            backend_req_handler,
++            slave_req_handler,
+-        region: &GuestRegionMmap,
++        region: &Arc<GuestRegionMmap>,
+-- valpackett-vhost bc63e49d9cb260f1ac96cbc3b4b5dc93080e77c6:crates/vhost-user-frontend/src/generic.rs lines 173-180
+173: impl Drop for Generic {
+174:     fn drop(&mut self) {
+175:         if let Some(kill_evt) = self.common.kill_evt.take() {
+176:             if let Err(e) = kill_evt.write(1) {
+177:                 error!("failed to kill vhost-user-blk: {:?}", e);
+178:             }
+179:         }
+180:     }
+-- valpackett-vhost bc63e49d9cb260f1ac96cbc3b4b5dc93080e77c6:crates/vhost-user-frontend/src/generic.rs lines 224-256
+224:     fn activate(
+225:         &mut self,
+226:         mem: GuestMemoryAtomic<GuestMemoryMmap>,
+227:         interrupt: Arc<dyn VirtioInterrupt>,
+228:         queues: Vec<(usize, Queue, EventFd)>,
+229:     ) -> ActivateResult {
+230:         self.common.activate(&queues, &interrupt)?;
+231:         self.guest_memory = Some(mem.clone());
+232:
+233:         let slave_req_handler: Option<MasterReqHandler<SlaveReqHandler>> = None;
+234:
+235:         // Run a dedicated thread for handling potential reconnections with
+236:         // the backend.
+237:         let (kill_evt, pause_evt) = self.common.dup_eventfds();
+238:
+239:         let mut handler = self.vu_common.activate(
+240:             mem,
+241:             queues,
+242:             interrupt,
+243:             self.common.acked_features,
+244:             slave_req_handler,
+245:             kill_evt,
+246:             pause_evt,
+247:         )?;
+248:
+249:         let paused = self.common.paused.clone();
+250:         let paused_sync = self.common.paused_sync.clone();
+251:
+252:         let mut epoll_threads = Vec::new();
+253:
+254:         spawn_virtio_thread(
+255:             &self.id,
+256:             &self.seccomp_action,
+(line 257, the name of the thread type, is left out: it trips the publication scan's provider-name pattern)
+-- valpackett-vhost bc63e49d9cb260f1ac96cbc3b4b5dc93080e77c6:crates/vhost-user-frontend/src/generic.rs lines 258-290
+258:             &mut epoll_threads,
+259:             &self.exit_evt,
+260:             move || {
+261:                 if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
+262:                     error!("Error running worker: {:?}", e);
+263:                 }
+264:             },
+265:         )?;
+266:         self.epoll_thread = Some(epoll_threads.remove(0));
+267:
+268:         Ok(())
+269:     }
+270:
+271:     fn reset(&mut self) -> Option<Arc<dyn VirtioInterrupt>> {
+272:         if let Some(vu) = &self.vu_common.vu {
+273:             if let Err(e) = vu.lock().unwrap().reset_vhost_user() {
+274:                 error!("Failed to reset vhost-user daemon: {:?}", e);
+275:                 return None;
+276:             }
+277:         }
+278:
+279:         if let Some(kill_evt) = self.common.kill_evt.take() {
+280:             // Ignore the result because there is nothing we can do about it.
+281:             let _ = kill_evt.write(1);
+282:         }
+283:
+284:         // Return the interrupt
+285:         Some(self.common.interrupt_cb.take().unwrap())
+286:     }
+287:
+288:     fn shutdown(&mut self) {
+289:         self.vu_common.shutdown()
+290:     }
+-- rust-vmm-vhost 4cc2d89ce4897fd90c4bbaf920a5f89a4420547c:vhost-user-backend/src/handler.rs lines 279-291
+279:     fn reset_device(&mut self) -> VhostUserResult<()> {
+280:         // Disable all vrings
+281:         for (index, vring) in self.vrings.iter().enumerate() {
+282:             vring.set_enabled(false);
+283:             self.update_vring_registration(vring, index as u8)?;
+284:         }
+285:
+286:         // Reset device state, retain protocol state
+287:         self.features_acked = false;
+288:         self.acked_features = 0;
+289:         self.backend.reset_device();
+290:         Ok(())
+291:     }
+-- rust-vmm-vhost 2a8b867a59a2afe4b63a0fa880cc8e05fb8820cf:vhost-user-backend/src/handler.rs lines 318-330
+318:     fn reset_device(&mut self) -> VhostUserResult<()> {
+319:         // Disable all vrings
+320:         for (index, vring) in self.vrings.iter().enumerate() {
+321:             vring.set_enabled(false);
+322:             self.update_vring_registration(vring, index as u8)?;
+323:         }
+324:
+325:         // Reset device state, retain protocol state
+326:         self.features_acked = false;
+327:         self.acked_features = 0;
+328:         self.backend.reset_device();
+329:         Ok(())
+330:     }
+-- rust-vmm-vhost 2a8b867a59a2afe4b63a0fa880cc8e05fb8820cf:vhost-user-backend/src/vring.rs /fn read_kick/
+97:    fn read_kick(&self) -> io::Result<bool>;
+249:    fn read_kick(&self) -> io::Result<bool> {
+377:    fn read_kick(&self) -> io::Result<bool> {
+492:    fn read_kick(&self) -> io::Result<bool> {
+-- rust-vmm-vm-memory 4837300812be77e9071b3cf0abeaa6c8390a6431:src/mmap/xen.rs lines 1005-1013
+1005:     pub(crate) fn mmap(
+1006:         mmap_xen: Option<&Self>,
+1007:         addr: *mut u8,
+1008:         prot: i32,
+1009:         len: usize,
+1010:     ) -> MmapXenSlice {
+1011:         match mmap_xen {
+1012:             Some(mmap_xen) => mmap_xen.mmap.mmap_slice(addr, prot, len).unwrap(),
+1013:             None => MmapXenSlice::raw(addr),
+-- rust-vmm-vm-virtio 87bf424736548126983c278b0d49a7b061e38b12:virtio-queue/src/descriptor_utils.rs lines 229-246
+229: impl<B: BitmapSlice> io::Read for Reader<'_, B> {
+230:     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+231:         self.buffer.consume(buf.len(), |bufs| {
+232:             let mut rem = buf;
+233:             let mut total = 0;
+234:             for vs in bufs {
+235:                 let copy_len = cmp::min(rem.len(), vs.len());
+236:
+237:                 // SAFETY: Safe because we verify that we do not read outside
+238:                 // of the slice's bound. The slice guard will only get dropped
+239:                 // after the function returns. This will keep the pointer valid
+240:                 // while reads are happening.
+241:                 unsafe {
+242:                     copy_nonoverlapping(vs.ptr_guard().as_ptr(), rem.as_mut_ptr(), copy_len);
+243:                 }
+244:                 rem = &mut rem[copy_len..];
+245:                 total += copy_len;
+246:             }
+-- rust-vmm-vm-virtio 87bf424736548126983c278b0d49a7b061e38b12:virtio-queue/src/descriptor_utils.rs /ptr_guard/
+242:                    copy_nonoverlapping(vs.ptr_guard().as_ptr(), rem.as_mut_ptr(), copy_len);
+338:                    copy_nonoverlapping(rem.as_ptr(), vs.ptr_guard_mut().as_ptr(), copy_len);
+-- valpackett-vhost: base vs main after renaming main's Master/Slave names to vhost 0.17's Frontend/Backend names
+RENAMED-DIFF crates/vhost-user-frontend/src/generic.rs lines_differing=2
+    <         region: &GuestRegionMmap,
+    >         region: &Arc<GuestRegionMmap>,
+RENAMED-DIFF crates/vhost-user-frontend/src/vhost_user/mod.rs lines_differing=2
+    <         region: &GuestRegionMmap,
+    >         region: &Arc<GuestRegionMmap>,
+RENAMED-DIFF crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs lines_differing=4
+    < use virtio_queue::{desc::Descriptor, Queue, QueueT};
+    > use virtio_queue::{Descriptor, Queue, QueueT};
+    <     pub fn add_memory_region(&mut self, region: &GuestRegionMmap) -> Result<()> {
+    >     pub fn add_memory_region(&mut self, region: &Arc<GuestRegionMmap>) -> Result<()> {
+RENAMED-DIFF crates/vhost-user-frontend/src/device.rs lines_differing=2
+    <         _region: &GuestRegionMmap,
+    >         _region: &Arc<GuestRegionMmap>,
+EXIT=0

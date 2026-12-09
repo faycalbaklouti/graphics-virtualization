@@ -1,0 +1,321 @@
+From b26331cc809ba593d016c1c27b1090d7fe157824 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:43:57 +0000
+Subject: [PATCH 04/10] vhost-user-backend: Report a stopped vring only after
+ its event ended
+
+SET_VRING_ENABLE with 0, GET_VRING_BASE and RESET_DEVICE change the
+state of a vring and are answered at once, while a worker thread may
+still be handling an event of that vring. A backend that handles a
+batch of descriptor chains then goes on writing responses and used
+entries to a vring that the frontend was told is stopped, and whose
+memory the guest may already have reused.
+
+Let each worker thread record whether it is handling an event, and let
+the handler wait, after it stopped a vring, until the worker threads
+that handle the vring have finished the event that they were handling.
+Events that start later find the vring stopped. A backend that bounds
+the work of an event thereby bounds the wait.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md      |   3 +
+ vhost-user-backend/src/event_loop.rs |  56 ++++++++++++
+ vhost-user-backend/src/handler.rs    | 131 ++++++++++++++++++++++++++-
+ 3 files changed, 188 insertions(+), 2 deletions(-)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index 65bda24..d2cc3b0 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -10,6 +10,9 @@
+ ### Changed
+ ### Deprecated
+ ### Fixed
++- SET_VRING_ENABLE (disabling a vring), GET_VRING_BASE and RESET_DEVICE are answered only once
++  the worker threads that handle the vrings have finished the event that they were handling, so
++  that nothing which started before a vring was stopped writes to it afterwards.
+ 
+ ## v0.23.0
+ 
+diff --git a/vhost-user-backend/src/event_loop.rs b/vhost-user-backend/src/event_loop.rs
+index 09e9104..56b92d1 100644
+--- a/vhost-user-backend/src/event_loop.rs
++++ b/vhost-user-backend/src/event_loop.rs
+@@ -8,6 +8,7 @@ use std::io::{self, Result};
+ use std::marker::PhantomData;
+ use std::os::fd::IntoRawFd;
+ use std::os::unix::io::{AsRawFd, RawFd};
++use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+ 
+ use vmm_sys_util::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
+ use vmm_sys_util::event::EventNotifier;
+@@ -64,6 +65,44 @@ pub struct VringEpollHandler<T: VhostUserBackend> {
+     thread_id: usize,
+     exit_event_fd: Option<EventNotifier>,
+     phantom: PhantomData<T::Bitmap>,
++    activity: Mutex<Activity>,
++    /// Signalled each time the worker thread has handled an event.
++    handled: Condvar,
++}
++
++/// What the worker thread of a `VringEpollHandler` is doing.
++#[derive(Default)]
++struct Activity {
++    /// Whether it is handling an event.
++    busy: bool,
++    /// How many events it has handled.
++    handled: u64,
++}
++
++/// Marks the worker thread busy while it exists, even if handling the event panics.
++struct Busy<'a> {
++    activity: &'a Mutex<Activity>,
++    handled: &'a Condvar,
++}
++
++impl<'a> Busy<'a> {
++    fn new(activity: &'a Mutex<Activity>, handled: &'a Condvar) -> Self {
++        lock(activity).busy = true;
++        Busy { activity, handled }
++    }
++}
++
++impl Drop for Busy<'_> {
++    fn drop(&mut self) {
++        let mut activity = lock(self.activity);
++        activity.busy = false;
++        activity.handled += 1;
++        self.handled.notify_all();
++    }
++}
++
++fn lock(activity: &Mutex<Activity>) -> MutexGuard<'_, Activity> {
++    activity.lock().unwrap_or_else(PoisonError::into_inner)
+ }
+ 
+ impl<T: VhostUserBackend> VringEpollHandler<T> {
+@@ -73,6 +112,20 @@ impl<T: VhostUserBackend> VringEpollHandler<T> {
+             let _ = eventfd.notify();
+         }
+     }
++
++    /// Waits until the worker thread has handled the event that it is handling now, if any.
++    ///
++    /// Must not be called from the worker thread.
++    pub(crate) fn wait_for_event(&self) {
++        let activity = lock(&self.activity);
++        let handled = activity.handled;
++        let _activity = self
++            .handled
++            .wait_while(activity, |activity| {
++                activity.busy && activity.handled == handled
++            })
++            .unwrap_or_else(PoisonError::into_inner);
++    }
+ }
+ 
+ impl<T> VringEpollHandler<T>
+@@ -109,6 +162,8 @@ where
+             thread_id,
+             exit_event_fd,
+             phantom: PhantomData,
++            activity: Mutex::default(),
++            handled: Condvar::new(),
+         })
+     }
+ 
+@@ -187,6 +242,7 @@ where
+                 let ev_type = event.data() as u16;
+ 
+                 // handle_event() returns true if an event is received from the exit event fd.
++                let _busy = Busy::new(&self.activity, &self.handled);
+                 if self.handle_event(ev_type, evset)? {
+                     break 'epoll;
+                 }
+diff --git a/vhost-user-backend/src/handler.rs b/vhost-user-backend/src/handler.rs
+index c687d0c..a961912 100644
+--- a/vhost-user-backend/src/handler.rs
++++ b/vhost-user-backend/src/handler.rs
+@@ -246,6 +246,16 @@ where
+         Ok(())
+     }
+ 
++    /// Waits until the worker threads that handle the vring `index` have finished the event that
++    /// they are handling: after a vring is stopped, nothing that started before writes to it.
++    fn wait_for_workers(&self, index: u8) {
++        for (thread_index, queues_mask) in self.queues_per_thread.iter().enumerate() {
++            if (queues_mask >> index) & 1u64 == 1u64 {
++                self.handlers[thread_index].wait_for_event();
++            }
++        }
++    }
++
+     /// Helper to check if VirtioFeature enabled
+     fn check_feature(&self, feat: VhostUserVirtioFeatures) -> VhostUserResult<()> {
+         if self.acked_features & feat.bits() != 0 {
+@@ -282,6 +292,9 @@ where
+             vring.set_enabled(false);
+             self.update_vring_registration(vring, index as u8)?;
+         }
++        for handler in self.handlers.iter() {
++            handler.wait_for_event();
++        }
+ 
+         // Reset device state, retain protocol state
+         self.features_acked = false;
+@@ -465,6 +478,7 @@ where
+         // VHOST_USER_GET_VRING_BASE.
+         vring.set_queue_ready(false);
+         self.update_vring_registration(vring, index as u8)?;
++        self.wait_for_workers(index as u8);
+ 
+         let next_avail = vring.queue_next_avail();
+ 
+@@ -551,6 +565,9 @@ where
+         // with parameter 0.
+         vring.set_enabled(enable);
+         self.update_vring_registration(vring, index as u8)?;
++        if !enable {
++            self.wait_for_workers(index as u8);
++        }
+ 
+         Ok(())
+     }
+@@ -825,14 +842,18 @@ impl<T: VhostUserBackend> Drop for VhostUserHandler<T> {
+ mod tests {
+     use super::*;
+     use crate::backend::tests::MockVhostBackend;
++    use crate::VringRwLock;
+     use std::os::fd::IntoRawFd;
+     use std::os::unix::io::FromRawFd;
+-    use std::sync::Mutex;
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::sync::{mpsc, Barrier, Mutex};
+     use std::thread;
+     use std::time::Duration;
+     use vhost::vhost_user::message::VhostUserVirtioFeatures;
+     use vm_memory::{GuestAddress, GuestMemoryAtomic, GuestMemoryMmap};
+-    use vmm_sys_util::event::{new_event_consumer_and_notifier, EventFlag};
++    use vmm_sys_util::event::{
++        new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier,
++    };
+ 
+     #[test]
+     fn test_no_lost_kicks() {
+@@ -882,6 +903,112 @@ mod tests {
+         assert_eq!(events, 1, "Backend SHOULD have been kicked after enabling");
+     }
+ 
++    /// TEST DOUBLE of a backend that takes no lock of its own: an event waits at `hold` when it
++    /// starts and again before it ends, then sets `handled`.
++    struct HeldBackend {
++        hold: Barrier,
++        handled: AtomicBool,
++        exit: (EventConsumer, EventNotifier),
++    }
++
++    impl VhostUserBackend for HeldBackend {
++        type Bitmap = ();
++        type Vring = VringRwLock;
++
++        fn num_queues(&self) -> usize {
++            2
++        }
++
++        fn max_queue_size(&self) -> usize {
++            256
++        }
++
++        fn features(&self) -> u64 {
++            VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits()
++        }
++
++        fn protocol_features(&self) -> VhostUserProtocolFeatures {
++            VhostUserProtocolFeatures::all()
++        }
++
++        fn set_event_idx(&self, _enabled: bool) {}
++
++        fn update_memory(&self, _mem: GuestMemoryAtomic<GuestMemoryMmap>) -> io::Result<()> {
++            Ok(())
++        }
++
++        fn exit_event(&self, _thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
++            Some((self.exit.0.try_clone().ok()?, self.exit.1.try_clone().ok()?))
++        }
++
++        fn handle_event(
++            &self,
++            _device_event: u16,
++            _evset: EventSet,
++            _vrings: &[VringRwLock],
++            _thread_id: usize,
++        ) -> io::Result<()> {
++            self.hold.wait();
++            self.hold.wait();
++            self.handled.store(true, Ordering::SeqCst);
++            Ok(())
++        }
++    }
++
++    #[test]
++    fn test_a_stopped_vring_waits_for_the_event_in_flight() {
++        type Handler = VhostUserHandler<Arc<HeldBackend>>;
++        let stops: [fn(&mut Handler); 3] = [
++            |handler| handler.set_vring_enable(0, false).unwrap(),
++            |handler| {
++                handler.get_vring_base(0).unwrap();
++            },
++            |handler| handler.reset_device().unwrap(),
++        ];
++        for stop in stops {
++            let mem = GuestMemoryAtomic::new(
++                GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x100000), 0x10000)]).unwrap(),
++            );
++            let backend = Arc::new(HeldBackend {
++                hold: Barrier::new(2),
++                handled: AtomicBool::new(false),
++                exit: new_event_consumer_and_notifier(EventFlag::NONBLOCK).unwrap(),
++            });
++            let mut handler = VhostUserHandler::new(backend.clone(), mem).unwrap();
++            handler
++                .set_features(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits())
++                .unwrap();
++            let (kick, notifier) = new_event_consumer_and_notifier(EventFlag::empty()).unwrap();
++            // Safety: we know kick is valid.
++            let kick = unsafe { File::from_raw_fd(kick.into_raw_fd()) };
++            handler.set_vring_kick(0, Some(kick)).unwrap();
++            handler.set_vring_enable(0, true).unwrap();
++            notifier.notify().unwrap();
++            // The worker thread is handling the kick.
++            backend.hold.wait();
++
++            let (stopped, outcome) = mpsc::channel();
++            let watched = backend.clone();
++            let stopper = thread::spawn(move || {
++                stop(&mut handler);
++                stopped
++                    .send(watched.handled.load(Ordering::SeqCst))
++                    .unwrap();
++                handler
++            });
++            // While the event is in flight the stop must not return. A stop that does not wait
++            // returns at once; one second is ample for it to show.
++            let early = outcome.recv_timeout(Duration::from_secs(1)).ok();
++            backend.hold.wait();
++            let after_the_event = early.unwrap_or_else(|| outcome.recv().unwrap());
++            drop(stopper.join().unwrap());
++            assert!(
++                after_the_event,
++                "the vring was reported stopped while its event was in flight"
++            );
++        }
++    }
++
+     #[test]
+     fn test_backend_chooses_the_file_of_a_region() {
+         use std::io::Write;
+-- 
+2.47.3
+

@@ -1,0 +1,33 @@
+From af8aec17cc75daf04f6a22257b4caf9ab8511d78 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:39:59 +0000
+Subject: [PATCH 43/43] main: Print what the crates log
+
+The vhost-user frontend crate logs its errors with the log crate, such
+as why it ends the process when the thread of an activation cannot be
+stopped. Nothing installed a logger, so those messages went nowhere.
+
+Install env_logger, which the frontend depends on already, first thing:
+it prints errors to stderr, and more when RUST_LOG asks for it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/main.rs | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/main.rs b/src/main.rs
+index 99caf1c..e05a3f0 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -129,6 +129,8 @@ pub enum Error {
+ }
+ 
+ fn main() -> Result<()> {
++    // What the crates log goes to stderr: errors only, unless RUST_LOG asks for more.
++    env_logger::init();
+     // Parses the arguments, and answers --help, before anything is done to Xen.
+     let domid = device::single_domain();
+     // Before any other thread starts.
+-- 
+2.47.3
+

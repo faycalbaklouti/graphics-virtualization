@@ -1,0 +1,217 @@
+From 5ff57414457f37bac78380b471a684de2976b745 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:52:23 +0000
+Subject: [PATCH 11/24] vhost-user-frontend: Send SET_OWNER once per connection
+
+A driver negotiates the features again after each reset of the device,
+for example when the guest unbinds and binds its driver again. Each
+negotiation sent SET_OWNER on the same connection, and a backend built
+on vhost-user-backend refuses the second one ("already claimed") and
+ends the session.
+
+Remember that the connection has an owner, and send SET_OWNER only on
+the first negotiation and on a new connection.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ .../src/vhost_user/vu_common_ctrl.rs          | 116 +++++++++++-------
+ 1 file changed, 72 insertions(+), 44 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 15ec21d..cecdee6 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -68,6 +68,8 @@ struct VringInfo {
+ #[derive(Clone)]
+ pub struct VhostUserHandle {
+     vu: Frontend,
++    /// SET_OWNER was sent: the backend refuses a second one on the same connection.
++    owned: bool,
+     ready: bool,
+     supports_migration: bool,
+     shm_log: Option<Arc<MmapRegion>>,
+@@ -78,6 +80,20 @@ pub struct VhostUserHandle {
+ }
+ 
+ impl VhostUserHandle {
++    fn from_frontend(vu: Frontend) -> Self {
++        VhostUserHandle {
++            vu,
++            owned: false,
++            ready: false,
++            supports_migration: false,
++            shm_log: None,
++            acked_features: 0,
++            acked_protocol_features: 0,
++            vrings_info: None,
++            queue_indexes: Vec::new(),
++        }
++    }
++
+     pub fn update_mem_table(&mut self, mem: &GuestMemoryMmap) -> Result<()> {
+         let mut regions = Vec::new();
+         for region in mem.iter() {
+@@ -107,8 +123,12 @@ impl VhostUserHandle {
+         avail_features: u64,
+         avail_protocol_features: VhostUserProtocolFeatures,
+     ) -> Result<(u64, u64)> {
+-        // Set vhost-user owner.
+-        self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
++        // Set vhost-user owner, once per connection: the driver negotiates again after each
++        // reset of the device.
++        if !self.owned {
++            self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
++            self.owned = true;
++        }
+ 
+         // Get features from backend, do negotiation to get a feature collection which
+         // both VMM and backend support.
+@@ -316,6 +336,7 @@ impl VhostUserHandle {
+         acked_protocol_features: u64,
+     ) -> Result<()> {
+         self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
++        self.owned = true;
+         // The backend may be another one than the one that the features were acked with: it
+         // must still offer all of them.
+         let features = self
+@@ -400,34 +421,16 @@ impl VhostUserHandle {
+             info!("Waiting for incoming vhost-user connection...");
+             let (stream, _) = listener.accept().map_err(Error::AcceptConnection)?;
+ 
+-            Ok(VhostUserHandle {
+-                vu: Frontend::from_stream(stream, num_queues),
+-                ready: false,
+-                supports_migration: false,
+-                shm_log: None,
+-                acked_features: 0,
+-                acked_protocol_features: 0,
+-                vrings_info: None,
+-                queue_indexes: Vec::new(),
+-            })
++            Ok(VhostUserHandle::from_frontend(Frontend::from_stream(
++                stream, num_queues,
++            )))
+         } else {
+             let now = Instant::now();
+ 
+             // Retry connecting for a full minute, unless stopped first.
+             let err = loop {
+                 let err = match Frontend::connect(socket_path, num_queues) {
+-                    Ok(m) => {
+-                        return Ok(VhostUserHandle {
+-                            vu: m,
+-                            ready: false,
+-                            supports_migration: false,
+-                            shm_log: None,
+-                            acked_features: 0,
+-                            acked_protocol_features: 0,
+-                            vrings_info: None,
+-                            queue_indexes: Vec::new(),
+-                        })
+-                    }
++                    Ok(m) => return Ok(VhostUserHandle::from_frontend(m)),
+                     Err(e) => e,
+                 };
+                 if signalled(stop, Duration::from_millis(100)) || now.elapsed().as_secs() >= 60 {
+@@ -608,12 +611,16 @@ mod tests {
+     use std::thread;
+ 
+     const GET_FEATURES: u32 = 1;
++    const SET_OWNER: u32 = 3;
++    const GET_VRING_BASE: u32 = 11;
+     const GET_PROTOCOL_FEATURES: u32 = 15;
+     const SET_PROTOCOL_FEATURES: u32 = 16;
+ 
+     /// TEST DOUBLE of a vhost-user backend on `stream`, which offers `features` and
+-    /// `protocol_features`, and answers nothing else. Returns the codes of the requests it got,
+-    /// once the frontend closed its end.
++    /// `protocol_features`, answers GET_VRING_BASE with a base of 0, acknowledges every other
++    /// request that asks for a reply, and refuses a second SET_OWNER on the connection, as
++    /// vhost-user-backend does. Returns the codes of the requests it got, once the frontend closed
++    /// its end.
+     fn backend(
+         mut stream: UnixStream,
+         features: u64,
+@@ -629,23 +636,53 @@ mod tests {
+                 let word = |i: usize| u32::from_ne_bytes(hdr[i..i + 4].try_into().unwrap());
+                 let mut body = vec![0u8; word(8) as usize];
+                 stream.read_exact(&mut body).unwrap();
+-                codes.push(word(0));
+-
+-                let value = match word(0) {
+-                    GET_FEATURES => features,
+-                    GET_PROTOCOL_FEATURES => protocol_features,
++                let code = word(0);
++                let need_reply = word(4) & VhostUserHeaderFlag::NEED_REPLY.bits() != 0;
++                let owned = codes.contains(&SET_OWNER);
++                codes.push(code);
++
++                let reply = match code {
++                    GET_FEATURES => features.to_ne_bytes().to_vec(),
++                    GET_PROTOCOL_FEATURES => protocol_features.to_ne_bytes().to_vec(),
++                    // The index of the ring, and its base.
++                    GET_VRING_BASE => [&body[..4], &[0u8; 4][..]].concat(),
++                    SET_OWNER if need_reply && owned => 1u64.to_ne_bytes().to_vec(),
++                    _ if need_reply => 0u64.to_ne_bytes().to_vec(),
+                     _ => continue,
+                 };
+-                let reply = [word(0), 0x1 | VhostUserHeaderFlag::REPLY.bits(), 8];
+-                for w in reply {
++                let header = [
++                    code,
++                    0x1 | VhostUserHeaderFlag::REPLY.bits(),
++                    reply.len() as u32,
++                ];
++                for w in header {
+                     stream.write_all(&w.to_ne_bytes()).unwrap();
+                 }
+-                stream.write_all(&value.to_ne_bytes()).unwrap();
++                stream.write_all(&reply).unwrap();
+             }
+             codes
+         })
+     }
+ 
++    #[test]
++    fn a_connection_is_owned_once() {
++        let features = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() | 1 << VIRTIO_F_VERSION_1;
++        let protocol = VhostUserProtocolFeatures::REPLY_ACK;
++        let (frontend_end, backend_end) = UnixStream::pair().unwrap();
++        let backend = backend(backend_end, features, protocol.bits());
++        let mut vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
++
++        // The driver negotiates again after each reset of the device, on the same connection.
++        for _ in 0..3 {
++            vu.negotiate_features_vhost_user(features, protocol)
++                .unwrap();
++        }
++        drop(vu);
++        let codes = backend.join().unwrap();
++        let owners = codes.iter().filter(|&&code| code == SET_OWNER).count();
++        assert_eq!(owners, 1, "{:?}", codes);
++    }
++
+     #[test]
+     fn a_reconnected_backend_must_offer_what_was_acked() {
+         let acked = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() | 1 << VIRTIO_F_VERSION_1;
+@@ -660,16 +697,7 @@ mod tests {
+         ] {
+             let (frontend_end, backend_end) = UnixStream::pair().unwrap();
+             let backend = backend(backend_end, features, protocol_features);
+-            let mut vu = VhostUserHandle {
+-                vu: Frontend::from_stream(frontend_end, 1),
+-                ready: false,
+-                supports_migration: false,
+-                shm_log: None,
+-                acked_features: 0,
+-                acked_protocol_features: 0,
+-                vrings_info: None,
+-                queue_indexes: Vec::new(),
+-            };
++            let mut vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
+ 
+             let set = vu.set_protocol_features_vhost_user(acked, acked_protocol.bits());
+             assert_eq!(
+-- 
+2.47.3
+

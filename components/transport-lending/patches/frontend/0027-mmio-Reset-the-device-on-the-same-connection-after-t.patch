@@ -1,0 +1,405 @@
+From ab00efe4d758ef026c724d92053937cbfd110692 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:22:51 +0000
+Subject: [PATCH 27/43] mmio: Reset the device on the same connection, after
+ taking back what was lent
+
+A write of 0 to Status took back what was lent and then stopped the
+rings, while the backend could still ask to lend a buffer: such a
+request lent it again, to a device that the guest had reset. The
+backend kept the state of the reset device, and the next probe sent a
+second SET_OWNER, which a backend built on vhost-user-backend refuses
+by ending the session.
+
+Follow the reset that the backend and the frontend agreed on. The
+device stops passing on the guest's notifications, takes back every
+buffer that it lent and lends nothing until it is set up again, then
+the backend stops the rings with GET_VRING_BASE and resets its device
+with RESET_DEVICE, which tells it that nothing of its memory is lent
+any more. A new probe sets the device up again on the same connection.
+A device that lends requires RESET_DEVICE, as it requires REPLY_ACK,
+and refuses the driver's features without it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/main.rs  |   2 +
+ src/mmio.rs  | 189 ++++++++++++++++++++++++++++++---------------------
+ src/shmem.rs |  37 +++++++++-
+ 3 files changed, 148 insertions(+), 80 deletions(-)
+
+diff --git a/src/main.rs b/src/main.rs
+index 7998573..f9e1274 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -116,6 +116,8 @@ pub enum Error {
+     ForeignMappingWithLending,
+     #[error("Invalid files from the service manager: {0}")]
+     ListenFds(String),
++    #[error("The backend lacks the protocol features {0:?} that lending needs")]
++    LendingFeatures(vhost::vhost_user::VhostUserProtocolFeatures),
+     #[error(
+         "Shared memory region {0} of {1:#x} bytes is not whole pages or does not fit the window"
+     )]
+diff --git a/src/mmio.rs b/src/mmio.rs
+index bc9aeef..84edc3c 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex};
+ 
+ use vhost::vhost_user::message::{VhostUserProtocolFeatures, VHOST_USER_CONFIG_OFFSET};
+ use vhost_user_frontend::{
+-    ActivateError, Generic, ResettableReqHandler, VirtioDevice, VirtioDeviceType, VirtioInterrupt,
+-    VirtioInterruptType,
++    ActivateError, Generic, VirtioDevice, VirtioDeviceType, VirtioInterrupt, VirtioInterruptType,
+ };
+ use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
+ use virtio_bindings::virtio_config::{
+@@ -272,23 +271,16 @@ fn driver_features_write(features: u64, sel: u32, data: u32) -> Option<u64> {
+     }
+ }
+ 
+-// Resets the backend of a device once the guest can reach none of its buffers: `lending` first
+-// takes back everything lent.
+-fn reset_backend(lending: Option<&dyn ResettableReqHandler>, backend: &mut dyn VirtioDevice) {
+-    if let Some(lending) = lending {
+-        lending.reset();
+-    }
+-    backend.reset();
+-}
+-
+ // The protocol features that lending the backend's buffers needs: SHMEM for the regions,
+-// BACKEND_REQ for the requests, BACKEND_SEND_FD for the buffers, and REPLY_ACK, so that the
+-// backend waits until each request is done, and never frees a buffer that is still lent.
++// BACKEND_REQ for the requests, BACKEND_SEND_FD for the buffers, REPLY_ACK, so that the backend
++// waits until each request is done, and never frees a buffer that is still lent, and
++// RESET_DEVICE, so that a reset of the device tells the backend that nothing is lent any more.
+ fn lending_features() -> VhostUserProtocolFeatures {
+     VhostUserProtocolFeatures::SHMEM
+         | VhostUserProtocolFeatures::BACKEND_REQ
+         | VhostUserProtocolFeatures::BACKEND_SEND_FD
+         | VhostUserProtocolFeatures::REPLY_ACK
++        | VhostUserProtocolFeatures::RESET_DEVICE
+ }
+ 
+ // size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi of the selected queue, or of
+@@ -545,8 +537,9 @@ impl XenMmio {
+             }
+             VIRTIO_MMIO_QUEUE_READY => self.write_queue_ready(dev, ioreq.data == 1)?,
+             VIRTIO_MMIO_QUEUE_NOTIFY => {
+-                // With ioeventfds, this is handled in the Linux kernel. Nothing to do here.
+-                if self.userspace_queue_notify {
++                // With ioeventfds, this is handled in the Linux kernel. Nothing to do here. A
++                // device that does not run passes nothing on.
++                if self.userspace_queue_notify && self.status & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
+                     kick_queue(&self.vq, ioreq.data)?;
+                 }
+             }
+@@ -644,9 +637,10 @@ impl XenMmio {
+     }
+ 
+     // With a shared memory window, also lays out the shared memory regions of the device in it,
+-    // and serves the backend's requests to lend its buffers there, if the backend acked the
+-    // features of lending_features(). The regions are laid out once. Each activation gives the
+-    // backend a new request channel, which first takes back what was lent on the previous one.
++    // and serves the backend's requests to lend its buffers there, which needs the features of
++    // lending_features(): without them, the driver's features are refused. The regions are laid
++    // out once. Each activation gives the backend a new request channel, which first takes back
++    // what was lent on the previous one.
+     fn negotiate_features(&mut self, dev: &dyn MmioDevice) -> Result<()> {
+         if self.driver_features & (1 << VIRTIO_F_VERSION_1) == 0 {
+             return Err(Error::MmioLegacyNotSupported);
+@@ -663,8 +657,11 @@ impl XenMmio {
+             .map_err(Error::VhostFrontendError)?;
+         let acked = VhostUserProtocolFeatures::from_bits_truncate(acked);
+ 
+-        if let (Some(shmem), None) = (dev.lending(), &self.shmem) {
+-            if acked.contains(shm_features) {
++        if let Some(shmem) = dev.lending() {
++            if !acked.contains(shm_features) {
++                return Err(Error::LendingFeatures(shm_features - acked));
++            }
++            if self.shmem.is_none() {
+                 let config = gdev.get_shmem_config().map_err(Error::VhostFrontendError)?;
+                 shmem.set_layout(
+                     config
+@@ -699,13 +696,19 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    /// Resets the device at the driver's request: takes back every buffer that the guest was
+-    /// lent, then resets the backend, and forgets what the driver set up.
++    /// Resets the device at the driver's request (virtio 1.2, 4.2.2.1), on the same connection to
++    /// the backend: the guest's notifications go nowhere any more, every buffer that the guest
++    /// was lent is taken back and nothing is lent until the device is set up again, then the
++    /// backend stops the rings and resets its device (RESET_DEVICE), and the device forgets what
++    /// the driver set up.
+     fn reset(&mut self, dev: &dyn MmioDevice) {
+-        let lending = dev
+-            .lending()
+-            .map(|shmem| shmem.as_ref() as &dyn ResettableReqHandler);
+-        reset_backend(lending, &mut *dev.backend().lock().unwrap());
++        self.status = 0;
++        if let Some(lending) = dev.lending() {
++            lending.stop();
++        }
++        if let Err(e) = dev.backend().lock().unwrap().reset_device() {
++            println!("Failed to reset the backend: {:?}", e);
++        }
+ 
+         for vq in &mut self.vq {
+             vq.rings = None;
+@@ -713,7 +716,6 @@ impl XenMmio {
+             [vq.desc_lo, vq.desc_hi, vq.avail_lo, vq.avail_hi] = [0; 4];
+             [vq.used_lo, vq.used_hi] = [0; 2];
+         }
+-        self.status = 0;
+         self.queue_sel = 0;
+         self.device_features_sel = 0;
+         self.driver_features = 0;
+@@ -758,6 +760,10 @@ impl XenMmio {
+             ActivateError::BadActivate,
+         ))?;
+         let mem = self.mem()?;
++        // The backend lends again, on the channel that the activation gives it.
++        if let Some(lending) = dev.lending() {
++            lending.start();
++        }
+         dev.backend()
+             .lock()
+             .unwrap()
+@@ -789,7 +795,7 @@ impl XenMmio {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::fake_vu::{FakeGpu, Options, CONFIG};
++    use crate::fake_vu::{gpu_protocol_features, FakeGpu, Options, CONFIG};
+     use crate::guest::serve;
+     use crate::shmem::tests::{memfd, FakeLending as FakeLendIoctls};
+     use crate::shmem::ShmWindow;
+@@ -949,7 +955,10 @@ mod tests {
+             | VhostUserProtocolFeatures::BACKEND_REQ
+             | VhostUserProtocolFeatures::BACKEND_SEND_FD;
+         assert!(!without_ack.contains(lending_features()));
+-        assert!((without_ack | VhostUserProtocolFeatures::REPLY_ACK).contains(lending_features()));
++        let with_ack = without_ack
++            | VhostUserProtocolFeatures::REPLY_ACK
++            | VhostUserProtocolFeatures::RESET_DEVICE;
++        assert!(with_ack.contains(lending_features()));
+     }
+ 
+     #[test]
+@@ -961,56 +970,6 @@ mod tests {
+         }
+     }
+ 
+-    /// TEST DOUBLES of the lending handler and of the backend, which record their resets.
+-    struct Resets(Mutex<Vec<&'static str>>);
+-    struct FakeLending(Arc<Resets>);
+-    struct FakeBackend(Arc<Resets>);
+-
+-    impl vhost::vhost_user::VhostUserFrontendReqHandler for FakeLending {}
+-
+-    impl ResettableReqHandler for FakeLending {
+-        fn reset(&self) {
+-            self.0 .0.lock().unwrap().push("lending");
+-        }
+-    }
+-
+-    impl VirtioDevice for FakeBackend {
+-        fn device_type(&self) -> u32 {
+-            16
+-        }
+-
+-        fn queue_max_sizes(&self) -> &[u16] {
+-            &[]
+-        }
+-
+-        fn activate(
+-            &mut self,
+-            _: GuestMemoryAtomic<GuestMemoryMmap>,
+-            _: Arc<dyn vhost_user_frontend::VirtioInterrupt>,
+-            _: Vec<(usize, Queue, EventFd)>,
+-        ) -> vhost_user_frontend::ActivateResult {
+-            Ok(())
+-        }
+-
+-        fn reset(&mut self) -> Option<Arc<dyn vhost_user_frontend::VirtioInterrupt>> {
+-            self.0 .0.lock().unwrap().push("backend");
+-            None
+-        }
+-    }
+-
+-    #[test]
+-    fn a_reset_takes_back_what_was_lent_before_it_resets_the_backend() {
+-        let resets = Arc::new(Resets(Mutex::new(Vec::new())));
+-        let lending = FakeLending(resets.clone());
+-        let mut backend = FakeBackend(resets.clone());
+-
+-        reset_backend(Some(&lending), &mut backend);
+-        assert_eq!(*resets.0.lock().unwrap(), ["lending", "backend"]);
+-
+-        reset_backend(None, &mut backend);
+-        assert_eq!(*resets.0.lock().unwrap(), ["lending", "backend", "backend"]);
+-    }
+-
+     const ADDR: u64 = 0xfe00_0000;
+     const DOMID: u16 = 7;
+ 
+@@ -1170,6 +1129,14 @@ mod tests {
+ 
+     const DRIVER_OK: u32 = ACK_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK;
+ 
++    /// Sets the device up as Linux does: features, both queues, DRIVER_OK.
++    fn set_up(mmio: &mut XenMmio, dev: &TestDevice) {
++        negotiate(mmio, dev);
++        set_up_queue(mmio, dev, 0);
++        set_up_queue(mmio, dev, 1);
++        write(mmio, dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++    }
++
+     fn count(names: &[&str], name: &str) -> usize {
+         names.iter().filter(|&&n| n == name).count()
+     }
+@@ -1366,6 +1333,70 @@ mod tests {
+         assert_eq!(status(&mut mmio, &dev), 0);
+     }
+ 
++    #[test]
++    fn a_reset_takes_everything_back_and_the_device_works_again_on_the_same_connection() {
++        answered(|| {
++            let lending = FakeLendIoctls::default();
++            let lent = lending.clone();
++            let gpu = FakeGpu::start(Options {
++                probe: Box::new(move || lent.live_slots().len()),
++                map_on_stop: Some(memfd("in-flight", 1)),
++                ..Default::default()
++            });
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            gpu.map(1, 0x1000, 0x1000, &memfd("lent", 1)).unwrap();
++            assert_eq!(lending.live_slots().len(), 1);
++
++            // The driver resets the device while it runs, as when the driver is unbound.
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++            assert_eq!(status(&mut mmio, &dev), 0);
++            assert!(lending.live_slots().is_empty());
++            // The guest's notifications go nowhere any more.
++            write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_NOTIFY, 0);
++            assert!(mmio.vq[0].kick.read().is_err());
++
++            let requests = gpu.requests();
++            let reset = requests.iter().position(|r| r.name == "RESET_DEVICE");
++            let reset = reset.expect("no RESET_DEVICE");
++            // Both rings were stopped first, and nothing was lent any more when the backend reset
++            // its device: not even the buffer that it asked for after the reset began.
++            let before = &requests[..reset];
++            for queue in [0, 1] {
++                let stopped = before
++                    .iter()
++                    .any(|r| r.name == "GET_VRING_BASE" && r.arg == queue);
++                assert!(stopped, "{:?}", requests);
++            }
++            let refused = before.iter().any(|r| r.name == "SHMEM_MAP" && r.arg == 0);
++            assert!(refused, "{:?}", requests);
++            assert_eq!(requests[reset].probe, 0, "{:?}", requests);
++
++            // The driver probes the device again, on the same connection.
++            set_up(&mut mmio, &dev);
++            assert_eq!(status(&mut mmio, &dev), DRIVER_OK);
++            let names = gpu.names();
++            assert_eq!(count(&names, "SET_OWNER"), 1, "{:?}", names);
++            assert_eq!(count(&names, "SET_VRING_ENABLE 1"), 4, "{:?}", names);
++            gpu.map(1, 0, 0x1000, &memfd("lent-again", 1)).unwrap();
++            assert_eq!(lending.live_slots().len(), 1);
++        });
++    }
++
++    #[test]
++    fn a_device_that_lends_needs_a_backend_that_can_reset_its_device() {
++        let gpu = FakeGpu::start(Options {
++            protocol_features: gpu_protocol_features() - VhostUserProtocolFeatures::RESET_DEVICE,
++            ..Default::default()
++        });
++        let lending = FakeLendIoctls::default();
++        let dev = TestDevice::new(&gpu, Some(&lending));
++        let mut mmio = dev.mmio();
++
++        assert_eq!(negotiate(&mut mmio, &dev) & VIRTIO_CONFIG_S_FEATURES_OK, 0);
++    }
++
+     #[test]
+     fn the_backend_gets_its_request_channel_before_any_ring_is_enabled() {
+         let gpu = FakeGpu::start(Options::default());
+diff --git a/src/shmem.rs b/src/shmem.rs
+index 6335639..911e75c 100644
+--- a/src/shmem.rs
++++ b/src/shmem.rs
+@@ -205,6 +205,9 @@ struct LendRange {
+ struct State {
+     /// (region id, offset in the region) -> the buffer lent there.
+     lent: BTreeMap<(u8, u64), Lent>,
++    /// Set by stop() until start(): the guest reset the device, which lends nothing until it is
++    /// set up again.
++    stopped: bool,
+     /// Set by close(): the device is going away and lends nothing more.
+     closed: bool,
+ }
+@@ -262,6 +265,18 @@ impl ShmemHandler {
+         self.layout.get()
+     }
+ 
++    /// Takes back everything lent, and refuses requests until start(): the guest reset the device.
++    pub fn stop(&self) {
++        let mut state = self.state.lock().unwrap();
++        state.stopped = true;
++        self.unlend_all(&mut state);
++    }
++
++    /// Lends again after stop(): the device was set up again.
++    pub fn start(&self) {
++        self.state.lock().unwrap().stopped = false;
++    }
++
+     /// Takes back everything lent and refuses later requests: the device is going away.
+     pub fn close(&self) {
+         let mut state = self.state.lock().unwrap();
+@@ -295,7 +310,7 @@ impl VhostUserFrontendReqHandler for ShmemHandler {
+     fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
+         let layout = self.layout().ok_or_else(|| errno(libc::EINVAL))?;
+         let mut state = self.state.lock().unwrap();
+-        if state.closed {
++        if state.closed || state.stopped {
+             return Err(errno(libc::ENODEV));
+         }
+ 
+@@ -966,6 +981,26 @@ pub(crate) mod tests {
+         assert_eq!(fake.calls().len(), calls);
+     }
+ 
++    #[test]
++    fn stop_takes_every_slot_back_and_lends_nothing_until_start() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-stop", 2);
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++
++        // The guest reset the device: a request still on its way lends nothing.
++        handler.stop();
++        assert!(fake.live_slots().is_empty());
++        let calls = fake.calls().len();
++        let res = handler.shmem_map(&map_req(1, 0x1000, 0x1000), &file);
++        assert_eq!(errno_of(res), Some(libc::ENODEV));
++        assert_eq!(fake.calls().len(), calls);
++
++        // The device was set up again.
++        handler.start();
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++        assert_eq!(fake.live_slots(), [0]);
++    }
++
+     #[test]
+     fn dropping_the_handler_takes_every_slot_back() {
+         let (handler, fake) = handler();
+-- 
+2.47.3
+

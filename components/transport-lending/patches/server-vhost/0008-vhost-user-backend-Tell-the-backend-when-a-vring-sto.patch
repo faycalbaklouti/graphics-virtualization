@@ -1,0 +1,174 @@
+From 82d05a5def07ff18d81a330927a87dd40a3d8a6e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:21:50 +0000
+Subject: [PATCH 08/10] vhost-user-backend: Tell the backend when a vring stops
+
+A backend may keep requests of a vring to return them later, as a GPU
+keeps those that wait for fences. When the frontend stops the vring with
+GET_VRING_BASE, or disables it, and starts it again, the descriptor
+indices of the kept requests would reach the new ring.
+
+Call VhostUserBackend::vring_stopped() once the vring is stopped or
+disabled and no worker thread handles an event of it any more, so that
+the backend drops them. libvhost-user calls queue_set_started() for the
+same purpose. The default does nothing.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md   |  3 +++
+ vhost-user-backend/src/backend.rs | 31 +++++++++++++++++++++++++++++++
+ vhost-user-backend/src/handler.rs | 21 +++++++++++++++++++++
+ 3 files changed, 55 insertions(+)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index 1495295..26747ca 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -8,6 +8,9 @@
+   ADD_MEM_REG request is mapped.
+ - `VhostUserBackend::worker_ended()` tells a backend that a worker thread stopped handling
+   events, whatever stopped it: its exit event, an error, or a panic in `handle_event()`.
++- `VhostUserBackend::vring_stopped()` tells a backend that the frontend stopped a vring with
++  GET_VRING_BASE, or disabled it, once no worker thread handles an event of it any more, so that
++  the backend drops the requests of the vring that it keeps.
+ 
+ ### Changed
+ - RESET_DEVICE forgets the guest memory table: the guest's memory stays unmapped until the
+diff --git a/vhost-user-backend/src/backend.rs b/vhost-user-backend/src/backend.rs
+index 2da3171..18968d7 100644
+--- a/vhost-user-backend/src/backend.rs
++++ b/vhost-user-backend/src/backend.rs
+@@ -154,6 +154,12 @@ pub trait VhostUserBackend: Send + Sync {
+     /// event that the thread would handle stops waiting.
+     fn worker_ended(&self, _thread_index: usize) {}
+ 
++    /// Called once the frontend has stopped vring `index`, with GET_VRING_BASE, or disabled it,
++    /// with SET_VRING_ENABLE, and no worker thread handles an event of it any more. A backend that
++    /// keeps requests of the vring, to return them later, drops them: the frontend may set the
++    /// vring up anew, and their descriptors must not reach it.
++    fn vring_stopped(&self, _index: usize) {}
++
+     /// Handle IO events for backend registered file descriptors.
+     ///
+     /// This function gets called if the backend registered some additional listeners onto specific
+@@ -322,6 +328,12 @@ pub trait VhostUserBackendMut: Send + Sync {
+     /// event that the thread would handle stops waiting.
+     fn worker_ended(&mut self, _thread_index: usize) {}
+ 
++    /// Called once the frontend has stopped vring `index`, with GET_VRING_BASE, or disabled it,
++    /// with SET_VRING_ENABLE, and no worker thread handles an event of it any more. A backend that
++    /// keeps requests of the vring, to return them later, drops them: the frontend may set the
++    /// vring up anew, and their descriptors must not reach it.
++    fn vring_stopped(&mut self, _index: usize) {}
++
+     /// Handle IO events for backend registered file descriptors.
+     ///
+     /// This function gets called if the backend registered some additional listeners onto specific
+@@ -444,6 +456,10 @@ impl<T: VhostUserBackend> VhostUserBackend for Arc<T> {
+         self.deref().worker_ended(thread_index)
+     }
+ 
++    fn vring_stopped(&self, index: usize) {
++        self.deref().vring_stopped(index)
++    }
++
+     fn handle_event(
+         &self,
+         device_event: u16,
+@@ -548,6 +564,10 @@ impl<T: VhostUserBackendMut> VhostUserBackend for Mutex<T> {
+             .worker_ended(thread_index)
+     }
+ 
++    fn vring_stopped(&self, index: usize) {
++        self.lock().unwrap().vring_stopped(index)
++    }
++
+     fn handle_event(
+         &self,
+         device_event: u16,
+@@ -655,6 +675,10 @@ impl<T: VhostUserBackendMut> VhostUserBackend for RwLock<T> {
+             .worker_ended(thread_index)
+     }
+ 
++    fn vring_stopped(&self, index: usize) {
++        self.write().unwrap().vring_stopped(index)
++    }
++
+     fn handle_event(
+         &self,
+         device_event: u16,
+@@ -705,6 +729,8 @@ pub mod tests {
+         pub region_file: Option<File>,
+         /// Whether memory regions are refused.
+         pub refuse_regions: bool,
++        /// The vrings that were reported stopped, in order.
++        pub stopped: Vec<usize>,
+     }
+ 
+     impl MockVhostBackend {
+@@ -716,6 +742,7 @@ pub mod tests {
+                 exit_event_fds: vec![],
+                 region_file: None,
+                 refuse_regions: false,
++                stopped: Vec::new(),
+             };
+ 
+             // Create a event_fd for each thread. We make it NONBLOCKing in
+@@ -810,6 +837,10 @@ pub mod tests {
+             vec![1, 1]
+         }
+ 
++        fn vring_stopped(&mut self, index: usize) {
++            self.stopped.push(index);
++        }
++
+         fn exit_event(&self, thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
+             self.exit_event_fds.get(thread_index).map(|(s, r)| {
+                 (
+diff --git a/vhost-user-backend/src/handler.rs b/vhost-user-backend/src/handler.rs
+index 06307c2..d609bda 100644
+--- a/vhost-user-backend/src/handler.rs
++++ b/vhost-user-backend/src/handler.rs
+@@ -486,6 +486,7 @@ where
+         vring.set_queue_ready(false);
+         self.update_vring_registration(vring, index as u8)?;
+         self.wait_for_workers(index as u8);
++        self.backend.vring_stopped(index as usize);
+ 
+         let next_avail = vring.queue_next_avail();
+ 
+@@ -574,6 +575,7 @@ where
+         self.update_vring_registration(vring, index as u8)?;
+         if !enable {
+             self.wait_for_workers(index as u8);
++            self.backend.vring_stopped(index as usize);
+         }
+ 
+         Ok(())
+@@ -1104,4 +1106,23 @@ mod tests {
+             .unwrap();
+         assert_eq!(&start, b"backend");
+     }
++
++    /// A vring that the frontend stops with GET_VRING_BASE, or disables, is reported to the
++    /// backend, which drops the requests of the vring that it keeps. Enabling one reports nothing.
++    #[test]
++    fn test_a_stopped_or_disabled_vring_is_reported_to_the_backend() {
++        let mem = GuestMemoryAtomic::new(
++            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x100000), 0x10000)]).unwrap(),
++        );
++        let backend = Arc::new(Mutex::new(MockVhostBackend::new()));
++        let mut handler = VhostUserHandler::new(backend.clone(), mem).unwrap();
++        handler
++            .set_features(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits())
++            .unwrap();
++        handler.set_vring_enable(1, true).unwrap();
++        handler.set_vring_enable(1, false).unwrap();
++        handler.get_vring_base(0).unwrap();
++        let stopped = backend.lock().unwrap().stopped.clone();
++        assert_eq!(stopped, [1, 0]);
++    }
+ }
+-- 
+2.47.3
+

@@ -1,0 +1,210 @@
+From c6a42db927d344ab1248d92ffc18a6ec608ec366 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:59:59 +0000
+Subject: [PATCH 10/35] Tell the service manager once the socket is listening
+
+A unit that starts the server had to poll for its socket. When
+NOTIFY_SOCKET is set, send READY=1 (sd_notify(3)) once the socket
+listens, and never before: start_backend() now creates the listener
+itself, notifies, and then serves as VhostUserDaemon::serve() does.
+Both path and abstract (@) notification sockets work.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs    |  7 +++
+ vhost-device-gpu/src/lib.rs       | 48 ++++++++++++++++++--
+ vhost-device-gpu/tests/startup.rs | 75 +++++++++++++++++++++++++++++++
+ 3 files changed, 127 insertions(+), 3 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 91e223b..e2c8b19 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -201,6 +201,13 @@ impl VhostUserGpuBackend {
+         *handler = Arc::downgrade(&epoll_handlers[0]);
+     }
+ 
++    /// Ends the worker threads, as VhostUserDaemon::serve() does once the frontend is gone.
++    pub fn stop_workers(&self) {
++        if let Err(e) = self.inner.lock().unwrap().exit_notifier.notify() {
++            warn!("Failed to stop the worker threads: {e}");
++        }
++    }
++
+     /// Starts the renderer on the worker thread, and returns once it runs or failed to start.
+     /// The epoll handler must be set.
+     pub fn start_renderer(&self) -> IoResult<()> {
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 19f6919..1a6aac1 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -17,8 +17,17 @@ pub mod render_node;
+ pub mod renderer;
+ 
+ use std::{
++    env,
+     fmt::{Display, Formatter},
+-    os::fd::OwnedFd,
++    io,
++    os::{
++        fd::OwnedFd,
++        linux::net::SocketAddrExt as _,
++        unix::{
++            ffi::OsStrExt as _,
++            net::{SocketAddr, UnixDatagram},
++        },
++    },
+     path::{Path, PathBuf},
+ };
+ 
+@@ -28,6 +37,7 @@ use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM};
+ #[cfg(feature = "native-contexts")]
+ use rutabaga_gfx::{RUTABAGA_CAPSET_VENUS, RUTABAGA_CAPSET_VIRGL, RUTABAGA_CAPSET_VIRGL2};
+ use thiserror::Error as ThisError;
++use vhost::vhost_user::{Error as VhostUserError, Listener};
+ use vhost_user_backend::VhostUserDaemon;
+ use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
+ 
+@@ -227,7 +237,11 @@ pub enum StartError {
+     #[error("Could not create daemon: {0}")]
+     CouldNotCreateDaemon(vhost_user_backend::Error),
+     #[error("Could not start the renderer: {0}")]
+-    CouldNotStartRenderer(std::io::Error),
++    CouldNotStartRenderer(io::Error),
++    #[error("Could not listen on the socket: {0}")]
++    CouldNotListen(VhostUserError),
++    #[error("Could not tell the service manager that the server is ready: {0}")]
++    CouldNotNotify(io::Error),
+     #[error("Fatal error: {0}")]
+     ServeFailed(vhost_user_backend::Error),
+ }
+@@ -249,7 +263,35 @@ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartE
+         .start_renderer()
+         .map_err(StartError::CouldNotStartRenderer)?;
+ 
+-    daemon.serve(socket_path).map_err(StartError::ServeFailed)?;
++    let mut listener = Listener::new(socket_path, true).map_err(StartError::CouldNotListen)?;
++    // Only now can a frontend connect.
++    notify_ready().map_err(StartError::CouldNotNotify)?;
++    daemon
++        .start(&mut listener)
++        .map_err(StartError::ServeFailed)?;
++    let result = daemon.wait();
++    backend.stop_workers();
++    // As VhostUserDaemon::serve(): a frontend that went away is no error.
++    match result {
++        Ok(())
++        | Err(vhost_user_backend::Error::HandleRequest(
++            VhostUserError::Disconnected | VhostUserError::PartialMessage,
++        )) => Ok(()),
++        Err(e) => Err(StartError::ServeFailed(e)),
++    }
++}
++
++/// Tells the service manager that the server accepts connections (sd_notify(3) READY=1), if
++/// it asked for that with NOTIFY_SOCKET.
++fn notify_ready() -> io::Result<()> {
++    let Some(path) = env::var_os("NOTIFY_SOCKET") else {
++        return Ok(());
++    };
++    let address = match path.as_bytes().strip_prefix(b"@") {
++        Some(name) => SocketAddr::from_abstract_name(name)?,
++        None => SocketAddr::from_pathname(&path)?,
++    };
++    UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address)?;
+     Ok(())
+ }
+ 
+diff --git a/vhost-device-gpu/tests/startup.rs b/vhost-device-gpu/tests/startup.rs
+index e05dcec..e42d547 100644
+--- a/vhost-device-gpu/tests/startup.rs
++++ b/vhost-device-gpu/tests/startup.rs
+@@ -1,6 +1,11 @@
+ // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+ //! Starts the server binary and checks what it does before it accepts a frontend.
+ use std::{
++    io,
++    os::{
++        linux::net::SocketAddrExt as _,
++        unix::net::{SocketAddr, UnixDatagram, UnixStream},
++    },
+     path::Path,
+     process::{Command, Stdio},
+     sync::mpsc,
+@@ -93,3 +98,73 @@ fn refuses_to_start_when_native_contexts_cannot_start() {
+     assert_eq!(run.code, Some(1), "{}", run.stderr);
+     assert!(!socket.exists());
+ }
++
++/// TEST DOUBLE of the service manager's notification socket, bound to `address`.
++fn notify_socket(address: &SocketAddr) -> UnixDatagram {
++    let socket = UnixDatagram::bind_addr(address).unwrap();
++    socket
++        .set_read_timeout(Some(Duration::from_secs(10)))
++        .unwrap();
++    socket
++}
++
++/// Starts a cross-domain server whose NOTIFY_SOCKET is `notify`, waits for its first message and
++/// tries to connect to the server right then. Returns the message and the connection.
++fn ready(
++    notify: &str,
++    notify_socket: &UnixDatagram,
++) -> (io::Result<Vec<u8>>, io::Result<UnixStream>) {
++    let dir = tempfile::tempdir().unwrap();
++    let socket = dir.path().join("gpu.sock");
++    let mut child = server(&socket)
++        .args(["--capset", "cross-domain"])
++        .env("NOTIFY_SOCKET", notify)
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::null())
++        .spawn()
++        .unwrap();
++    let mut message = [0; 64];
++    let message = notify_socket
++        .recv(&mut message)
++        .map(|len| message[..len].to_vec());
++    let connected = UnixStream::connect(&socket);
++    child.kill().unwrap();
++    child.wait().unwrap();
++    (message, connected)
++}
++
++#[test]
++fn ready_once_the_socket_accepts_connections() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("notify");
++    let notify = notify_socket(&SocketAddr::from_pathname(&path).unwrap());
++    let (message, connected) = ready(path.to_str().unwrap(), &notify);
++    assert_eq!(message.unwrap(), b"READY=1");
++    connected.unwrap();
++}
++
++#[test]
++fn ready_through_an_abstract_notification_socket() {
++    let name = format!("qubes-virtgpu-host-test-{}", std::process::id());
++    let notify = notify_socket(&SocketAddr::from_abstract_name(&name).unwrap());
++    let (message, connected) = ready(&format!("@{name}"), &notify);
++    assert_eq!(message.unwrap(), b"READY=1");
++    connected.unwrap();
++}
++
++#[test]
++fn a_server_that_cannot_listen_is_never_ready() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("notify");
++    let notify = notify_socket(&SocketAddr::from_pathname(&path).unwrap());
++    // The socket's directory does not exist.
++    let socket = dir.path().join("missing").join("gpu.sock");
++    let run = run(server(&socket)
++        .args(["--capset", "cross-domain"])
++        .env("NOTIFY_SOCKET", &path));
++    assert_eq!(run.code, Some(1), "{}", run.stderr);
++    notify.set_nonblocking(true).unwrap();
++    let nothing = notify.recv(&mut [0; 64]).unwrap_err();
++    assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
++}
+-- 
+2.47.3
+

@@ -1,0 +1,224 @@
+From 0a8820e6d77ab4f6108c242d7a91d1c9f856213e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:35:40 +0000
+Subject: [PATCH 27/35] Complete fences of the global ring when they are
+ created
+
+Fences without VIRTIO_GPU_FLAG_INFO_RING_IDX belong to the global ring.
+Linux's virtio-gpu driver puts them on its own commands: transfers, 3D
+resource creation, execbuffers without a ring index and the flush of a
+blob scanout. rutabaga hands them to its default component, here
+virglrenderer, whose virgl_renderer_create_fence() needs the OpenGL
+renderer (vrend). The native-only virglrenderer that this server must
+use has none and refuses every such fence, so no request with a global
+fence ever returned.
+
+Complete a global fence when the server creates it: the worker handles
+the commands of the control queue one at a time, so every earlier
+command has been handled by then. rutabaga's 2D component completes its
+fences the same way, in create_fence() (rutabaga_gfx 0.1.85,
+src/rutabaga_2d.rs). Context fences still go to rutabaga.
+
+On the AMD GPU host, the tests show both: through rutabaga, the shipped
+virglrenderer refuses a global fence; through the server, 300 requests
+with global fences all return.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/renderer.rs     | 122 +++++++++++++++++++++++++--
+ vhost-device-gpu/tests/vhost_user.rs |  27 ++++++
+ 2 files changed, 140 insertions(+), 9 deletions(-)
+
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 9196747..7cf1055 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -81,9 +81,8 @@ fn create_fence_handler(
+         );
+ 
+         let mut fence_state = fence_state.lock().unwrap();
+-        // A fence of an earlier generation belongs to a driver from before a reset. Global fences
+-        // reach virglrenderer with 32-bit ids, which lose the generation; the shipped
+-        // virglrenderer has no vrend and creates none.
++        // A fence of an earlier generation belongs to a driver from before a reset. Fences of the
++        // global ring complete in create_fence() and never reach rutabaga.
+         if !fence_state.is_current(completed_fence.fence_id) {
+             debug!("A fence from before a reset completed");
+             return;
+@@ -454,12 +453,24 @@ impl Renderer {
+     }
+ 
+     pub fn create_fence(&mut self, rutabaga_fence: RutabagaFence) -> VirtioGpuResult {
+-        let tag = self
+-            .fence_state
+-            .lock()
+-            .unwrap()
+-            .tag(rutabaga_fence.fence_id);
+-        let fence_id = tag.ok_or(ErrInvalidParameter)?;
++        let mut fence_state = self.fence_state.lock().unwrap();
++        let fence_id = fence_state
++            .tag(rutabaga_fence.fence_id)
++            .ok_or(ErrInvalidParameter)?;
++        if rutabaga_fence.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0 {
++            // A fence of the global ring. The native-only virglrenderer has no timeline for it:
++            // virgl_renderer_create_fence() needs the OpenGL renderer (vrend). The worker has
++            // handled every earlier command of the control queue, one at a time, so the fence
++            // completes now, as the fences of rutabaga's 2D component do.
++            let completed = fence_state
++                .completed_fences
++                .entry(VirtioGpuRing::Global)
++                .or_insert(0);
++            *completed = (*completed).max(fence_id);
++            return Ok(OkNoData);
++        }
++        // Rutabaga may complete the fence at once, in the fence handler, which takes the lock.
++        drop(fence_state);
+         self.rutabaga.create_fence(RutabagaFence {
+             fence_id,
+             ..rutabaga_fence
+@@ -495,6 +506,12 @@ impl Renderer {
+         }
+     }
+ 
++    /// How many commands wait for their fence.
++    #[cfg(test)]
++    pub(crate) fn waiting_for_fences(&self) -> usize {
++        self.fence_state.lock().unwrap().descs.len()
++    }
++
+     pub fn get_event_poll_fd(&self) -> Option<EventFd> {
+         self.rutabaga.poll_descriptor().map(|fd| {
+             // SAFETY: Safe, the fd should be valid, because Rutabaga guarantees it.
+@@ -1174,4 +1191,91 @@ mod tests {
+             )
+             .unwrap();
+     }
++
++    /// A control queue of 8 entries at 0x1000, running.
++    #[cfg(feature = "native-contexts")]
++    fn running_ring() -> VringRwLock {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(mem), 8).unwrap();
++        vring.set_queue_info(0x1000, 0x2000, 0x3000).unwrap();
++        vring.set_queue_ready(true);
++        vring.set_enabled(true);
++        vring
++    }
++
++    /// A renderer of native contexts on the AMD GPU's render node. Only in a child process, as
++    /// in_gpu_child() runs it: virglrenderer starts once per process, for the first renderer.
++    #[cfg(feature = "native-contexts")]
++    fn native_renderer(vring: &VringRwLock) -> Renderer {
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::DRM)
++            .set_gpu_device(PathBuf::from("/dev/dri/renderD128"))
++            .build()
++            .unwrap();
++        Renderer::new(vring, &config).unwrap()
++    }
++
++    /// Runs the test `test` in a child process, for native_renderer(), and passes on its output.
++    #[cfg(feature = "native-contexts")]
++    fn in_gpu_child(test: &str) {
++        let output = crate::test_child::run(test, "drm");
++        let stdout = String::from_utf8_lossy(&output.stdout);
++        let stderr = String::from_utf8_lossy(&output.stderr);
++        println!("{stdout}");
++        assert!(
++            output.status.success(),
++            "{}\n{stdout}\n{stderr}",
++            output.status
++        );
++    }
++
++    /// A fence without a ring index has no timeline in the native-only virglrenderer: the server
++    /// completes it when it creates it, and its command returns at once.
++    #[cfg(feature = "native-contexts")]
++    #[test]
++    #[ignore = "needs the AMD GPU's render node"]
++    fn a_global_fence_completes_once_created() {
++        if crate::test_child::case().is_none() {
++            in_gpu_child("renderer::tests::a_global_fence_completes_once_created");
++            return;
++        }
++        let vring = running_ring();
++        let mut renderer = native_renderer(&vring);
++        let fence = RutabagaFence {
++            flags: RUTABAGA_FLAG_FENCE,
++            fence_id: 9,
++            ctx_id: 0,
++            ring_idx: 0,
++        };
++        assert_matches!(renderer.create_fence(fence), Ok(OkNoData));
++        assert!(
++            renderer.process_fence(VirtioGpuRing::Global, 9, 3, 24),
++            "the command waits for its fence"
++        );
++        assert_eq!(renderer.waiting_for_fences(), 0);
++    }
++
++    /// What the shipped native-only virglrenderer does with a fence without a ring index, asked
++    /// through rutabaga as the server asks it, with the AMD GPU's render node: it refuses it, as it
++    /// has no OpenGL renderer (vrend). In a child process, whose virglrenderer starts for the native
++    /// context.
++    #[cfg(feature = "native-contexts")]
++    #[test]
++    #[ignore = "needs the AMD GPU's render node"]
++    fn the_native_only_virglrenderer_refuses_global_fences() {
++        if crate::test_child::case().is_none() {
++            in_gpu_child("renderer::tests::the_native_only_virglrenderer_refuses_global_fences");
++            return;
++        }
++        let vring = running_ring();
++        let mut renderer = native_renderer(&vring);
++        let global = renderer.rutabaga.create_fence(RutabagaFence {
++            flags: RUTABAGA_FLAG_FENCE,
++            fence_id: 1,
++            ctx_id: 0,
++            ring_idx: 0,
++        });
++        println!("rutabaga create_fence, global fence 1: {global:?}");
++        assert!(global.is_err());
++    }
+ }
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 4a77bd5..d238a03 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -1227,6 +1227,33 @@ fn fenced(request: &[u8], fence_id: u64, ring: Option<(u32, u8)>) -> Vec<u8> {
+     request
+ }
+ 
++/// Fences without a ring index, which Linux's driver puts on its own commands (transfers, the
++/// flush of a blob scanout, 3D resources). The native-only virglrenderer has no timeline for
++/// them: the server returns each such request with its fence once it has handled every earlier
++/// request.
++fn global_fences(args: &[&str]) {
++    let mut frontend = FrontendDouble::start(args);
++    frontend.activate();
++    for fence_id in 1..=300 {
++        frontend.send(&fenced(&capset_info(0), fence_id, None), CAPSET_INFO_LEN);
++        let response = frontend.fenced_response();
++        let expected = (OK_CAPSET_INFO, VIRTIO_GPU_FLAG_FENCE, fence_id);
++        assert_eq!(response, expected, "fence {fence_id}\n{}", frontend.log());
++    }
++    assert!(frontend.running(), "{}", frontend.log());
++}
++
++#[test]
++fn three_hundred_requests_with_global_fences_all_return() {
++    global_fences(&["--capset", "cross-domain"]);
++}
++
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn three_hundred_requests_with_global_fences_all_return_on_the_gpu() {
++    global_fences(&["--capset", "drm", "--gpu-device", GPU]);
++}
++
+ /// A fence that the renderer refuses, here of a context that does not exist, is not waited for:
+ /// the request returns at once with the renderer's error and its fence, and the server goes on.
+ #[test]
+-- 
+2.47.3
+

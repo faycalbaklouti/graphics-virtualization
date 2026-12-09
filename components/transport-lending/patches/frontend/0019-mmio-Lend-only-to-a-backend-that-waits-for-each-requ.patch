@@ -1,0 +1,73 @@
+From 1b1c7f4ec9b48dd924d75f2b291209d55aa94571 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:43:22 +0000
+Subject: [PATCH 19/43] mmio: Lend only to a backend that waits for each
+ request
+
+Without VHOST_USER_PROTOCOL_F_REPLY_ACK, a backend does not wait for
+the frontend to finish SHMEM_MAP or SHMEM_UNMAP: it may free a buffer
+while the guest can still reach it through a slot that the frontend has
+not deleted yet. Lay out the shared memory regions, and serve the
+backend's requests, only when the backend acked REPLY_ACK too.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 28 ++++++++++++++++++++++------
+ 1 file changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index f6d2908..3a03c89 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -176,6 +176,16 @@ fn shm_field(layout: Option<&ShmLayout>, sel: u32, field: fn(&ShmRegion) -> u64)
+         .map_or(!0, |region| field(&region))
+ }
+ 
++// The protocol features that lending the backend's buffers needs: SHMEM for the regions,
++// BACKEND_REQ for the requests, BACKEND_SEND_FD for the buffers, and REPLY_ACK, so that the
++// backend waits until each request is done, and never frees a buffer that is still lent.
++fn lending_features() -> VhostUserProtocolFeatures {
++    VhostUserProtocolFeatures::SHMEM
++        | VhostUserProtocolFeatures::BACKEND_REQ
++        | VhostUserProtocolFeatures::BACKEND_SEND_FD
++        | VhostUserProtocolFeatures::REPLY_ACK
++}
++
+ // size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi of the selected queue, or of
+ // the ignored array when there is no such queue.
+ fn queue_registers<'a>(
+@@ -420,14 +430,11 @@ impl XenMmio {
+     }
+ 
+     // With a shared memory window, also lays out the shared memory regions of the device in it,
+-    // and serves the backend's requests to lend its buffers there. That needs SHMEM to learn the
+-    // regions, BACKEND_REQ for the requests and BACKEND_SEND_FD for the buffers they lend. The
+-    // regions are laid out once. Each activation gives the backend a new request channel, which
++    // and serves the backend's requests to lend its buffers there, if the backend acked the
++    // features of lending_features(). The regions are laid out once. Each activation gives the backend a new request channel, which
+     // first takes back what was lent on the previous one.
+     fn negotiate_features(&mut self, dev: &XenDevice) -> Result<()> {
+-        let shm_features = VhostUserProtocolFeatures::SHMEM
+-            | VhostUserProtocolFeatures::BACKEND_REQ
+-            | VhostUserProtocolFeatures::BACKEND_SEND_FD;
++        let shm_features = lending_features();
+         let features = match dev.shmem {
+             Some(_) => VhostUserProtocolFeatures::XEN_MMAP | shm_features,
+             None => VhostUserProtocolFeatures::XEN_MMAP,
+@@ -769,4 +776,13 @@ mod tests {
+         assert_eq!(next, WINDOW_END);
+         assert_eq!(regions[0], (G, 0x2000, true));
+     }
++
++    #[test]
++    fn lending_needs_the_backend_to_acknowledge_each_request() {
++        let without_ack = VhostUserProtocolFeatures::SHMEM
++            | VhostUserProtocolFeatures::BACKEND_REQ
++            | VhostUserProtocolFeatures::BACKEND_SEND_FD;
++        assert!(!without_ack.contains(lending_features()));
++        assert!((without_ack | VhostUserProtocolFeatures::REPLY_ACK).contains(lending_features()));
++    }
+ }
+-- 
+2.47.3
+

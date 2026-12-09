@@ -1,0 +1,712 @@
+From cbddf3787df180feceb6f99ed881d566ea1e4d87 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:17:37 +0000
+Subject: [PATCH 19/35] Reset the device on RESET_DEVICE
+
+A guest that writes 0 to Status, or probes the device again, makes the
+frontend reset it. The server offered no reset and kept every context
+and resource, so a guest that created them again with the same ids got
+errors, and a second SET_OWNER on the same connection ended the
+session.
+
+Offer RESET_DEVICE. vhost-user-backend disables the rings, calls
+reset_device(), and answers the request once that returns.
+reset_device() closes the backend request channel, so that nothing more
+is sent on it, and has the worker thread, which owns the renderer,
+destroy every context, release every resource and its guest pages, and
+forget every fence. The frontend has taken back every mapping before it
+sends RESET_DEVICE, so no SHMEM_UNMAP is sent. The frontend then sets
+the device up again on the same connection, with a new channel.
+
+A worker thread that an error has ended answers nothing, so
+start_renderer() and reset_device() no longer wait for it then.
+
+The frontend test double now asks for an answer to every request, as
+the frontend does once REPLY_ACK is negotiated, so that it waits until
+the reset is done.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs       | 118 ++++++++++++--
+ vhost-device-gpu/src/renderer.rs     |  65 ++++++++
+ vhost-device-gpu/tests/vhost_user.rs | 231 +++++++++++++++++++++++++--
+ 3 files changed, 384 insertions(+), 30 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 29551a5..f5ce38e 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -48,6 +48,7 @@ use std::{
+     },
+     sync::{
+         self,
++        atomic::{AtomicBool, Ordering},
+         mpsc::{sync_channel, SyncSender},
+         Arc, Mutex,
+     },
+@@ -103,6 +104,9 @@ type Result<T> = std::result::Result<T, Error>;
+ /// that started it, which must be the one that handles the queues.
+ const START_EVENT: u16 = POLL_EVENT + 1;
+ 
++/// The event that makes the worker thread reset the renderer, which stays on that thread.
++const RESET_EVENT: u16 = START_EVENT + 1;
++
+ #[derive(Debug, ThisError)]
+ pub enum Error {
+     #[error("Failed to handle event, didn't match EPOLLIN")]
+@@ -195,15 +199,20 @@ impl Session {
+ }
+ 
+ /// The backend request channel. A request that the frontend does not answer, in time or at all,
+-/// leaves the channel unusable and ends the session.
++/// leaves the channel unusable and ends the session. A reset of the device closes the channel.
+ #[derive(Clone)]
+ struct Channel {
+     backend: Backend,
+     session: Arc<Session>,
++    /// Set by a reset: requests are refused instead of sent.
++    closed: Arc<AtomicBool>,
+ }
+ 
+ impl Channel {
+     fn request(&self, request: impl FnOnce(&Backend) -> HandlerResult<u64>) -> HandlerResult<u64> {
++        if self.closed.load(Ordering::Acquire) {
++            return Err(io::Error::other("The device was reset"));
++        }
+         let result = request(&self.backend);
+         if let Err(e) = &result {
+             if lost_frontend(e) {
+@@ -255,8 +264,16 @@ pub struct VhostUserGpuBackend {
+     // this uses sync::Weak to avoid a reference cycle
+     epoll_handler: Mutex<sync::Weak<VringEpollHandler<Arc<Self>>>>,
+     poll_event_fd: Mutex<Option<EventFd>>,
+-    /// Where the worker thread reports whether the renderer started.
+-    started: Mutex<Option<SyncSender<IoResult<()>>>>,
++    answer: Mutex<WorkerAnswer>,
++}
++
++/// How start_renderer() and reset_device() wait for the worker thread.
++#[derive(Default)]
++struct WorkerAnswer {
++    /// Where the worker reports the outcome of the event that it was sent.
++    waiting: Option<SyncSender<IoResult<()>>>,
++    /// The worker thread ended after an error: nobody would answer.
++    ended: bool,
+ }
+ 
+ impl VhostUserGpuBackend {
+@@ -286,7 +303,7 @@ impl VhostUserGpuBackend {
+             session: Arc::default(),
+             epoll_handler: Mutex::new(sync::Weak::new()),
+             poll_event_fd: Mutex::new(None),
+-            started: Mutex::new(None),
++            answer: Mutex::default(),
+         }))
+     }
+ 
+@@ -324,27 +341,39 @@ impl VhostUserGpuBackend {
+     /// Starts the renderer on the worker thread, and returns once it runs or failed to start.
+     /// The epoll handler must be set.
+     pub fn start_renderer(&self) -> IoResult<()> {
++        self.run_on_worker(START_EVENT)
++    }
++
++    /// Makes the worker thread handle `event`, and returns the outcome. The epoll handler must be
++    /// set.
++    fn run_on_worker(&self, event: u16) -> IoResult<()> {
+         let epoll_handler = self
+             .epoll_handler
+             .lock()
+             .unwrap()
+             .upgrade()
+             .ok_or_else(|| Error::EpollHandler("Failed to upgrade epoll handler".to_string()))?;
+-        let event = EventFd::new(libc::EFD_NONBLOCK).map_err(|_| Error::EventFdFailed)?;
+-        let (started, outcome) = sync_channel(1);
+-        *self.started.lock().unwrap() = Some(started);
++        let notification = EventFd::new(libc::EFD_NONBLOCK).map_err(|_| Error::EventFdFailed)?;
++        let (answer, outcome) = sync_channel(1);
++        {
++            let mut worker = self.answer.lock().unwrap();
++            if worker.ended {
++                return Err(io::Error::other("The worker thread has ended"));
++            }
++            worker.waiting = Some(answer);
++        }
+         let events = EventSet::IN | EventSet::EDGE_TRIGGERED;
+         epoll_handler
+-            .register_listener(event.as_raw_fd(), events, u64::from(START_EVENT))
++            .register_listener(notification.as_raw_fd(), events, u64::from(event))
+             .map_err(Error::RegisterEpollListener)?;
+-        event.write(1)?;
++        notification.write(1)?;
+         // The sender is gone if the worker thread ended without answering.
+         let result = outcome.recv().unwrap_or_else(|_| {
+             Err(io::Error::other(
+-                "The worker thread ended before the renderer started",
++                "The worker thread ended before it answered",
+             ))
+         });
+-        epoll_handler.unregister_listener(event.as_raw_fd(), events, u64::from(START_EVENT))?;
++        epoll_handler.unregister_listener(notification.as_raw_fd(), events, u64::from(event))?;
+         result
+     }
+ }
+@@ -678,6 +707,7 @@ impl VhostUserGpuBackendInner {
+             }
+             // The renderer was started to handle the event: nothing else to do.
+             START_EVENT => {}
++            RESET_EVENT => renderer.reset(),
+             _ => {
+                 warn!("unhandled device_event: {device_event}");
+                 return Err(Error::HandleEventUnknown.into());
+@@ -752,6 +782,7 @@ impl VhostUserBackend for VhostUserGpuBackend {
+             | VhostUserProtocolFeatures::BACKEND_REQ
+             | VhostUserProtocolFeatures::BACKEND_SEND_FD
+             | VhostUserProtocolFeatures::SHMEM
++            | VhostUserProtocolFeatures::RESET_DEVICE
+     }
+ 
+     fn acked_features(&self, features: u64) {
+@@ -808,9 +839,25 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         self.inner.lock().unwrap().backend = Some(Channel {
+             backend,
+             session: self.session.clone(),
++            closed: Arc::default(),
+         });
+     }
+ 
++    fn reset_device(&self) {
++        debug!("Reset device called");
++        // The frontend has taken back every mapping, and gives the device a new channel when it
++        // sets it up again: nothing more is sent on this one, not even by the event that the
++        // worker may be handling.
++        if let Some(channel) = self.inner.lock().unwrap().backend.take() {
++            channel.closed.store(true, Ordering::Release);
++        }
++        // The worker resets the renderer once it has handled that event. vhost-user-backend
++        // answers RESET_DEVICE only when this returns.
++        if let Err(e) = self.run_on_worker(RESET_EVENT) {
++            warn!("Failed to reset the renderer: {e}");
++        }
++    }
++
+     fn get_config(&self, offset: u32, size: u32) -> Vec<u8> {
+         let offset = offset as usize;
+         let size = size as usize;
+@@ -837,18 +884,24 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         vrings: &[Self::Vring],
+         thread_id: usize,
+     ) -> IoResult<()> {
+-        let started = match device_event {
+-            START_EVENT => self.started.lock().unwrap().take(),
++        let waiting = match device_event {
++            START_EVENT | RESET_EVENT => self.answer.lock().unwrap().waiting.take(),
+             _ => None,
+         };
+         let result = self.handle_device_event(device_event, evset, vrings, thread_id);
+-        if let Some(started) = started {
+-            // start_renderer() waits for this, so the receiver exists.
++        if let Some(waiting) = waiting {
++            // run_on_worker() waits for this, so the receiver exists.
+             let outcome = match &result {
+                 Ok(()) => Ok(()),
+                 Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+             };
+-            started.send(outcome).ok();
++            waiting.send(outcome).ok();
++        }
++        if result.is_err() {
++            // The error ends the worker thread.
++            let mut worker = self.answer.lock().unwrap();
++            worker.ended = true;
++            worker.waiting = None;
+         }
+         result
+     }
+@@ -1079,4 +1132,37 @@ mod tests {
+             "SHMEM feature not negotiated"
+         )));
+     }
++
++    #[test]
++    fn a_reset_closes_the_backend_request_channel() {
++        use std::io::Read as _;
++
++        let (ours, theirs) = UnixStream::pair().unwrap();
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        let backend = Backend::from_stream(ours);
++        backend.set_shmem_flag(true);
++        dev.set_backend_req_fd(backend);
++        let channel = dev.inner.lock().unwrap().backend.clone().unwrap();
++        // Without a worker thread, only the channel is reset here.
++        dev.reset_device();
++        assert!(dev.inner.lock().unwrap().backend.is_none());
++        let unmap = channel.shmem_unmap(&VhostUserMMap {
++            shmid: 1,
++            padding: Default::default(),
++            fd_offset: 0,
++            shm_offset: 0,
++            len: 0x1000,
++            flags: 0,
++        });
++        assert!(unmap.is_err());
++        // Nothing was sent, and the frontend was not lost.
++        theirs.set_nonblocking(true).unwrap();
++        let nothing = (&theirs).read(&mut [0; 1]).unwrap_err();
++        assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
++        assert!(dev.lost_frontend().is_none());
++    }
+ }
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 5bde069..87ac9aa 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -176,6 +176,8 @@ pub struct Renderer {
+     // worker thread it joins when dropped, is gone before a guest page is unmapped.
+     rutabaga: Rutabaga,
+     resources: BTreeMap<u32, VirtioGpuResource>,
++    /// The contexts that the guest created and has not destroyed.
++    contexts: BTreeSet<u32>,
+     fence_state: Arc<Mutex<FenceState>>,
+     capsets: GpuCapset,
+     host_visible_size: u64,
+@@ -249,6 +251,7 @@ impl Renderer {
+         Ok(Self {
+             rutabaga,
+             resources: BTreeMap::new(),
++            contexts: BTreeSet::new(),
+             fence_state,
+             capsets,
+             host_visible_size: gpu_config.host_visible_size(),
+@@ -354,11 +357,13 @@ impl Renderer {
+         }
+         self.rutabaga
+             .create_context(ctx_id, context_init, context_name)?;
++        self.contexts.insert(ctx_id);
+         Ok(OkNoData)
+     }
+ 
+     pub fn destroy_context(&mut self, ctx_id: u32) -> VirtioGpuResult {
+         self.rutabaga.destroy_context(ctx_id)?;
++        self.contexts.remove(&ctx_id);
+         for resource in self.resources.values_mut() {
+             resource.contexts.remove(&ctx_id);
+             resource.release_unused_backing();
+@@ -366,6 +371,29 @@ impl Renderer {
+         Ok(OkNoData)
+     }
+ 
++    /// Forgets every context and resource, as a reset of the device requires. The frontend has
++    /// taken back every mapping already, so nothing is unmapped through it.
++    pub fn reset(&mut self) {
++        debug!(
++            "Reset: contexts {:?}, resources {:?}",
++            self.contexts,
++            self.resources.keys()
++        );
++        for ctx_id in std::mem::take(&mut self.contexts) {
++            if let Err(e) = self.rutabaga.destroy_context(ctx_id) {
++                warn!("Failed to destroy context {ctx_id} in a reset: {e}");
++            }
++        }
++        for (resource_id, resource) in std::mem::take(&mut self.resources) {
++            if let Err(e) = self.rutabaga.unref_resource(resource_id) {
++                warn!("Failed to release resource {resource_id} in a reset: {e}");
++            }
++            // Its guest pages are unmapped only once rutabaga no longer points into them.
++            drop(resource);
++        }
++        *self.fence_state.lock().unwrap() = FenceState::default();
++    }
++
+     pub fn context_attach_resource(&mut self, ctx_id: u32, resource_id: u32) -> VirtioGpuResult {
+         self.rutabaga.context_attach_resource(ctx_id, resource_id)?;
+         if let Some(resource) = self.resources.get_mut(&resource_id) {
+@@ -937,4 +965,41 @@ mod tests {
+         );
+         assert_eq!(*frontend.unmaps.lock().unwrap(), [(0x10000, 0x1000)]);
+     }
++
++    #[test]
++    fn a_reset_forgets_every_context_resource_and_fence() {
++        let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_RW);
++        renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .unwrap();
++        renderer.context_attach_resource(1, 8).unwrap();
++        renderer
++            .fence_state
++            .lock()
++            .unwrap()
++            .completed_fences
++            .insert(VirtioGpuRing::Global, 5);
++        renderer.reset();
++        assert!(renderer.resources.is_empty());
++        assert!(renderer.contexts.is_empty());
++        // A new driver numbers its fences from 1 again, and its fence 1 has not completed.
++        assert!(!renderer.process_fence(VirtioGpuRing::Global, 1, 0, 0));
++        // The same ids work again, as after a new probe of the device.
++        renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .unwrap();
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        renderer
++            .resource_create_blob(
++                0,
++                8,
++                0,
++                0x1000,
++                VIRTIO_GPU_BLOB_MEM_GUEST,
++                VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++                vec![(GuestAddress(0x2000), 0x1000)],
++                &mem,
++            )
++            .unwrap();
++    }
+ }
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 5e82740..5879f4f 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -20,15 +20,16 @@ use std::{
+ };
+ 
+ use qubes_virtgpu_host::protocol::{
+-    virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_ctx_resource,
+-    virtio_gpu_resource_create_blob, virtio_gpu_resource_map_blob,
++    virtio_gpu_cmd_submit, virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_ctx_resource,
++    virtio_gpu_mem_entry, virtio_gpu_resource_create_blob, virtio_gpu_resource_map_blob,
+ };
+-use rutabaga_gfx::RUTABAGA_CAPSET_DRM;
++use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM};
+ use tempfile::TempDir;
+ use vhost::{
+     vhost_user::{
+         message::{
+-            VhostUserConfigFlags, VhostUserMMap, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
++            VhostUserConfigFlags, VhostUserHeaderFlag, VhostUserMMap, VhostUserProtocolFeatures,
++            VhostUserVirtioFeatures,
+         },
+         Frontend, FrontendReqHandler, HandlerResult, VhostUserFrontend,
+         VhostUserFrontendReqHandler,
+@@ -45,9 +46,11 @@ use virtio_bindings::{
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_CREATE,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_MAP_INFO,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_NODATA, VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
+-        VIRTIO_GPU_BLOB_MEM_HOST3D, VIRTIO_GPU_F_CONTEXT_INIT, VIRTIO_GPU_F_RESOURCE_BLOB,
++        VIRTIO_GPU_BLOB_MEM_GUEST, VIRTIO_GPU_BLOB_MEM_HOST3D, VIRTIO_GPU_F_CONTEXT_INIT,
++        VIRTIO_GPU_F_RESOURCE_BLOB,
+     },
+ };
+ use vm_memory::ByteValued as _;
+@@ -91,6 +94,14 @@ const CONTEXT: &str = "vhost-user-test";
+ /// The size of a native context's shared memory, which the guest chooses.
+ const SHMEM_SIZE: u64 = 0x4000;
+ 
++/// A page of the guest's memory for guest blobs.
++const GUEST_PAGE: u64 = MEM_BASE + 0x4_0000;
++
++/// The amdgpu native context's command that queries the kernel driver, and the query whether
++/// the GPU works.
++const AMDGPU_CCMD_QUERY_INFO: u32 = 1;
++const AMDGPU_INFO_ACCEL_WORKING: u32 = 0;
++
+ fn readable(fd: &impl AsRawFd, timeout: Duration) -> bool {
+     let mut poll = libc::pollfd {
+         fd: fd.as_raw_fd(),
+@@ -202,6 +213,17 @@ impl Queue {
+         self.kick.write(1).unwrap();
+     }
+ 
++    /// Empties the rings, as a guest's driver does after a reset.
++    fn clear(&mut self, mem: &GuestMemory) {
++        let end = self.used + 6 + 8 * u64::from(QUEUE_SIZE);
++        mem.write(
++            self.desc,
++            &vec![0; usize::try_from(end - self.desc).unwrap()],
++        );
++        self.next_avail = 0;
++        self.next_used = 0;
++    }
++
+     /// Waits for the server to return the next buffer, and returns how many bytes it wrote.
+     fn wait_used(&mut self, mem: &GuestMemory) -> Option<u32> {
+         let deadline = Instant::now() + STEP;
+@@ -283,6 +305,8 @@ struct FrontendDouble {
+     control: Queue,
+     cursor: Queue,
+     channel: Channel,
++    /// Whether the server offers RESET_DEVICE.
++    reset_device: bool,
+     dir: TempDir,
+ }
+ 
+@@ -295,14 +319,16 @@ impl FrontendDouble {
+         let notify_path = dir.path().join("notify");
+         let notify = UnixDatagram::bind(&notify_path).unwrap();
+         notify.set_read_timeout(Some(STEP)).unwrap();
++        let log = File::create(dir.path().join("server.log")).unwrap();
+         let server = Command::new(SERVER)
+             .arg("--socket-path")
+             .arg(&socket)
+             .args(args)
+             .env("NOTIFY_SOCKET", &notify_path)
+             .stdin(Stdio::null())
+-            .stdout(Stdio::null())
+-            .stderr(File::create(dir.path().join("server.log")).unwrap())
++            // Log lines end up on standard output once virglrenderer runs.
++            .stdout(log.try_clone().unwrap())
++            .stderr(log)
+             .spawn()
+             .unwrap();
+         let mut ready = [0; 16];
+@@ -322,10 +348,17 @@ impl FrontendDouble {
+             | VhostUserProtocolFeatures::BACKEND_SEND_FD
+             | VhostUserProtocolFeatures::SHMEM;
+         assert!(offered.contains(required), "{offered:?}");
++        // The frontend refuses a server without RESET_DEVICE; this test double checks for it only
++        // when it resets the device.
++        let reset_device = offered.contains(VhostUserProtocolFeatures::RESET_DEVICE);
++        let mut acked = required;
++        acked.set(VhostUserProtocolFeatures::RESET_DEVICE, reset_device);
+         // vhost refuses a frontend without it in a build with Xen support.
+         #[cfg(feature = "xen")]
+-        let required = required | VhostUserProtocolFeatures::XEN_MMAP;
+-        vu.set_protocol_features(required).unwrap();
++        acked.insert(VhostUserProtocolFeatures::XEN_MMAP);
++        vu.set_protocol_features(acked).unwrap();
++        // As the frontend does with REPLY_ACK: every request waits for the server's answer.
++        vu.set_hdr_flags(VhostUserHeaderFlag::NEED_REPLY);
+         Self {
+             server,
+             vu,
+@@ -333,6 +366,7 @@ impl FrontendDouble {
+             control: Queue::new(MEM_BASE),
+             cursor: Queue::new(MEM_BASE + 0x2000),
+             channel: Channel::new(),
++            reset_device,
+             dir,
+         }
+     }
+@@ -387,12 +421,104 @@ impl FrontendDouble {
+         let create = ctx_create(ctx, RUTABAGA_CAPSET_DRM, CONTEXT);
+         assert_eq!(self.command(&create, HDR_LEN), OK_NODATA, "{}", self.log());
+         // Blob 0 is the context's shared memory.
+-        let shmem = create_blob(ctx, resource, VIRTIO_GPU_BLOB_MEM_HOST3D, 0, SHMEM_SIZE);
++        let shmem = create_blob(
++            ctx,
++            resource,
++            VIRTIO_GPU_BLOB_MEM_HOST3D,
++            0,
++            SHMEM_SIZE,
++            &[],
++        );
+         assert_eq!(self.command(&shmem, HDR_LEN), OK_NODATA, "{}", self.log());
+         let attach = attach(ctx, resource);
+         assert_eq!(self.command(&attach, HDR_LEN), OK_NODATA, "{}", self.log());
+     }
+ 
++    /// Creates the cross-domain context `ctx` with a guest blob, resource `resource`, as the guest
++    /// does for its query ring.
++    fn cross_domain_context(&mut self, ctx: u32, resource: u32) {
++        let create = ctx_create(ctx, RUTABAGA_CAPSET_CROSS_DOMAIN, CONTEXT);
++        assert_eq!(self.command(&create, HDR_LEN), OK_NODATA, "{}", self.log());
++        // The guest's driver creates guest blobs outside any context, then attaches them.
++        let ring = create_blob(
++            0,
++            resource,
++            VIRTIO_GPU_BLOB_MEM_GUEST,
++            0,
++            0x1000,
++            &[GUEST_PAGE],
++        );
++        assert_eq!(self.command(&ring, HDR_LEN), OK_NODATA, "{}", self.log());
++        let attach = attach(ctx, resource);
++        assert_eq!(self.command(&attach, HDR_LEN), OK_NODATA, "{}", self.log());
++    }
++
++    /// Maps the shared memory of a native context, resource `resource`, at the start of the
++    /// host-visible region, and returns the file that the server sent with its SHMEM_MAP.
++    fn map_shmem(&mut self, resource: u32) -> File {
++        self.send(&map_blob(resource, 0), MAP_INFO_LEN);
++        self.channel.answer();
++        assert_eq!(self.response().0, OK_MAP_INFO, "{}", self.log());
++        let requests = self.channel.requests.0.lock().unwrap();
++        requests.maps.last().unwrap().1.try_clone().unwrap()
++    }
++
++    /// Asks the native context `ctx` whether the GPU works, and returns the kernel driver's answer
++    /// from the context's shared memory `shmem`: the ioctl's result and the value.
++    fn accel_working(&mut self, ctx: u32, shmem: &File) -> (i32, u32) {
++        // vdrm_shmem.rsp_mem_offset: where the responses start.
++        let mut offset = [0; 4];
++        shmem.read_exact_at(&mut offset, 4).unwrap();
++        let offset = u64::from(u32::from_le_bytes(offset));
++        // As Mesa does, the guest sets the length of the response it expects: the host writes no
++        // more. amdgpu_ccmd_query_info_rsp is len, ret and the value.
++        shmem.write_all_at(&12u32.to_le_bytes(), offset).unwrap();
++        // amdgpu_ccmd_query_info_req: vdrm_ccmd_req (cmd, len, seqno, rsp_off 0), then
++        // drm_amdgpu_info (return_pointer, return_size, query, a 16-byte union).
++        let mut query = [0u8; 48];
++        query[0..4].copy_from_slice(&AMDGPU_CCMD_QUERY_INFO.to_le_bytes());
++        query[4..8].copy_from_slice(&48u32.to_le_bytes());
++        query[8..12].copy_from_slice(&1u32.to_le_bytes());
++        query[24..28].copy_from_slice(&4u32.to_le_bytes());
++        query[28..32].copy_from_slice(&AMDGPU_INFO_ACCEL_WORKING.to_le_bytes());
++        let submit = submit(ctx, &query);
++        assert_eq!(self.command(&submit, HDR_LEN), OK_NODATA, "{}", self.log());
++        let mut response = [0; 12];
++        shmem.read_exact_at(&mut response, offset).unwrap();
++        assert_eq!(
++            response[0..4],
++            12u32.to_le_bytes(),
++            "no response\n{}",
++            self.log()
++        );
++        (
++            i32::from_le_bytes(response[4..8].try_into().unwrap()),
++            u32::from_le_bytes(response[8..12].try_into().unwrap()),
++        )
++    }
++
++    /// The server's mappings of the shared memory of native contexts.
++    fn shmem_mappings(&self) -> Vec<String> {
++        let maps = fs::read_to_string(format!("/proc/{}/maps", self.server.id())).unwrap();
++        maps.lines()
++            .filter(|line| line.contains("/memfd:amdgpu-shmem-"))
++            .map(str::to_owned)
++            .collect()
++    }
++
++    /// Resets the device as the frontend does when the guest writes 0 to Status: stops each
++    /// ring, then sends RESET_DEVICE and waits for the answer. No pages are lent here, so there
++    /// are none to take back first.
++    fn reset(&mut self) {
++        assert!(self.reset_device, "the server does not offer RESET_DEVICE");
++        for index in 0..2 {
++            self.vu.get_vring_base(index).unwrap();
++        }
++        self.vu.reset_device().unwrap();
++        self.control.clear(&self.mem);
++        self.cursor.clear(&self.mem);
++    }
++
+     fn running(&mut self) -> bool {
+         self.server.try_wait().unwrap().is_none()
+     }
+@@ -444,20 +570,48 @@ fn ctx_create(ctx_id: u32, capset: u32, name: &str) -> Vec<u8> {
+     )
+ }
+ 
+-/// A mappable blob of `size` bytes without guest pages.
+-fn create_blob(ctx_id: u32, resource_id: u32, blob_mem: u32, blob_id: u64, size: u64) -> Vec<u8> {
++/// A mappable blob of `size` bytes, on the guest's `pages` of 4 KiB if it is a guest blob.
++fn create_blob(
++    ctx_id: u32,
++    resource_id: u32,
++    blob_mem: u32,
++    blob_id: u64,
++    size: u64,
++    pages: &[u64],
++) -> Vec<u8> {
+     let blob = virtio_gpu_resource_create_blob {
+         resource_id: resource_id.into(),
+         blob_mem: blob_mem.into(),
+         blob_flags: VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE.into(),
+-        nr_entries: 0.into(),
++        nr_entries: u32::try_from(pages.len()).unwrap().into(),
+         blob_id: blob_id.into(),
+         size: size.into(),
+     };
++    let mut body = blob.as_slice().to_vec();
++    for &page in pages {
++        let entry = virtio_gpu_mem_entry {
++            addr: page.into(),
++            length: 0x1000.into(),
++            padding: 0.into(),
++        };
++        body.extend_from_slice(entry.as_slice());
++    }
+     request(
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
+         ctx_id,
+-        blob.as_slice(),
++        &body,
++    )
++}
++
++fn submit(ctx_id: u32, commands: &[u8]) -> Vec<u8> {
++    let submit = virtio_gpu_cmd_submit {
++        size: u32::try_from(commands.len()).unwrap().into(),
++        num_in_fences: 0.into(),
++    };
++    request(
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
++        ctx_id,
++        &[submit.as_slice(), commands].concat(),
+     )
+ }
+ 
+@@ -535,3 +689,52 @@ fn a_frontend_that_never_answers_ends_the_session() {
+     };
+     assert_eq!(status.code(), Some(1), "{}", frontend.log());
+ }
++
++/// A reset forgets every context and resource: on the same connection, the guest sets the device
++/// up again and creates them with the same ids, and the server goes on.
++#[test]
++fn after_a_reset_the_guest_starts_over_on_the_same_connection() {
++    let mut frontend = FrontendDouble::start(&["--capset", "cross-domain"]);
++    frontend.activate();
++    frontend.cross_domain_context(1, 1);
++    frontend.reset();
++    frontend.activate();
++    frontend.cross_domain_context(1, 1);
++    assert!(frontend.running(), "{}", frontend.log());
++}
++
++/// A reset while the shared memory of a native context is mapped: the server sends no request on
++/// the backend channel and releases the shared memory. After the guest sets the device up again,
++/// a native context with the same ids gets an answer from the GPU's kernel driver.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn a_reset_releases_every_blob_and_the_gpu_answers_after_it() {
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    frontend.native_context(1, 1);
++    frontend.map_shmem(1);
++    assert!(!frontend.shmem_mappings().is_empty());
++    frontend.reset();
++    let sent = frontend.channel.has_request(Duration::ZERO);
++    assert!(!sent, "a request during the reset\n{}", frontend.log());
++    assert!(frontend
++        .channel
++        .requests
++        .0
++        .lock()
++        .unwrap()
++        .unmaps
++        .is_empty());
++    let mappings = frontend.shmem_mappings();
++    assert!(mappings.is_empty(), "{mappings:?}\n{}", frontend.log());
++    frontend.activate();
++    frontend.native_context(1, 1);
++    let shmem = frontend.map_shmem(1);
++    assert_eq!(
++        frontend.accel_working(1, &shmem),
++        (0, 1),
++        "{}",
++        frontend.log()
++    );
++    assert!(frontend.running(), "{}", frontend.log());
++}
+-- 
+2.47.3
+

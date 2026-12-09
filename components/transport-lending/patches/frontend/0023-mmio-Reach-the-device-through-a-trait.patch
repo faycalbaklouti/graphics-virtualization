@@ -1,0 +1,1148 @@
+From 40894409b3d717887d44d5e98d05548b92dc8a2e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:02:51 +0000
+Subject: [PATCH 23/43] mmio: Reach the device through a trait
+
+The registers of a device worked on XenDevice, which needs Xen, and
+registered the ioeventfds of the queues with XenGuest themselves, so
+nothing that the driver of a guest does with them could be tested.
+
+Let XenMmio reach the backend, the lending, the interrupt and the
+mapping of the guest's grants of its device through MmioDevice, which
+XenDevice implements. XenDevice registers the ioeventfds and removes
+them when it goes away, taking the locks of the guest in the order in
+which the guest's thread takes them. The registers do what they did.
+
+Test them as Linux's driver uses them, against a test double of a
+vhost-user GPU backend, which serves the protocol with the vhost
+crate's backend side, and the test double of the lending ioctls. No
+Xen takes part.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs  |  77 +++++++++-
+ src/fake_vu.rs | 399 +++++++++++++++++++++++++++++++++++++++++++++++++
+ src/guest.rs   |  13 ++
+ src/main.rs    |   2 +
+ src/mmio.rs    | 375 ++++++++++++++++++++++++++++++++--------------
+ 5 files changed, 742 insertions(+), 124 deletions(-)
+ create mode 100644 src/fake_vu.rs
+
+diff --git a/src/device.rs b/src/device.rs
+index 0a630da..b14b420 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -12,7 +12,10 @@ use std::{
+ };
+ 
+ use lazy_static::lazy_static;
+-use vhost_user_frontend::{Generic, VhostUserConfig, VirtioDevice, VirtioDeviceType};
++use vhost_user_frontend::{
++    Generic, GuestRegionMmap, VhostUserConfig, VirtioDevice, VirtioDeviceType, VirtioInterrupt,
++};
++use vm_memory::{GuestAddress, MmapXenFlags};
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+ use xen_bindings::bindings::ioreq;
+ 
+@@ -23,7 +26,7 @@ use super::{
+     frontend::Platform,
+     guest::XenGuest,
+     interrupt::XenInterrupt,
+-    mmio::XenMmio,
++    mmio::{guest_region, MmioDevice, XenMmio},
+     shmem::{ShmWindow, ShmemHandler},
+     supported_devices::SUPPORTED_DEVICES,
+     xs::backend_dir,
+@@ -272,8 +275,8 @@ impl XenDevice {
+         let local_evtch = xec.just_bind(guest.fe_domid, irq)?;
+ 
+         let mmio = XenMmio::new(
+-            &gdev,
+-            guest.clone(),
++            gdev.queue_max_sizes(),
++            guest.fe_domid,
+             addr,
+             DEVICE_ARGS.foreign_mapping,
+             DEVICE_ARGS.userspace_queue_notify,
+@@ -291,14 +294,23 @@ impl XenDevice {
+             xec,
+         });
+ 
++        // On failure, dropping the device takes back the eventfds that were set.
++        if !DEVICE_ARGS.userspace_queue_notify {
++            dev.set_ioeventfds(true)?;
++        }
+         *dev.interrupt.lock().unwrap() = Some(XenInterrupt::new(dev.clone()));
+         Ok(dev)
+     }
+ 
+-    pub fn interrupt(&self) -> Arc<XenInterrupt> {
+-        // We use interrupt.take() here to drop the reference to Arc<XenInterrupt>, as the same
+-        // isn't required anymore.
+-        self.interrupt.lock().unwrap().as_ref().unwrap().clone()
++    /// Lets the guest's notifications of the queues signal their eventfds in the kernel, or stops
++    /// that.
++    fn set_ioeventfds(&self, assign: bool) -> Result<()> {
++        let mmio = self.mmio.lock().unwrap();
++        for (index, kick) in mmio.kicks().enumerate() {
++            self.guest
++                .set_ioeventfd(kick, self.addr, index as u32, assign)?;
++        }
++        Ok(())
+     }
+ 
+     fn setup_ioreq(self: &Arc<Self>) -> Result<()> {
+@@ -341,6 +353,55 @@ impl XenDevice {
+     }
+ }
+ 
++impl Drop for XenDevice {
++    fn drop(&mut self) {
++        if !DEVICE_ARGS.userspace_queue_notify {
++            if let Err(e) = self.set_ioeventfds(false) {
++                println!(
++                    "Failed to remove the ioeventfds of device {}: {}",
++                    self.dev_id, e
++                );
++            }
++        }
++    }
++}
++
++impl MmioDevice for XenDevice {
++    fn backend(&self) -> &Mutex<Generic> {
++        &self.gdev
++    }
++
++    fn lending(&self) -> Option<&Arc<ShmemHandler>> {
++        self.shmem.as_ref()
++    }
++
++    fn interrupt(&self) -> Option<Arc<dyn VirtioInterrupt>> {
++        let interrupt = self.interrupt.lock().unwrap().clone()?;
++        Some(interrupt)
++    }
++
++    // The address received here is special as the kernel ORs the address with 0x8000000000000000
++    // to mark it for grant mapping. If the memory mapping fails for a device here and address
++    // doesn't have the top bit set, then either the guest kernel's DT doesn't have the required
++    // iommu nodes or it is missing some Kconfig options.
++    //
++    // Hint: XEN_GRANT_DMA_ADDR_OFF in drivers/xen/grant-dma-ops.c.
++    fn map_grants(&self, addr: u64, size: usize, flags: u32) -> Result<GuestRegionMmap> {
++        let gntdev = self
++            .guest
++            .gntdev
++            .try_clone()
++            .map_err(Error::XenIoctlError)?;
++        guest_region(
++            GuestAddress(addr),
++            size,
++            gntdev,
++            flags | MmapXenFlags::GRANT.bits(),
++            self.guest.fe_domid as u32,
++        )
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/src/fake_vu.rs b/src/fake_vu.rs
+new file mode 100644
+index 0000000..69457cb
+--- /dev/null
++++ b/src/fake_vu.rs
+@@ -0,0 +1,399 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// TEST DOUBLE of a vhost-user GPU backend, in place of qubes-virtgpu-host, for the frontend's
++// tests. It serves the vhost-user protocol with the vhost crate's own backend side, records each
++// request in order, offers the protocol features and shared memory regions that a test chooses,
++// and sends the SHMEM_MAP requests that a test asks for. Like a backend built on
++// vhost-user-backend, it refuses a second SET_OWNER on a connection, and like the GPU server, it
++// ends the connection at the first request that it fails. It renders nothing and maps none of the
++// guest's memory: nothing that it shows is a result of the GPU server.
++
++use std::{
++    fs::File,
++    io,
++    net::Shutdown,
++    os::unix::net::{UnixListener, UnixStream},
++    path::PathBuf,
++    sync::{
++        atomic::{AtomicUsize, Ordering},
++        Arc, Mutex,
++    },
++    thread::{self, JoinHandle},
++};
++
++use vhost::vhost_user::message::{
++    VhostTransferStateDirection, VhostTransferStatePhase, VhostUserConfigFlags, VhostUserInflight,
++    VhostUserLog, VhostUserMMap, VhostUserMMapFlags, VhostUserMemoryRegion,
++    VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserSharedMsg,
++    VhostUserSingleMemoryRegion, VhostUserVirtioFeatures, VhostUserVringAddrFlags,
++    VhostUserVringState,
++};
++use vhost::vhost_user::{
++    Backend, BackendReqHandler, Error, GpuBackend, Result, VhostUserBackendReqHandlerMut,
++    VhostUserFrontendReqHandler,
++};
++use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
++
++/// The configuration space of the device: as large as virtio-gpu's, byte i is 0x10 + i.
++pub const CONFIG: [u8; 16] = [
++    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
++];
++
++/// The protocol features that qubes-virtgpu-host offers.
++pub fn gpu_protocol_features() -> VhostUserProtocolFeatures {
++    VhostUserProtocolFeatures::MQ
++        | VhostUserProtocolFeatures::CONFIG
++        | VhostUserProtocolFeatures::REPLY_ACK
++        | VhostUserProtocolFeatures::SHMEM
++        | VhostUserProtocolFeatures::BACKEND_REQ
++        | VhostUserProtocolFeatures::BACKEND_SEND_FD
++        | VhostUserProtocolFeatures::RESET_DEVICE
++        | VhostUserProtocolFeatures::XEN_MMAP
++}
++
++/// A request that the double got: its name, the queue or value that it named, and what the
++/// test's probe returned when it arrived.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Request {
++    pub name: &'static str,
++    pub arg: u64,
++    pub probe: usize,
++}
++
++pub struct Options {
++    pub protocol_features: VhostUserProtocolFeatures,
++    /// The sizes of the shared memory regions, by region id.
++    pub shmem_sizes: Vec<u64>,
++    /// Called at each request; its result is recorded with the request.
++    pub probe: Box<dyn Fn() -> usize + Send>,
++    /// A buffer that the backend asks to map, one page at the start of region 1, when the first
++    /// ring is stopped: a request on its way when the guest reset the device. Its outcome is
++    /// recorded as a request named SHMEM_MAP, with 1 when the frontend lent it.
++    pub map_on_stop: Option<File>,
++}
++
++impl Default for Options {
++    fn default() -> Self {
++        Self {
++            protocol_features: gpu_protocol_features(),
++            shmem_sizes: vec![0, 0x8_0000],
++            probe: Box::new(|| 0),
++            map_on_stop: None,
++        }
++    }
++}
++
++struct Shared {
++    requests: Mutex<Vec<Request>>,
++    /// The channel for the backend's own requests, once the frontend sent one.
++    channel: Mutex<Option<Backend>>,
++    connection: Mutex<Option<UnixStream>>,
++}
++
++struct Handler {
++    shared: Arc<Shared>,
++    options: Options,
++    owned: bool,
++    acked_protocol_features: u64,
++}
++
++fn map_request(shmid: u8, shm_offset: u64, len: u64) -> VhostUserMMap {
++    VhostUserMMap {
++        shmid,
++        shm_offset,
++        len,
++        flags: VhostUserMMapFlags::WRITABLE.bits(),
++        ..Default::default()
++    }
++}
++
++fn unsupported<T>() -> Result<T> {
++    Err(Error::InvalidOperation("not supported by the test double"))
++}
++
++impl Handler {
++    fn record(&self, name: &'static str, arg: u64) {
++        let probe = (self.options.probe)();
++        let request = Request { name, arg, probe };
++        self.shared.requests.lock().unwrap().push(request);
++    }
++}
++
++impl VhostUserBackendReqHandlerMut for Handler {
++    fn set_owner(&mut self) -> Result<()> {
++        self.record("SET_OWNER", 0);
++        if self.owned {
++            return Err(Error::InvalidOperation("already claimed"));
++        }
++        self.owned = true;
++        Ok(())
++    }
++
++    fn reset_owner(&mut self) -> Result<()> {
++        self.record("RESET_OWNER", 0);
++        self.owned = false;
++        Ok(())
++    }
++
++    fn reset_device(&mut self) -> Result<()> {
++        self.record("RESET_DEVICE", 0);
++        Ok(())
++    }
++
++    fn get_features(&mut self) -> Result<u64> {
++        self.record("GET_FEATURES", 0);
++        Ok(1 << VIRTIO_F_VERSION_1 | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits())
++    }
++
++    fn set_features(&mut self, features: u64) -> Result<()> {
++        self.record("SET_FEATURES", features);
++        Ok(())
++    }
++
++    fn set_mem_table(&mut self, ctx: &[VhostUserMemoryRegion], _: Vec<File>) -> Result<()> {
++        self.record("SET_MEM_TABLE", ctx.len() as u64);
++        Ok(())
++    }
++
++    fn set_vring_num(&mut self, index: u32, _: u32) -> Result<()> {
++        self.record("SET_VRING_NUM", index.into());
++        Ok(())
++    }
++
++    fn set_vring_addr(
++        &mut self,
++        index: u32,
++        _: VhostUserVringAddrFlags,
++        _: u64,
++        _: u64,
++        _: u64,
++        _: u64,
++    ) -> Result<()> {
++        self.record("SET_VRING_ADDR", index.into());
++        Ok(())
++    }
++
++    fn set_vring_base(&mut self, index: u32, _: u32) -> Result<()> {
++        self.record("SET_VRING_BASE", index.into());
++        Ok(())
++    }
++
++    fn get_vring_base(&mut self, index: u32) -> Result<VhostUserVringState> {
++        self.record("GET_VRING_BASE", index.into());
++        if let Some(file) = self.options.map_on_stop.take() {
++            let lent = match self.shared.channel.lock().unwrap().as_ref() {
++                Some(channel) => channel.shmem_map(&map_request(1, 0, 0x1000), &file).is_ok(),
++                None => false,
++            };
++            self.record("SHMEM_MAP", lent.into());
++        }
++        Ok(VhostUserVringState::new(index, 0))
++    }
++
++    fn set_vring_kick(&mut self, index: u8, _: Option<File>) -> Result<()> {
++        self.record("SET_VRING_KICK", index.into());
++        Ok(())
++    }
++
++    fn set_vring_call(&mut self, index: u8, _: Option<File>) -> Result<()> {
++        self.record("SET_VRING_CALL", index.into());
++        Ok(())
++    }
++
++    fn set_vring_err(&mut self, index: u8, _: Option<File>) -> Result<()> {
++        self.record("SET_VRING_ERR", index.into());
++        Ok(())
++    }
++
++    fn get_protocol_features(&mut self) -> Result<VhostUserProtocolFeatures> {
++        self.record("GET_PROTOCOL_FEATURES", 0);
++        Ok(self.options.protocol_features)
++    }
++
++    fn set_protocol_features(&mut self, features: u64) -> Result<()> {
++        self.record("SET_PROTOCOL_FEATURES", features);
++        self.acked_protocol_features = features;
++        Ok(())
++    }
++
++    fn get_queue_num(&mut self) -> Result<u64> {
++        self.record("GET_QUEUE_NUM", 0);
++        Ok(2)
++    }
++
++    fn set_vring_enable(&mut self, index: u32, enable: bool) -> Result<()> {
++        let name = match enable {
++            true => "SET_VRING_ENABLE 1",
++            false => "SET_VRING_ENABLE 0",
++        };
++        self.record(name, index.into());
++        Ok(())
++    }
++
++    fn get_config(&mut self, offset: u32, size: u32, _: VhostUserConfigFlags) -> Result<Vec<u8>> {
++        self.record("GET_CONFIG", offset.into());
++        // Past the end of the configuration, nothing: vhost answers with an empty reply.
++        let end = offset.saturating_add(size) as usize;
++        Ok(CONFIG
++            .get(offset as usize..end)
++            .map(<[u8]>::to_vec)
++            .unwrap_or_default())
++    }
++
++    fn set_config(&mut self, offset: u32, _: &[u8], _: VhostUserConfigFlags) -> Result<()> {
++        self.record("SET_CONFIG", offset.into());
++        Ok(())
++    }
++
++    fn set_backend_req_fd(&mut self, backend: Backend) {
++        self.record("SET_BACKEND_REQ_FD", 0);
++        let reply_ack = VhostUserProtocolFeatures::REPLY_ACK.bits();
++        backend.set_reply_ack_flag(self.acked_protocol_features & reply_ack != 0);
++        backend.set_shmem_flag(true);
++        *self.shared.channel.lock().unwrap() = Some(backend);
++    }
++
++    fn set_gpu_socket(&mut self, _: GpuBackend) -> Result<()> {
++        unsupported()
++    }
++
++    fn get_shared_object(&mut self, _: VhostUserSharedMsg) -> Result<File> {
++        unsupported()
++    }
++
++    fn get_inflight_fd(&mut self, _: &VhostUserInflight) -> Result<(VhostUserInflight, File)> {
++        unsupported()
++    }
++
++    fn set_inflight_fd(&mut self, _: &VhostUserInflight, _: File) -> Result<()> {
++        unsupported()
++    }
++
++    fn get_max_mem_slots(&mut self) -> Result<u64> {
++        unsupported()
++    }
++
++    fn add_mem_region(&mut self, _: &VhostUserSingleMemoryRegion, _: File) -> Result<()> {
++        unsupported()
++    }
++
++    fn remove_mem_region(&mut self, _: &VhostUserSingleMemoryRegion) -> Result<()> {
++        unsupported()
++    }
++
++    fn set_device_state_fd(
++        &mut self,
++        _: VhostTransferStateDirection,
++        _: VhostTransferStatePhase,
++        _: File,
++    ) -> Result<Option<File>> {
++        unsupported()
++    }
++
++    fn check_device_state(&mut self) -> Result<()> {
++        unsupported()
++    }
++
++    fn get_shmem_config(&mut self) -> Result<VhostUserShMemConfig> {
++        self.record("GET_SHMEM_CONFIG", 0);
++        let sizes = &self.options.shmem_sizes;
++        Ok(VhostUserShMemConfig::new(sizes.len() as u32, sizes))
++    }
++
++    fn set_log_base(&mut self, _: &VhostUserLog, _: File) -> Result<()> {
++        unsupported()
++    }
++}
++
++pub struct FakeGpu {
++    path: PathBuf,
++    shared: Arc<Shared>,
++    thread: Option<JoinHandle<()>>,
++}
++
++static SOCKETS: AtomicUsize = AtomicUsize::new(0);
++
++impl FakeGpu {
++    pub fn start(options: Options) -> Self {
++        let path = std::env::temp_dir().join(format!(
++            "fake-gpu-{}-{}.sock",
++            std::process::id(),
++            SOCKETS.fetch_add(1, Ordering::Relaxed)
++        ));
++        let _ = std::fs::remove_file(&path);
++        let listener = UnixListener::bind(&path).unwrap();
++        let shared = Arc::new(Shared {
++            requests: Mutex::new(Vec::new()),
++            channel: Mutex::new(None),
++            connection: Mutex::new(None),
++        });
++        let handler = Handler {
++            shared: shared.clone(),
++            options,
++            owned: false,
++            acked_protocol_features: 0,
++        };
++
++        let served = shared.clone();
++        let thread = thread::spawn(move || {
++            let Ok((stream, _)) = listener.accept() else {
++                return;
++            };
++            *served.connection.lock().unwrap() = stream.try_clone().ok();
++            let handler = Arc::new(Mutex::new(handler));
++            let mut requests = BackendReqHandler::from_stream(stream, handler);
++            while requests.handle_request().is_ok() {}
++            if let Some(connection) = served.connection.lock().unwrap().take() {
++                let _ = connection.shutdown(Shutdown::Both);
++            }
++        });
++
++        Self {
++            path,
++            shared,
++            thread: Some(thread),
++        }
++    }
++
++    /// The path of the socket that the double listens on.
++    pub fn socket(&self) -> String {
++        self.path.to_string_lossy().into_owned()
++    }
++
++    pub fn requests(&self) -> Vec<Request> {
++        self.shared.requests.lock().unwrap().clone()
++    }
++
++    pub fn names(&self) -> Vec<&'static str> {
++        self.requests().iter().map(|request| request.name).collect()
++    }
++
++    /// Asks the frontend to lend `file` at `shm_offset` of region `shmid`, as the GPU server does
++    /// for a blob, and returns its answer.
++    pub fn map(&self, shmid: u8, shm_offset: u64, len: u64, file: &File) -> io::Result<u64> {
++        let channel = self.shared.channel.lock().unwrap();
++        let channel = channel
++            .as_ref()
++            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
++        channel.shmem_map(&map_request(shmid, shm_offset, len), file)
++    }
++
++    /// Ends the connection, as a backend that exits does.
++    pub fn disconnect(&self) {
++        if let Some(connection) = self.shared.connection.lock().unwrap().as_ref() {
++            let _ = connection.shutdown(Shutdown::Both);
++        }
++    }
++}
++
++impl Drop for FakeGpu {
++    fn drop(&mut self) {
++        self.disconnect();
++        // A double that nobody connected to still waits for a connection: give it one.
++        let _ = UnixStream::connect(&self.path);
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++        let _ = std::fs::remove_file(&self.path);
++    }
++}
+diff --git a/src/guest.rs b/src/guest.rs
+index 8b196b6..5c64346 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -133,6 +133,19 @@ impl XenGuest {
+         }
+     }
+ 
++    /// Lets the guest's notifications of queue `index` of the device at `addr` signal `kick` in the
++    /// kernel, or stops that.
++    pub fn set_ioeventfd(&self, kick: &EventFd, addr: u64, index: u32, assign: bool) -> Result<()> {
++        // In the order in which io_event() takes them.
++        let xec = self.xec.lock().unwrap();
++        let xfm = self.xfm.lock().unwrap();
++        let ioreq = xfm.ioreq(0)?;
++        self.xdm
++            .lock()
++            .unwrap()
++            .set_ioeventfd(kick, ioreq, xec.ports(), addr, index, assign)
++    }
++
+     fn io_event(&self) -> Result<()> {
+         let mut xec = self.xec.lock().unwrap();
+         let xfm = self.xfm.lock().unwrap();
+diff --git a/src/main.rs b/src/main.rs
+index 8c96257..544db9f 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -6,6 +6,8 @@
+ mod device;
+ mod epoll;
+ #[cfg(test)]
++mod fake_vu;
++#[cfg(test)]
+ mod fake_xs;
+ mod files;
+ mod frontend;
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 666d611..41c15e0 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -4,10 +4,12 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use std::fs::{File, OpenOptions};
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex};
+ 
+ use vhost::vhost_user::message::{VhostUserProtocolFeatures, VHOST_USER_CONFIG_OFFSET};
+-use vhost_user_frontend::{Generic, ResettableReqHandler, VirtioDevice};
++use vhost_user_frontend::{
++    ActivateError, Generic, ResettableReqHandler, VirtioDevice, VirtioInterrupt,
++};
+ use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
+ use virtio_bindings::virtio_config::{VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1};
+ use virtio_bindings::virtio_mmio::{
+@@ -31,8 +33,6 @@ use vm_memory::{
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+ 
+ use super::{
+-    device::XenDevice,
+-    guest::XenGuest,
+     shmem::{ShmLayout, ShmRegion, ShmemHandler},
+     Error, Result,
+ };
+@@ -47,6 +47,34 @@ const XEN_GRANT_ADDR_OFF: u64 = 1 << 63;
+ // keeps a dirty bit for each of its pages.
+ const XEN_GRANT_WINDOW: u64 = 1 << (20 + XC_PAGE_SHIFT);
+ 
++/// What the registers of a device act on: XenDevice for a guest, or a test double.
++pub trait MmioDevice {
++    /// The vhost-user backend of the device.
++    fn backend(&self) -> &Mutex<Generic>;
++    /// Lends the backend's buffers to the guest, when the device has a shared memory window.
++    fn lending(&self) -> Option<&Arc<ShmemHandler>>;
++    /// The interrupt of the device's queues, while the device is attached to its guest.
++    fn interrupt(&self) -> Option<Arc<dyn VirtioInterrupt>>;
++    /// Maps `size` bytes of the guest's grant window at `addr` for the backend, with `flags` of
++    /// MmapXenFlags.
++    fn map_grants(&self, addr: u64, size: usize, flags: u32) -> Result<GuestRegionMmap>;
++}
++
++/// A region of guest memory at `addr`, mapped from `file` as `flags` and `data` of MmapXenFlags say.
++pub fn guest_region(
++    addr: GuestAddress,
++    size: usize,
++    file: File,
++    flags: u32,
++    data: u32,
++) -> Result<GuestRegionMmap> {
++    let range = MmapRange::new(size, Some(FileOffset::new(file, 0)), addr, flags, data);
++    let mapping =
++        MmapRegion::from_range(range).map_err(|e| Error::GuestMemory(format!("{:?}", e)))?;
++    GuestRegionMmap::new(mapping, addr)
++        .ok_or_else(|| Error::GuestMemory(format!("region at {:#x}", addr.0)))
++}
++
+ fn get_dom_size(domid: u16) -> Result<usize> {
+     let info = xc_domain_info(domid, 1);
+ 
+@@ -248,7 +276,6 @@ pub struct XenMmio {
+     regions: Vec<GuestRegionMmap>,
+     foreign_mapping: bool,
+     userspace_queue_notify: bool,
+-    guest: Arc<XenGuest>,
+     shmem: Option<Arc<ShmemHandler>>,
+     shm_sel: u32,
+     /// The backend runs the queues; until the next reset, the device is not activated again.
+@@ -256,15 +283,15 @@ pub struct XenMmio {
+ }
+ 
+ impl XenMmio {
++    /// The registers of a device of domain `domid` at `addr`, whose queues have at most `sizes`
++    /// entries.
+     pub fn new(
+-        gdev: &Generic,
+-        guest: Arc<XenGuest>,
++        sizes: &[u16],
++        domid: u16,
+         addr: u64,
+         foreign_mapping: bool,
+         userspace_queue_notify: bool,
+     ) -> Result<Self> {
+-        let sizes = gdev.queue_max_sizes();
+-
+         let mut mmio = Self {
+             addr,
+             magic: [b'v', b'i', b'r', b't'],
+@@ -283,28 +310,14 @@ impl XenMmio {
+             regions: Vec::new(),
+             foreign_mapping,
+             userspace_queue_notify,
+-            guest: guest.clone(),
+             shmem: None,
+             shm_sel: 0,
+             active: false,
+         };
+ 
+-        let xfm = guest.xfm.lock().unwrap();
+-        let ioreq = xfm.ioreq(0).unwrap();
+-        let xec = guest.xec.lock().unwrap();
+-
+-        for (index, size) in sizes.iter().enumerate() {
++        for size in sizes {
+             let kick = EventFd::new(EFD_NONBLOCK).unwrap();
+ 
+-            if !userspace_queue_notify {
+-                guest
+-                    .xdm
+-                    .lock()
+-                    .unwrap()
+-                    .set_ioeventfd(&kick, ioreq, xec.ports(), addr, index as u32, true)
+-                    .unwrap();
+-            }
+-
+             mmio.vq.push(VirtQueue {
+                 ready: 0,
+                 size: 0,
+@@ -322,12 +335,17 @@ impl XenMmio {
+         // Foreign memory must be mapped in advance as it takes considerable amount of time to do
+         // it, and doing it later times out the guest kernel.
+         if foreign_mapping {
+-            mmio.map_foreign_region(guest.fe_domid, get_dom_size(guest.fe_domid)?)?;
++            mmio.map_foreign_region(domid, get_dom_size(domid)?)?;
+         }
+ 
+         Ok(mmio)
+     }
+ 
++    /// The eventfds that the guest's notifications of the queues signal, in queue order.
++    pub fn kicks(&self) -> impl Iterator<Item = &EventFd> {
++        self.vq.iter().map(|vq| &vq.kick)
++    }
++
+     fn config_read(&self, ioreq: &mut ioreq, gdev: &Generic, offset: u64) -> Result<()> {
+         let mut data: u64 = 0;
+         gdev.read_config(offset, &mut data.as_mut_slice()[0..ioreq.size as usize]);
+@@ -341,8 +359,8 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    fn io_read(&self, ioreq: &mut ioreq, dev: &XenDevice, offset: u64) -> Result<()> {
+-        let gdev = dev.gdev.lock().unwrap();
++    fn io_read(&self, ioreq: &mut ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
++        let gdev = dev.backend().lock().unwrap();
+         let queue = |field: fn(&VirtQueue) -> u32| queue_field(&self.vq, self.queue_sel, field);
+         let layout = self.shmem.as_deref().and_then(|shmem| shmem.layout());
+         let shm = |field: fn(&ShmRegion) -> u64| shm_field(layout, self.shm_sel, field);
+@@ -387,7 +405,7 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    fn io_write(&mut self, ioreq: &ioreq, dev: &XenDevice, offset: u64) -> Result<()> {
++    fn io_write(&mut self, ioreq: &ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
+         let mut ignored = [0u32; 7];
+         let [size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi] =
+             queue_registers(&mut self.vq, self.queue_sel, &mut ignored);
+@@ -438,7 +456,7 @@ impl XenMmio {
+ 
+                     // Wait for all virtqueues to get initialized.
+                     if self.queues.len() == self.queues_count && !self.active {
+-                        self.activate_device(dev, dev.guest.fe_domid)?;
++                        self.activate_device(dev)?;
+                         self.active = true;
+                     }
+                 } else {
+@@ -463,20 +481,20 @@ impl XenMmio {
+     // and serves the backend's requests to lend its buffers there, if the backend acked the
+     // features of lending_features(). The regions are laid out once. Each activation gives the backend a new request channel, which
+     // first takes back what was lent on the previous one.
+-    fn negotiate_features(&mut self, dev: &XenDevice) -> Result<()> {
++    fn negotiate_features(&mut self, dev: &dyn MmioDevice) -> Result<()> {
+         let shm_features = lending_features();
+-        let features = match dev.shmem {
++        let features = match dev.lending() {
+             Some(_) => VhostUserProtocolFeatures::XEN_MMAP | shm_features,
+             None => VhostUserProtocolFeatures::XEN_MMAP,
+         };
+ 
+-        let mut gdev = dev.gdev.lock().unwrap();
++        let mut gdev = dev.backend().lock().unwrap();
+         let (_, acked) = gdev
+             .negotiate_features(self.driver_features, features)
+             .map_err(Error::VhostFrontendError)?;
+         let acked = VhostUserProtocolFeatures::from_bits_truncate(acked);
+ 
+-        if let (Some(shmem), None) = (&dev.shmem, &self.shmem) {
++        if let (Some(shmem), None) = (dev.lending(), &self.shmem) {
+             if acked.contains(shm_features) {
+                 let config = gdev.get_shmem_config().map_err(Error::VhostFrontendError)?;
+                 shmem.set_layout(
+@@ -496,65 +514,20 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    fn map_region(
+-        &mut self,
+-        addr: GuestAddress,
+-        size: usize,
+-        file: File,
+-        flags: u32,
+-        data: u32,
+-    ) -> Result<()> {
+-        let range = MmapRange::new(size, Some(FileOffset::new(file, 0)), addr, flags, data);
+-        let mapping =
+-            MmapRegion::from_range(range).map_err(|e| Error::GuestMemory(format!("{:?}", e)))?;
+-        let region = GuestRegionMmap::new(mapping, addr)
+-            .ok_or_else(|| Error::GuestMemory(format!("region at {:#x}", addr.0)))?;
+-
+-        self.regions.push(region);
+-
+-        Ok(())
+-    }
+-
+     fn map_foreign_region(&mut self, domid: u16, size: usize) -> Result<()> {
+         let privcmd = OpenOptions::new()
+             .read(true)
+             .write(true)
+             .open("/dev/xen/privcmd")
+             .map_err(Error::XenIoctlError)?;
+-        self.map_region(
++        self.regions.push(guest_region(
+             GuestAddress(GUEST_RAM0_BASE),
+             size,
+             privcmd,
+             MmapXenFlags::FOREIGN.bits(),
+             domid as u32,
+-        )
+-    }
+-
+-    // Maps a region of the grant window.
+-    //
+-    // The address received here is special as the kernel ORs the address with 0x8000000000000000
+-    // to mark it for grant mapping. If the memory mapping fails for a device here and address
+-    // doesn't have the top bit set, then either the guest kernel's DT doesn't have the required
+-    // iommu nodes or it is missing some Kconfig options.
+-    //
+-    // Hint: XEN_GRANT_DMA_ADDR_OFF in drivers/xen/grant-dma-ops.c.
+-    fn map_grant_region(&mut self, addr: u64, size: usize, domid: u16, flags: u32) -> Result<()> {
+-        if size == 0 {
+-            return Ok(());
+-        }
+-
+-        let gntdev = self
+-            .guest
+-            .gntdev
+-            .try_clone()
+-            .map_err(Error::XenIoctlError)?;
+-        self.map_region(
+-            GuestAddress(addr),
+-            size,
+-            gntdev,
+-            flags | MmapXenFlags::GRANT.bits(),
+-            domid as u32,
+-        )
++        )?);
++        Ok(())
+     }
+ 
+     fn init_vq(&mut self) -> Result<()> {
+@@ -588,12 +561,11 @@ impl XenMmio {
+ 
+     /// Resets the device at the driver's request: takes back every buffer that the guest was
+     /// lent, then resets the backend, and forgets what the driver set up.
+-    fn reset(&mut self, dev: &XenDevice) {
++    fn reset(&mut self, dev: &dyn MmioDevice) {
+         let lending = dev
+-            .shmem
+-            .as_deref()
+-            .map(|shmem| shmem as &dyn ResettableReqHandler);
+-        reset_backend(lending, &mut *dev.gdev.lock().unwrap());
++            .lending()
++            .map(|shmem| shmem.as_ref() as &dyn ResettableReqHandler);
++        reset_backend(lending, &mut *dev.backend().lock().unwrap());
+ 
+         for vq in &mut self.vq {
+             vq.ready = 0;
+@@ -625,31 +597,37 @@ impl XenMmio {
+             .map_err(|e| Error::GuestMemory(format!("{:?}", e)))
+     }
+ 
+-    fn activate_device(&mut self, dev: &XenDevice, domid: u16) -> Result<()> {
++    fn activate_device(&mut self, dev: &dyn MmioDevice) -> Result<()> {
+         if !self.foreign_mapping {
+             for (addr, size, in_advance) in grant_regions(&self.rings) {
+                 let flags = match in_advance {
+                     true => 0,
+                     false => MmapXenFlags::NO_ADVANCE_MAP.bits(),
+                 };
+-                self.map_grant_region(addr, size as usize, domid, flags)?;
++                if size != 0 {
++                    self.regions
++                        .push(dev.map_grants(addr, size as usize, flags)?);
++                }
+             }
+         }
+ 
++        let interrupt = dev.interrupt().ok_or(Error::VhostFrontendActivateError(
++            ActivateError::BadActivate,
++        ))?;
+         let mem = self.mem()?;
+-        dev.gdev
++        dev.backend()
+             .lock()
+             .unwrap()
+-            .activate(mem, dev.interrupt(), self.queues.drain(..).collect())
++            .activate(mem, interrupt, self.queues.drain(..).collect())
+             .map_err(Error::VhostFrontendActivateError)
+     }
+ 
+-    pub fn io_event(&mut self, ioreq: &mut ioreq, dev: &XenDevice) -> Result<()> {
++    pub fn io_event(&mut self, ioreq: &mut ioreq, dev: &dyn MmioDevice) -> Result<()> {
+         let mut offset = ioreq.addr - self.addr;
+ 
+         if offset >= VHOST_USER_CONFIG_OFFSET as u64 {
+             offset -= VHOST_USER_CONFIG_OFFSET as u64;
+-            let gdev = &mut dev.gdev.lock().unwrap();
++            let gdev = &mut dev.backend().lock().unwrap();
+ 
+             match ioreq.dir() as u32 {
+                 IOREQ_READ => self.config_read(ioreq, gdev, offset),
+@@ -666,34 +644,19 @@ impl XenMmio {
+     }
+ }
+ 
+-impl Drop for XenMmio {
+-    fn drop(&mut self) {
+-        if self.userspace_queue_notify {
+-            return;
+-        }
+-
+-        let xfm = self.guest.xfm.lock().unwrap();
+-        let ioreq = xfm.ioreq(0).unwrap();
+-        let xec = self.guest.xec.lock().unwrap();
+-
+-        for (index, vq) in self.vq.iter().enumerate() {
+-            let kick = vq.kick.try_clone().unwrap();
+-
+-            self.guest
+-                .xdm
+-                .lock()
+-                .unwrap()
+-                .set_ioeventfd(&kick, ioreq, xec.ports(), self.addr, index as u32, false)
+-                .unwrap();
+-        }
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::fake_vu::{FakeGpu, Options};
++    use crate::shmem::tests::{memfd, FakeLending as FakeLendIoctls};
+     use crate::shmem::ShmWindow;
+-    use std::sync::Mutex;
++    use seccompiler::SeccompAction;
++    use vhost_user_frontend::{VhostUserConfig, VirtioDeviceType, VirtioInterruptType};
++    use virtio_bindings::virtio_config::{
++        VIRTIO_CONFIG_S_ACKNOWLEDGE, VIRTIO_CONFIG_S_DRIVER, VIRTIO_CONFIG_S_DRIVER_OK,
++        VIRTIO_CONFIG_S_FEATURES_OK,
++    };
++    use xen_bindings::bindings::IOREQ_TYPE_COPY;
+ 
+     fn queues(n: usize) -> Vec<VirtQueue> {
+         (0..n)
+@@ -903,4 +866,184 @@ mod tests {
+         reset_backend(None, &mut backend);
+         assert_eq!(*resets.0.lock().unwrap(), ["lending", "backend", "backend"]);
+     }
++
++    const ADDR: u64 = 0xfe00_0000;
++    const DOMID: u16 = 7;
++
++    /// TEST DOUBLE of the interrupt of a device.
++    struct TestInterrupt {
++        call: EventFd,
++    }
++
++    impl VirtioInterrupt for TestInterrupt {
++        fn trigger(&self, _: VirtioInterruptType) -> std::io::Result<()> {
++            Ok(())
++        }
++
++        fn notifier(&self, _: VirtioInterruptType) -> Option<EventFd> {
++            self.call.try_clone().ok()
++        }
++    }
++
++    /// TEST DOUBLE of the Xen side of a device: its backend is a vhost-user connection to the
++    /// backend test double, it lends through the test double of privcmd's lending ioctls, and it
++    /// maps memfds where Xen would map the guest's grants. No Xen takes part.
++    struct TestDevice {
++        gdev: Mutex<Generic>,
++        lending: Option<Arc<ShmemHandler>>,
++        interrupt: Arc<TestInterrupt>,
++    }
++
++    impl TestDevice {
++        /// A device with the backend `gpu`, which lends through `lending`, if any, into a 4 MiB
++        /// window.
++        fn new(gpu: &FakeGpu, lending: Option<&FakeLendIoctls>) -> Self {
++            let config = VhostUserConfig {
++                socket: gpu.socket(),
++                num_queues: 2,
++                queue_size: 256,
++            };
++            let exit = EventFd::new(EFD_NONBLOCK).unwrap();
++            let gdev = Generic::new(config, SeccompAction::Allow, exit, VirtioDeviceType::Gpu);
++            let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
++            let lending = lending.map(|fake| {
++                let handler = ShmemHandler::with_lending(fake.clone(), DOMID, window).unwrap();
++                Arc::new(handler)
++            });
++            Self {
++                gdev: Mutex::new(gdev.unwrap()),
++                lending,
++                interrupt: Arc::new(TestInterrupt {
++                    call: EventFd::new(EFD_NONBLOCK).unwrap(),
++                }),
++            }
++        }
++
++        fn mmio(&self) -> XenMmio {
++            let sizes = self.gdev.lock().unwrap().queue_max_sizes().to_vec();
++            XenMmio::new(&sizes, DOMID, ADDR, false, true).unwrap()
++        }
++    }
++
++    impl MmioDevice for TestDevice {
++        fn backend(&self) -> &Mutex<Generic> {
++            &self.gdev
++        }
++
++        fn lending(&self) -> Option<&Arc<ShmemHandler>> {
++            self.lending.as_ref()
++        }
++
++        fn interrupt(&self) -> Option<Arc<dyn VirtioInterrupt>> {
++            Some(self.interrupt.clone())
++        }
++
++        fn map_grants(&self, addr: u64, size: usize, _: u32) -> Result<GuestRegionMmap> {
++            // An empty memfd: its pages take no memory until they are touched.
++            let file = memfd("grants", 0);
++            file.set_len(size as u64).unwrap();
++            let range =
++                MmapRange::new_unix(size, Some(FileOffset::new(file, 0)), GuestAddress(addr));
++            let mapping = MmapRegion::from_range(range).unwrap();
++            Ok(GuestRegionMmap::new(mapping, GuestAddress(addr)).unwrap())
++        }
++    }
++
++    fn ioreq_at(offset: u32, dir: u32, size: u32, data: u64) -> ioreq {
++        // SAFETY: ioreq is a plain C structure, for which all zeroes is a valid value.
++        let mut req: ioreq = unsafe { std::mem::zeroed() };
++        req.addr = ADDR + u64::from(offset);
++        req.size = size;
++        req.data = data;
++        req.type_ = IOREQ_TYPE_COPY as u8;
++        req.set_dir(dir as u8);
++        req
++    }
++
++    fn read(mmio: &mut XenMmio, dev: &TestDevice, offset: u32) -> u32 {
++        let mut req = ioreq_at(offset, IOREQ_READ, 4, 0);
++        let _ = mmio.io_event(&mut req, dev);
++        req.data as u32
++    }
++
++    fn write(mmio: &mut XenMmio, dev: &TestDevice, offset: u32, value: u32) {
++        let mut req = ioreq_at(offset, IOREQ_WRITE, 4, value.into());
++        let _ = mmio.io_event(&mut req, dev);
++    }
++
++    const ACK_DRIVER: u32 = VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER;
++
++    /// Resets the device and negotiates its features as Linux's virtio core does (virtio 1.2,
++    /// 3.1.1), and returns Status as the driver reads it back after FEATURES_OK.
++    fn negotiate(mmio: &mut XenMmio, dev: &TestDevice) -> u32 {
++        write(mmio, dev, VIRTIO_MMIO_STATUS, 0);
++        write(mmio, dev, VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE);
++        write(mmio, dev, VIRTIO_MMIO_STATUS, ACK_DRIVER);
++        let mut features = [0; 2];
++        for (sel, half) in features.iter_mut().enumerate() {
++            write(mmio, dev, VIRTIO_MMIO_DEVICE_FEATURES_SEL, sel as u32);
++            *half = read(mmio, dev, VIRTIO_MMIO_DEVICE_FEATURES);
++        }
++        for sel in [1, 0] {
++            write(mmio, dev, VIRTIO_MMIO_DRIVER_FEATURES_SEL, sel);
++            write(
++                mmio,
++                dev,
++                VIRTIO_MMIO_DRIVER_FEATURES,
++                features[sel as usize],
++            );
++        }
++        write(
++            mmio,
++            dev,
++            VIRTIO_MMIO_STATUS,
++            ACK_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK,
++        );
++        read(mmio, dev, VIRTIO_MMIO_STATUS)
++    }
++
++    /// Sets up queue `index` with 64 entries in pages of its own in the grant window, and makes
++    /// it ready, as Linux's virtio-mmio driver does.
++    fn set_up_queue(mmio: &mut XenMmio, dev: &TestDevice, index: u32) {
++        let desc = G + 0x4000 * u64::from(index);
++        write(mmio, dev, VIRTIO_MMIO_QUEUE_SEL, index);
++        write(mmio, dev, VIRTIO_MMIO_QUEUE_NUM, 64);
++        for (low, addr) in [
++            (VIRTIO_MMIO_QUEUE_DESC_LOW, desc),
++            (VIRTIO_MMIO_QUEUE_AVAIL_LOW, desc + 0x400),
++            (VIRTIO_MMIO_QUEUE_USED_LOW, desc + 0x1000),
++        ] {
++            write(mmio, dev, low, addr as u32);
++            write(mmio, dev, low + 4, (addr >> 32) as u32);
++        }
++        write(mmio, dev, VIRTIO_MMIO_QUEUE_READY, 1);
++    }
++
++    const DRIVER_OK: u32 = ACK_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK;
++
++    fn count(names: &[&str], name: &str) -> usize {
++        names.iter().filter(|&&n| n == name).count()
++    }
++
++    #[test]
++    fn a_device_is_set_up_and_lends_as_a_linux_driver_drives_it() {
++        let lending = FakeLendIoctls::default();
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, Some(&lending));
++        let mut mmio = dev.mmio();
++
++        assert_ne!(negotiate(&mut mmio, &dev) & VIRTIO_CONFIG_S_FEATURES_OK, 0);
++        set_up_queue(&mut mmio, &dev, 0);
++        set_up_queue(&mut mmio, &dev, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++
++        let names = gpu.names();
++        for name in ["SET_FEATURES", "SET_MEM_TABLE", "SET_BACKEND_REQ_FD"] {
++            assert_eq!(count(&names, name), 1, "{:?}", names);
++        }
++        assert_eq!(count(&names, "SET_VRING_ENABLE 1"), 2, "{:?}", names);
++        // The backend lends a buffer to the guest.
++        gpu.map(1, 0, 0x1000, &memfd("buffer", 1)).unwrap();
++        assert_eq!(lending.live_slots().len(), 1);
++    }
+ }
+-- 
+2.47.3
+

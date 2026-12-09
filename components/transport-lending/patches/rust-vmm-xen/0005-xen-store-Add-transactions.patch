@@ -1,0 +1,213 @@
+From dbde2f07dd629cfc5dc3ce4587ed5bbb2af65c19 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:20:12 +0000
+Subject: [PATCH 5/8] xen-store: Add transactions
+
+A device backend that answers the toolstack through Xen Store must not
+overwrite a state that the toolstack wrote meanwhile, or recreate a
+directory that the toolstack removed: a write after a separate read can
+do both. Add transaction_start() and transaction_end(), and
+read_str_tx() and write_str_tx(), which read and write as part of a
+transaction. read_str() and write_str() are the same outside any
+transaction (XBT_NULL).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-store/src/types.rs |  8 +++-
+ xen-store/src/xs.rs    | 94 +++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 95 insertions(+), 7 deletions(-)
+
+diff --git a/xen-store/src/types.rs b/xen-store/src/types.rs
+index 179cb4f..c77c792 100644
+--- a/xen-store/src/types.rs
++++ b/xen-store/src/types.rs
+@@ -27,11 +27,15 @@ pub(crate) struct XenSocketMessage {
+ 
+ impl XenSocketMessage {
+     #[allow(clippy::ptr_arg)]
+-    pub(crate) fn new(r#type: u32, iovec_buffers: &mut Vec<iovec>) -> Result<Self, std::io::Error> {
++    pub(crate) fn new(
++        r#type: u32,
++        tx_id: u32,
++        iovec_buffers: &mut Vec<iovec>,
++    ) -> Result<Self, std::io::Error> {
+         let msg = XenSocketMessage {
+             r#type,
+             req_id: 0,
+-            tx_id: 0,
++            tx_id,
+             len: iovec_buffers
+                 .iter()
+                 .fold(0, |acc, iovec| acc + iovec.iov_len as u32),
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index 85de9d9..1871e7a 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -31,10 +31,15 @@ use crate::types::*;
+ pub const XS_DIRECTORY: u32 = 1;
+ pub const XS_READ: u32 = 2;
+ pub const XS_WATCH: u32 = 4;
++pub const XS_TRANSACTION_START: u32 = 6;
++pub const XS_TRANSACTION_END: u32 = 7;
+ pub const XS_WRITE: u32 = 11;
+ pub const XS_WATCH_EVENT: u32 = 15;
+ pub const XS_ERROR: u32 = 16;
+ 
++/// The transaction id of an operation that is part of no transaction.
++pub const XBT_NULL: u32 = 0;
++
+ /// The error that an XS_ERROR reply names (xsd_errors in xs_wire.h).
+ fn xs_error(name: &str) -> Error {
+     let errno = match name.trim_end_matches('\0') {
+@@ -139,6 +144,8 @@ fn thread_function(
+             && xen_socket_reply_msg.r#type != XS_WATCH
+             && xen_socket_reply_msg.r#type != XS_WATCH_EVENT
+             && xen_socket_reply_msg.r#type != XS_DIRECTORY
++            && xen_socket_reply_msg.r#type != XS_TRANSACTION_START
++            && xen_socket_reply_msg.r#type != XS_TRANSACTION_END
+         {
+             queue_message(
+                 &condvar,
+@@ -236,9 +243,10 @@ impl XenStoreHandle {
+     fn xs_transaction(
+         &self,
+         r#type: u32,
++        tx_id: u32,
+         iovec_buffers: &mut Vec<iovec>,
+     ) -> Result<String, std::io::Error> {
+-        let mut xen_socket_msg = XenSocketMessage::new(r#type, iovec_buffers)?;
++        let mut xen_socket_msg = XenSocketMessage::new(r#type, tx_id, iovec_buffers)?;
+         let (lock, cvar) = &*self.reply_condvar;
+ 
+         let mut tx_socket = self.tx_socket.lock().unwrap();
+@@ -292,16 +300,26 @@ impl XenStoreHandle {
+     }
+ 
+     pub fn read_str(&self, path: &str) -> Result<String, std::io::Error> {
++        self.read_str_tx(XBT_NULL, path)
++    }
++
++    /// Reads `path` as part of transaction `tx_id` (see transaction_start()).
++    pub fn read_str_tx(&self, tx_id: u32, path: &str) -> Result<String, std::io::Error> {
+         let c_path = CString::new(path)?;
+         let mut iovec_buffers = vec![iovec {
+             iov_base: c_path.as_ptr() as *mut _,
+             iov_len: path.len() + 1,
+         }];
+ 
+-        self.xs_transaction(XS_READ, &mut iovec_buffers)
++        self.xs_transaction(XS_READ, tx_id, &mut iovec_buffers)
+     }
+ 
+     pub fn write_str(&self, path: &str, val: &str) -> Result<(), std::io::Error> {
++        self.write_str_tx(XBT_NULL, path, val)
++    }
++
++    /// Writes `val` to `path` as part of transaction `tx_id` (see transaction_start()).
++    pub fn write_str_tx(&self, tx_id: u32, path: &str, val: &str) -> Result<(), std::io::Error> {
+         let cpath = CString::new(path)?;
+         let cval = CString::new(val)?;
+         let mut iovec_buffers = vec![
+@@ -315,7 +333,35 @@ impl XenStoreHandle {
+             },
+         ];
+ 
+-        self.xs_transaction(XS_WRITE, &mut iovec_buffers)
++        self.xs_transaction(XS_WRITE, tx_id, &mut iovec_buffers)
++            .map(|_| ())
++    }
++
++    /// Starts a transaction and returns its id. Its reads and writes see the store as it was
++    /// when it started, and its writes take effect together when it ends, or not at all.
++    pub fn transaction_start(&self) -> Result<u32, std::io::Error> {
++        let mut iovec_buffers = vec![iovec {
++            iov_base: b"\0".as_ptr() as *mut _,
++            iov_len: 1,
++        }];
++
++        self.xs_transaction(XS_TRANSACTION_START, XBT_NULL, &mut iovec_buffers)?
++            .trim_end_matches('\0')
++            .parse()
++            .map_err(|_| Error::from(ErrorKind::InvalidData))
++    }
++
++    /// Ends transaction `tx_id`, committing its writes if `commit`, and discarding them
++    /// otherwise. A commit fails with EAGAIN when the transaction conflicted with another change:
++    /// then nothing was written, and the caller can start it again.
++    pub fn transaction_end(&self, tx_id: u32, commit: bool) -> Result<(), std::io::Error> {
++        let arg: &[u8] = if commit { b"T\0" } else { b"F\0" };
++        let mut iovec_buffers = vec![iovec {
++            iov_base: arg.as_ptr() as *mut _,
++            iov_len: arg.len(),
++        }];
++
++        self.xs_transaction(XS_TRANSACTION_END, tx_id, &mut iovec_buffers)
+             .map(|_| ())
+     }
+ 
+@@ -333,7 +379,7 @@ impl XenStoreHandle {
+             },
+         ];
+ 
+-        self.xs_transaction(XS_WATCH, &mut iovec_buffers)
++        self.xs_transaction(XS_WATCH, XBT_NULL, &mut iovec_buffers)
+             .map(|_| ())
+     }
+ 
+@@ -380,7 +426,7 @@ impl XenStoreHandle {
+             iov_len: path.len() + 1,
+         }];
+ 
+-        match self.xs_transaction(XS_DIRECTORY, &mut iovec_buffers) {
++        match self.xs_transaction(XS_DIRECTORY, XBT_NULL, &mut iovec_buffers) {
+             Ok(res) => Ok(res
+                 .as_str()
+                 .split('\0')
+@@ -457,6 +503,44 @@ mod tests {
+         store.join().unwrap();
+     }
+ 
++    #[test]
++    fn transactions_carry_their_id_and_report_conflicts() {
++        let (client, mut server) = UnixStream::pair().unwrap();
++        let xs = XenStoreHandle::from_stream(client).unwrap();
++        let store = thread::spawn(move || {
++            [
++                answer(&mut server, XS_TRANSACTION_START, b"7\0"),
++                answer(&mut server, XS_READ, b"2"),
++                answer(&mut server, XS_WRITE, b"OK\0"),
++                answer(&mut server, XS_ERROR, b"EAGAIN\0"),
++                answer(&mut server, XS_TRANSACTION_END, b"OK\0"),
++                answer(&mut server, XS_READ, b"4"),
++            ]
++        });
++
++        let tx = xs.transaction_start().unwrap();
++        assert_eq!(tx, 7);
++        assert_eq!(xs.read_str_tx(tx, "/a/state").unwrap(), "2");
++        xs.write_str_tx(tx, "/a/state", "4").unwrap();
++        let err = xs.transaction_end(tx, true).unwrap_err();
++        assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
++        xs.transaction_end(tx, false).unwrap();
++        assert_eq!(xs.read_str("/a/state").unwrap(), "4");
++
++        let requests = store.join().unwrap();
++        let expected: [(u32, u32, &[u8]); 6] = [
++            (XS_TRANSACTION_START, XBT_NULL, b"\0"),
++            (XS_READ, 7, b"/a/state\0"),
++            (XS_WRITE, 7, b"/a/state\04"),
++            (XS_TRANSACTION_END, 7, b"T\0"),
++            (XS_TRANSACTION_END, 7, b"F\0"),
++            (XS_READ, XBT_NULL, b"/a/state\0"),
++        ];
++        for ((r#type, tx_id, payload), want) in requests.iter().zip(expected) {
++            assert_eq!((*r#type, *tx_id, payload.as_slice()), want);
++        }
++    }
++
+     #[test]
+     fn callers_wake_up_when_the_connection_ends() {
+         let (client, server) = UnixStream::pair().unwrap();
+-- 
+2.47.3
+

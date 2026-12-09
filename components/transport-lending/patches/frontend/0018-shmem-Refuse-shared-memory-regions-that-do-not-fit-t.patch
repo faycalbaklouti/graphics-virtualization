@@ -1,0 +1,191 @@
+From 737af8a5f3da7ecf98bebb9e1bc97298eb9a235d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:42:17 +0000
+Subject: [PATCH 18/43] shmem: Refuse shared memory regions that do not fit the
+ window
+
+The backend tells the size of each of its shared memory regions, and
+expects all of it. A region that did not fit in what was left of the
+window was cut down to fit, or left out, and a size that was not whole
+pages was rounded down, without a word. The backend's later requests to
+map buffers past the cut then failed one by one, with no sign of the
+cause. Refuse such a layout with an error instead; the device then has
+no shared memory regions.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/main.rs  |  4 +++
+ src/mmio.rs  |  4 +--
+ src/shmem.rs | 71 +++++++++++++++++++++++++++++++---------------------
+ 3 files changed, 49 insertions(+), 30 deletions(-)
+
+diff --git a/src/main.rs b/src/main.rs
+index 98fd140..8c96257 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -110,6 +110,10 @@ pub enum Error {
+     ForeignMappingWithLending,
+     #[error("Invalid files from the service manager: {0}")]
+     ListenFds(String),
++    #[error(
++        "Shared memory region {0} of {1:#x} bytes is not whole pages or does not fit the window"
++    )]
++    ShmRegion(usize, u64),
+     #[error("The guest set up queue {0} wrong")]
+     InvalidQueue(u32),
+     #[error("Failed to map guest memory: {0}")]
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 71c13dd..f6d2908 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -448,7 +448,7 @@ impl XenMmio {
+                         .iter()
+                         .copied()
+                         .take(config.nregions as usize),
+-                );
++                )?;
+ 
+                 // Registered before the device is activated, which sets up the channel.
+                 gdev.set_backend_req_handler(shmem.clone());
+@@ -666,7 +666,7 @@ mod tests {
+     #[test]
+     fn shm_registers_describe_only_regions_that_exist() {
+         let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000).unwrap();
+-        let layout = ShmLayout::new(window, [0, 1 << 33]);
++        let layout = ShmLayout::new(window, [0, 0x1_0000_0000]).unwrap();
+ 
+         assert_eq!(shm_field(Some(&layout), 1, |r| r.len), 0x1_0000_0000);
+         assert_eq!(shm_field(Some(&layout), 1, |r| r.gpa), 0x2_0000_0000);
+diff --git a/src/shmem.rs b/src/shmem.rs
+index 6d20358..c5f71ac 100644
+--- a/src/shmem.rs
++++ b/src/shmem.rs
+@@ -74,34 +74,34 @@ pub struct ShmRegion {
+ }
+ 
+ /// The shared memory regions of a device, by region id. A region that the device asks no memory
+-/// for, or that does not fit in the window, does not exist.
++/// for does not exist.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct ShmLayout(Vec<Option<ShmRegion>>);
+ 
+ impl ShmLayout {
+     /// Places the regions of the given sizes one after another in `window`, each on a 2 MiB
+-    /// boundary and cut down to whole pages of the space left.
+-    pub fn new(window: ShmWindow, sizes: impl IntoIterator<Item = u64>) -> Self {
++    /// boundary. Refuses a size that is not whole pages, and a region that does not fit in what
++    /// is left of the window: the backend expects all of it.
++    pub fn new(window: ShmWindow, sizes: impl IntoIterator<Item = u64>) -> Result<Self> {
+         let end = window.base + window.size;
+         let mut next = window.base;
+         let mut regions = Vec::new();
+ 
+-        for size in sizes {
++        for (id, size) in sizes.into_iter().enumerate() {
++            if size == 0 {
++                regions.push(None);
++                continue;
++            }
+             let region = next
+                 .checked_next_multiple_of(REGION_ALIGN)
+-                .filter(|&gpa| gpa < end)
+-                .map(|gpa| ShmRegion {
+-                    gpa,
+-                    len: size.min(end - gpa) & !(PAGE_SIZE - 1),
+-                })
+-                .filter(|region| region.len > 0);
+-            if let Some(region) = region {
+-                next = region.gpa + region.len;
+-            }
+-            regions.push(region);
++                .filter(|&gpa| page_aligned(size) && gpa.checked_add(size) <= Some(end))
++                .map(|gpa| ShmRegion { gpa, len: size })
++                .ok_or(Error::ShmRegion(id, size))?;
++            next = region.gpa + region.len;
++            regions.push(Some(region));
+         }
+ 
+-        Self(regions)
++        Ok(Self(regions))
+     }
+ 
+     pub fn region(&self, id: u32) -> Option<ShmRegion> {
+@@ -247,9 +247,11 @@ impl<L: LendIoctls> ShmemHandler<L> {
+ 
+     /// Places the regions of the given sizes in the window (see ShmLayout::new()). Only the first
+     /// layout counts: the regions stay where the guest found them.
+-    pub fn set_layout(&self, sizes: impl IntoIterator<Item = u64>) {
+-        let window = self.window;
+-        self.layout.get_or_init(|| ShmLayout::new(window, sizes));
++    pub fn set_layout(&self, sizes: impl IntoIterator<Item = u64>) -> Result<()> {
++        if self.layout.get().is_none() {
++            let _ = self.layout.set(ShmLayout::new(self.window, sizes)?);
++        }
++        Ok(())
+     }
+ 
+     pub fn layout(&self) -> Option<&ShmLayout> {
+@@ -606,7 +608,7 @@ mod tests {
+         let fake = FakeLending::default();
+         let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
+         let handler = ShmemHandler::with_lending(fake.clone(), DOMID, window).unwrap();
+-        handler.set_layout([0, 0x8_0000, 0x1000]);
++        handler.set_layout([0, 0x8_0000, 0x1000]).unwrap();
+         (handler, fake)
+     }
+ 
+@@ -680,29 +682,42 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn layout_aligns_each_region_and_cuts_it_to_the_window() {
++    fn layout_places_regions_on_2_mib_boundaries_and_refuses_misfits() {
+         // 6 MiB from 4 KiB past a 2 MiB boundary.
+         let window = ShmWindow::new(0x1_0000_1000, 0x60_0000).unwrap();
+-        let layout = ShmLayout::new(window, [0, 0x10_0000, 0x800, 0x1234, 1 << 33, 0x1000]);
++        let layout = ShmLayout::new(window, [0, 0x10_0000, 0, 0x1000]).unwrap();
+ 
+         let region = |gpa, len| Some(ShmRegion { gpa, len });
+         assert_eq!(
+-            (0..7).map(|id| layout.region(id)).collect::<Vec<_>>(),
++            (0..5).map(|id| layout.region(id)).collect::<Vec<_>>(),
+             [
+                 None,
+                 region(0x1_0020_0000, 0x10_0000),
+                 None,
+                 region(0x1_0040_0000, 0x1000),
+-                region(0x1_0060_0000, 0x1000),
+-                None,
+                 None,
+             ]
+         );
+ 
+-        // The virtio-gpu host-visible region gets the whole window.
+-        let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000).unwrap();
+-        let layout = ShmLayout::new(window, [0, 1 << 33]);
+-        assert_eq!(layout.region(1), region(0x2_0000_0000, 0x1_0000_0000));
++        for sizes in [
++            [0, 0x800],
++            [0, 0x1234],
++            [0, 0x60_0000],
++            [0x40_0000, 0x20_0000],
++        ] {
++            assert!(
++                matches!(ShmLayout::new(window, sizes), Err(Error::ShmRegion(..))),
++                "{:x?}",
++                sizes
++            );
++        }
++
++        // The host-visible region of virtio-gpu fills a 1 GiB window that libxl placed on a
++        // 1 GiB boundary, and a larger one is refused.
++        let window = ShmWindow::new(0x2_0000_0000, 0x4000_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 0x4000_0000]).unwrap();
++        assert_eq!(layout.region(1), region(0x2_0000_0000, 0x4000_0000));
++        assert!(ShmLayout::new(window, [0, 1 << 33]).is_err());
+     }
+ 
+     #[test]
+-- 
+2.47.3
+

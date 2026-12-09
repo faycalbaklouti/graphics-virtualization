@@ -1,0 +1,201 @@
+From 377da8b895736bcaec65d71eca26ac1d6a002171 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:20:46 +0000
+Subject: [PATCH 21/24] vhost-user-frontend: End the process when a thread
+ cannot be stopped
+
+A reset waits at most REPLY_DEADLINE for the thread of the activation,
+and leaves a thread that does not end to itself. Such a thread is stuck
+in the frontend's own work for a request of the backend, or for a
+backend that it lost. It still holds the handler of the backend's
+requests and the interrupt of the device, so when it goes on, it can
+take back what the backend lent, or make the device need a reset,
+beside the next activation, which the reset allowed.
+
+Nothing can stop that thread. End the process instead, with status 1,
+after the guest's memory is unmapped: the reset now unmaps it before it
+waits. The service manager then stops what depends on the process.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs | 125 ++++++++++++++++------
+ 1 file changed, 94 insertions(+), 31 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index c4602a3..62f530a 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -266,7 +266,8 @@ impl Generic {
+     /// Resets the device on the same connection: stops its rings and resets the backend's device
+     /// (see VhostUserHandle::reset_vhost_user()), while the thread of the activation still answers
+     /// the backend's requests, then stops that thread, even when the backend could not be reset,
+-    /// and waits at most REPLY_DEADLINE for it.
++    /// and waits at most REPLY_DEADLINE for it: when it does not end, the process ends (see
++    /// join_within()).
+     /// A backend that went away, or that does not answer any more, is not reset: what it set up
+     /// went with it. Nothing of the guest stays mapped. A new negotiation and activation set the
+     /// device up again, and map the rings again.
+@@ -285,15 +286,16 @@ impl Generic {
+         if let Some(channel) = self.backend_req_end.take() {
+             let _ = channel.shutdown(Shutdown::Both);
+         }
++        // Nothing of the guest stays mapped, whoever still holds the memory table, also when the
++        // thread does not end.
++        if let Some(mem) = &self.guest_memory {
++            unmap_guest_memory(mem);
++        }
+         // The thread must be gone before the next activation starts another, but a reset waits
+         // for it only so long.
+         if let Some(thread) = self.epoll_thread.take() {
+             join_within(&self.name, thread, REPLY_DEADLINE);
+         }
+-        // Nothing of the guest stays mapped, whoever still holds the memory table.
+-        if let Some(mem) = &self.guest_memory {
+-            unmap_guest_memory(mem);
+-        }
+         reset
+     }
+ 
+@@ -351,21 +353,32 @@ impl Generic {
+     }
+ }
+ 
+-/// Waits for `handle`, the thread of an activation of device `name`, to end, for at most `bound`:
+-/// a thread that does not end is left to itself.
++/// Waits for `handle`, the thread of an activation of device `name`, to end, for at most `bound`.
++/// A thread that does not end could go on serving the backend's requests beside a later
++/// activation, and nothing can stop it: the process ends then, with status 1, and the service
++/// manager stops what depends on it.
+ fn join_within(name: &str, handle: thread::JoinHandle<()>, bound: Duration) {
+     let (joined, join) = mpsc::channel();
+     let joiner = thread::Builder::new().spawn(move || {
+         let _ = joined.send(handle.join().is_ok());
+     });
+-    if let Err(e) = joiner {
+-        error!("Failed to wait for the vhost-user {} thread: {:?}", name, e);
+-        return;
+-    }
+-    match join.recv_timeout(bound) {
+-        Ok(true) => (),
+-        Ok(false) => error!("vhost-user {} thread panicked", name),
+-        Err(_) => error!("vhost-user {} thread did not end within {:?}", name, bound),
++    let ended = match joiner {
++        Ok(_) => join.recv_timeout(bound).ok(),
++        Err(e) => {
++            error!("Failed to wait for the vhost-user {} thread: {:?}", name, e);
++            None
++        }
++    };
++    match ended {
++        Some(true) => (),
++        Some(false) => error!("vhost-user {} thread panicked", name),
++        None => {
++            error!(
++                "vhost-user {} thread did not end within {:?}: ending the process",
++                name, bound
++            );
++            std::process::exit(1);
++        }
+     }
+ }
+ 
+@@ -574,6 +587,44 @@ mod tests {
+         maps.lines().filter(|line| line.ends_with(&name)).count()
+     }
+ 
++    /// The variable of the environment that makes a test of this binary run its case: set in the
++    /// child process that in_child() starts.
++    const CASE: &str = "VHOST_USER_FRONTEND_TEST_CASE";
++
++    /// Whether this process is the child that runs the case of test `name` (see in_child()).
++    fn is_child(name: &str) -> bool {
++        std::env::var(CASE).is_ok_and(|case| case == name)
++    }
++
++    /// Runs test `name` of this test binary alone in a child process, which runs the test's case,
++    /// for a case that can end the process. Returns how the child ended, or None if it did not end
++    /// within `bound` (it is killed then), and what it printed.
++    fn in_child(name: &str, bound: Duration) -> (Option<std::process::ExitStatus>, String) {
++        let child = std::process::Command::new(std::env::current_exe().unwrap())
++            .args([name, "--exact", "--nocapture", "--test-threads=1"])
++            .env(CASE, name)
++            .stdout(std::process::Stdio::piped())
++            .stderr(std::process::Stdio::piped())
++            .spawn()
++            .unwrap();
++        let pid = child.id() as libc::pid_t;
++        let (ended, end) = mpsc::channel();
++        thread::spawn(move || {
++            let _ = ended.send(child.wait_with_output());
++        });
++        let (status, output) = match end.recv_timeout(bound) {
++            Ok(output) => (output.as_ref().ok().map(|o| o.status), output),
++            Err(_) => {
++                // SAFETY: kill() only sends a signal, to the child, which was not waited for yet.
++                unsafe { libc::kill(pid, libc::SIGKILL) };
++                (None, end.recv().unwrap())
++            }
++        };
++        let output = output.unwrap();
++        let printed = [output.stdout, output.stderr].concat();
++        (status, String::from_utf8_lossy(&printed).into_owned())
++    }
++
+     #[test]
+     fn configuration_that_cannot_be_read_reads_zero() {
+         let mut generic = unconnected();
+@@ -608,23 +659,35 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_reset_waits_for_the_thread_of_the_activation_only_so_long() {
+-        let mut generic = unconnected();
+-        generic.common.kill_evt = Some(EventFd::new(EFD_NONBLOCK).unwrap());
+-        // A thread that does not end when it is told to, as one that waits for a backend.
+-        let (release, stuck) = mpsc::channel::<()>();
+-        generic.epoll_thread = Some(thread::spawn(move || {
+-            let _ = stuck.recv();
+-        }));
+-
+-        let (done, reset) = mpsc::channel();
+-        thread::spawn(move || {
++    fn a_reset_ends_the_process_when_the_thread_of_the_activation_does_not_end() {
++        let name =
++            "generic::tests::a_reset_ends_the_process_when_the_thread_of_the_activation_does_not_end";
++        if is_child(name) {
++            let mut generic = unconnected();
++            generic.common.kill_evt = Some(EventFd::new(EFD_NONBLOCK).unwrap());
++            // A thread that holds the guest's memory and does not end when it is told to, as one
++            // stuck in the frontend's own handling of a request of the backend.
++            let mem = memory("stuck-thread");
++            generic.guest_memory = Some(mem.clone());
++            let (release, stuck) = mpsc::channel::<()>();
++            generic.epoll_thread = Some(thread::spawn(move || {
++                let _mem = mem;
++                let _ = stuck.recv();
++            }));
+             generic.reset();
+-            let _ = done.send(generic.epoll_thread.is_none());
+-        });
+-        let bound = REPLY_DEADLINE + std::time::Duration::from_secs(5);
+-        assert_eq!(reset.recv_timeout(bound), Ok(true));
+-        drop(release);
++            println!("THE RESET RETURNED");
++            drop(release);
++            return;
++        }
++        // The process ends within this bound, before the reset returns: no other activation can
++        // start beside that thread.
++        let bound = REPLY_DEADLINE + Duration::from_secs(5);
++        let started = std::time::Instant::now();
++        let (status, printed) = in_child(name, bound + Duration::from_secs(5));
++        let took = started.elapsed();
++        assert_eq!(status.and_then(|s| s.code()), Some(1), "{}", printed);
++        assert!(took < bound, "the process ended after {:?}", took);
++        assert!(!printed.contains("THE RESET RETURNED"), "{}", printed);
+     }
+ 
+     #[test]
+-- 
+2.47.3
+

@@ -1,0 +1,112 @@
+From a59ab10d61bc614176bd00740a4c90732785932c Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:41:01 +0000
+Subject: [PATCH 17/43] device: Refuse foreign mappings where the guest's
+ memory is not shared
+
+--foreign-mapping maps all of the guest's memory into the frontend with
+privcmd. A frontend that serves one domain (--domid) runs confined to
+grants and lending, and a device that lends the backend's buffers into
+a shared memory window must never see more of the guest than what the
+guest granted. Refuse --foreign-mapping together with --domid, and
+refuse to set up a device with a shared memory window when it is given.
+Other users keep the option.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs | 46 ++++++++++++++++++++++++++++++++++++++++++++--
+ src/main.rs   |  2 ++
+ 2 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/src/device.rs b/src/device.rs
+index 6e5202d..0a630da 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -42,8 +42,9 @@ struct DeviceArgs {
+     /// (IOCTL_PRIVCMD_IOEVENTFD).
+     #[clap(long)]
+     userspace_queue_notify: bool,
+-    /// Memory mapping, foreign or grant.
+-    #[clap(short, long)]
++    /// Memory mapping, foreign or grant. Foreign mappings map all of the guest's memory: they
++    /// are refused with --domid, and for a device that lends into a shared memory window.
++    #[clap(short, long, conflicts_with = "domid")]
+     foreign_mapping: bool,
+     /// Look for sockets at <socket-path>/<domid>/<device-name>.sock<devid>,
+     /// using the frontend domain and device IDs instead of discovery order.
+@@ -56,6 +57,17 @@ struct DeviceArgs {
+     domid: Option<u16>,
+ }
+ 
++impl DeviceArgs {
++    /// Refuses foreign mappings for a device with a shared memory window, which the guest gets
++    /// only by lending.
++    fn check_lending(&self, window: Option<ShmWindow>) -> Result<()> {
++        match (self.foreign_mapping, window) {
++            (true, Some(_)) => Err(Error::ForeignMappingWithLending),
++            _ => Ok(()),
++        }
++    }
++}
++
+ struct DeviceInfo {
+     name: &'static str,
+     compatible: String,
+@@ -165,6 +177,8 @@ impl Platform for XenPlatform {
+     }
+ 
+     fn host_side(&self, guest: &Arc<XenGuest>, config: &DeviceConfig) -> Result<HostSide> {
++        DEVICE_ARGS.check_lending(config.window)?;
++
+         // A device with a shared memory window gets the backend's buffers only by lending:
+         // without it, the device is not set up.
+         let shmem = match config.window {
+@@ -380,4 +394,32 @@ mod tests {
+         });
+         assert_eq!(gpu.lock().unwrap().index, 0);
+     }
++
++    #[test]
++    fn foreign_mappings_are_refused_in_single_domain_mode() {
++        let args = [
++            "xen-vhost-frontend",
++            "--socket-path",
++            "/run/vhost",
++            "--domid",
++            "5",
++            "--foreign-mapping",
++        ];
++        assert!(DeviceArgs::try_parse_from(args).is_err());
++        assert!(DeviceArgs::try_parse_from(&args[..5]).is_ok());
++    }
++
++    #[test]
++    fn foreign_mappings_are_refused_for_devices_that_lend() {
++        let window = ShmWindow::new(0x1_0000_0000, 0x4000_0000);
++        let foreign = parse(&["--socket-path", "/run/vhost/", "--foreign-mapping"]);
++        assert!(matches!(
++            foreign.check_lending(window),
++            Err(Error::ForeignMappingWithLending)
++        ));
++        assert!(foreign.check_lending(None).is_ok());
++        assert!(parse(&["--socket-path", "/run/vhost/"])
++            .check_lending(window)
++            .is_ok());
++    }
+ }
+diff --git a/src/main.rs b/src/main.rs
+index 8658099..98fd140 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -106,6 +106,8 @@ pub enum Error {
+     DeviceClosed(u16, u32),
+     #[error("Xen Store kept changing {0} meanwhile")]
+     XenStoreBusy(String),
++    #[error("Foreign mappings are refused for a device that lends into a shared memory window")]
++    ForeignMappingWithLending,
+     #[error("Invalid files from the service manager: {0}")]
+     ListenFds(String),
+     #[error("The guest set up queue {0} wrong")]
+-- 
+2.47.3
+

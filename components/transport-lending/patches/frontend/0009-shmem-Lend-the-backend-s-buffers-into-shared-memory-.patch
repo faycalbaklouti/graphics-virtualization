@@ -1,0 +1,1625 @@
+From 4c1f30589cf87dab3e70cea866b22f00d0911e15 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 07:01:12 +0000
+Subject: [PATCH 09/43] shmem: Lend the backend's buffers into shared memory
+ regions
+
+A virtio device can have shared memory regions: guest physical memory
+that the device fills with host memory, such as the virtio-gpu
+host-visible region that blob resources are mapped into. Over
+vhost-user, the backend gives their sizes in reply to GET_SHMEM_CONFIG,
+asks the frontend to map a buffer into a region with SHMEM_MAP, and to
+remove it again with SHMEM_UNMAP.
+
+The toolstack sets aside a window of guest physical memory for the
+regions of a device and writes its base and size to the backend
+directory of the device as shm_base and shm_size. When both are there,
+request SHMEM, BACKEND_REQ and BACKEND_SEND_FD from the backend, and
+when it acks all three, ask it for its regions. Place them one after
+another in the window, each on a 2 MiB boundary and cut down to whole
+pages of the space left. A region of size 0, or one that does not fit,
+does not exist; the id of a region is its index.
+
+The XenStore client reports a missing key like any other error, so a
+key that cannot be read counts as missing. With neither key, the
+frontend requests the same features as before and nothing changes. A
+malformed window fails the setup of the device.
+
+The backend's buffers reach the guest only through the memory lending
+ioctls of privcmd. They are not mapped into the guest with a foreign
+mapping and not pinned: the pages stay ordinary pages of this process,
+which the kernel takes back from the guest before it moves or reclaims
+them. A device with a shared memory window opens /dev/xen/privcmd,
+restricts it to the domain and opens the window for lending with
+IOCTL_PRIVCMD_LEND_OPEN, from frame shm_base / 4096 for
+shm_size / 4096 frames, when it is set up. Without lending, setting up
+the device fails; nothing falls back to another way of mapping.
+
+Check a SHMEM_MAP request before mapping anything, since the guest is
+stopped when a fault in the window cannot be resolved: known flags, a
+region that exists, page-aligned offsets, a length that stays inside
+the region and inside the file, no buffer already lent there, and a
+memfd or DMA-BUF file that is readable, and writable for a writable
+request. Then map the buffer into this process between two
+inaccessible guard pages, read-only unless the request has the
+WRITABLE flag, so that it is one mapping of its own, and lend those
+pages as one slot with IOCTL_PRIVCMD_LEND_SLOT (PRIVCMD_LEND_SLOT_ADD).
+On SHMEM_UNMAP, delete the slot first (PRIVCMD_LEND_SLOT_DELETE) and
+unmap afterwards; if the slot cannot be deleted, keep the mapping. A
+refused request gets its error number and the channel stays usable.
+
+Take back everything lent when the backend gets a new request channel,
+when the device goes away, which also refuses later requests, and when
+the handler is dropped.
+
+The driver finds a region by writing its id to SHM_SEL and reading its
+length and guest-physical base from SHM_LEN_LOW/HIGH and
+SHM_BASE_LOW/HIGH. Store the id written to SHM_SEL, and report the
+length and base of that region as laid out in the window. Report !0,
+which means that there is no such region, when the region does not
+exist, including when the device has no window or the backend does not
+support shared memory.
+
+The interface, struct privcmd_lend_open, struct privcmd_lend_slot and
+the ioctl numbers, is in lend_uapi.rs with compile-time checks of the
+layouts. It is a draft: the numbers are not allocated upstream.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs    |  23 +-
+ src/lend_uapi.rs | 143 +++++++
+ src/main.rs      |   7 +
+ src/mmio.rs      | 109 +++++-
+ src/privcmd.rs   |  79 ++++
+ src/shmem.rs     | 983 +++++++++++++++++++++++++++++++++++++++++++++++
+ src/xs.rs        |  19 +-
+ 7 files changed, 1342 insertions(+), 21 deletions(-)
+ create mode 100644 src/lend_uapi.rs
+ create mode 100644 src/privcmd.rs
+ create mode 100644 src/shmem.rs
+
+diff --git a/src/device.rs b/src/device.rs
+index 96a3427..299b75b 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -19,7 +19,11 @@ use xen_bindings::bindings::{ioreq, xenbus_state_XenbusStateConnected};
+ use crate::xec::XenEventChannel;
+ 
+ use super::{
+-    guest::XenGuest, interrupt::XenInterrupt, mmio::XenMmio, supported_devices::SUPPORTED_DEVICES,
++    guest::XenGuest,
++    interrupt::XenInterrupt,
++    mmio::XenMmio,
++    shmem::{ShmWindow, ShmemHandler},
++    supported_devices::SUPPORTED_DEVICES,
+     Error, Result, XsHandle, BACKEND_PATH,
+ };
+ 
+@@ -97,6 +101,8 @@ pub struct XenDevice {
+     pub dev_id: u32,
+     pub addr: u64,
+     pub irq: u32,
++    /// Lends the backend's buffers to the guest, when the device has a shared memory window.
++    pub shmem: Option<Arc<ShmemHandler>>,
+     pub guest: Arc<XenGuest>,
+     interrupt: Mutex<Option<Arc<XenInterrupt>>>,
+     pub xec: XenEventChannel,
+@@ -111,6 +117,14 @@ impl XenDevice {
+         let dev_dir = format!("{}/{}/{}", BACKEND_PATH, guest.fe_domid, dev_id);
+         let compatible = xsh.read_str(&dev_dir, "type")?;
+         let addr = xsh.read_int(&be, "base")? as u64;
++        // A device with a shared memory window gets the backend's buffers only by lending:
++        // without it, the device is not set up.
++        let shmem = match ShmWindow::read(&xsh, &be)? {
++            Some(window) => Some(Arc::new(
++                ShmemHandler::open(guest.fe_domid, window).map_err(Error::MemoryLending)?,
++            )),
++            None => None,
++        };
+         let irq = xsh.read_int(&fe, "event-channel")? as u32;
+ 
+         let mut xec = XenEventChannel::new()?;
+@@ -158,6 +172,7 @@ impl XenDevice {
+             dev_id,
+             addr,
+             irq: local_evtch,
++            shmem,
+             guest,
+             interrupt: Mutex::new(None),
+             xec,
+@@ -201,6 +216,12 @@ impl XenDevice {
+     }
+ 
+     pub fn exit(&self) {
++        // Take back what the guest was lent before anything else goes away, and lend nothing
++        // more, even if the backend still sends a request.
++        if let Some(shmem) = &self.shmem {
++            shmem.close();
++        }
++
+         if let Some(interrupt) = self.interrupt.lock().unwrap().take() {
+             interrupt.exit();
+         }
+diff --git a/src/lend_uapi.rs b/src/lend_uapi.rs
+new file mode 100644
+index 0000000..ee977b8
+--- /dev/null
++++ b/src/lend_uapi.rs
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// Memory lending interface of /dev/xen/privcmd (include/uapi/xen/privcmd.h). This is a draft:
++// the ioctl numbers and layouts are not allocated upstream.
++//
++// A file restricted to one domain (IOCTL_PRIVCMD_RESTRICT) opens lending into a window of that
++// domain's guest frames with IOCTL_PRIVCMD_LEND_OPEN, which returns a new lending file. On that
++// file, IOCTL_PRIVCMD_LEND_SLOT adds a slot, which lends the pages of one mapping of the calling
++// process to guest frames of the window, or deletes one, which takes the pages back before it
++// returns. The pages are not pinned: the kernel takes them back from the guest whenever the
++// mapping changes, and the guest faults them in again.
++
++use std::mem::{align_of, size_of};
++use std::os::raw::{c_uint, c_ulong};
++
++use vmm_sys_util::ioctl::{ioctl_expr, _IOC_NONE, _IOC_WRITE};
++
++/// struct privcmd_lend_open: lend into guest frames first_gfn..first_gfn + nr of domain dom.
++#[repr(C, align(8))]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct PrivcmdLendOpen {
++    pub dom: u16,
++    /// No flags are defined: 0.
++    pub flags: u16,
++    /// 0.
++    pub reserved: u32,
++    pub first_gfn: u64,
++    pub nr: u64,
++}
++
++/// struct privcmd_lend_slot. PRIVCMD_LEND_SLOT_ADD lends the nr pages of the calling process
++/// from userspace_addr on, which must be exactly one mapping of a memfd (shmem) or of a VM_PFNMAP
++/// device such as a DMA-BUF, to guest frames gfn..gfn + nr of the window, as slot `slot`.
++/// PRIVCMD_LEND_SLOT_DELETE takes slot `slot` back, with every other field 0.
++#[repr(C, align(8))]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct PrivcmdLendSlot {
++    pub op: u32,
++    pub slot: u32,
++    pub flags: u32,
++    /// 0.
++    pub reserved: u32,
++    pub gfn: u64,
++    pub nr: u64,
++    pub userspace_addr: u64,
++}
++
++pub const PRIVCMD_LEND_SLOT_ADD: u32 = 1;
++pub const PRIVCMD_LEND_SLOT_DELETE: u32 = 2;
++
++/// The guest may write to the pages of the slot. Without it, they are lent read-only.
++pub const PRIVCMD_LEND_F_WRITE: u32 = 1 << 0;
++
++// _IOC(_IOC_NONE, 'P', 6, sizeof(domid_t))
++pub const IOCTL_PRIVCMD_RESTRICT: c_ulong =
++    ioctl_expr(_IOC_NONE, b'P' as c_uint, 6, size_of::<u16>() as c_uint);
++// _IOW('P', 11, struct privcmd_lend_open)
++pub const IOCTL_PRIVCMD_LEND_OPEN: c_ulong = ioctl_expr(
++    _IOC_WRITE,
++    b'P' as c_uint,
++    11,
++    size_of::<PrivcmdLendOpen>() as c_uint,
++);
++// _IOW('P', 12, struct privcmd_lend_slot)
++pub const IOCTL_PRIVCMD_LEND_SLOT: c_ulong = ioctl_expr(
++    _IOC_WRITE,
++    b'P' as c_uint,
++    12,
++    size_of::<PrivcmdLendSlot>() as c_uint,
++);
++
++impl PrivcmdLendSlot {
++    /// Adds slot `slot`: lends `nr` pages from `userspace_addr` on to guest frames from `gfn` on.
++    pub fn add(slot: u32, writable: bool, gfn: u64, nr: u64, userspace_addr: u64) -> Self {
++        Self {
++            op: PRIVCMD_LEND_SLOT_ADD,
++            slot,
++            flags: if writable { PRIVCMD_LEND_F_WRITE } else { 0 },
++            gfn,
++            nr,
++            userspace_addr,
++            ..Default::default()
++        }
++    }
++
++    /// Deletes slot `slot`.
++    pub fn delete(slot: u32) -> Self {
++        Self {
++            op: PRIVCMD_LEND_SLOT_DELETE,
++            slot,
++            ..Default::default()
++        }
++    }
++}
++
++// The layouts of the C structures, whose 64-bit fields are __aligned_u64, and the encoded request
++// numbers.
++const _: () = {
++    assert!(size_of::<PrivcmdLendOpen>() == 24 && align_of::<PrivcmdLendOpen>() == 8);
++    assert!(std::mem::offset_of!(PrivcmdLendOpen, dom) == 0);
++    assert!(std::mem::offset_of!(PrivcmdLendOpen, flags) == 2);
++    assert!(std::mem::offset_of!(PrivcmdLendOpen, reserved) == 4);
++    assert!(std::mem::offset_of!(PrivcmdLendOpen, first_gfn) == 8);
++    assert!(std::mem::offset_of!(PrivcmdLendOpen, nr) == 16);
++
++    assert!(size_of::<PrivcmdLendSlot>() == 40 && align_of::<PrivcmdLendSlot>() == 8);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, op) == 0);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, slot) == 4);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, flags) == 8);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, reserved) == 12);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, gfn) == 16);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, nr) == 24);
++    assert!(std::mem::offset_of!(PrivcmdLendSlot, userspace_addr) == 32);
++
++    assert!(IOCTL_PRIVCMD_RESTRICT == 0x0002_5006);
++    assert!(IOCTL_PRIVCMD_LEND_OPEN == 0x4018_500b);
++    assert!(IOCTL_PRIVCMD_LEND_SLOT == 0x4028_500c);
++};
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn delete_names_only_the_slot() {
++        let delete = PrivcmdLendSlot::delete(7);
++        assert_eq!(
++            delete,
++            PrivcmdLendSlot {
++                op: PRIVCMD_LEND_SLOT_DELETE,
++                slot: 7,
++                ..Default::default()
++            }
++        );
++        let add = PrivcmdLendSlot::add(7, false, 0x10_0000, 2, 0x7f00_0000_0000);
++        assert_eq!(
++            (add.op, add.flags, add.reserved),
++            (PRIVCMD_LEND_SLOT_ADD, 0, 0)
++        );
++        let add = PrivcmdLendSlot::add(7, true, 0x10_0000, 2, 0x7f00_0000_0000);
++        assert_eq!(add.flags, PRIVCMD_LEND_F_WRITE);
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index da0f639..5a20587 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -8,7 +8,10 @@ mod epoll;
+ mod frontend;
+ mod guest;
+ mod interrupt;
++mod lend_uapi;
+ mod mmio;
++mod privcmd;
++mod shmem;
+ mod supported_devices;
+ mod xdm;
+ mod xec;
+@@ -66,6 +69,10 @@ pub enum Error {
+     EventFdWriteFailed(io::Error),
+     #[error("Failed to read eventfd: {0:?}")]
+     EventFdReadFailed(io::Error),
++    #[error("Invalid shared memory window: shm_base {0:?}, shm_size {1:?}")]
++    InvalidShmWindow(Option<String>, Option<String>),
++    #[error("Failed to open the shared memory window for lending: {0:?}")]
++    MemoryLending(io::Error),
+ }
+ 
+ fn main() -> Result<()> {
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 114ceb7..00ba7bc 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -33,7 +33,12 @@ use vm_memory::{
+ 
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+ 
+-use super::{device::XenDevice, guest::XenGuest, Error, Result};
++use super::{
++    device::XenDevice,
++    guest::XenGuest,
++    shmem::{ShmLayout, ShmRegion, ShmemHandler},
++    Error, Result,
++};
+ use xen_bindings::bindings::{ioreq, IOREQ_READ, IOREQ_WRITE, XC_PAGE_SHIFT, XC_PAGE_SIZE};
+ use xen_ioctls::xc_domain_info;
+ 
+@@ -87,6 +92,15 @@ fn queue_field(vq: &[VirtQueue], sel: u32, field: fn(&VirtQueue) -> u32) -> u32
+     vq.get(sel as usize).map_or(0, field)
+ }
+ 
++// The driver selects a shared memory region with SHM_SEL and reads its length and guest-physical
++// base in 32-bit halves. A region that does not exist reads !0, which the driver takes as "no such
++// region".
++fn shm_field(layout: Option<&ShmLayout>, sel: u32, field: fn(&ShmRegion) -> u64) -> u64 {
++    layout
++        .and_then(|layout| layout.region(sel))
++        .map_or(!0, |region| field(&region))
++}
++
+ // size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi of the selected queue, or of
+ // the ignored array when there is no such queue.
+ fn queue_registers<'a>(
+@@ -130,6 +144,8 @@ pub struct XenMmio {
+     userspace_queue_notify: bool,
+     guest_size: usize,
+     guest: Arc<XenGuest>,
++    shmem: Option<Arc<ShmemHandler>>,
++    shm_sel: u32,
+ }
+ 
+ impl XenMmio {
+@@ -162,6 +178,8 @@ impl XenMmio {
+             userspace_queue_notify,
+             guest_size,
+             guest: guest.clone(),
++            shmem: None,
++            shm_sel: 0,
+         };
+ 
+         let xfm = guest.xfm.lock().unwrap();
+@@ -219,6 +237,8 @@ impl XenMmio {
+     fn io_read(&self, ioreq: &mut ioreq, dev: &XenDevice, offset: u64) -> Result<()> {
+         let gdev = dev.gdev.lock().unwrap();
+         let queue = |field: fn(&VirtQueue) -> u32| queue_field(&self.vq, self.queue_sel, field);
++        let layout = self.shmem.as_deref().and_then(|shmem| shmem.layout());
++        let shm = |field: fn(&ShmRegion) -> u64| shm_field(layout, self.shm_sel, field);
+ 
+         ioreq.data = match offset as u32 {
+             VIRTIO_MMIO_MAGIC_VALUE => u32::from_le_bytes(self.magic),
+@@ -249,10 +269,10 @@ impl XenMmio {
+                 // TODO
+                 0
+             }
+-            VIRTIO_MMIO_SHM_LEN_HIGH => !0,
+-            VIRTIO_MMIO_SHM_LEN_LOW => !0,
+-            VIRTIO_MMIO_SHM_BASE_HIGH => !0,
+-            VIRTIO_MMIO_SHM_BASE_LOW => !0,
++            VIRTIO_MMIO_SHM_LEN_HIGH => (shm(|r| r.len) >> 32) as u32,
++            VIRTIO_MMIO_SHM_LEN_LOW => shm(|r| r.len) as u32,
++            VIRTIO_MMIO_SHM_BASE_HIGH => (shm(|r| r.gpa) >> 32) as u32,
++            VIRTIO_MMIO_SHM_BASE_LOW => shm(|r| r.gpa) as u32,
+ 
+             _ => return Err(Error::InvalidMmioAddr("read", offset)),
+         } as u64;
+@@ -291,14 +311,7 @@ impl XenMmio {
+                 } else {
+                     // Guest sends feature sel 1 first, followed by 0. Once that is done, lets
+                     // negotiate features.
+-                    dev.gdev
+-                        .lock()
+-                        .unwrap()
+-                        .negotiate_features(
+-                            self.driver_features,
+-                            VhostUserProtocolFeatures::XEN_MMAP,
+-                        )
+-                        .map_err(Error::VhostFrontendError)?;
++                    self.negotiate_features(dev)?;
+                 }
+             }
+             VIRTIO_MMIO_QUEUE_READY => {
+@@ -321,7 +334,7 @@ impl XenMmio {
+                     kick_queue(&self.vq, ioreq.data)?;
+                 }
+             }
+-            VIRTIO_MMIO_SHM_SEL => {}
++            VIRTIO_MMIO_SHM_SEL => self.shm_sel = ioreq.data as u32,
+ 
+             _ => return Err(Error::InvalidMmioAddr("write", offset)),
+         }
+@@ -329,6 +342,46 @@ impl XenMmio {
+         Ok(())
+     }
+ 
++    // With a shared memory window, also lays out the shared memory regions of the device in it,
++    // and serves the backend's requests to lend its buffers there. That needs SHMEM to learn the
++    // regions, BACKEND_REQ for the requests and BACKEND_SEND_FD for the buffers they lend. The
++    // regions are laid out once. Each activation gives the backend a new request channel, which
++    // first takes back what was lent on the previous one.
++    fn negotiate_features(&mut self, dev: &XenDevice) -> Result<()> {
++        let shm_features = VhostUserProtocolFeatures::SHMEM
++            | VhostUserProtocolFeatures::BACKEND_REQ
++            | VhostUserProtocolFeatures::BACKEND_SEND_FD;
++        let features = match dev.shmem {
++            Some(_) => VhostUserProtocolFeatures::XEN_MMAP | shm_features,
++            None => VhostUserProtocolFeatures::XEN_MMAP,
++        };
++
++        let mut gdev = dev.gdev.lock().unwrap();
++        let (_, acked) = gdev
++            .negotiate_features(self.driver_features, features)
++            .map_err(Error::VhostFrontendError)?;
++        let acked = VhostUserProtocolFeatures::from_bits_truncate(acked);
++
++        if let (Some(shmem), None) = (&dev.shmem, &self.shmem) {
++            if acked.contains(shm_features) {
++                let config = gdev.get_shmem_config().map_err(Error::VhostFrontendError)?;
++                shmem.set_layout(
++                    config
++                        .memory_sizes
++                        .iter()
++                        .copied()
++                        .take(config.nregions as usize),
++                );
++
++                // Registered before the device is activated, which sets up the channel.
++                gdev.set_backend_req_handler(shmem.clone());
++                self.shmem = Some(shmem.clone());
++            }
++        }
++
++        Ok(())
++    }
++
+     fn sort_regions(&mut self) {
+         self.regions
+             .sort_by(|a, b| a.start_addr().partial_cmp(&b.start_addr()).unwrap());
+@@ -542,6 +595,7 @@ impl Drop for XenMmio {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::shmem::ShmWindow;
+ 
+     fn queues(n: usize) -> Vec<VirtQueue> {
+         (0..n)
+@@ -577,6 +631,33 @@ mod tests {
+         assert_eq!(ignored[0], 128);
+     }
+ 
++    #[test]
++    fn shm_registers_describe_only_regions_that_exist() {
++        let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 1 << 33]);
++
++        assert_eq!(shm_field(Some(&layout), 1, |r| r.len), 0x1_0000_0000);
++        assert_eq!(shm_field(Some(&layout), 1, |r| r.gpa), 0x2_0000_0000);
++        for sel in [0, 2, u32::MAX] {
++            assert_eq!(
++                shm_field(Some(&layout), sel, |r| r.len),
++                !0,
++                "SHM_SEL {}",
++                sel
++            );
++            assert_eq!(
++                shm_field(Some(&layout), sel, |r| r.gpa),
++                !0,
++                "SHM_SEL {}",
++                sel
++            );
++        }
++
++        // Without a window, the device has no regions.
++        assert_eq!(shm_field(None, 1, |r| r.len), !0);
++        assert_eq!(shm_field(None, 1, |r| r.gpa), !0);
++    }
++
+     #[test]
+     fn userspace_queue_notify_kicks_only_the_named_queue() {
+         let vq = queues(2);
+diff --git a/src/privcmd.rs b/src/privcmd.rs
+new file mode 100644
+index 0000000..e943bbf
+--- /dev/null
++++ b/src/privcmd.rs
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// Lending pages of this process to a domain through /dev/xen/privcmd (see lend_uapi.rs).
++
++use std::fs::{File, OpenOptions};
++use std::io;
++use std::os::unix::fs::OpenOptionsExt;
++use std::os::unix::io::FromRawFd;
++
++use vmm_sys_util::ioctl::ioctl_with_ref;
++
++use super::lend_uapi::{
++    PrivcmdLendOpen, PrivcmdLendSlot, IOCTL_PRIVCMD_LEND_OPEN, IOCTL_PRIVCMD_LEND_SLOT,
++    IOCTL_PRIVCMD_RESTRICT,
++};
++
++/// The two lending ioctls of privcmd. PrivcmdLending issues them; tests use a test double.
++pub trait LendIoctls: Send + Sync {
++    /// IOCTL_PRIVCMD_LEND_OPEN: opens lending into the window that `arg` names. Called once,
++    /// before any lend_slot().
++    fn lend_open(&mut self, arg: &PrivcmdLendOpen) -> io::Result<()>;
++
++    /// IOCTL_PRIVCMD_LEND_SLOT, on the lending file that lend_open() opened.
++    fn lend_slot(&self, arg: &PrivcmdLendSlot) -> io::Result<()>;
++}
++
++/// /dev/xen/privcmd restricted to one domain, and the lending file it opens for that domain.
++/// Closing the lending file takes back everything still lent.
++pub struct PrivcmdLending {
++    privcmd: File,
++    lending: Option<File>,
++}
++
++impl PrivcmdLending {
++    /// Opens /dev/xen/privcmd and restricts it to domain `dom`.
++    pub fn restricted(dom: u16) -> io::Result<Self> {
++        let privcmd = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .custom_flags(libc::O_CLOEXEC)
++            .open("/dev/xen/privcmd")?;
++        // SAFETY: IOCTL_PRIVCMD_RESTRICT reads one domid_t from `dom`, which outlives the call,
++        // and keeps no pointer to it.
++        check(unsafe { ioctl_with_ref(&privcmd, IOCTL_PRIVCMD_RESTRICT, &dom) })?;
++        Ok(Self {
++            privcmd,
++            lending: None,
++        })
++    }
++}
++
++impl LendIoctls for PrivcmdLending {
++    fn lend_open(&mut self, arg: &PrivcmdLendOpen) -> io::Result<()> {
++        // SAFETY: the request number encodes the size of PrivcmdLendOpen, which has the layout of
++        // struct privcmd_lend_open (see lend_uapi.rs). The kernel reads that many bytes (_IOW) from
++        // `arg`, which outlives the call, and keeps no pointer to it.
++        let fd = check(unsafe { ioctl_with_ref(&self.privcmd, IOCTL_PRIVCMD_LEND_OPEN, arg) })?;
++        // SAFETY: on success, the ioctl returns a new file descriptor that nothing else owns.
++        self.lending = Some(unsafe { File::from_raw_fd(fd) });
++        Ok(())
++    }
++
++    fn lend_slot(&self, arg: &PrivcmdLendSlot) -> io::Result<()> {
++        let lending = self
++            .lending
++            .as_ref()
++            .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))?;
++        // SAFETY: as in lend_open(), for PrivcmdLendSlot and struct privcmd_lend_slot.
++        check(unsafe { ioctl_with_ref(lending, IOCTL_PRIVCMD_LEND_SLOT, arg) }).map(drop)
++    }
++}
++
++fn check(ret: i32) -> io::Result<i32> {
++    if ret < 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(ret)
++    }
++}
+diff --git a/src/shmem.rs b/src/shmem.rs
+new file mode 100644
+index 0000000..06fc52e
+--- /dev/null
++++ b/src/shmem.rs
+@@ -0,0 +1,983 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// Virtio shared memory regions of a device, such as the virtio-gpu host-visible region, placed in
++// a window of the guest's physical address space that the toolstack set aside for the device, and
++// the backend's requests to lend its buffers to the guest there.
++
++use std::collections::{BTreeMap, BTreeSet};
++use std::convert::TryFrom;
++use std::io;
++use std::mem::MaybeUninit;
++use std::os::unix::io::{AsRawFd, RawFd};
++use std::ptr;
++use std::sync::{Mutex, OnceLock};
++
++use vhost::vhost_user::message::{VhostUserMMap, VhostUserMMapFlags};
++use vhost::vhost_user::{HandlerResult, VhostUserFrontendReqHandler};
++use vhost_user_frontend::ResettableReqHandler;
++use xen_bindings::bindings::{XC_PAGE_SHIFT, XC_PAGE_SIZE};
++
++use super::{
++    lend_uapi::{PrivcmdLendOpen, PrivcmdLendSlot},
++    privcmd::{LendIoctls, PrivcmdLending},
++    xs::parse_int,
++    Error, Result, XsHandle,
++};
++
++const PAGE_SIZE: u64 = XC_PAGE_SIZE as u64;
++// Each region starts on a 2 MiB boundary, so that it can be mapped with large pages.
++const REGION_ALIGN: u64 = 2 << 20;
++
++fn page_aligned(value: u64) -> bool {
++    value & (PAGE_SIZE - 1) == 0
++}
++
++/// The guest-physical window for the shared memory regions of a device: page aligned, not empty
++/// and below 2^64.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ShmWindow {
++    base: u64,
++    size: u64,
++}
++
++impl ShmWindow {
++    pub fn new(base: u64, size: u64) -> Option<Self> {
++        let aligned = page_aligned(base) && page_aligned(size);
++        (aligned && size > 0 && base.checked_add(size).is_some()).then_some(Self { base, size })
++    }
++
++    /// Reads the window from the "shm_base" and "shm_size" keys that the toolstack writes to the
++    /// backend directory `be` of the device. Without both keys, the device has no window.
++    pub fn read(xsh: &XsHandle, be: &str) -> Result<Option<Self>> {
++        // XsHandle reports a missing key like any other XenStore failure, so a key that cannot be
++        // read counts as missing.
++        Self::parse(
++            xsh.read_str(be, "shm_base").ok(),
++            xsh.read_str(be, "shm_size").ok(),
++        )
++    }
++
++    fn parse(base: Option<String>, size: Option<String>) -> Result<Option<Self>> {
++        let window = match (&base, &size) {
++            (None, None) => return Ok(None),
++            (Some(b), Some(s)) => parse_int(b, u64::from_str_radix)
++                .ok()
++                .zip(parse_int(s, u64::from_str_radix).ok())
++                .and_then(|(b, s)| Self::new(b, s)),
++            _ => None,
++        };
++        window.map(Some).ok_or(Error::InvalidShmWindow(base, size))
++    }
++}
++
++/// Where a shared memory region sits in guest physical memory.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ShmRegion {
++    pub gpa: u64,
++    pub len: u64,
++}
++
++/// The shared memory regions of a device, by region id. A region that the device asks no memory
++/// for, or that does not fit in the window, does not exist.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ShmLayout(Vec<Option<ShmRegion>>);
++
++impl ShmLayout {
++    /// Places the regions of the given sizes one after another in `window`, each on a 2 MiB
++    /// boundary and cut down to whole pages of the space left.
++    pub fn new(window: ShmWindow, sizes: impl IntoIterator<Item = u64>) -> Self {
++        let end = window.base + window.size;
++        let mut next = window.base;
++        let mut regions = Vec::new();
++
++        for size in sizes {
++            let region = next
++                .checked_next_multiple_of(REGION_ALIGN)
++                .filter(|&gpa| gpa < end)
++                .map(|gpa| ShmRegion {
++                    gpa,
++                    len: size.min(end - gpa) & !(PAGE_SIZE - 1),
++                })
++                .filter(|region| region.len > 0);
++            if let Some(region) = region {
++                next = region.gpa + region.len;
++            }
++            regions.push(region);
++        }
++
++        Self(regions)
++    }
++
++    pub fn region(&self, id: u32) -> Option<ShmRegion> {
++        self.0.get(usize::try_from(id).ok()?).copied().flatten()
++    }
++}
++
++/// A buffer of the backend lent to the guest: its pages are mapped in this process between two
++/// inaccessible guard pages, so that the mapping is one VMA of its own, and are lent as one slot.
++struct Lent {
++    /// The length that the backend asked for.
++    len: u64,
++    slot: u32,
++    /// Holds the guard pages and the mapping between them.
++    reservation: Reservation,
++}
++
++/// Address space reserved with an inaccessible anonymous mapping. Dropping it unmaps the whole
++/// range, including what was mapped over it.
++struct Reservation {
++    addr: *mut libc::c_void,
++    len: usize,
++}
++
++// SAFETY: a Reservation only holds the address of a range of this process's address space, which
++// it unmaps once, in drop(); nothing accesses the memory through it.
++unsafe impl Send for Reservation {}
++
++impl Reservation {
++    fn new(len: usize) -> io::Result<Self> {
++        // SAFETY: a new anonymous mapping at an address the kernel chooses: it replaces nothing.
++        let addr = unsafe {
++            libc::mmap(
++                ptr::null_mut(),
++                len,
++                libc::PROT_NONE,
++                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
++                -1,
++                0,
++            )
++        };
++        if addr == libc::MAP_FAILED {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(Self { addr, len })
++    }
++}
++
++impl Drop for Reservation {
++    fn drop(&mut self) {
++        // SAFETY: unmaps exactly the range that new() reserved, which this value owns.
++        unsafe { libc::munmap(self.addr, self.len) };
++    }
++}
++
++/// Maps `len` bytes of `fd` from `offset` on between two guard pages of a new reservation, readable
++/// and, if `writable`, writable. Returns the reservation and the address of the mapping.
++fn map_between_guards(
++    fd: RawFd,
++    offset: u64,
++    len: u64,
++    writable: bool,
++) -> io::Result<(Reservation, u64)> {
++    let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
++    let len = usize::try_from(len).map_err(|_| invalid())?;
++    let offset = libc::off_t::try_from(offset).map_err(|_| invalid())?;
++    let page = PAGE_SIZE as usize;
++    let total = len.checked_add(2 * page).ok_or_else(invalid)?;
++    let reservation = Reservation::new(total)?;
++    let addr = reservation.addr as usize + page;
++    let prot = libc::PROT_READ | if writable { libc::PROT_WRITE } else { 0 };
++
++    // SAFETY: MAP_FIXED replaces only pages inside the reservation, which this function owns and
++    // which nothing else uses. On failure, dropping the reservation unmaps it all.
++    let mapped = unsafe {
++        libc::mmap(
++            addr as *mut libc::c_void,
++            len,
++            prot,
++            libc::MAP_SHARED | libc::MAP_FIXED,
++            fd,
++            offset,
++        )
++    };
++    if mapped == libc::MAP_FAILED {
++        return Err(io::Error::last_os_error());
++    }
++    Ok((reservation, addr as u64))
++}
++
++/// Where a SHMEM_MAP request lends its buffer in the guest.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct LendRange {
++    gpa: u64,
++    /// The requested length, rounded up to whole pages.
++    len: u64,
++    writable: bool,
++}
++
++#[derive(Default)]
++struct State {
++    /// (region id, offset in the region) -> the buffer lent there.
++    lent: BTreeMap<(u8, u64), Lent>,
++    /// Set by close(): the device is going away and lends nothing more.
++    closed: bool,
++}
++
++/// Serves the backend's requests to lend its buffers to the guest in the shared memory regions of a
++/// device. The window of the device is opened for lending when the handler is created.
++pub struct ShmemHandler<L: LendIoctls = PrivcmdLending> {
++    window: ShmWindow,
++    layout: OnceLock<ShmLayout>,
++    // Dropped before `state`: closing the lending file takes back what is still lent before the
++    // remaining mappings go away.
++    lending: L,
++    state: Mutex<State>,
++}
++
++impl ShmemHandler<PrivcmdLending> {
++    /// Opens `window` of domain `domid` for lending through /dev/xen/privcmd. There is no other
++    /// way to give the guest the backend's buffers: without lending, this fails.
++    pub fn open(domid: u16, window: ShmWindow) -> io::Result<Self> {
++        Self::with_lending(PrivcmdLending::restricted(domid)?, domid, window)
++    }
++}
++
++impl<L: LendIoctls> ShmemHandler<L> {
++    fn with_lending(mut lending: L, domid: u16, window: ShmWindow) -> io::Result<Self> {
++        lending.lend_open(&PrivcmdLendOpen {
++            dom: domid,
++            flags: 0,
++            reserved: 0,
++            first_gfn: window.base >> XC_PAGE_SHIFT,
++            nr: window.size >> XC_PAGE_SHIFT,
++        })?;
++        Ok(Self {
++            window,
++            layout: OnceLock::new(),
++            lending,
++            state: Mutex::default(),
++        })
++    }
++
++    /// Places the regions of the given sizes in the window (see ShmLayout::new()). Only the first
++    /// layout counts: the regions stay where the guest found them.
++    pub fn set_layout(&self, sizes: impl IntoIterator<Item = u64>) {
++        let window = self.window;
++        self.layout.get_or_init(|| ShmLayout::new(window, sizes));
++    }
++
++    pub fn layout(&self) -> Option<&ShmLayout> {
++        self.layout.get()
++    }
++
++    /// Takes back everything lent and refuses later requests: the device is going away.
++    pub fn close(&self) {
++        let mut state = self.state.lock().unwrap();
++        state.closed = true;
++        self.unlend_all(&mut state);
++    }
++
++    /// Takes `lent` back from the guest: deletes its slot, and only then unmaps it. When the slot
++    /// cannot be deleted, the guest may still use the mapping, so it is kept and handed back.
++    fn unlend(&self, lent: Lent) -> std::result::Result<(), (Lent, io::Error)> {
++        match self.lending.lend_slot(&PrivcmdLendSlot::delete(lent.slot)) {
++            Ok(()) => {
++                drop(lent.reservation);
++                Ok(())
++            }
++            Err(e) => Err((lent, e)),
++        }
++    }
++
++    fn unlend_all(&self, state: &mut State) {
++        for (key, lent) in std::mem::take(&mut state.lent) {
++            if let Err((lent, e)) = self.unlend(lent) {
++                println!("Failed to take back shared memory {:?}: {}", key, e);
++                state.lent.insert(key, lent);
++            }
++        }
++    }
++}
++
++impl<L: LendIoctls> VhostUserFrontendReqHandler for ShmemHandler<L> {
++    fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
++        let layout = self.layout().ok_or_else(|| errno(libc::EINVAL))?;
++        let mut state = self.state.lock().unwrap();
++        if state.closed {
++            return Err(errno(libc::ENODEV));
++        }
++
++        // The guest is stopped when it touches a lent page whose fault cannot be resolved, so
++        // check everything that can be checked before anything is mapped or lent.
++        let range = check_map(layout, &state.lent, req)?;
++        check_backing(fd.as_raw_fd(), req, range.writable)?;
++        let slot = free_slot(&state.lent)?;
++
++        let (reservation, addr) =
++            map_between_guards(fd.as_raw_fd(), req.fd_offset, range.len, range.writable)?;
++        // On failure, dropping the reservation unmaps the buffer again.
++        self.lending.lend_slot(&PrivcmdLendSlot::add(
++            slot,
++            range.writable,
++            range.gpa >> XC_PAGE_SHIFT,
++            range.len >> XC_PAGE_SHIFT,
++            addr,
++        ))?;
++
++        state.lent.insert(
++            (req.shmid, req.shm_offset),
++            Lent {
++                len: req.len,
++                slot,
++                reservation,
++            },
++        );
++        Ok(0)
++    }
++
++    fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
++        let mut state = self.state.lock().unwrap();
++        let key = (req.shmid, req.shm_offset);
++        let lent = match state.lent.remove(&key) {
++            Some(lent) if lent.len == req.len => lent,
++            Some(lent) => {
++                state.lent.insert(key, lent);
++                return Err(errno(libc::ENOENT));
++            }
++            None => return Err(errno(libc::ENOENT)),
++        };
++
++        self.unlend(lent).map_err(|(lent, e)| {
++            state.lent.insert(key, lent);
++            e
++        })?;
++        Ok(0)
++    }
++}
++
++impl<L: LendIoctls> ResettableReqHandler for ShmemHandler<L> {
++    // A new request channel belongs to a backend that knows nothing of earlier buffers.
++    fn reset(&self) {
++        let mut state = self.state.lock().unwrap();
++        self.unlend_all(&mut state);
++    }
++}
++
++impl<L: LendIoctls> Drop for ShmemHandler<L> {
++    fn drop(&mut self) {
++        let mut state = self.state.lock().unwrap();
++        self.unlend_all(&mut state);
++    }
++}
++
++fn errno(code: i32) -> io::Error {
++    io::Error::from_raw_os_error(code)
++}
++
++// Where a SHMEM_MAP request lends its buffer: whole pages, from a page of the file, inside one
++// region, and not over a range of that region that is lent already.
++fn check_map(
++    layout: &ShmLayout,
++    lent: &BTreeMap<(u8, u64), Lent>,
++    req: &VhostUserMMap,
++) -> io::Result<LendRange> {
++    let invalid = || errno(libc::EINVAL);
++
++    let flags = VhostUserMMapFlags::from_bits(req.flags).ok_or_else(invalid)?;
++    let region = layout.region(req.shmid.into()).ok_or_else(invalid)?;
++    if !page_aligned(req.shm_offset) || !page_aligned(req.fd_offset) || req.len == 0 {
++        return Err(invalid());
++    }
++    let len = req
++        .len
++        .checked_next_multiple_of(PAGE_SIZE)
++        .ok_or_else(invalid)?;
++    if req.fd_offset.checked_add(len).is_none() {
++        return Err(invalid());
++    }
++    let end = req
++        .shm_offset
++        .checked_add(len)
++        .filter(|&end| end <= region.len)
++        .ok_or_else(invalid)?;
++
++    // Of the buffers in this region that start before the end of the request, one overlaps it if
++    // it ends after the request starts.
++    let busy = lent
++        .range((req.shmid, 0)..(req.shmid, end))
++        .any(|(&(_, start), lent)| start + lent.len.next_multiple_of(PAGE_SIZE) > req.shm_offset);
++    if busy {
++        return Err(errno(libc::EBUSY));
++    }
++
++    Ok(LendRange {
++        gpa: region.gpa + req.shm_offset,
++        len,
++        writable: flags.contains(VhostUserMMapFlags::WRITABLE),
++    })
++}
++
++// A file system magic number of include/uapi/linux/magic.h that libc does not have.
++const DMA_BUF_MAGIC: libc::c_long = 0x444d_4142;
++
++// Whether the file of a SHMEM_MAP request can back what it asks for: the kernel lends only memfd
++// (shmem) and DMA-BUF pages, a mapping needs read access and a writable one write access, and every
++// page of the request must be in the file, or the guest's first touch of it could not be resolved.
++fn check_backing(fd: RawFd, req: &VhostUserMMap, writable: bool) -> io::Result<()> {
++    let mut fs = MaybeUninit::<libc::statfs>::uninit();
++    // SAFETY: fstatfs() fills the buffer on success and only then is it read.
++    if unsafe { libc::fstatfs(fd, fs.as_mut_ptr()) } != 0 {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: fstatfs() succeeded.
++    let fs_type = unsafe { fs.assume_init() }.f_type;
++
++    // SAFETY: F_GETFL takes no argument and changes nothing.
++    let access = unsafe { libc::fcntl(fd, libc::F_GETFL) };
++    if access < 0 {
++        return Err(io::Error::last_os_error());
++    }
++    match access & libc::O_ACCMODE {
++        libc::O_RDWR => {}
++        libc::O_RDONLY if !writable => {}
++        _ => return Err(errno(libc::EACCES)),
++    }
++
++    let size = match fs_type {
++        libc::TMPFS_MAGIC => {
++            let mut st = MaybeUninit::<libc::stat>::uninit();
++            // SAFETY: fstat() fills the buffer on success and only then is it read.
++            if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            // SAFETY: fstat() succeeded.
++            u64::try_from(unsafe { st.assume_init() }.st_size).unwrap_or(0)
++        }
++        // A DMA-BUF tells its size from SEEK_END, which moves no file position.
++        DMA_BUF_MAGIC => {
++            // SAFETY: lseek() takes no pointer.
++            let end = unsafe { libc::lseek(fd, 0, libc::SEEK_END) };
++            if end < 0 {
++                return Err(io::Error::last_os_error());
++            }
++            end as u64
++        }
++        _ => return Err(errno(libc::EOPNOTSUPP)),
++    };
++    match req.fd_offset.checked_add(req.len) {
++        Some(end) if end <= size => Ok(()),
++        _ => Err(errno(libc::EINVAL)),
++    }
++}
++
++// The lowest slot id that no lent buffer uses.
++fn free_slot(lent: &BTreeMap<(u8, u64), Lent>) -> io::Result<u32> {
++    let used: BTreeSet<u32> = lent.values().map(|lent| lent.slot).collect();
++    (0..=u32::MAX)
++        .find(|id| !used.contains(id))
++        .ok_or_else(|| errno(libc::ENOSPC))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::lend_uapi::{PRIVCMD_LEND_SLOT_ADD, PRIVCMD_LEND_SLOT_DELETE};
++    use std::ffi::CString;
++    use std::fs::{File, OpenOptions};
++    use std::os::unix::fs::FileExt;
++    use std::os::unix::io::FromRawFd;
++    use std::sync::atomic::{AtomicI32, Ordering};
++    use std::sync::Arc;
++
++    fn some(s: &str) -> Option<String> {
++        Some(s.to_string())
++    }
++
++    fn errno_of<T>(res: io::Result<T>) -> Option<i32> {
++        res.err().and_then(|e| e.raw_os_error())
++    }
++
++    /// A mapping of this process, as /proc/self/maps lists it.
++    #[derive(Clone, Debug, PartialEq, Eq)]
++    struct Vma {
++        start: u64,
++        end: u64,
++        perms: String,
++        offset: u64,
++        path: String,
++    }
++
++    /// The mapping of this process that contains `addr`.
++    fn vma(addr: u64) -> Option<Vma> {
++        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
++        maps.lines().find_map(|line| {
++            let mut fields = line.split_whitespace();
++            let (start, end) = fields.next()?.split_once('-')?;
++            let start = u64::from_str_radix(start, 16).ok()?;
++            let end = u64::from_str_radix(end, 16).ok()?;
++            if !(start..end).contains(&addr) {
++                return None;
++            }
++            let perms = fields.next()?.to_string();
++            let offset = u64::from_str_radix(fields.next()?, 16).ok()?;
++            let path = fields.skip(2).collect::<Vec<_>>().join(" ");
++            Some(Vma {
++                start,
++                end,
++                perms,
++                offset,
++                path,
++            })
++        })
++    }
++
++    /// One call made to the test double.
++    #[derive(Clone, Debug, PartialEq, Eq)]
++    enum Call {
++        Open(PrivcmdLendOpen),
++        /// A slot operation, and what was mapped at the slot's address when it was made.
++        Slot(PrivcmdLendSlot, Option<Vma>),
++    }
++
++    /// TEST DOUBLE of the two privcmd lending ioctls: neither privcmd nor Xen take part. It records
++    /// each call, with the mapping at the slot's address at that moment, and refuses what privcmd
++    /// refuses: a second open, an id in use, an unknown id and a delete with another field set.
++    #[derive(Clone, Default)]
++    struct FakeLending {
++        calls: Arc<Mutex<Vec<Call>>>,
++        /// Slot id -> address, for each slot added and not deleted.
++        slots: Arc<Mutex<BTreeMap<u32, u64>>>,
++        /// If not 0, the error number of the next call.
++        refuse_next: Arc<AtomicI32>,
++    }
++
++    impl FakeLending {
++        fn calls(&self) -> Vec<Call> {
++            self.calls.lock().unwrap().clone()
++        }
++
++        fn live_slots(&self) -> Vec<u32> {
++            self.slots.lock().unwrap().keys().copied().collect()
++        }
++
++        fn refuse_next(&self, errno: i32) {
++            self.refuse_next.store(errno, Ordering::SeqCst);
++        }
++
++        fn refusal(&self) -> io::Result<()> {
++            match self.refuse_next.swap(0, Ordering::SeqCst) {
++                0 => Ok(()),
++                e => Err(errno(e)),
++            }
++        }
++    }
++
++    impl LendIoctls for FakeLending {
++        fn lend_open(&mut self, arg: &PrivcmdLendOpen) -> io::Result<()> {
++            self.refusal()?;
++            let mut calls = self.calls.lock().unwrap();
++            if calls.iter().any(|call| matches!(call, Call::Open(_))) {
++                return Err(errno(libc::EBUSY));
++            }
++            calls.push(Call::Open(*arg));
++            Ok(())
++        }
++
++        fn lend_slot(&self, arg: &PrivcmdLendSlot) -> io::Result<()> {
++            let mut slots = self.slots.lock().unwrap();
++            let addr = match arg.op {
++                PRIVCMD_LEND_SLOT_ADD => Some(arg.userspace_addr),
++                _ => slots.get(&arg.slot).copied(),
++            };
++            self.calls
++                .lock()
++                .unwrap()
++                .push(Call::Slot(*arg, addr.and_then(vma)));
++            self.refusal()?;
++            match arg.op {
++                PRIVCMD_LEND_SLOT_ADD if slots.contains_key(&arg.slot) => Err(errno(libc::EEXIST)),
++                PRIVCMD_LEND_SLOT_ADD => {
++                    slots.insert(arg.slot, arg.userspace_addr);
++                    Ok(())
++                }
++                PRIVCMD_LEND_SLOT_DELETE if *arg != PrivcmdLendSlot::delete(arg.slot) => {
++                    Err(errno(libc::EINVAL))
++                }
++                PRIVCMD_LEND_SLOT_DELETE => slots
++                    .remove(&arg.slot)
++                    .map(drop)
++                    .ok_or_else(|| errno(libc::ENOENT)),
++                _ => Err(errno(libc::EINVAL)),
++            }
++        }
++    }
++
++    const DOMID: u16 = 7;
++
++    /// A handler for a 4 MiB window at 4 GiB, with the test double: region 1 is 512 KiB at the
++    /// start of the window, region 2 one page at 2 MiB.
++    fn handler() -> (ShmemHandler<FakeLending>, FakeLending) {
++        let fake = FakeLending::default();
++        let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
++        let handler = ShmemHandler::with_lending(fake.clone(), DOMID, window).unwrap();
++        handler.set_layout([0, 0x8_0000, 0x1000]);
++        (handler, fake)
++    }
++
++    /// A memfd named `name` of `pages` pages, whose byte i is i % 251.
++    fn memfd(name: &str, pages: u64) -> File {
++        let name = CString::new(name).unwrap();
++        // SAFETY: memfd_create() reads the name and returns a new file descriptor, or -1.
++        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
++        assert!(fd >= 0, "{}", io::Error::last_os_error());
++        // SAFETY: nothing else owns the new file descriptor.
++        let file = unsafe { File::from_raw_fd(fd) };
++        let bytes: Vec<u8> = (0..pages * PAGE_SIZE).map(|i| (i % 251) as u8).collect();
++        file.write_all_at(&bytes, 0).unwrap();
++        file
++    }
++
++    /// The file of `file`, opened again for reading and/or writing.
++    fn reopen(file: &File, read: bool, write: bool) -> File {
++        OpenOptions::new()
++            .read(read)
++            .write(write)
++            .open(format!("/proc/self/fd/{}", file.as_raw_fd()))
++            .unwrap()
++    }
++
++    /// A writable SHMEM_MAP request from file offset 0.
++    fn map_req(shmid: u8, shm_offset: u64, len: u64) -> VhostUserMMap {
++        VhostUserMMap {
++            shmid,
++            shm_offset,
++            len,
++            flags: VhostUserMMapFlags::WRITABLE.bits(),
++            ..Default::default()
++        }
++    }
++
++    /// The slot operation of call `index`, and what was mapped at its address then.
++    fn slot_call(fake: &FakeLending, index: usize) -> (PrivcmdLendSlot, Option<Vma>) {
++        match &fake.calls()[index] {
++            Call::Slot(slot, vma) => (*slot, vma.clone()),
++            call => panic!("not a slot operation: {:?}", call),
++        }
++    }
++
++    fn maps_file(vma: &Option<Vma>, name: &str) -> bool {
++        vma.as_ref()
++            .is_some_and(|vma| vma.path.starts_with(&format!("/memfd:{} ", name)))
++    }
++
++    #[test]
++    fn window_needs_both_keys_with_page_aligned_values() {
++        let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000);
++        assert_eq!(ShmWindow::parse(None, None).unwrap(), None);
++        assert_eq!(
++            ShmWindow::parse(some("0x200000000"), some("4294967296")).unwrap(),
++            window
++        );
++
++        for (base, size) in [
++            (some("0x200000000"), None),
++            (None, some("0x100000000")),
++            (some("0x2000000zz"), some("0x100000000")),
++            (some("0x200000000"), some("0")),
++            (some("0x200000800"), some("0x100000000")),
++            (some("0x200000000"), some("0x100000800")),
++            (some("0xfffffffffffff000"), some("0x2000")),
++        ] {
++            let res = ShmWindow::parse(base.clone(), size.clone());
++            assert!(res.is_err(), "{:?} {:?}", base, size);
++        }
++    }
++
++    #[test]
++    fn layout_aligns_each_region_and_cuts_it_to_the_window() {
++        // 6 MiB from 4 KiB past a 2 MiB boundary.
++        let window = ShmWindow::new(0x1_0000_1000, 0x60_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 0x10_0000, 0x800, 0x1234, 1 << 33, 0x1000]);
++
++        let region = |gpa, len| Some(ShmRegion { gpa, len });
++        assert_eq!(
++            (0..7).map(|id| layout.region(id)).collect::<Vec<_>>(),
++            [
++                None,
++                region(0x1_0020_0000, 0x10_0000),
++                None,
++                region(0x1_0040_0000, 0x1000),
++                region(0x1_0060_0000, 0x1000),
++                None,
++                None,
++            ]
++        );
++
++        // The virtio-gpu host-visible region gets the whole window.
++        let window = ShmWindow::new(0x2_0000_0000, 0x1_0000_0000).unwrap();
++        let layout = ShmLayout::new(window, [0, 1 << 33]);
++        assert_eq!(layout.region(1), region(0x2_0000_0000, 0x1_0000_0000));
++    }
++
++    #[test]
++    fn open_lends_exactly_the_window() {
++        let fake = FakeLending::default();
++        let window = ShmWindow::new(0x1_4000_0000, 0x4000_0000).unwrap();
++        let _handler = ShmemHandler::with_lending(fake.clone(), DOMID, window).unwrap();
++
++        assert_eq!(
++            fake.calls(),
++            [Call::Open(PrivcmdLendOpen {
++                dom: DOMID,
++                flags: 0,
++                reserved: 0,
++                first_gfn: 0x14_0000,
++                nr: 0x4_0000,
++            })]
++        );
++    }
++
++    #[test]
++    fn without_lending_there_is_no_handler() {
++        let fake = FakeLending::default();
++        // What privcmd without lending answers.
++        fake.refuse_next(libc::ENOTTY);
++        let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
++
++        let res = ShmemHandler::with_lending(fake.clone(), DOMID, window);
++        assert_eq!(errno_of(res), Some(libc::ENOTTY));
++        assert!(fake.calls().is_empty());
++    }
++
++    #[test]
++    fn map_lends_one_slot_for_exactly_the_requested_pages() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-map", 4);
++        let req = VhostUserMMap {
++            fd_offset: 0x1000,
++            ..map_req(1, 0x2000, 0x1800)
++        };
++        handler.shmem_map(&req, &file).unwrap();
++
++        let (slot, mapping) = slot_call(&fake, 1);
++        let addr = slot.userspace_addr;
++        assert_eq!(slot, PrivcmdLendSlot::add(0, true, 0x10_0002, 2, addr));
++        assert_eq!(fake.calls().len(), 2);
++        // The two pages are one writable mapping of the file from the requested offset, with an
++        // inaccessible guard page on each side.
++        let mapping = mapping.unwrap();
++        assert_eq!((mapping.start, mapping.end), (addr, addr + 0x2000));
++        assert_eq!((mapping.perms.as_str(), mapping.offset), ("rw-s", 0x1000));
++        assert!(
++            mapping.path.starts_with("/memfd:lend-map "),
++            "{:?}",
++            mapping
++        );
++        for guard in [addr - 1, addr + 0x2000] {
++            assert_eq!(vma(guard).unwrap().perms, "---p");
++        }
++        // SAFETY: the handler keeps the buffer mapped while it is lent.
++        let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, 0x1800) };
++        let expected: Vec<u8> = (0x1000..0x2800u64).map(|i| (i % 251) as u8).collect();
++        assert_eq!(bytes, &expected[..]);
++    }
++
++    #[test]
++    fn read_only_maps_lend_read_only_pages() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-read-only", 2);
++        let read_only = reopen(&file, true, false);
++
++        let req = VhostUserMMap {
++            flags: 0,
++            ..map_req(1, 0, 0x1000)
++        };
++        handler.shmem_map(&req, &file).unwrap();
++        let (slot, mapping) = slot_call(&fake, 1);
++        assert_eq!(slot.flags, 0);
++        assert_eq!(mapping.unwrap().perms, "r--s");
++
++        // A file opened read-only is enough for a read-only request.
++        let req = VhostUserMMap {
++            flags: 0,
++            fd_offset: 0x1000,
++            ..map_req(1, 0x1000, 0x1000)
++        };
++        handler.shmem_map(&req, &read_only).unwrap();
++        let (slot, mapping) = slot_call(&fake, 2);
++        assert_eq!(slot.flags, 0);
++        assert_eq!(mapping.unwrap().perms, "r--s");
++    }
++
++    #[test]
++    fn unmap_takes_the_slot_back_before_unmapping() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-unmap", 1);
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++        let addr = slot_call(&fake, 1).0.userspace_addr;
++
++        handler.shmem_unmap(&map_req(1, 0, 0x1000)).unwrap();
++        let (slot, mapping) = slot_call(&fake, 2);
++        assert_eq!(slot, PrivcmdLendSlot::delete(0));
++        // When the slot was deleted, the buffer was still mapped there; now it is not.
++        assert!(maps_file(&mapping, "lend-unmap"), "{:?}", mapping);
++        assert!(!maps_file(&vma(addr), "lend-unmap"));
++        assert!(fake.live_slots().is_empty());
++    }
++
++    #[test]
++    fn a_slot_that_cannot_be_deleted_stays_mapped() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-stuck", 1);
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++        let addr = slot_call(&fake, 1).0.userspace_addr;
++
++        fake.refuse_next(libc::EINTR);
++        let res = handler.shmem_unmap(&map_req(1, 0, 0x1000));
++        assert_eq!(errno_of(res), Some(libc::EINTR));
++        assert!(maps_file(&vma(addr), "lend-stuck"));
++        assert_eq!(fake.live_slots(), [0]);
++
++        handler.shmem_unmap(&map_req(1, 0, 0x1000)).unwrap();
++        assert!(!maps_file(&vma(addr), "lend-stuck"));
++        assert!(fake.live_slots().is_empty());
++    }
++
++    #[test]
++    fn refused_requests_lend_and_map_nothing() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-refused", 4);
++        // Lends pages 1 and 2 of region 1.
++        handler
++            .shmem_map(&map_req(1, 0x1000, 0x1800), &file)
++            .unwrap();
++        let calls = fake.calls().len();
++
++        let write_only = reopen(&file, false, true);
++        let read_only = reopen(&file, true, false);
++        let procfs = File::open("/proc/self/stat").unwrap();
++        let read = |req: VhostUserMMap| VhostUserMMap { flags: 0, ..req };
++        let at = |fd_offset: u64, req: VhostUserMMap| VhostUserMMap { fd_offset, ..req };
++        let cases = [
++            // Over what is lent already.
++            (map_req(1, 0x2000, 0x1000), &file, libc::EBUSY),
++            (map_req(1, 0, 0x1001), &file, libc::EBUSY),
++            // Outside the regions, also when rounding up to pages or adding wraps around.
++            (map_req(0, 0, 0x1000), &file, libc::EINVAL),
++            (map_req(3, 0, 0x1000), &file, libc::EINVAL),
++            (map_req(1, 0x7_f000, 0x1001), &file, libc::EINVAL),
++            (map_req(1, u64::MAX - 0xfff, 0x1000), &file, libc::EINVAL),
++            (map_req(1, 0x4000, u64::MAX), &file, libc::EINVAL),
++            // Past the end of the file.
++            (map_req(1, 0x4000, 0x4001), &file, libc::EINVAL),
++            (at(0x3000, map_req(1, 0x4000, 0x2000)), &file, libc::EINVAL),
++            (
++                at(u64::MAX - 0xfff, map_req(1, 0x4000, 0x800)),
++                &file,
++                libc::EINVAL,
++            ),
++            // Not page aligned, empty, or with a flag that vhost-user does not define.
++            (map_req(1, 0x4800, 0x1000), &file, libc::EINVAL),
++            (at(0x800, map_req(1, 0x4000, 0x1000)), &file, libc::EINVAL),
++            (map_req(1, 0x4000, 0), &file, libc::EINVAL),
++            (
++                VhostUserMMap {
++                    flags: 1 << 1,
++                    ..map_req(1, 0x4000, 0x1000)
++                },
++                &file,
++                libc::EINVAL,
++            ),
++            // A write-only file can be mapped neither way, a read-only file only read-only.
++            (map_req(1, 0x4000, 0x1000), &write_only, libc::EACCES),
++            (read(map_req(1, 0x4000, 0x1000)), &write_only, libc::EACCES),
++            (map_req(1, 0x4000, 0x1000), &read_only, libc::EACCES),
++            // Only memfd and DMA-BUF pages can be lent.
++            (read(map_req(1, 0x4000, 0x1000)), &procfs, libc::EOPNOTSUPP),
++        ];
++        for (req, fd, expected) in cases {
++            let res = handler.shmem_map(&req, fd);
++            assert_eq!(errno_of(res), Some(expected), "{:?}", req);
++        }
++
++        assert_eq!(fake.calls().len(), calls);
++        assert_eq!(fake.live_slots(), [0]);
++    }
++
++    #[test]
++    fn a_refused_slot_leaves_nothing_mapped() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-refused-slot", 1);
++
++        fake.refuse_next(libc::ENOMEM);
++        let res = handler.shmem_map(&map_req(1, 0, 0x1000), &file);
++        assert_eq!(errno_of(res), Some(libc::ENOMEM));
++        let (slot, mapping) = slot_call(&fake, 1);
++        assert!(maps_file(&mapping, "lend-refused-slot"));
++        assert!(!maps_file(&vma(slot.userspace_addr), "lend-refused-slot"));
++
++        // Nothing was left behind: the same request succeeds.
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++        assert_eq!(fake.live_slots(), [0]);
++    }
++
++    #[test]
++    fn reset_takes_every_slot_back() {
++        let (handler, fake) = handler();
++        let a = memfd("lend-reset-a", 1);
++        let b = memfd("lend-reset-b", 1);
++        handler.shmem_map(&map_req(1, 0, 0x1000), &a).unwrap();
++        handler.shmem_map(&map_req(2, 0, 0x1000), &b).unwrap();
++        assert_eq!(fake.live_slots(), [0, 1]);
++
++        // What a new request channel starts with, at activation and at reconnection.
++        handler.reset();
++        assert!(fake.live_slots().is_empty());
++        let (slot, mapping) = slot_call(&fake, 3);
++        assert_eq!(slot, PrivcmdLendSlot::delete(0));
++        assert!(maps_file(&mapping, "lend-reset-a"));
++        let (slot, mapping) = slot_call(&fake, 4);
++        assert_eq!(slot, PrivcmdLendSlot::delete(1));
++        assert!(maps_file(&mapping, "lend-reset-b"));
++
++        // The old buffers are gone, and the new backend can lend at the same places.
++        let res = handler.shmem_unmap(&map_req(1, 0, 0x1000));
++        assert_eq!(errno_of(res), Some(libc::ENOENT));
++        handler.shmem_map(&map_req(1, 0, 0x1000), &b).unwrap();
++        assert_eq!(fake.live_slots(), [0]);
++    }
++
++    #[test]
++    fn close_takes_every_slot_back_and_lends_nothing_more() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-close", 2);
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++
++        handler.close();
++        assert!(fake.live_slots().is_empty());
++        let calls = fake.calls().len();
++        let res = handler.shmem_map(&map_req(1, 0x1000, 0x1000), &file);
++        assert_eq!(errno_of(res), Some(libc::ENODEV));
++        assert_eq!(fake.calls().len(), calls);
++    }
++
++    #[test]
++    fn dropping_the_handler_takes_every_slot_back() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-drop", 1);
++        handler.shmem_map(&map_req(1, 0, 0x1000), &file).unwrap();
++
++        drop(handler);
++        assert!(fake.live_slots().is_empty());
++    }
++
++    #[test]
++    fn unmap_requests_must_match_a_lent_buffer() {
++        let (handler, fake) = handler();
++        let file = memfd("lend-match", 2);
++        handler
++            .shmem_map(&map_req(1, 0x1000, 0x1800), &file)
++            .unwrap();
++
++        for req in [
++            map_req(1, 0x1000, 0x2000),
++            map_req(1, 0x2000, 0x1000),
++            map_req(2, 0x1000, 0x1800),
++        ] {
++            let res = handler.shmem_unmap(&req);
++            assert_eq!(errno_of(res), Some(libc::ENOENT), "{:?}", req);
++        }
++        assert_eq!(fake.live_slots(), [0]);
++        handler.shmem_unmap(&map_req(1, 0x1000, 0x1800)).unwrap();
++    }
++}
+diff --git a/src/xs.rs b/src/xs.rs
+index a395b8a..0ec5d63 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -3,7 +3,7 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::str;
++use std::{num::ParseIntError, str};
+ 
+ use xen_bindings::bindings::{
+     xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+@@ -53,11 +53,7 @@ impl XsHandle {
+     pub fn read_int(&self, base: &str, node: &str) -> Result<u32> {
+         let res = self.read_str(base, node)?;
+ 
+-        match res.strip_prefix("0x") {
+-            Some(x) => u32::from_str_radix(x, 16),
+-            None => res.parse::<u32>(),
+-        }
+-        .map_err(Error::ParseFailure)
++        parse_int(&res, u32::from_str_radix).map_err(Error::ParseFailure)
+     }
+ 
+     pub fn write_int(&self, base: &str, node: &str, val: u32) -> Result<()> {
+@@ -146,3 +142,14 @@ impl XsHandle {
+         }
+     }
+ }
++
++/// Parses an integer read from XenStore: decimal, or hexadecimal after "0x".
++pub fn parse_int<T>(
++    value: &str,
++    from_str_radix: fn(&str, u32) -> std::result::Result<T, ParseIntError>,
++) -> std::result::Result<T, ParseIntError> {
++    match value.strip_prefix("0x") {
++        Some(hex) => from_str_radix(hex, 16),
++        None => from_str_radix(value, 10),
++    }
++}
+-- 
+2.47.3
+

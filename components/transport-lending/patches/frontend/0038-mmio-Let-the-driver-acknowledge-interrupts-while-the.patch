@@ -1,0 +1,71 @@
+From efba50a4519e0f7f7b740cbcf14a2b242a8dd695 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:59:20 +0000
+Subject: [PATCH 38/43] mmio: Let the driver acknowledge interrupts while the
+ device needs a reset
+
+A device that needs a reset took no write but the reset, not even the
+driver's acknowledgement of an interrupt. The configuration change that
+tells the driver that the device needs a reset then stayed set in
+InterruptStatus, and Linux's handler, which acknowledges what it reads,
+found it again at each interrupt until the reset.
+
+Take InterruptACK writes whatever the status of the device: they always
+clear the bits that they name (virtio 1.2, 4.2.2).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 29 +++++++++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 26bf127..3124f63 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -528,9 +528,11 @@ impl XenMmio {
+     }
+ 
+     fn io_write(&mut self, ioreq: &ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
+-        // A device that needs a reset takes nothing but the reset.
++        // A device that needs a reset takes nothing but the reset, and the driver's
++        // acknowledgement of interrupts, which always clears them (virtio 1.2, 4.2.2).
+         let reset = offset as u32 == VIRTIO_MMIO_STATUS && ioreq.data as u32 == 0;
+-        if self.status & VIRTIO_CONFIG_S_NEEDS_RESET != 0 && !reset {
++        let ack = offset as u32 == VIRTIO_MMIO_INTERRUPT_ACK;
++        if self.status & VIRTIO_CONFIG_S_NEEDS_RESET != 0 && !reset && !ack {
+             return Ok(());
+         }
+         // The queues are set up before DRIVER_OK (virtio 1.2, 3.1.1): changing one while the
+@@ -1834,6 +1836,29 @@ mod tests {
+         });
+     }
+ 
++    #[test]
++    fn the_driver_acknowledges_an_interrupt_also_while_the_device_needs_a_reset() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++        set_up(&mut mmio, &dev);
++        // The device needs a reset: the driver takes a queue down while it runs.
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY, 0);
++        assert_ne!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++
++        // The driver acknowledges the configuration change, as Linux's vm_interrupt() does
++        // (virtio 1.2, 4.2.2).
++        let interrupt = read(&mut mmio, &dev, VIRTIO_MMIO_INTERRUPT_STATUS);
++        assert_ne!(interrupt & VIRTIO_MMIO_INT_CONFIG, 0);
++        write(&mut mmio, &dev, VIRTIO_MMIO_INTERRUPT_ACK, interrupt);
++        // Only the used buffer notification stays: the backend raises it through an irqfd,
++        // which the frontend does not see, so InterruptStatus always shows it.
++        let interrupt = read(&mut mmio, &dev, VIRTIO_MMIO_INTERRUPT_STATUS);
++        assert_eq!(interrupt & VIRTIO_MMIO_INT_CONFIG, 0);
++        // The device still takes nothing but a reset.
++        assert_ne!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++    }
++
+     #[test]
+     fn a_device_is_set_up_and_lends_as_a_linux_driver_drives_it() {
+         let lending = FakeLendIoctls::default();
+-- 
+2.47.3
+

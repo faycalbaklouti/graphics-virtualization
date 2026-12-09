@@ -1,0 +1,273 @@
+From 07fe2343a202307ff928d7d4492e2e7250f49ad5 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:06:10 +0000
+Subject: [PATCH 11/43] Answer XenBus Closing with Closed
+
+To remove a device, the toolstack sets its backend state to Closing
+and waits for the backend to set it to Closed, for 10 seconds in
+libxl's case, before it removes the directories itself. The frontend
+never answered, so stopping a domain with a virtio device waited for
+that timeout and logged a failure.
+
+Watch the state of each device as well. When the toolstack sets it to
+Closing, tear the device down, which also takes back what the guest
+was lent, and then set the state to Closed, unless the state is no
+longer Closing: once the toolstack has removed the directory, writing
+the state would create it again. A watch event for a path that names
+no device is now ignored instead of ending the frontend.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/frontend.rs |  9 ++++-
+ src/main.rs     | 57 +++++++++++++++++++-----------
+ src/xs.rs       | 93 ++++++++++++++++++++++++++++++++++++++++++-------
+ 3 files changed, 125 insertions(+), 34 deletions(-)
+
+diff --git a/src/frontend.rs b/src/frontend.rs
+index 5ea0ef3..b368e20 100644
+--- a/src/frontend.rs
++++ b/src/frontend.rs
+@@ -8,7 +8,7 @@ use std::{
+     thread::{self, JoinHandle},
+ };
+ 
+-use super::{device::XenDevice, guest::XenGuest, Result};
++use super::{device::XenDevice, guest::XenGuest, Result, XsHandle};
+ 
+ #[derive(Default)]
+ struct FrontendGuests(Vec<Arc<XenGuest>>);
+@@ -102,6 +102,13 @@ impl XenFrontend {
+         self.guests.lock().unwrap().remove_device(fe_domid, dev_id);
+     }
+ 
++    /// Answers the toolstack's request to close a device: tears the device down, which takes back
++    /// what the guest was lent, then sets its state to Closed.
++    pub fn close_device(&self, fe_domid: u16, dev_id: u32) -> Result<()> {
++        self.remove_device(fe_domid, dev_id);
++        XsHandle::new()?.close_device(fe_domid, dev_id)
++    }
++
+     pub fn push(&self, handle: JoinHandle<()>) {
+         self.threads.lock().unwrap().push(handle)
+     }
+diff --git a/src/main.rs b/src/main.rs
+index 0565aa2..f67d882 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -38,7 +38,7 @@ use std::{
+ };
+ 
+ use frontend::XenFrontend;
+-use xs::XsHandle;
++use xs::{DeviceEvent, XsHandle};
+ 
+ pub const BACKEND_PATH: &str = "backend/virtio";
+ 
+@@ -115,7 +115,12 @@ fn serve_all(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle) -> Result<()> {
+     xsh.create_watch(BACKEND_PATH.to_string(), BACKEND_PATH.to_string())?;
+ 
+     loop {
+-        let (fe_domid, dev_id, new) = xsh.wait_for_device()?;
++        let event = xsh.wait_for_event()?;
++        let (fe_domid, dev_id) = match event {
++            DeviceEvent::Added(d, v) | DeviceEvent::Removed(d, v) | DeviceEvent::Closing(d, v) => {
++                (d, v)
++            }
++        };
+ 
+         // Handle events in individual threads, in order to support multiple
+         // devices / guests.
+@@ -123,12 +128,10 @@ fn serve_all(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle) -> Result<()> {
+         frontend.push(
+             Builder::new()
+                 .name(format!("frontend {} - {}", fe_domid, dev_id))
+-                .spawn(move || {
+-                    if new {
+-                        f.add_device(fe_domid, dev_id, || ()).unwrap();
+-                    } else {
+-                        f.remove_device(fe_domid, dev_id);
+-                    }
++                .spawn(move || match event {
++                    DeviceEvent::Added(..) => f.add_device(fe_domid, dev_id, || ()).unwrap(),
++                    DeviceEvent::Removed(..) => f.remove_device(fe_domid, dev_id),
++                    DeviceEvent::Closing(..) => close(&f, fe_domid, dev_id),
+                 })
+                 .unwrap(),
+         );
+@@ -164,25 +167,39 @@ fn serve_domain(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle, domid: u16) ->
+     println!("Host side of domain {} ready", domid);
+ 
+     loop {
+-        let (fe_domid, dev_id, new) = xsh.wait_for_device()?;
+-        if fe_domid != domid {
+-            continue;
+-        }
+-
+-        if new {
++        match xsh.wait_for_event()? {
+             // The directory of a device can be written again: set it up only once.
+-            if devices.insert(dev_id) {
+-                spawn_device(frontend, domid, dev_id, None);
++            DeviceEvent::Added(fe_domid, dev_id) if fe_domid == domid => {
++                if devices.insert(dev_id) {
++                    spawn_device(frontend, domid, dev_id, None);
++                }
++            }
++            DeviceEvent::Removed(fe_domid, dev_id) if fe_domid == domid => {
++                if devices.remove(&dev_id) {
++                    frontend.remove_device(domid, dev_id);
++                    if devices.is_empty() {
++                        return Ok(());
++                    }
++                }
+             }
+-        } else if devices.remove(&dev_id) {
+-            frontend.remove_device(domid, dev_id);
+-            if devices.is_empty() {
+-                return Ok(());
++            DeviceEvent::Closing(fe_domid, dev_id) if fe_domid == domid => {
++                if devices.contains(&dev_id) {
++                    close(frontend, domid, dev_id);
++                }
+             }
++            DeviceEvent::Added(..) | DeviceEvent::Removed(..) | DeviceEvent::Closing(..) => {}
+         }
+     }
+ }
+ 
++/// Closes device `dev_id` of domain `fe_domid` at the toolstack's request (XenBus Closing).
++fn close(frontend: &XenFrontend, fe_domid: u16, dev_id: u32) {
++    match frontend.close_device(fe_domid, dev_id) {
++        Ok(()) => println!("Closed device {} / {}", fe_domid, dev_id),
++        Err(e) => println!("Failed to close device {} / {}: {}", fe_domid, dev_id, e),
++    }
++}
++
+ /// Sets up device `dev_id` of domain `fe_domid` in a thread of its own, which sends one message on
+ /// `ready`, if given (see HostReady).
+ fn spawn_device(
+diff --git a/src/xs.rs b/src/xs.rs
+index dad8e33..5ff5021 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -6,6 +6,7 @@
+ use std::{convert::TryFrom, num::ParseIntError, str};
+ 
+ use xen_bindings::bindings::{
++    xenbus_state_XenbusStateClosed, xenbus_state_XenbusStateClosing,
+     xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+     xs_watch_type_XS_WATCH_PATH,
+ };
+@@ -129,26 +130,65 @@ impl XsHandle {
+         Ok((be, fe))
+     }
+ 
+-    pub fn wait_for_device(&mut self) -> Result<(u16, u32, bool)> {
++    /// Waits for a watch event about a device: its directory was created or removed, or the
++    /// toolstack set its state to Closing.
++    pub fn wait_for_event(&mut self) -> Result<DeviceEvent> {
+         loop {
+             self.epoll.as_ref().unwrap().wait()?;
+ 
+             let path = self.read_path()?;
+-            let list: Vec<&str> = path.split('/').collect();
++            match watched_device(&path) {
++                Some((fe_domid, dev_id, false)) => {
++                    let dir = format!("{}/{}", fe_domid, dev_id);
++                    return Ok(match self.read_str(BACKEND_PATH, &dir) {
++                        Ok(_) => DeviceEvent::Added(fe_domid, dev_id),
++                        Err(_) => DeviceEvent::Removed(fe_domid, dev_id),
++                    });
++                }
++                Some((fe_domid, dev_id, true)) => {
++                    let be = format!("{}/{}/{}", BACKEND_PATH, fe_domid, dev_id);
++                    if self.read_int(&be, "state").ok() == Some(xenbus_state_XenbusStateClosing) {
++                        return Ok(DeviceEvent::Closing(fe_domid, dev_id));
++                    }
++                }
++                None => {}
++            }
++        }
++    }
+ 
+-            // Only parse events where path matches "BACKEND_PATH/<Guest Num>/<Device Num>"
+-            if list.len() == 4 {
+-                let dev_id = list[3].parse::<u32>().map_err(Error::ParseFailure)?;
+-                let fe_domid = list[2].parse::<u16>().map_err(Error::ParseFailure)?;
++    /// Answers the toolstack's Closing with Closed, once the device is torn down. Only while the
++    /// state is still Closing: after the toolstack removed the directory, writing the state would
++    /// create it again.
++    pub fn close_device(&self, fe_domid: u16, dev_id: u32) -> Result<()> {
++        let be = format!("{}/{}/{}", BACKEND_PATH, fe_domid, dev_id);
++        if self.read_int(&be, "state").ok() == Some(xenbus_state_XenbusStateClosing) {
++            self.write_int(&be, "state", xenbus_state_XenbusStateClosed)
++        } else {
++            Ok(())
++        }
++    }
++}
+ 
+-                let new = matches!(
+-                    self.read_str(BACKEND_PATH, format!("{}/{}", fe_domid, dev_id).as_str()),
+-                    Ok(_)
+-                );
++/// A watch event about a device of BACKEND_PATH.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum DeviceEvent {
++    Added(u16, u32),
++    Removed(u16, u32),
++    /// The toolstack asks the backend to close the device: tear it down, then answer Closed.
++    Closing(u16, u32),
++}
+ 
+-                return Ok((fe_domid, dev_id, new));
+-            }
+-        }
++/// The domain and device of a watch event at "BACKEND_PATH/<domid>/<devid>", or at
++/// "BACKEND_PATH/<domid>/<devid>/state" (then with true).
++fn watched_device(path: &str) -> Option<(u16, u32, bool)> {
++    let rest = path.strip_prefix(BACKEND_PATH)?.strip_prefix('/')?;
++    let mut parts = rest.split('/');
++    let fe_domid = parts.next()?.parse().ok()?;
++    let dev_id = parts.next()?.parse().ok()?;
++    match (parts.next(), parts.next()) {
++        (None, _) => Some((fe_domid, dev_id, false)),
++        (Some("state"), None) => Some((fe_domid, dev_id, true)),
++        _ => None,
+     }
+ }
+ 
+@@ -162,3 +202,30 @@ pub fn parse_int<T>(
+         None => from_str_radix(value, 10),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn watch_events_name_a_device_or_its_state() {
++        assert_eq!(watched_device("backend/virtio/5/0"), Some((5, 0, false)));
++        assert_eq!(
++            watched_device("backend/virtio/5/12/state"),
++            Some((5, 12, true))
++        );
++        for path in [
++            "backend/virtio",
++            "backend/virtio/5",
++            "backend/virtio/5/0/base",
++            "backend/virtio/5/0/state/x",
++            "backend/virtio/5/x",
++            "backend/virtio/x/0",
++            "backend/virtio/70000/0",
++            "backend/virtio5/0",
++            "backend/vif/5/0",
++        ] {
++            assert_eq!(watched_device(path), None, "{}", path);
++        }
++    }
++}
+-- 
+2.47.3
+

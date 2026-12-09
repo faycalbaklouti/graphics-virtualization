@@ -1,0 +1,208 @@
+From 44482cd301ecafcf0032b57fe122d6bb54c32c17 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:16:59 +0000
+Subject: [PATCH 1/8] xen-ioctls: Accept already open device files
+
+A process that cannot open /dev/xen/privcmd or /dev/xen/evtchn, such as
+a device model in a sandbox, can be given them already open, and
+restricted to one domain, by a more privileged process. Add constructors
+for the device model and event channel handles that take such a file,
+and xenforeignmemory_map_resource_with(), which maps a resource through
+a given privcmd file instead of opening one.
+
+XenDeviceModelHandle::from_file() does not do the IOCTL_PRIVCMD_DM_OP
+probe of new(): a file restricted with IOCTL_PRIVCMD_RESTRICT refuses
+it for DOMID_INVALID.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-ioctls/src/private.rs | 16 ++++++++++-
+ xen-ioctls/src/xdm/xdm.rs |  7 +++++
+ xen-ioctls/src/xec/xec.rs |  6 ++++
+ xen-ioctls/src/xfm/xfm.rs | 60 +++++++++++++++++++++++++++++++++------
+ 4 files changed, 80 insertions(+), 9 deletions(-)
+
+diff --git a/xen-ioctls/src/private.rs b/xen-ioctls/src/private.rs
+index 8667ccf..f8b33c2 100644
+--- a/xen-ioctls/src/private.rs
++++ b/xen-ioctls/src/private.rs
+@@ -8,7 +8,12 @@
+  * except according to those terms.
+  */
+ 
+-use std::{convert::TryInto, fs::OpenOptions, io::Error, os::unix::io::AsRawFd};
++use std::{
++    convert::TryInto,
++    fs::{File, OpenOptions},
++    io::Error,
++    os::unix::io::AsRawFd,
++};
+ 
+ use libc::{c_ulong, c_void, ioctl, mmap, munmap, MAP_SHARED, PROT_READ, PROT_WRITE};
+ use vmm_sys_util::ioctl::{_IOC_NONE, _IOC_WRITE};
+@@ -190,6 +195,15 @@ pub(crate) unsafe fn do_ioctl(request: c_ulong, data: *mut c_void) -> Result<(),
+         .write(true)
+         .open(HYPERCALL_PRIVCMD)?;
+ 
++    do_ioctl_on(&fd, request, data)
++}
++
++/// Like do_ioctl(), on `fd`, an open privcmd device.
++pub(crate) unsafe fn do_ioctl_on(
++    fd: &File,
++    request: c_ulong,
++    data: *mut c_void,
++) -> Result<(), std::io::Error> {
+     let ret = ioctl(
+         fd.as_raw_fd(),
+         #[allow(clippy::useless_conversion)]
+diff --git a/xen-ioctls/src/xdm/xdm.rs b/xen-ioctls/src/xdm/xdm.rs
+index 881b514..bae0afd 100644
+--- a/xen-ioctls/src/xdm/xdm.rs
++++ b/xen-ioctls/src/xdm/xdm.rs
+@@ -68,6 +68,13 @@ impl XenDeviceModelHandle {
+         Ok(retval)
+     }
+ 
++    /// Creates a handle on `fd`, an open privcmd device, for example one that a more privileged
++    /// process restricted to a domain (IOCTL_PRIVCMD_RESTRICT) and passed on. Unlike new(), it
++    /// does not probe for IOCTL_PRIVCMD_DM_OP, which a restricted file refuses for DOMID_INVALID.
++    pub fn from_file(fd: File) -> Self {
++        Self { fd }
++    }
++
+     pub fn nr_vcpus(&self, domid: u16) -> Result<u32, std::io::Error> {
+         let mut dm_op = XenDeviceModelOp {
+             op: XEN_DMOP_nr_vcpus,
+diff --git a/xen-ioctls/src/xec/xec.rs b/xen-ioctls/src/xec/xec.rs
+index 3b3f86c..8f70301 100644
+--- a/xen-ioctls/src/xec/xec.rs
++++ b/xen-ioctls/src/xec/xec.rs
+@@ -31,6 +31,12 @@ impl XenEventChannelHandle {
+         Ok(XenEventChannelHandle { fd })
+     }
+ 
++    /// Creates a handle on `fd`, an open event channel device, for example one that a more
++    /// privileged process restricted to a domain (IOCTL_EVTCHN_RESTRICT_DOMID) and passed on.
++    pub fn from_file(fd: File) -> Self {
++        XenEventChannelHandle { fd }
++    }
++
+     pub fn bind_interdomain(&self, domid: u32, remote_port: u32) -> Result<u32, std::io::Error> {
+         let mut bind = XenIoctlEvtchnBindInterdomain {
+             remote_domain: domid,
+diff --git a/xen-ioctls/src/xfm/xfm.rs b/xen-ioctls/src/xfm/xfm.rs
+index 17d8bde..b70ad0f 100644
+--- a/xen-ioctls/src/xfm/xfm.rs
++++ b/xen-ioctls/src/xfm/xfm.rs
+@@ -10,7 +10,7 @@
+ 
+ use std::{
+     convert::TryInto,
+-    fs::OpenOptions,
++    fs::{File, OpenOptions},
+     io::{Error, ErrorKind},
+     os::unix::io::AsRawFd,
+     ptr, thread, time,
+@@ -23,17 +23,20 @@ use crate::{
+     xfm::{types::*, xfm_types::*},
+ };
+ 
++fn open_privcmd() -> Result<File, std::io::Error> {
++    OpenOptions::new()
++        .read(true)
++        .write(true)
++        .open(HYPERCALL_PRIVCMD)
++}
++
+ fn map_from_address(
++    fd: &File,
+     size: usize,
+     prot: i32,
+     flags: i32,
+     offset: i64,
+ ) -> Result<*mut c_void, std::io::Error> {
+-    let fd = OpenOptions::new()
+-        .read(true)
+-        .write(true)
+-        .open(HYPERCALL_PRIVCMD)?;
+-
+     // SAFETY: `fd` is a valid file descriptor, mmap sets errno on error.
+     let vaddr = unsafe {
+         mmap(ptr::null_mut(), size, prot, flags, fd.as_raw_fd(), offset).cast::<c_void>()
+@@ -60,6 +63,39 @@ pub unsafe fn xenforeignmemory_map_resource(
+     addr: *mut c_void,
+     prot: i32,
+     flags: i32,
++) -> Result<XenForeignMemoryResourceHandle, std::io::Error> {
++    // SAFETY: the caller's guarantee for `addr` holds for this call.
++    unsafe {
++        xenforeignmemory_map_resource_with(
++            &open_privcmd()?,
++            domid,
++            r#type,
++            id,
++            frame,
++            nr_frames,
++            addr,
++            prot,
++            flags,
++        )
++    }
++}
++
++/// Like xenforeignmemory_map_resource(), with `privcmd`, an open privcmd device, for example one
++/// that a more privileged process restricted to `domid` (IOCTL_PRIVCMD_RESTRICT) and passed on.
++///
++/// # Safety
++///
++/// `addr` placement hint must be a valid otherwise unused address.
++pub unsafe fn xenforeignmemory_map_resource_with(
++    privcmd: &File,
++    domid: u16,
++    r#type: u32,
++    id: u32,
++    frame: u32,
++    nr_frames: u64,
++    addr: *mut c_void,
++    prot: i32,
++    flags: i32,
+ ) -> Result<XenForeignMemoryResourceHandle, std::io::Error> {
+     let mut privcmd_mmapresource = PrivCmdMmapResource {
+         dom: domid,
+@@ -77,6 +113,7 @@ pub unsafe fn xenforeignmemory_map_resource(
+ 
+     if addr.is_null() && nr_frames != 0 {
+         privcmd_mmapresource.addr = map_from_address(
++            privcmd,
+             (nr_frames << PAGE_SHIFT) as usize,
+             PROT_READ | PROT_WRITE,
+             flags | MAP_SHARED,
+@@ -86,7 +123,8 @@ pub unsafe fn xenforeignmemory_map_resource(
+ 
+     // SAFETY: `privcmd_mmapresource` points to a valid privcmd_mmapresource value
+     match unsafe {
+-        do_ioctl(
++        do_ioctl_on(
++            privcmd,
+             IOCTL_PRIVCMD_MMAP_RESOURCE(),
+             std::ptr::addr_of_mut!(privcmd_mmapresource).cast(),
+         )
+@@ -225,7 +263,13 @@ pub unsafe fn xenforeignmemory_map(
+     let mut err_array: *mut c_int = err;
+     let num: u32 = pages.try_into().map_err(|_| ErrorKind::InvalidInput)?;
+ 
+-    let addr: *mut c_void = map_from_address((pages << PAGE_SHIFT) as usize, prot, MAP_SHARED, 0)?;
++    let addr: *mut c_void = map_from_address(
++        &open_privcmd()?,
++        (pages << PAGE_SHIFT) as usize,
++        prot,
++        MAP_SHARED,
++        0,
++    )?;
+ 
+     if err.is_null() {
+         err_array = err_vec.as_mut_ptr();
+-- 
+2.47.3
+

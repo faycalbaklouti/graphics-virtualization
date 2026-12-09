@@ -1,0 +1,408 @@
+From 00a0e62e03a5ac59d261e5798b48e7b862383f7c Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:37:49 +0000
+Subject: [PATCH 39/43] mmio: Unmap the rings' grants when the device cannot
+ start
+
+When the device cannot start at DRIVER_OK, activate_device() may have
+mapped some of the grants of the rings already, into the regions that
+it hands to the backend. They stay mapped while the device needs a
+reset, which Linux's virtio drivers do not act on.
+
+Drop them when the device does not start. The vhost-user frontend crate
+undoes the rest of an activation that fails after it took the guest's
+memory.
+
+Test each step of the activation that can fail: the backend refuses one
+of the requests that set the device up, a thread of the activation
+cannot start, or Xen refuses to map a grant. The grant double then holds
+no mapping, already when the driver is told that the device needs a
+reset.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/fake_vu.rs |  29 +++++--
+ src/mmio.rs    | 203 +++++++++++++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 218 insertions(+), 14 deletions(-)
+
+diff --git a/src/fake_vu.rs b/src/fake_vu.rs
+index 23124cc..25f56e9 100644
+--- a/src/fake_vu.rs
++++ b/src/fake_vu.rs
+@@ -73,6 +73,9 @@ pub struct Options {
+     /// ring is stopped: a request on its way when the guest reset the device. Its outcome is
+     /// recorded as a request named SHMEM_MAP, with 1 when the frontend lent it.
+     pub map_on_stop: Option<File>,
++    /// A request that the double refuses, by its name as recorded, such as SET_VRING_ADDR: as
++    /// vhost-user-backend does on an error, the double then ends the connection.
++    pub refuse: Option<&'static str>,
+ }
+ 
+ impl Default for Options {
+@@ -82,6 +85,7 @@ impl Default for Options {
+             shmem_sizes: vec![0, 0x8_0000],
+             probe: Box::new(|| 0),
+             map_on_stop: None,
++            refuse: None,
+         }
+     }
+ }
+@@ -129,6 +133,15 @@ fn unsupported<T>() -> Result<T> {
+ }
+ 
+ impl Handler {
++    /// The answer to request `name`: Ok, unless the test asked the double to refuse it (see
++    /// Options::refuse).
++    fn answer(&self, name: &str) -> Result<()> {
++        match self.options.refuse {
++            Some(refused) if refused == name => Err(Error::InvalidOperation("refused by the test")),
++            _ => Ok(()),
++        }
++    }
++
+     fn record(&self, name: &'static str, arg: u64) {
+         let probe = (self.options.probe)();
+         let request = Request { name, arg, probe };
+@@ -172,17 +185,17 @@ impl VhostUserBackendReqHandlerMut for Handler {
+ 
+     fn set_features(&mut self, features: u64) -> Result<()> {
+         self.record("SET_FEATURES", features);
+-        Ok(())
++        self.answer("SET_FEATURES")
+     }
+ 
+     fn set_mem_table(&mut self, ctx: &[VhostUserMemoryRegion], _: Vec<File>) -> Result<()> {
+         self.record("SET_MEM_TABLE", ctx.len() as u64);
+-        Ok(())
++        self.answer("SET_MEM_TABLE")
+     }
+ 
+     fn set_vring_num(&mut self, index: u32, _: u32) -> Result<()> {
+         self.record("SET_VRING_NUM", index.into());
+-        Ok(())
++        self.answer("SET_VRING_NUM")
+     }
+ 
+     fn set_vring_addr(
+@@ -195,12 +208,12 @@ impl VhostUserBackendReqHandlerMut for Handler {
+         _: u64,
+     ) -> Result<()> {
+         self.record("SET_VRING_ADDR", index.into());
+-        Ok(())
++        self.answer("SET_VRING_ADDR")
+     }
+ 
+     fn set_vring_base(&mut self, index: u32, _: u32) -> Result<()> {
+         self.record("SET_VRING_BASE", index.into());
+-        Ok(())
++        self.answer("SET_VRING_BASE")
+     }
+ 
+     fn get_vring_base(&mut self, index: u32) -> Result<VhostUserVringState> {
+@@ -217,12 +230,12 @@ impl VhostUserBackendReqHandlerMut for Handler {
+ 
+     fn set_vring_kick(&mut self, index: u8, _: Option<File>) -> Result<()> {
+         self.record("SET_VRING_KICK", index.into());
+-        Ok(())
++        self.answer("SET_VRING_KICK")
+     }
+ 
+     fn set_vring_call(&mut self, index: u8, _: Option<File>) -> Result<()> {
+         self.record("SET_VRING_CALL", index.into());
+-        Ok(())
++        self.answer("SET_VRING_CALL")
+     }
+ 
+     fn set_vring_err(&mut self, index: u8, _: Option<File>) -> Result<()> {
+@@ -252,7 +265,7 @@ impl VhostUserBackendReqHandlerMut for Handler {
+             false => "SET_VRING_ENABLE 0",
+         };
+         self.record(name, index.into());
+-        Ok(())
++        self.answer(name)
+     }
+ 
+     fn get_config(&mut self, offset: u32, size: u32, _: VhostUserConfigFlags) -> Result<Vec<u8>> {
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 3124f63..a1eda12 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -624,7 +624,8 @@ impl XenMmio {
+             }
+             if let Err(e) = self.activate_device(dev) {
+                 println!("Failed to activate the device: {}", e);
+-                // A device that did not start lends nothing.
++                // A device that did not start maps nothing of the guest, and lends nothing.
++                self.regions.clear();
+                 if let Some(lending) = dev.lending() {
+                     lending.stop();
+                 }
+@@ -1049,12 +1050,16 @@ mod tests {
+     const DOMID: u16 = 7;
+ 
+     /// TEST DOUBLE of the interrupt of a device, which counts configuration change notifications,
+-    /// and notes how many buffers were lent at each.
++    /// and notes how many buffers were lent, and how many of the guest's grants were mapped, at
++    /// each.
+     struct TestInterrupt {
+         call: EventFd,
+         configs: AtomicUsize,
+         lending: Option<FakeLendIoctls>,
+         slots_at_config: Mutex<Vec<usize>>,
++        /// The name of the memfds that stand for the device's grants (see TestDevice).
++        grants: String,
++        grants_at_config: Mutex<Vec<usize>>,
+     }
+ 
+     impl VirtioInterrupt for TestInterrupt {
+@@ -1065,6 +1070,8 @@ mod tests {
+                     let lent = lending.live_slots().len();
+                     self.slots_at_config.lock().unwrap().push(lent);
+                 }
++                let mapped = mapped_memfds(&self.grants);
++                self.grants_at_config.lock().unwrap().push(mapped);
+             }
+             Ok(())
+         }
+@@ -1083,6 +1090,15 @@ mod tests {
+         interrupt: Arc<TestInterrupt>,
+         /// The name of the memfds that stand for the guest's grants: one name for each device.
+         grants: String,
++        /// How many more of the guest's grants can be mapped: Xen refuses the next one then.
++        grants_left: AtomicUsize,
++    }
++
++    /// How many mappings of the memfds named `name` this process holds.
++    fn mapped_memfds(name: &str) -> usize {
++        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
++        let name = format!("/memfd:{} (deleted)", name);
++        maps.lines().filter(|line| line.ends_with(&name)).count()
+     }
+ 
+     static DEVICES: AtomicUsize = AtomicUsize::new(0);
+@@ -1104,6 +1120,7 @@ mod tests {
+                 let handler = ShmemHandler::with_lending(fake.clone(), DOMID, window).unwrap();
+                 Arc::new(handler)
+             });
++            let grants = format!("grants-{}", DEVICES.fetch_add(1, Ordering::Relaxed));
+             Self {
+                 gdev: Mutex::new(gdev.unwrap()),
+                 lending,
+@@ -1112,17 +1129,18 @@ mod tests {
+                     configs: AtomicUsize::new(0),
+                     lending: fake_lending,
+                     slots_at_config: Mutex::default(),
++                    grants: grants.clone(),
++                    grants_at_config: Mutex::default(),
+                 }),
+-                grants: format!("grants-{}", DEVICES.fetch_add(1, Ordering::Relaxed)),
++                grants,
++                grants_left: AtomicUsize::new(usize::MAX),
+             }
+         }
+ 
+         /// How many mappings of the guest's grants the frontend holds: the mappings of this
+         /// device's memfds in this process.
+         fn mapped_grants(&self) -> usize {
+-            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+-            let name = format!("/memfd:{} (deleted)", self.grants);
+-            maps.lines().filter(|line| line.ends_with(&name)).count()
++            mapped_memfds(&self.grants)
+         }
+ 
+         fn mmio(&self) -> XenMmio {
+@@ -1145,6 +1163,12 @@ mod tests {
+         }
+ 
+         fn map_grants(&self, addr: u64, size: usize, _: u32) -> Result<GuestRegionMmap> {
++            let left = self.grants_left.load(Ordering::SeqCst);
++            if left == 0 {
++                let refused = std::io::Error::from_raw_os_error(libc::ENOMEM);
++                return Err(Error::XenIoctlError(refused));
++            }
++            self.grants_left.store(left - 1, Ordering::SeqCst);
+             // An empty memfd: its pages take no memory until they are touched.
+             let file = memfd(&self.grants, 0);
+             file.set_len(size as u64).unwrap();
+@@ -1371,6 +1395,65 @@ mod tests {
+         );
+     }
+ 
++    /// The variable of the environment that makes a test of this binary run its case: set in the
++    /// child process that in_child() starts.
++    const CASE: &str = "XEN_VHOST_FRONTEND_TEST_CASE";
++
++    /// Whether this process is the child that runs the case of test `name` (see in_child()).
++    fn is_child(name: &str) -> bool {
++        std::env::var(CASE).is_ok_and(|case| case == name)
++    }
++
++    /// Runs test `name` of this test binary alone in a child process, which runs the test's case,
++    /// for a case that changes or can end the process. Returns how the child ended, or None if it
++    /// did not end within `bound` (it is killed then), and what it printed.
++    fn in_child(
++        name: &str,
++        bound: std::time::Duration,
++    ) -> (Option<std::process::ExitStatus>, String) {
++        let child = std::process::Command::new(std::env::current_exe().unwrap())
++            .args([name, "--exact", "--nocapture", "--test-threads=1"])
++            .env(CASE, name)
++            .stdout(std::process::Stdio::piped())
++            .stderr(std::process::Stdio::piped())
++            .spawn()
++            .unwrap();
++        let pid = child.id() as libc::pid_t;
++        let (ended, end) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            let _ = ended.send(child.wait_with_output());
++        });
++        let (status, output) = match end.recv_timeout(bound) {
++            Ok(output) => (output.as_ref().ok().map(|o| o.status), output),
++            Err(_) => {
++                // SAFETY: kill() only sends a signal, to the child, which was not waited for yet.
++                unsafe { libc::kill(pid, libc::SIGKILL) };
++                (None, end.recv().unwrap())
++            }
++        };
++        let output = output.unwrap();
++        let printed = [output.stdout, output.stderr].concat();
++        (status, String::from_utf8_lossy(&printed).into_owned())
++    }
++
++    /// Keeps this process from starting any more threads, as when it reached its limit: for a
++    /// case that runs in a child process (see in_child()).
++    fn no_more_threads() {
++        let mut limit = libc::rlimit {
++            rlim_cur: 0,
++            rlim_max: 0,
++        };
++        // SAFETY: getrlimit() and setrlimit() read and write the one rlimit, which outlives them.
++        unsafe {
++            assert_eq!(libc::getrlimit(libc::RLIMIT_NPROC, &mut limit), 0);
++            limit.rlim_cur = 0;
++            assert_eq!(libc::setrlimit(libc::RLIMIT_NPROC, &limit), 0);
++        }
++        // The limit does not hold for root.
++        let thread = std::thread::Builder::new().spawn(|| ());
++        assert!(thread.is_err(), "threads still start");
++    }
++
+     #[test]
+     fn configuration_that_cannot_be_read_reads_zero() {
+         answered(|| {
+@@ -1880,4 +1963,112 @@ mod tests {
+         gpu.map(1, 0, 0x1000, &memfd("buffer", 1)).unwrap();
+         assert_eq!(lending.live_slots().len(), 1);
+     }
++
++    #[test]
++    fn an_activation_that_the_backend_refuses_leaves_none_of_the_guests_pages_mapped() {
++        answered(|| {
++            // Each request that sets the device up when the driver sets DRIVER_OK, and can fail.
++            for request in [
++                "SET_FEATURES",
++                "SET_MEM_TABLE",
++                "SET_VRING_NUM",
++                "SET_VRING_ADDR",
++                "SET_VRING_BASE",
++                "SET_VRING_CALL",
++                "SET_VRING_KICK",
++                "SET_VRING_ENABLE 1",
++            ] {
++                let lending = FakeLendIoctls::default();
++                let gpu = FakeGpu::start(Options {
++                    refuse: Some(request),
++                    ..Options::default()
++                });
++                let dev = TestDevice::new(&gpu, Some(&lending));
++                let mut mmio = dev.mmio();
++                set_up(&mut mmio, &dev);
++                let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++                assert_eq!(status(&mut mmio, &dev), needs_reset, "{}", request);
++                // Nothing of the guest is mapped, already when the driver is told.
++                assert_eq!(dev.mapped_grants(), 0, "{}", request);
++                let grants_at_config = dev.interrupt.grants_at_config.lock().unwrap().clone();
++                assert_eq!(grants_at_config, [0], "{}", request);
++            }
++        });
++    }
++
++    #[test]
++    fn an_activation_whose_deadline_thread_cannot_start_leaves_none_of_the_guests_pages_mapped() {
++        let name = "mmio::tests::an_activation_whose_deadline_thread_cannot_start_leaves_none_of_the_guests_pages_mapped";
++        if is_child(name) {
++            // A device that lends gives the backend's requests a deadline, with a thread.
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            negotiate(&mut mmio, &dev);
++            set_up_queue(&mut mmio, &dev, 0);
++            set_up_queue(&mut mmio, &dev, 1);
++            no_more_threads();
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++            let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++            assert_eq!(status(&mut mmio, &dev), needs_reset);
++            assert_eq!(dev.mapped_grants(), 0);
++            assert_eq!(*dev.interrupt.grants_at_config.lock().unwrap(), [0]);
++            println!("THE CASE PASSED");
++            return;
++        }
++        let (status, printed) = in_child(name, TIMEOUT);
++        assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", printed);
++        assert!(printed.contains("THE CASE PASSED"), "{}", printed);
++    }
++
++    #[test]
++    fn an_activation_whose_thread_cannot_start_leaves_nothing_of_it_set_up() {
++        let name =
++            "mmio::tests::an_activation_whose_thread_cannot_start_leaves_nothing_of_it_set_up";
++        if is_child(name) {
++            // A device that does not lend has no request channel: the activation starts one
++            // thread, its own, after the backend got the rings.
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, None);
++            let mut mmio = dev.mmio();
++            negotiate(&mut mmio, &dev);
++            set_up_queue(&mut mmio, &dev, 0);
++            set_up_queue(&mut mmio, &dev, 1);
++            no_more_threads();
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++            let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++            assert_eq!(status(&mut mmio, &dev), needs_reset);
++            assert_eq!(dev.mapped_grants(), 0);
++            assert_eq!(*dev.interrupt.grants_at_config.lock().unwrap(), [0]);
++            // The backend stopped the rings again, and reset its device.
++            let names = gpu.names();
++            assert_eq!(count(&names, "SET_VRING_ENABLE 1"), 2, "{:?}", names);
++            assert_eq!(count(&names, "SET_VRING_ENABLE 0"), 2, "{:?}", names);
++            assert_eq!(count(&names, "RESET_DEVICE"), 1, "{:?}", names);
++            println!("THE CASE PASSED");
++            return;
++        }
++        let (status, printed) = in_child(name, TIMEOUT);
++        assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", printed);
++        assert!(printed.contains("THE CASE PASSED"), "{}", printed);
++    }
++
++    #[test]
++    fn an_activation_that_cannot_map_each_ring_leaves_none_of_them_mapped() {
++        answered(|| {
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, None);
++            let mut mmio = dev.mmio();
++            // Xen maps the first grant of the rings, and refuses the next.
++            dev.grants_left.store(1, Ordering::SeqCst);
++            set_up(&mut mmio, &dev);
++            let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++            assert_eq!(status(&mut mmio, &dev), needs_reset);
++            assert_eq!(dev.mapped_grants(), 0);
++            assert_eq!(*dev.interrupt.grants_at_config.lock().unwrap(), [0]);
++            // The backend got nothing of the activation.
++            assert_eq!(count(&gpu.names(), "SET_MEM_TABLE"), 0);
++        });
++    }
+ }
+-- 
+2.47.3
+

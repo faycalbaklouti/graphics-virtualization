@@ -1,0 +1,309 @@
+From 0bcdff600e427716f9e0838bf46c6789ea52e2e4 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:25:07 +0000
+Subject: [PATCH 34/35] Leave the global fence of SUBMIT_3D to the renderer
+
+Since "Complete fences of the global ring when they are created", a
+fence without VIRTIO_GPU_FLAG_INFO_RING_IDX completed when the server
+created it, whatever its command. That is right only for a command
+whose work is done when the server answers. SUBMIT_3D hands the
+guest's commands to the renderer, which may still run them on the GPU,
+so the guest got the response with its fence while that work ran.
+
+A fence of the global ring now completes when it is created only after
+a command whose work is done when it returns: the unimplemented
+commands do nothing; the capset queries, the context and resource
+commands and blob creation return once rutabaga has done them; blob
+mapping and unmapping wait for the frontend's answer. After SUBMIT_3D,
+the fence goes to the renderer, as a fence of a context's ring does.
+The shipped native-only virglrenderer has no timeline for the global
+ring and refuses it, so such a request returns at once with that error.
+
+Fences of a context's ring are unchanged.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs       |   9 ++-
+ vhost-device-gpu/src/renderer.rs     |  40 ++++++----
+ vhost-device-gpu/tests/vhost_user.rs | 109 ++++++++++++++++++++++++---
+ 3 files changed, 131 insertions(+), 27 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 67d0b00..9d562fe 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -600,6 +600,9 @@ impl VhostUserGpuBackendInner {
+         let ctrl_hdr = match request {
+             Ok((ctrl_hdr, gpu_cmd)) => {
+                 let cmd_name = gpu_cmd.command_name();
++                // SUBMIT_3D hands the guest's commands to the renderer, which may still run them
++                // on the GPU when it returns. Every other command's work is done when it returns.
++                let work_done = !matches!(gpu_cmd, GpuCommand::CmdSubmit3d { .. });
+                 let response_result = Self::process_gpu_command(
+                     renderer,
+                     self.backend
+@@ -618,7 +621,7 @@ impl VhostUserGpuBackendInner {
+                         response
+                     }
+                 };
+-                Some(ctrl_hdr)
++                Some((ctrl_hdr, work_done))
+             }
+             Err(e) => {
+                 warn!("{e}");
+@@ -640,7 +643,7 @@ impl VhostUserGpuBackendInner {
+         // Whether the response waits for a fence that the renderer created.
+         let mut fenced = false;
+ 
+-        if let Some(ctrl_hdr) = ctrl_hdr {
++        if let Some((ctrl_hdr, work_done)) = ctrl_hdr {
+             if fences && <Le32 as Into<u32>>::into(ctrl_hdr.flags) & VIRTIO_GPU_FLAG_FENCE != 0 {
+                 flags = ctrl_hdr.flags.into();
+                 fence_id = ctrl_hdr.fence_id.into();
+@@ -653,7 +656,7 @@ impl VhostUserGpuBackendInner {
+                     ctx_id,
+                     ring_idx,
+                 };
+-                match renderer.create_fence(fence) {
++                match renderer.create_fence(fence, work_done) {
+                     Ok(_) => fenced = true,
+                     // A fence that the renderer refused never completes: the request returns at
+                     // once, with the error.
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index c5b889f..e307b32 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -81,8 +81,8 @@ fn create_fence_handler(
+         );
+ 
+         let mut fence_state = fence_state.lock().unwrap();
+-        // A fence of an earlier generation belongs to a driver from before a reset. Fences of the
+-        // global ring complete in create_fence() and never reach rutabaga.
++        // A fence of an earlier generation belongs to a driver from before a reset. A fence of the
++        // global ring reaches rutabaga only after SUBMIT_3D (create_fence()).
+         if !fence_state.is_current(completed_fence.fence_id) {
+             debug!("A fence from before a reset completed");
+             return;
+@@ -461,16 +461,25 @@ impl Renderer {
+         Ok(OkNoData)
+     }
+ 
+-    pub fn create_fence(&mut self, rutabaga_fence: RutabagaFence) -> VirtioGpuResult {
++    /// Creates the fence that the guest asked for with a command. `work_done` tells whether the
++    /// command's work was done when the command returned: SUBMIT_3D hands its work to the
++    /// renderer, which may still run it on the GPU.
++    pub fn create_fence(
++        &mut self,
++        rutabaga_fence: RutabagaFence,
++        work_done: bool,
++    ) -> VirtioGpuResult {
+         let mut fence_state = self.fence_state.lock().unwrap();
+         let fence_id = fence_state
+             .tag(rutabaga_fence.fence_id)
+             .ok_or(ErrInvalidParameter)?;
+-        if rutabaga_fence.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0 {
+-            // A fence of the global ring. The native-only virglrenderer has no timeline for it:
+-            // virgl_renderer_create_fence() needs the OpenGL renderer (vrend). The worker has
+-            // handled every earlier command of the control queue, one at a time, so the fence
+-            // completes now, as the fences of rutabaga's 2D component do.
++        if work_done && rutabaga_fence.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0 {
++            // A fence of the global ring after a command whose work is done. The native-only
++            // virglrenderer has no timeline for it: virgl_renderer_create_fence() needs the
++            // OpenGL renderer (vrend). The worker has handled every earlier command of the
++            // control queue, one at a time, so the fence completes now, as the fences of
++            // rutabaga's 2D component do. Any other fence is the renderer's to complete, once the
++            // work before it is done, or to refuse.
+             let completed = fence_state
+                 .completed_fences
+                 .entry(VirtioGpuRing::Global)
+@@ -1101,7 +1110,7 @@ mod tests {
+         renderer
+             .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+             .unwrap();
+-        renderer.create_fence(fence).unwrap();
++        renderer.create_fence(fence, true).unwrap();
+         assert!(!renderer.process_fence(ring.clone(), 5, 3, 24));
+         // The id under which rutabaga reports the fence.
+         let stale = renderer.fence_state.lock().unwrap().descs[0].fence_id;
+@@ -1110,7 +1119,7 @@ mod tests {
+         renderer
+             .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+             .unwrap();
+-        renderer.create_fence(fence).unwrap();
++        renderer.create_fence(fence, true).unwrap();
+         assert!(!renderer.process_fence(ring, 5, 4, 24));
+         let handler = create_fence_handler(vring.clone(), renderer.fence_state.clone());
+         handler.call(RutabagaFence {
+@@ -1155,7 +1164,7 @@ mod tests {
+         renderer
+             .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+             .unwrap();
+-        renderer.create_fence(fence).unwrap();
++        renderer.create_fence(fence, true).unwrap();
+         assert!(!renderer.process_fence(ring.clone(), 5, 3, 24));
+         let stale = renderer.fence_state.lock().unwrap().descs[0].fence_id;
+         renderer.reset();
+@@ -1163,7 +1172,7 @@ mod tests {
+         renderer
+             .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+             .unwrap();
+-        renderer.create_fence(fence).unwrap();
++        renderer.create_fence(fence, true).unwrap();
+         assert!(!renderer.process_fence(ring, 5, 4, 24));
+         let handler = create_fence_handler(vring.clone(), renderer.fence_state.clone());
+         handler.call(RutabagaFence {
+@@ -1248,8 +1257,9 @@ mod tests {
+         );
+     }
+ 
+-    /// A fence without a ring index has no timeline in the native-only virglrenderer: the server
+-    /// completes it when it creates it, and its command returns at once.
++    /// A fence without a ring index has no timeline in the native-only virglrenderer: after a
++    /// command whose work is done, the server completes it when it creates it, and the command
++    /// returns at once.
+     #[cfg(feature = "native-contexts")]
+     #[test]
+     #[ignore = "needs the AMD GPU's render node"]
+@@ -1266,7 +1276,7 @@ mod tests {
+             ctx_id: 0,
+             ring_idx: 0,
+         };
+-        assert_matches!(renderer.create_fence(fence), Ok(OkNoData));
++        assert_matches!(renderer.create_fence(fence, true), Ok(OkNoData));
+         assert!(
+             renderer.process_fence(VirtioGpuRing::Global, 9, 3, 24),
+             "the command waits for its fence"
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index ea0111d..c65752f 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -665,15 +665,7 @@ impl FrontendDouble {
+         // As Mesa does, the guest sets the length of the response it expects: the host writes no
+         // more. amdgpu_ccmd_query_info_rsp is len, ret and the value.
+         shmem.write_all_at(&12u32.to_le_bytes(), offset).unwrap();
+-        // amdgpu_ccmd_query_info_req: vdrm_ccmd_req (cmd, len, seqno, rsp_off 0), then
+-        // drm_amdgpu_info (return_pointer, return_size, query, a 16-byte union).
+-        let mut query = [0u8; 48];
+-        query[0..4].copy_from_slice(&AMDGPU_CCMD_QUERY_INFO.to_le_bytes());
+-        query[4..8].copy_from_slice(&48u32.to_le_bytes());
+-        query[8..12].copy_from_slice(&1u32.to_le_bytes());
+-        query[24..28].copy_from_slice(&4u32.to_le_bytes());
+-        query[28..32].copy_from_slice(&AMDGPU_INFO_ACCEL_WORKING.to_le_bytes());
+-        let submit = submit(ctx, &query);
++        let submit = submit(ctx, &accel_working_query());
+         assert_eq!(self.command(&submit, HDR_LEN), OK_NODATA, "{}", self.log());
+         let mut response = [0; 12];
+         shmem.read_exact_at(&mut response, offset).unwrap();
+@@ -859,6 +851,20 @@ fn submit(ctx_id: u32, commands: &[u8]) -> Vec<u8> {
+     )
+ }
+ 
++/// The native context's question whether the GPU works, for SUBMIT_3D. Its response goes to the
++/// start of the responses in the context's shared memory.
++fn accel_working_query() -> [u8; 48] {
++    // amdgpu_ccmd_query_info_req: vdrm_ccmd_req (cmd, len, seqno, rsp_off 0), then
++    // drm_amdgpu_info (return_pointer, return_size, query, a 16-byte union).
++    let mut query = [0u8; 48];
++    query[0..4].copy_from_slice(&AMDGPU_CCMD_QUERY_INFO.to_le_bytes());
++    query[4..8].copy_from_slice(&48u32.to_le_bytes());
++    query[8..12].copy_from_slice(&1u32.to_le_bytes());
++    query[24..28].copy_from_slice(&4u32.to_le_bytes());
++    query[28..32].copy_from_slice(&AMDGPU_INFO_ACCEL_WORKING.to_le_bytes());
++    query
++}
++
+ fn attach(ctx_id: u32, resource_id: u32) -> Vec<u8> {
+     let attach = virtio_gpu_ctx_resource {
+         resource_id: resource_id.into(),
+@@ -1560,3 +1566,88 @@ fn a_cursor_command_with_a_fence_returns_at_once_on_the_cursor_queue() {
+     assert_eq!(returned, expected, "{}", frontend.log());
+     assert!(frontend.running(), "{}", frontend.log());
+ }
++
++/// SUBMIT_3D hands the guest's commands to the GPU, which may still run them when the server
++/// answers: its fence is the renderer's to complete, on the global ring too. The shipped
++/// native-only virglrenderer has no timeline for the global ring and refuses the fence, so each
++/// such request returns at once with the error and its fence, 300 times in the same descriptor,
++/// and the context still answers afterwards.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn submit_3d_with_a_global_fence_gets_an_error_on_the_gpu() {
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    frontend.native_context(1, 1);
++    let shmem = frontend.map_shmem(1);
++    assert_eq!(
++        frontend.accel_working(1, &shmem),
++        (0, 1),
++        "{}",
++        frontend.log()
++    );
++    let query = submit(1, &accel_working_query());
++    for fence_id in 1..=300 {
++        frontend.send(&fenced(&query, fence_id, None), HDR_LEN);
++        let response = frontend.fenced_response();
++        let expected = (ERR_UNSPEC, VIRTIO_GPU_FLAG_FENCE, fence_id);
++        assert_eq!(response, expected, "fence {fence_id}\n{}", frontend.log());
++    }
++    assert_eq!(
++        frontend.accel_working(1, &shmem),
++        (0, 1),
++        "{}",
++        frontend.log()
++    );
++    assert!(frontend.running(), "{}", frontend.log());
++}
++
++/// A fence of a context's ring stays the renderer's to complete after SUBMIT_3D: the request
++/// returns only once the renderer signals the fence. On a native context, virglrenderer signals a
++/// ring's fence when the ring's last job is done, here at once, since no job runs. A cross-domain
++/// context's channel ring, on the same server, signals its fence only when the context is
++/// destroyed: until then the request waits, while a later request returns.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn submit_3d_with_a_ring_fence_returns_once_the_renderer_signals_it_on_the_gpu() {
++    let mut frontend =
++        FrontendDouble::start(&["--capset", "drm,cross-domain", "--gpu-device", GPU]);
++    let compositor = UnixListener::bind(frontend.dir.path().join(WAYLAND_DISPLAY)).unwrap();
++    frontend.activate();
++    let flags = VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX;
++    frontend.native_context(1, 1);
++    let shmem = frontend.map_shmem(1);
++    let query = submit(1, &accel_working_query());
++    frontend.send(&fenced(&query, 1, Some((1, 1))), HDR_LEN);
++    let response = frontend.fenced_response();
++    assert_eq!(response, (OK_NODATA, flags, 1), "{}", frontend.log());
++    assert_eq!(
++        frontend.accel_working(1, &shmem),
++        (0, 1),
++        "{}",
++        frontend.log()
++    );
++    let _channel = cross_domain_channel(&mut frontend, &compositor, 2, 3, GUEST_PAGE);
++    let poll = submit(2, &cross_domain_cmd(CROSS_DOMAIN_CMD_POLL, &[]));
++    frontend.send(&fenced(&poll, 7, Some((2, 1))), HDR_LEN);
++    frontend.send_at(2, &capset_info(0), CAPSET_INFO_LEN);
++    let returned = frontend.returned(1);
++    let message = "the poll returned before its fence";
++    assert_eq!(
++        returned,
++        [(2, CAPSET_INFO_LEN)],
++        "{message}\n{}",
++        frontend.log()
++    );
++    frontend.send_at(2, &ctx_destroy(2), HDR_LEN);
++    let returned = frontend.returned(2);
++    let expected = [(0, HDR_LEN), (2, HDR_LEN)];
++    assert_eq!(returned, expected, "{}", frontend.log());
++    let hdr = frontend.mem.read(RESPONSE, HDR_LEN as usize);
++    let poll_response = (
++        u32::from_le_bytes(hdr[0..4].try_into().unwrap()),
++        u32::from_le_bytes(hdr[4..8].try_into().unwrap()),
++        u64::from_le_bytes(hdr[8..16].try_into().unwrap()),
++    );
++    assert_eq!(poll_response, (OK_NODATA, flags, 7), "{}", frontend.log());
++    assert!(frontend.running(), "{}", frontend.log());
++}
+-- 
+2.47.3
+

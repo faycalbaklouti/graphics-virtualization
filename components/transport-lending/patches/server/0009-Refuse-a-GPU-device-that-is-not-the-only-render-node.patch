@@ -1,0 +1,243 @@
+From fa76f7d8f17065f8b394629b57a349cea8d6634f Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:58:01 +0000
+Subject: [PATCH 09/35] Refuse a GPU device that is not the only render node it
+ can open
+
+--gpu-device was opened and then ignored: virglrenderer opens a render
+node by driver name for each native context, and rutabaga_gfx can pass
+it a path that it reopens, but no file descriptor. So the server cannot
+make virglrenderer use the node it was given.
+
+What the server can do is refuse to start where that choice matters.
+With the DRM capset, require --gpu-device and accept it only if it is a
+render node in /dev/dri and no other render node there can be opened:
+then the node virglrenderer picks is the given one. The check opens
+each node, because a device cgroup decides that, not the permission
+bits. --gpu-device without the DRM capset, which nothing used, is now
+an error too.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/lib.rs         | 101 ++++++++++++++++++++++------
+ vhost-device-gpu/src/render_node.rs |  61 +++++++++++++++++
+ 2 files changed, 143 insertions(+), 19 deletions(-)
+ create mode 100644 vhost-device-gpu/src/render_node.rs
+
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 3924888..19f6919 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -13,12 +13,12 @@
+ pub mod device;
+ pub mod gpu_types;
+ pub mod protocol;
++pub mod render_node;
+ pub mod renderer;
+ 
+ use std::{
+     fmt::{Display, Formatter},
+-    fs::OpenOptions,
+-    os::{fd::OwnedFd, unix::fs::OpenOptionsExt as _},
++    os::fd::OwnedFd,
+     path::{Path, PathBuf},
+ };
+ 
+@@ -122,10 +122,22 @@ pub struct GpuConfig {
+     gpu_device_fd: Option<OwnedFd>,
+ }
+ 
+-#[derive(Debug, Default)]
++#[derive(Debug)]
+ pub struct GpuConfigBuilder {
+     capset: Option<GpuCapset>,
+     gpu_device: Option<PathBuf>,
++    /// Where the render nodes are that the renderer could open.
++    drm_dir: PathBuf,
++}
++
++impl Default for GpuConfigBuilder {
++    fn default() -> Self {
++        Self {
++            capset: None,
++            gpu_device: None,
++            drm_dir: PathBuf::from(render_node::DRM_DIR),
++        }
++    }
+ }
+ 
+ impl GpuConfigBuilder {
+@@ -154,22 +166,17 @@ impl GpuConfigBuilder {
+             check_native_only(virglrenderer_capset_size)?;
+         }
+ 
+-        let gpu_device_fd = if let Some(gpu_device) = self.gpu_device {
+-            // Open DRM device with the same flags virglrenderer uses for GBM:
+-            // - O_NOCTTY: Don't make this the controlling terminal
+-            // - O_NONBLOCK: Non-blocking I/O (required for DRM ioctls)
+-            // This fd will be duplicated and passed to virglrenderer via get_drm_fd
+-            // callback
+-            let fd = OpenOptions::new()
+-                .read(true)
+-                .write(true)
+-                .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+-                .open(&gpu_device)
+-                .map(Into::into)
+-                .map_err(|e| GpuConfigError::InvalidGpuDevice(gpu_device, e))?;
+-            Some(fd)
+-        } else {
+-            None
++        // Native contexts render on the given node and nothing else uses one.
++        let gpu_device_fd = match (capset.contains(GpuCapset::DRM), self.gpu_device) {
++            (true, Some(gpu_device)) => {
++                let file = render_node::open(&gpu_device)
++                    .map_err(|e| GpuConfigError::InvalidGpuDevice(gpu_device, e))?;
++                render_node::check_only_render_node(&self.drm_dir, &file)?;
++                Some(file.into())
++            }
++            (true, None) => return Err(GpuConfigError::NoGpuDevice),
++            (false, Some(_)) => return Err(GpuConfigError::GpuDeviceWithoutDrm),
++            (false, None) => None,
+         };
+ 
+         Ok(GpuConfig {
+@@ -191,6 +198,16 @@ pub enum GpuConfigError {
+     CrossDomainOnly,
+     #[error("Failed to open GPU device '{0}': {1}")]
+     InvalidGpuDevice(PathBuf, std::io::Error),
++    #[error("Native contexts need the GPU device that they render on")]
++    NoGpuDevice,
++    #[error("A GPU device is used only for native contexts (the drm capset)")]
++    GpuDeviceWithoutDrm,
++    #[error("Failed to read the render nodes in {0}: {1}")]
++    DrmDir(PathBuf, std::io::Error),
++    #[error("The GPU device is not a render node in {0}")]
++    NotARenderNode(PathBuf),
++    #[error("The render node {0} can be opened as well, and virglrenderer could use it")]
++    AnotherRenderNode(PathBuf),
+ }
+ 
+ impl GpuConfig {
+@@ -293,6 +310,52 @@ mod tests {
+         check_native_only(|id| u32::from(id == RUTABAGA_CAPSET_DRM) * 592).unwrap();
+     }
+ 
++    #[test]
++    #[cfg(feature = "native-contexts")]
++    fn the_gpu_device_must_be_the_only_render_node_that_opens() {
++        let dir = tempfile::tempdir().unwrap();
++        let node = |name: &str, device: &str| {
++            std::os::unix::fs::symlink(device, dir.path().join(name)).unwrap();
++        };
++        let build = |gpu_device: &str| {
++            GpuConfigBuilder {
++                drm_dir: dir.path().to_owned(),
++                ..GpuConfigBuilder::default()
++            }
++            .set_capset(GpuCapset::DRM)
++            .set_gpu_device(dir.path().join(gpu_device))
++            .build()
++        };
++        // TEST DOUBLES of render nodes: links to other character devices.
++        node("card0", "/dev/zero");
++        node("renderD130", "/nonexistent");
++        node("other", "/dev/full");
++        assert_matches!(build("other"), Err(GpuConfigError::NotARenderNode(_)));
++        node("renderD128", "/dev/null");
++        build("renderD128").unwrap();
++
++        // A second render node that opens: virglrenderer might render on it.
++        node("renderD129", "/dev/zero");
++        assert_matches!(
++            build("renderD128"),
++            Err(GpuConfigError::AnotherRenderNode(path)) if path.ends_with("renderD129")
++        );
++    }
++
++    #[test]
++    #[cfg(feature = "native-contexts")]
++    fn a_gpu_device_goes_with_native_contexts() {
++        let drm = GpuConfigBuilder::default().set_capset(GpuCapset::DRM);
++        assert_matches!(drm.build(), Err(GpuConfigError::NoGpuDevice));
++        let cross_domain = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .set_gpu_device(PathBuf::from("/dev/null"));
++        assert_matches!(
++            cross_domain.build(),
++            Err(GpuConfigError::GpuDeviceWithoutDrm)
++        );
++    }
++
+     #[test]
+     fn capset_ids_name_only_enabled_capsets() {
+         assert!(GpuCapset::DRM.contains_id(RUTABAGA_CAPSET_DRM));
+diff --git a/vhost-device-gpu/src/render_node.rs b/vhost-device-gpu/src/render_node.rs
+new file mode 100644
+index 0000000..e894fd6
+--- /dev/null
++++ b/vhost-device-gpu/src/render_node.rs
+@@ -0,0 +1,61 @@
++// Copyright 2026 Invisible Things Lab
++//
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++//! virglrenderer opens a render node by its driver's name for each native context
++//! (drmOpenWithType()), and rutabaga_gfx cannot hand it a file descriptor instead. The node that
++//! the server was given is therefore the node it renders on only if it is the one render node
++//! that the server can open.
++
++use std::{
++    fs::{self, File, OpenOptions},
++    os::unix::{
++        ffi::OsStrExt as _,
++        fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _},
++    },
++    path::Path,
++};
++
++use crate::GpuConfigError;
++
++/// Where libdrm opens render nodes.
++pub const DRM_DIR: &str = "/dev/dri";
++
++/// Opens a render node as libdrm does.
++pub fn open(path: &Path) -> std::io::Result<File> {
++    OpenOptions::new()
++        .read(true)
++        .write(true)
++        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
++        .open(path)
++}
++
++/// Checks that `device` is a render node in `dir` and that no other render node there opens.
++pub fn check_only_render_node(dir: &Path, device: &File) -> Result<(), GpuConfigError> {
++    let read_dir = |e| GpuConfigError::DrmDir(dir.to_owned(), e);
++    let device = device.metadata().map_err(read_dir)?;
++    let mut found = false;
++    for entry in fs::read_dir(dir).map_err(read_dir)? {
++        let path = entry.map_err(read_dir)?.path();
++        if !path
++            .file_name()
++            .is_some_and(|name| name.as_bytes().starts_with(b"renderD"))
++        {
++            continue;
++        }
++        // Only opening tells what the device cgroup allows; the permission bits do not.
++        let Ok(node) = open(&path) else {
++            continue;
++        };
++        let node = node.metadata().map_err(read_dir)?;
++        if !(device.file_type().is_char_device() && node.rdev() == device.rdev()) {
++            return Err(GpuConfigError::AnotherRenderNode(path));
++        }
++        found = true;
++    }
++    if found {
++        Ok(())
++    } else {
++        Err(GpuConfigError::NotARenderNode(dir.to_owned()))
++    }
++}
+-- 
+2.47.3
+

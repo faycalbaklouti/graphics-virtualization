@@ -1,0 +1,36 @@
+From 993548aa909b307911f29e7d27eb868a7cc7ecb0 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 09:00:45 +0000
+Subject: [PATCH 21/43] lend_uapi: Follow the header of the privcmd memory
+ lending series
+
+The Linux memory lending series now defines the interface in
+include/uapi/xen/privcmd.h (17a729054432, "xen/privcmd: add memory
+lending"). Its structures, op values, flag and request numbers are the
+ones that this file already used and asserts: a C program built
+against that header prints the same sizes, offsets, alignments and
+numbers. Name the header that the layout follows.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/lend_uapi.rs | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/lend_uapi.rs b/src/lend_uapi.rs
+index ee977b8..1fa64ce 100644
+--- a/src/lend_uapi.rs
++++ b/src/lend_uapi.rs
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: Apache-2.0
+ //
+-// Memory lending interface of /dev/xen/privcmd (include/uapi/xen/privcmd.h). This is a draft:
+-// the ioctl numbers and layouts are not allocated upstream.
++// Memory lending interface of /dev/xen/privcmd, as include/uapi/xen/privcmd.h of the memory lending
++// series for Linux defines it, at 17a729054432 ("xen/privcmd: add memory lending"). This is a
++// draft: the ioctl numbers and layouts are not allocated upstream.
+ //
+ // A file restricted to one domain (IOCTL_PRIVCMD_RESTRICT) opens lending into a window of that
+ // domain's guest frames with IOCTL_PRIVCMD_LEND_OPEN, which returns a new lending file. On that
+-- 
+2.47.3
+

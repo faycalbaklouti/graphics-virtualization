@@ -1,0 +1,133 @@
+From bc6a81e0535465f8f915b1525549073e4c5c1f16 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:02:50 +0000
+Subject: [PATCH 22/43] shmem: Hold the lending ioctls as a trait object
+
+ShmemHandler took the ioctls of privcmd's memory lending as a type
+parameter, so that its tests could use a test double, and code that
+holds a handler had to name that type.
+
+Hold them as a trait object instead, and let the tests of other modules
+use the test double, so that the registers of a device can be tested
+with a handler that lends without privcmd.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/shmem.rs | 32 ++++++++++++++++++--------------
+ 1 file changed, 18 insertions(+), 14 deletions(-)
+
+diff --git a/src/shmem.rs b/src/shmem.rs
+index c5f71ac..6335639 100644
+--- a/src/shmem.rs
++++ b/src/shmem.rs
+@@ -211,25 +211,29 @@ struct State {
+ 
+ /// Serves the backend's requests to lend its buffers to the guest in the shared memory regions of a
+ /// device. The window of the device is opened for lending when the handler is created.
+-pub struct ShmemHandler<L: LendIoctls = PrivcmdLending> {
++pub struct ShmemHandler {
+     window: ShmWindow,
+     layout: OnceLock<ShmLayout>,
+     // Dropped before `state`: closing the lending file takes back what is still lent before the
+     // remaining mappings go away.
+-    lending: L,
++    lending: Box<dyn LendIoctls>,
+     state: Mutex<State>,
+ }
+ 
+-impl ShmemHandler<PrivcmdLending> {
++impl ShmemHandler {
+     /// Opens `window` of domain `domid` for lending through `privcmd`, restricted to that domain.
+     /// There is no other way to give the guest the backend's buffers: without lending, this fails.
+     pub fn open(domid: u16, window: ShmWindow, privcmd: File) -> io::Result<Self> {
+         Self::with_lending(PrivcmdLending::new(privcmd), domid, window)
+     }
+-}
+ 
+-impl<L: LendIoctls> ShmemHandler<L> {
+-    fn with_lending(mut lending: L, domid: u16, window: ShmWindow) -> io::Result<Self> {
++    /// Opens `window` with `lending`: the ioctls of privcmd, or a test double of them.
++    pub(crate) fn with_lending(
++        lending: impl LendIoctls + 'static,
++        domid: u16,
++        window: ShmWindow,
++    ) -> io::Result<Self> {
++        let mut lending: Box<dyn LendIoctls> = Box::new(lending);
+         lending.lend_open(&PrivcmdLendOpen {
+             dom: domid,
+             flags: 0,
+@@ -287,7 +291,7 @@ impl<L: LendIoctls> ShmemHandler<L> {
+     }
+ }
+ 
+-impl<L: LendIoctls> VhostUserFrontendReqHandler for ShmemHandler<L> {
++impl VhostUserFrontendReqHandler for ShmemHandler {
+     fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
+         let layout = self.layout().ok_or_else(|| errno(libc::EINVAL))?;
+         let mut state = self.state.lock().unwrap();
+@@ -343,7 +347,7 @@ impl<L: LendIoctls> VhostUserFrontendReqHandler for ShmemHandler<L> {
+     }
+ }
+ 
+-impl<L: LendIoctls> ResettableReqHandler for ShmemHandler<L> {
++impl ResettableReqHandler for ShmemHandler {
+     // A new request channel belongs to a backend that knows nothing of earlier buffers.
+     fn reset(&self) {
+         let mut state = self.state.lock().unwrap();
+@@ -351,7 +355,7 @@ impl<L: LendIoctls> ResettableReqHandler for ShmemHandler<L> {
+     }
+ }
+ 
+-impl<L: LendIoctls> Drop for ShmemHandler<L> {
++impl Drop for ShmemHandler {
+     fn drop(&mut self) {
+         let mut state = self.state.lock().unwrap();
+         self.unlend_all(&mut state);
+@@ -467,7 +471,7 @@ fn free_slot(lent: &BTreeMap<(u8, u64), Lent>) -> io::Result<u32> {
+ }
+ 
+ #[cfg(test)]
+-mod tests {
++pub(crate) mod tests {
+     use super::*;
+     use crate::lend_uapi::{PRIVCMD_LEND_SLOT_ADD, PRIVCMD_LEND_SLOT_DELETE};
+     use std::ffi::CString;
+@@ -531,7 +535,7 @@ mod tests {
+     /// each call, with the mapping at the slot's address at that moment, and refuses what privcmd
+     /// refuses: a second open, an id in use, an unknown id and a delete with another field set.
+     #[derive(Clone, Default)]
+-    struct FakeLending {
++    pub(crate) struct FakeLending {
+         calls: Arc<Mutex<Vec<Call>>>,
+         /// Slot id -> address, for each slot added and not deleted.
+         slots: Arc<Mutex<BTreeMap<u32, u64>>>,
+@@ -544,7 +548,7 @@ mod tests {
+             self.calls.lock().unwrap().clone()
+         }
+ 
+-        fn live_slots(&self) -> Vec<u32> {
++        pub(crate) fn live_slots(&self) -> Vec<u32> {
+             self.slots.lock().unwrap().keys().copied().collect()
+         }
+ 
+@@ -604,7 +608,7 @@ mod tests {
+ 
+     /// A handler for a 4 MiB window at 4 GiB, with the test double: region 1 is 512 KiB at the
+     /// start of the window, region 2 one page at 2 MiB.
+-    fn handler() -> (ShmemHandler<FakeLending>, FakeLending) {
++    fn handler() -> (ShmemHandler, FakeLending) {
+         let fake = FakeLending::default();
+         let window = ShmWindow::new(0x1_0000_0000, 0x40_0000).unwrap();
+         let handler = ShmemHandler::with_lending(fake.clone(), DOMID, window).unwrap();
+@@ -613,7 +617,7 @@ mod tests {
+     }
+ 
+     /// A memfd named `name` of `pages` pages, whose byte i is i % 251.
+-    fn memfd(name: &str, pages: u64) -> File {
++    pub(crate) fn memfd(name: &str, pages: u64) -> File {
+         let name = CString::new(name).unwrap();
+         // SAFETY: memfd_create() reads the name and returns a new file descriptor, or -1.
+         let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+-- 
+2.47.3
+

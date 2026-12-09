@@ -1,0 +1,470 @@
+From cc18cedd5be82a8f5334761bae5c480f4b2545ef Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:20:45 +0000
+Subject: [PATCH 26/43] mmio: Read what the configuration lacks as 0, and fail
+ when the backend is gone
+
+An access to the configuration space went to the backend with the size
+that the guest chose, sliced from 8 bytes without a bound, and the
+vhost crate's reply of an error to a read past the end of the
+configuration, a reply of no data, leaves vhost 0.17 waiting for data
+that never comes, so the guest's access was never answered. A backend
+that went away showed nothing either.
+
+Accept accesses of 1 to 8 bytes, and send to the backend only those
+that lie within the device's configuration, whose size virtio 1.2
+gives for each type of device. The others read 0 and are dropped, as
+are reads that the backend refuses. When an access finds the backend
+gone, set DEVICE_NEEDS_RESET: the device then takes nothing but a
+reset, and a driver that set DRIVER_OK gets a configuration change
+notification, as virtio 1.2, 2.1.2 asks. A failed negotiation does the
+same when the backend is gone.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/guest.rs     |   2 +-
+ src/interrupt.rs |   9 +-
+ src/main.rs      |   2 +
+ src/mmio.rs      | 243 ++++++++++++++++++++++++++++++++++++++++-------
+ 4 files changed, 221 insertions(+), 35 deletions(-)
+
+diff --git a/src/guest.rs b/src/guest.rs
+index 5c64346..e63adbe 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -23,7 +23,7 @@ use super::{
+ 
+ /// Handles an ioreq that a vCPU of the guest waits for, with `handle` for an access to device
+ /// memory, and answers it even when `handle` fails: the vCPU waits until it is answered.
+-fn serve(ioreq: &mut ioreq, handle: impl FnOnce(&mut ioreq) -> Result<()>) {
++pub(crate) fn serve(ioreq: &mut ioreq, handle: impl FnOnce(&mut ioreq) -> Result<()>) {
+     // Memory barrier
+     fence(Ordering::SeqCst);
+ 
+diff --git a/src/interrupt.rs b/src/interrupt.rs
+index 9fa44ee..a2c8889 100644
+--- a/src/interrupt.rs
++++ b/src/interrupt.rs
+@@ -159,8 +159,13 @@ impl XenInterrupt {
+ }
+ 
+ impl VirtioInterrupt for XenInterrupt {
+-    fn trigger(&self, _int_type: VirtioInterruptType) -> IoResult<()> {
+-        Ok(())
++    fn trigger(&self, int_type: VirtioInterruptType) -> IoResult<()> {
++        // The backend signals the call eventfd for the queues itself. A configuration change
++        // notification goes to the guest the same way.
++        match int_type {
++            VirtioInterruptType::Config => self.call.write(1),
++            VirtioInterruptType::Queue(_) => Ok(()),
++        }
+     }
+ 
+     fn notifier(&self, _int_type: VirtioInterruptType) -> Option<EventFd> {
+diff --git a/src/main.rs b/src/main.rs
+index 5f68b9c..7998573 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -66,6 +66,8 @@ pub enum Error {
+     InvalidFeatureSel(u32),
+     #[error("Invalid MMIO direction {0:}")]
+     InvalidMmioDir(u8),
++    #[error("Invalid size {0} of an MMIO access")]
++    InvalidAccessSize(u32),
+     #[error("Device not supported: {0:}")]
+     XenDevNotSupported(String),
+     #[error("Xen foreign memory failure")]
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 4387233..bc9aeef 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
+ 
+ use vhost::vhost_user::message::{VhostUserProtocolFeatures, VHOST_USER_CONFIG_OFFSET};
+ use vhost_user_frontend::{
+-    ActivateError, Generic, ResettableReqHandler, VirtioDevice, VirtioInterrupt,
++    ActivateError, Generic, ResettableReqHandler, VirtioDevice, VirtioDeviceType, VirtioInterrupt,
++    VirtioInterruptType,
+ };
+ use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
+ use virtio_bindings::virtio_config::{
+@@ -18,17 +19,16 @@ use virtio_bindings::virtio_config::{
+ use virtio_bindings::virtio_mmio::{
+     VIRTIO_MMIO_CONFIG_GENERATION, VIRTIO_MMIO_DEVICE_FEATURES, VIRTIO_MMIO_DEVICE_FEATURES_SEL,
+     VIRTIO_MMIO_DEVICE_ID, VIRTIO_MMIO_DRIVER_FEATURES, VIRTIO_MMIO_DRIVER_FEATURES_SEL,
+-    VIRTIO_MMIO_INTERRUPT_ACK, VIRTIO_MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_VRING,
+-    VIRTIO_MMIO_MAGIC_VALUE, VIRTIO_MMIO_QUEUE_AVAIL_HIGH, VIRTIO_MMIO_QUEUE_AVAIL_LOW,
+-    VIRTIO_MMIO_QUEUE_DESC_HIGH, VIRTIO_MMIO_QUEUE_DESC_LOW, VIRTIO_MMIO_QUEUE_NOTIFY,
+-    VIRTIO_MMIO_QUEUE_NUM, VIRTIO_MMIO_QUEUE_NUM_MAX, VIRTIO_MMIO_QUEUE_READY,
+-    VIRTIO_MMIO_QUEUE_SEL, VIRTIO_MMIO_QUEUE_USED_HIGH, VIRTIO_MMIO_QUEUE_USED_LOW,
+-    VIRTIO_MMIO_SHM_BASE_HIGH, VIRTIO_MMIO_SHM_BASE_LOW, VIRTIO_MMIO_SHM_LEN_HIGH,
+-    VIRTIO_MMIO_SHM_LEN_LOW, VIRTIO_MMIO_SHM_SEL, VIRTIO_MMIO_STATUS, VIRTIO_MMIO_VENDOR_ID,
+-    VIRTIO_MMIO_VERSION,
++    VIRTIO_MMIO_INTERRUPT_ACK, VIRTIO_MMIO_INTERRUPT_STATUS, VIRTIO_MMIO_INT_CONFIG,
++    VIRTIO_MMIO_INT_VRING, VIRTIO_MMIO_MAGIC_VALUE, VIRTIO_MMIO_QUEUE_AVAIL_HIGH,
++    VIRTIO_MMIO_QUEUE_AVAIL_LOW, VIRTIO_MMIO_QUEUE_DESC_HIGH, VIRTIO_MMIO_QUEUE_DESC_LOW,
++    VIRTIO_MMIO_QUEUE_NOTIFY, VIRTIO_MMIO_QUEUE_NUM, VIRTIO_MMIO_QUEUE_NUM_MAX,
++    VIRTIO_MMIO_QUEUE_READY, VIRTIO_MMIO_QUEUE_SEL, VIRTIO_MMIO_QUEUE_USED_HIGH,
++    VIRTIO_MMIO_QUEUE_USED_LOW, VIRTIO_MMIO_SHM_BASE_HIGH, VIRTIO_MMIO_SHM_BASE_LOW,
++    VIRTIO_MMIO_SHM_LEN_HIGH, VIRTIO_MMIO_SHM_LEN_LOW, VIRTIO_MMIO_SHM_SEL, VIRTIO_MMIO_STATUS,
++    VIRTIO_MMIO_VENDOR_ID, VIRTIO_MMIO_VERSION,
+ };
+ use virtio_queue::{Queue, QueueT};
+-use vm_memory::ByteValued;
+ use vm_memory::{
+     guest_memory::FileOffset, GuestAddress, GuestMemoryAtomic, MmapRange, MmapRegion, MmapXenFlags,
+ };
+@@ -195,6 +195,33 @@ impl VirtQueue {
+     }
+ }
+ 
++/// The size of the configuration space of the devices of type `device_type` that the frontend
++/// supports (virtio 1.2, section 5). Nothing is past it: vhost 0.17 waits forever for the reply of
++/// a backend that answers a read there with an error.
++fn config_size(device_type: u32) -> u64 {
++    match VirtioDeviceType::from(device_type) {
++        // cols, rows, max_nr_ports, emerg_wr
++        VirtioDeviceType::Console => 12,
++        // events_read, events_clear, num_scanouts, num_capsets
++        VirtioDeviceType::Gpu => 16,
++        // select, subsel, size, reserved[5], u[128]
++        VirtioDeviceType::Input => 136,
++        // tag[36], num_request_queues
++        VirtioDeviceType::Fs => 40,
++        // ngpio, padding[2], gpio_names_size
++        VirtioDeviceType::Gpio => 8,
++        _ => 0,
++    }
++}
++
++/// The number of bytes that `ioreq` accesses: a register is at most 8 bytes wide.
++fn access_size(ioreq: &ioreq) -> Result<usize> {
++    match ioreq.size {
++        1..=8 => Ok(ioreq.size as usize),
++        size => Err(Error::InvalidAccessSize(size)),
++    }
++}
++
+ /// Whether the driver sets up a queue with a write to the register at `offset`.
+ fn is_queue_register(offset: u32) -> bool {
+     matches!(
+@@ -368,19 +395,64 @@ impl XenMmio {
+         self.vq.iter().map(|vq| &vq.kick)
+     }
+ 
+-    fn config_read(&self, ioreq: &mut ioreq, gdev: &Generic, offset: u64) -> Result<()> {
+-        let mut data: u64 = 0;
+-        gdev.read_config(offset, &mut data.as_mut_slice()[0..ioreq.size as usize]);
+-        ioreq.data = data;
++    /// Reads the device's configuration space from the backend. What cannot be read reads 0:
++    /// the configuration before the features are negotiated, past its end, or once the backend
++    /// went away.
++    fn config_read(&mut self, ioreq: &mut ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
++        ioreq.data = 0;
++        let size = access_size(ioreq)?;
++        if !self.config_reachable(dev, offset, size) {
++            return Ok(());
++        }
+ 
++        let mut data = [0u8; 8];
++        let read = dev
++            .backend()
++            .lock()
++            .unwrap()
++            .get_config(offset, &mut data[..size]);
++        match read {
++            Ok(()) => ioreq.data = u64::from_ne_bytes(data),
++            Err(e) => self.config_failed(dev, e),
++        }
+         Ok(())
+     }
+ 
+-    fn config_write(&self, ioreq: &mut ioreq, gdev: &mut Generic, offset: u64) -> Result<()> {
+-        gdev.write_config(offset, &ioreq.data.to_ne_bytes()[0..ioreq.size as usize]);
++    /// Writes the device's configuration space in the backend. What cannot be written is dropped.
++    fn config_write(&mut self, ioreq: &ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
++        let size = access_size(ioreq)?;
++        if !self.config_reachable(dev, offset, size) {
++            return Ok(());
++        }
++
++        let data = ioreq.data.to_ne_bytes();
++        let written = dev
++            .backend()
++            .lock()
++            .unwrap()
++            .set_config(offset, &data[..size]);
++        if let Err(e) = written {
++            self.config_failed(dev, e);
++        }
+         Ok(())
+     }
+ 
++    /// Whether an access of `size` bytes at `offset` goes to the backend: it must lie within the
++    /// device's configuration, and the device must not need a reset.
++    fn config_reachable(&self, dev: &dyn MmioDevice, offset: u64, size: usize) -> bool {
++        let limit = config_size(dev.backend().lock().unwrap().device_type());
++        offset + size as u64 <= limit && self.status & VIRTIO_CONFIG_S_NEEDS_RESET == 0
++    }
++
++    /// An access to the configuration failed: the backend refused it, or it is gone, and then
++    /// the device needs a reset.
++    fn config_failed(&mut self, dev: &dyn MmioDevice, e: impl std::fmt::Debug) {
++        println!("Failed to access the configuration: {:?}", e);
++        if !dev.backend().lock().unwrap().connected() {
++            self.fail(dev);
++        }
++    }
++
+     fn io_read(&self, ioreq: &mut ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
+         let gdev = dev.backend().lock().unwrap();
+         let queue = |field: fn(&VirtQueue) -> u32| queue_field(&self.vq, self.queue_sel, field);
+@@ -436,7 +508,7 @@ impl XenMmio {
+         // The queues are set up before DRIVER_OK (virtio 1.2, 3.1.1): changing one while the
+         // backend runs them is out of order.
+         if is_queue_register(offset as u32) && self.status & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
+-            self.fail();
++            self.fail(dev);
+             return Ok(());
+         }
+ 
+@@ -471,7 +543,7 @@ impl XenMmio {
+                     self.driver_features = features;
+                 }
+             }
+-            VIRTIO_MMIO_QUEUE_READY => self.write_queue_ready(ioreq.data == 1)?,
++            VIRTIO_MMIO_QUEUE_READY => self.write_queue_ready(dev, ioreq.data == 1)?,
+             VIRTIO_MMIO_QUEUE_NOTIFY => {
+                 // With ioeventfds, this is handled in the Linux kernel. Nothing to do here.
+                 if self.userspace_queue_notify {
+@@ -488,13 +560,18 @@ impl XenMmio {
+ 
+     /// Takes the bits that the driver sets in Status (virtio 1.2, 3.1.1). When the driver sets
+     /// FEATURES_OK, the features it wrote are negotiated with the backend; if that fails,
+-    /// FEATURES_OK stays clear, which tells the driver that the device does not accept them.
++    /// FEATURES_OK stays clear, which tells the driver that the device does not accept them, and
++    /// when the backend is gone, the device needs a reset.
+     fn write_status(&mut self, dev: &dyn MmioDevice, mut status: u32) {
+         let added = status & !self.status;
+         if added & VIRTIO_CONFIG_S_FEATURES_OK != 0 {
+             if let Err(e) = self.negotiate_features(dev) {
+                 println!("Refused the driver's features: {}", e);
+                 status &= !VIRTIO_CONFIG_S_FEATURES_OK;
++                if !dev.backend().lock().unwrap().connected() {
++                    self.status = status;
++                    return self.fail(dev);
++                }
+             }
+         }
+         if added & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
+@@ -504,11 +581,11 @@ impl XenMmio {
+             self.status = status;
+             let ready = self.vq.iter().all(|vq| vq.rings.is_some());
+             if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 || !ready {
+-                return self.fail();
++                return self.fail(dev);
+             }
+             if let Err(e) = self.activate_device(dev) {
+                 println!("Failed to activate the device: {}", e);
+-                return self.fail();
++                return self.fail(dev);
+             }
+             status |= VIRTIO_CONFIG_S_DRIVER_OK;
+         }
+@@ -516,15 +593,24 @@ impl XenMmio {
+     }
+ 
+     /// Sets DEVICE_NEEDS_RESET (virtio 1.2, 2.1.1): until the driver resets the device, it takes
+-    /// no other write.
+-    fn fail(&mut self) {
++    /// no other write. A driver that set DRIVER_OK learns of it from a configuration change
++    /// notification.
++    fn fail(&mut self, dev: &dyn MmioDevice) {
+         self.status |= VIRTIO_CONFIG_S_NEEDS_RESET;
++        if self.status & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
++            self.interrupt_state |= VIRTIO_MMIO_INT_CONFIG;
++            if let Some(interrupt) = dev.interrupt() {
++                if let Err(e) = interrupt.trigger(VirtioInterruptType::Config) {
++                    println!("Failed to notify the driver: {}", e);
++                }
++            }
++        }
+     }
+ 
+     /// QueueReady of the selected queue (virtio 1.2, 4.2.2): `ready` sets the queue up with the
+     /// registers that the driver wrote, and its absence takes the queue down. Each queue has its
+     /// own: the others stay as they are.
+-    fn write_queue_ready(&mut self, ready: bool) -> Result<()> {
++    fn write_queue_ready(&mut self, dev: &dyn MmioDevice, ready: bool) -> Result<()> {
+         let sel = self.queue_sel;
+         let grants = !self.foreign_mapping;
+         let features_ok = self.status & VIRTIO_CONFIG_S_FEATURES_OK != 0;
+@@ -541,7 +627,7 @@ impl XenMmio {
+         }
+         if !features_ok {
+             // Queues are set up after FEATURES_OK (virtio 1.2, 3.1.1).
+-            self.fail();
++            self.fail(dev);
+             return Ok(());
+         }
+ 
+@@ -684,11 +770,10 @@ impl XenMmio {
+ 
+         if offset >= VHOST_USER_CONFIG_OFFSET as u64 {
+             offset -= VHOST_USER_CONFIG_OFFSET as u64;
+-            let gdev = &mut dev.backend().lock().unwrap();
+ 
+             match ioreq.dir() as u32 {
+-                IOREQ_READ => self.config_read(ioreq, gdev, offset),
+-                IOREQ_WRITE => self.config_write(ioreq, gdev, offset),
++                IOREQ_READ => self.config_read(ioreq, dev, offset),
++                IOREQ_WRITE => self.config_write(ioreq, dev, offset),
+                 _ => Err(Error::InvalidMmioDir(ioreq.dir())),
+             }
+         } else {
+@@ -704,16 +789,18 @@ impl XenMmio {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::fake_vu::{FakeGpu, Options};
++    use crate::fake_vu::{FakeGpu, Options, CONFIG};
++    use crate::guest::serve;
+     use crate::shmem::tests::{memfd, FakeLending as FakeLendIoctls};
+     use crate::shmem::ShmWindow;
+     use seccompiler::SeccompAction;
++    use std::sync::atomic::{AtomicUsize, Ordering};
+     use vhost_user_frontend::{VhostUserConfig, VirtioDeviceType, VirtioInterruptType};
+     use virtio_bindings::virtio_config::{
+         VIRTIO_CONFIG_S_ACKNOWLEDGE, VIRTIO_CONFIG_S_DRIVER, VIRTIO_CONFIG_S_DRIVER_OK,
+         VIRTIO_CONFIG_S_FEATURES_OK,
+     };
+-    use xen_bindings::bindings::IOREQ_TYPE_COPY;
++    use xen_bindings::bindings::{IOREQ_TYPE_COPY, STATE_IORESP_READY};
+ 
+     fn queues(n: usize) -> Vec<VirtQueue> {
+         (0..n)
+@@ -927,13 +1014,17 @@ mod tests {
+     const ADDR: u64 = 0xfe00_0000;
+     const DOMID: u16 = 7;
+ 
+-    /// TEST DOUBLE of the interrupt of a device.
++    /// TEST DOUBLE of the interrupt of a device, which counts configuration change notifications.
+     struct TestInterrupt {
+         call: EventFd,
++        configs: AtomicUsize,
+     }
+ 
+     impl VirtioInterrupt for TestInterrupt {
+-        fn trigger(&self, _: VirtioInterruptType) -> std::io::Result<()> {
++        fn trigger(&self, int_type: VirtioInterruptType) -> std::io::Result<()> {
++            if matches!(int_type, VirtioInterruptType::Config) {
++                self.configs.fetch_add(1, Ordering::SeqCst);
++            }
+             Ok(())
+         }
+ 
+@@ -972,6 +1063,7 @@ mod tests {
+                 lending,
+                 interrupt: Arc::new(TestInterrupt {
+                     call: EventFd::new(EFD_NONBLOCK).unwrap(),
++                    configs: AtomicUsize::new(0),
+                 }),
+             }
+         }
+@@ -1187,6 +1279,93 @@ mod tests {
+         assert_ne!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
+     }
+ 
++    /// Reads `size` bytes at `offset` of the configuration space as the guest's thread serves
++    /// an access, which it must answer.
++    fn config(mmio: &mut XenMmio, dev: &TestDevice, offset: u32, size: u32) -> u64 {
++        let mut req = ioreq_at(VHOST_USER_CONFIG_OFFSET + offset, IOREQ_READ, size, !0);
++        serve(&mut req, |req| mmio.io_event(req, dev));
++        assert_eq!(req.state(), STATE_IORESP_READY as u8);
++        req.data
++    }
++
++    /// Runs `test` in a thread of its own, and fails when it does not end within 30 s: an access
++    /// of the guest that is never answered would hang the test otherwise.
++    fn answered(test: impl FnOnce() + Send + 'static) {
++        let (done, ended) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            test();
++            let _ = done.send(());
++        });
++        let ended = ended.recv_timeout(std::time::Duration::from_secs(30));
++        assert_eq!(
++            ended,
++            Ok(()),
++            "the test failed or an access was never answered"
++        );
++    }
++
++    #[test]
++    fn configuration_that_cannot_be_read_reads_zero() {
++        answered(|| {
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, None);
++            let mut mmio = dev.mmio();
++
++            // Before the features are negotiated.
++            assert_eq!(config(&mut mmio, &dev, 0, 4), 0);
++            negotiate(&mut mmio, &dev);
++            let known = u32::from_ne_bytes([CONFIG[12], CONFIG[13], CONFIG[14], CONFIG[15]]);
++            assert_eq!(config(&mut mmio, &dev, 12, 4), u64::from(known));
++            // Past the end of the configuration, across it, and wider than a register.
++            assert_eq!(config(&mut mmio, &dev, 0x10, 4), 0);
++            assert_eq!(config(&mut mmio, &dev, 14, 4), 0);
++            assert_eq!(config(&mut mmio, &dev, 0, 16), 0);
++            let mut req = ioreq_at(VHOST_USER_CONFIG_OFFSET + 0x10, IOREQ_WRITE, 4, 0);
++            serve(&mut req, |req| mmio.io_event(req, &dev));
++            assert_eq!(req.state(), STATE_IORESP_READY as u8);
++
++            // Only the read inside the configuration reached the backend, which is still there.
++            let reads: Vec<u64> = gpu
++                .requests()
++                .iter()
++                .filter(|request| request.name == "GET_CONFIG")
++                .map(|request| request.arg)
++                .collect();
++            assert_eq!(reads, [12]);
++            assert_eq!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++        });
++    }
++
++    #[test]
++    fn a_backend_that_went_away_makes_the_device_need_a_reset() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++        negotiate(&mut mmio, &dev);
++        set_up_queue(&mut mmio, &dev, 0);
++        set_up_queue(&mut mmio, &dev, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++
++        gpu.disconnect();
++        assert_eq!(config(&mut mmio, &dev, 0, 4), 0);
++        let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++        assert_eq!(status(&mut mmio, &dev), needs_reset);
++        // The driver learns of it from a configuration change notification.
++        let interrupt = read(&mut mmio, &dev, VIRTIO_MMIO_INTERRUPT_STATUS);
++        assert_ne!(interrupt & VIRTIO_MMIO_INT_CONFIG, 0);
++        assert_eq!(dev.interrupt.configs.load(Ordering::SeqCst), 1);
++        // The device takes nothing but a reset, which still works on the guest's side.
++        write(
++            &mut mmio,
++            &dev,
++            VIRTIO_MMIO_STATUS,
++            VIRTIO_CONFIG_S_ACKNOWLEDGE,
++        );
++        assert_eq!(status(&mut mmio, &dev), needs_reset);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++        assert_eq!(status(&mut mmio, &dev), 0);
++    }
++
+     #[test]
+     fn the_backend_gets_its_request_channel_before_any_ring_is_enabled() {
+         let gpu = FakeGpu::start(Options::default());
+-- 
+2.47.3
+

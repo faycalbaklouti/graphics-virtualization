@@ -1,0 +1,92 @@
+From ce881a3b90ad2cfdd5e55e52d1694011e9515186 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 15:13:32 +0000
+Subject: [PATCH 06/43] frontend: Do not panic on a device that was never set
+ up
+
+Setting up a device fails when its domain is destroyed before the guest
+connects the device, for example when the toolstack refuses to start
+the domain. Only the thread that set up the device panics, and a guest
+created for it stays in the list without the device. When the toolstack
+then deletes the backend directory, remove_device() does not find the
+guest or the device and panics while it holds the lock on all guests.
+That poisons the lock, so every later device of every domain fails to
+set up until the daemon is restarted.
+
+Ignore the removal of a guest or device that is not set up.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/frontend.rs | 22 +++++++++++++++++++++-
+ src/guest.rs    | 11 +++++++----
+ 2 files changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/src/frontend.rs b/src/frontend.rs
+index 30d11c3..c1856ca 100644
+--- a/src/frontend.rs
++++ b/src/frontend.rs
+@@ -44,7 +44,11 @@ impl FrontendGuests {
+     }
+ 
+     fn remove_device(&mut self, fe_domid: u16, dev_id: u32) {
+-        let guest = self.find_guest(fe_domid).unwrap();
++        // Setup fails, for example, when the domain is destroyed before its device connected.
++        let guest = match self.find_guest(fe_domid) {
++            Some(guest) => guest,
++            None => return,
++        };
+         guest.remove_device(dev_id);
+ 
+         if guest.is_empty() {
+@@ -95,3 +99,19 @@ impl Drop for XenFrontend {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn removing_a_device_that_was_not_set_up_keeps_the_frontend_usable() {
++        let frontend = XenFrontend::new().unwrap();
++        let f = frontend.clone();
++
++        // What the main loop does when the backend directory of a device whose setup failed is
++        // removed.
++        assert!(thread::spawn(move || f.remove_device(5, 0)).join().is_ok());
++        assert!(frontend.guests.lock().is_ok());
++    }
++}
+diff --git a/src/guest.rs b/src/guest.rs
+index be3cf26..16ace51 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -28,9 +28,9 @@ impl GuestDevices {
+         self.0.push(dev);
+     }
+ 
+-    fn remove(&mut self, dev_id: u32) -> Arc<XenDevice> {
+-        self.0
+-            .remove(self.0.iter().position(|dev| dev.dev_id == dev_id).unwrap())
++    fn remove(&mut self, dev_id: u32) -> Option<Arc<XenDevice>> {
++        let index = self.0.iter().position(|dev| dev.dev_id == dev_id)?;
++        Some(self.0.remove(index))
+     }
+ 
+     fn io_event(&self, ioreq: &mut ioreq) -> Result<()> {
+@@ -99,7 +99,10 @@ impl XenGuest {
+     }
+ 
+     pub fn remove_device(&self, dev_id: u32) {
+-        let dev = self.devices.lock().unwrap().remove(dev_id);
++        let dev = match self.devices.lock().unwrap().remove(dev_id) {
++            Some(dev) => dev,
++            None => return,
++        };
+ 
+         println!("Removed device {} / {}", self.fe_domid, dev_id);
+         dev.exit();
+-- 
+2.47.3
+

@@ -1,0 +1,186 @@
+From 286f1c75c2eea2202de69e7f25c1359624dcb5aa Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:39:28 +0000
+Subject: [PATCH 42/43] mmio: Test that a device that goes away without a reset
+ ends its activation
+
+Test both ways that a device goes away without a reset: it is dropped,
+or the frontend ends on an error of Xen Store, which drops the devices
+without tearing them down. Either way, no grant mapping stays, and the
+thread of the activation ends, also while it waits for the rest of a
+request of the backend.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/main.rs |   6 +--
+ src/mmio.rs | 118 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 121 insertions(+), 3 deletions(-)
+
+diff --git a/src/main.rs b/src/main.rs
+index 70edc24..99caf1c 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -330,7 +330,7 @@ mod tests {
+ 
+     /// Devices `devices` of domain 5, as the toolstack creates them before it starts the
+     /// frontend, with the guest still paused.
+-    fn domain(store: &FakeStore, devices: &[u32]) {
++    pub(crate) fn domain(store: &FakeStore, devices: &[u32]) {
+         for &dev_id in devices {
+             let be = backend_dir(5, dev_id);
+             let fe = format!("/local/domain/5/device/virtio-mmio/{}", dev_id);
+@@ -361,11 +361,11 @@ mod tests {
+         (readiness, result)
+     }
+ 
+-    fn state(dev_id: u32) -> String {
++    pub(crate) fn state(dev_id: u32) -> String {
+         format!("{}/state", backend_dir(5, dev_id))
+     }
+ 
+-    fn guest_state(dev_id: u32) -> String {
++    pub(crate) fn guest_state(dev_id: u32) -> String {
+         format!("/local/domain/5/device/virtio-mmio/{}/state", dev_id)
+     }
+ 
+diff --git a/src/mmio.rs b/src/mmio.rs
+index d063fc6..013ff75 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -867,10 +867,14 @@ impl XenMmio {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::device::DeviceConfig;
+     use crate::fake_vu::{gpu_protocol_features, FakeGpu, Options, CONFIG};
++    use crate::fake_xs::FakeStore;
++    use crate::frontend::{Platform, XenFrontend};
+     use crate::guest::serve;
+     use crate::shmem::tests::{memfd, FakeLending as FakeLendIoctls};
+     use crate::shmem::ShmWindow;
++    use crate::xs::XsConnection;
+     use seccompiler::SeccompAction;
+     use std::sync::atomic::{AtomicUsize, Ordering};
+     use std::time::Instant;
+@@ -2196,4 +2200,118 @@ mod tests {
+             }
+         });
+     }
++
++    #[test]
++    fn dropping_an_active_device_ends_its_activation() {
++        answered(|| {
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            // The thread of the activation waits for the rest of a request of the backend.
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            gpu.send_half_request().unwrap();
++            assert_ne!(dev.mapped_grants(), 0);
++            let interrupt = dev.interrupt.clone();
++            let grants = dev.grants.clone();
++            // The device goes away without a reset, as when the frontend fails.
++            let started = Instant::now();
++            drop(mmio);
++            drop(dev);
++            let took = started.elapsed();
++            assert!(took < REPLY_DEADLINE / 2, "the drop took {:?}", took);
++            // Nothing of the guest stays mapped, and the thread of the activation, which held
++            // the device's interrupt, ended.
++            assert_eq!(mapped_memfds(&grants), 0);
++            assert_eq!(Arc::strong_count(&interrupt), 1);
++        });
++    }
++
++    /// TEST DOUBLE of the Xen side of the frontend whose devices are TestDevices on the backend
++    /// `gpu`, which lend through `lending`. It hands each device that a guest connected to over
++    /// `devices`. No Xen takes part.
++    struct GpuPlatform {
++        gpu: Arc<FakeGpu>,
++        lending: FakeLendIoctls,
++        devices: Mutex<std::sync::mpsc::Sender<Arc<GpuDevice>>>,
++    }
++
++    struct GpuDevice {
++        dev: TestDevice,
++        mmio: Mutex<XenMmio>,
++    }
++
++    impl Platform for GpuPlatform {
++        type Guest = u16;
++        type Host = TestDevice;
++        type Device = GpuDevice;
++
++        fn new_guest(&self, fe_domid: u16) -> Result<Arc<u16>> {
++            Ok(Arc::new(fe_domid))
++        }
++
++        fn exit_guest(&self, _: &u16) {}
++
++        fn host_side(&self, _: &Arc<u16>, _: &DeviceConfig) -> Result<TestDevice> {
++            Ok(TestDevice::new(&self.gpu, Some(&self.lending)))
++        }
++
++        fn guest_side(&self, host: TestDevice, _: u32) -> Result<Arc<GpuDevice>> {
++            let mmio = Mutex::new(host.mmio());
++            let dev = Arc::new(GpuDevice { dev: host, mmio });
++            let _ = self.devices.lock().unwrap().send(dev.clone());
++            Ok(dev)
++        }
++
++        fn start(&self, _: &Arc<GpuDevice>) -> Result<()> {
++            Ok(())
++        }
++
++        fn exit_device(&self, dev: &GpuDevice) {
++            // As XenDevice::exit() does it.
++            dev.dev.gdev.lock().unwrap().reset();
++            dev.dev.gdev.lock().unwrap().shutdown();
++        }
++    }
++
++    #[test]
++    fn a_frontend_that_loses_xen_store_ends_the_activations_of_its_devices() {
++        answered(|| {
++            let store = FakeStore::new();
++            crate::tests::domain(&store, &[0]);
++            let gpu = Arc::new(FakeGpu::start(Options::default()));
++            let (devices, device) = std::sync::mpsc::channel();
++            let platform = GpuPlatform {
++                gpu: gpu.clone(),
++                lending: FakeLendIoctls::default(),
++                devices: Mutex::new(devices),
++            };
++            let xs = XsConnection::from_stream(store.connect()).unwrap();
++            let frontend = XenFrontend::new(platform, xs);
++            let (done, result) = std::sync::mpsc::channel();
++            std::thread::spawn(move || {
++                let res = crate::serve_domain(&frontend, 5, || Ok(()));
++                // As main() returns: the frontend goes away with its devices.
++                drop(frontend);
++                let _ = done.send(res);
++            });
++            store.write(&crate::tests::guest_state(0), "3");
++            let dev = device.recv_timeout(TIMEOUT).unwrap();
++            assert!(store.wait_for(&crate::tests::state(0), Some("4"), TIMEOUT));
++            set_up(&mut dev.mmio.lock().unwrap(), &dev.dev);
++            assert_ne!(dev.dev.mapped_grants(), 0);
++            // The thread of the activation waits for the rest of a request of the backend.
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            gpu.send_half_request().unwrap();
++            let interrupt = dev.dev.interrupt.clone();
++            let grants = dev.dev.grants.clone();
++            drop(dev);
++            // Xen Store fails: the frontend ends without tearing its devices down.
++            store.half_close();
++            assert!(result.recv_timeout(TIMEOUT).unwrap().is_err());
++            assert_eq!(mapped_memfds(&grants), 0);
++            assert_eq!(Arc::strong_count(&interrupt), 1);
++        });
++    }
+ }
+-- 
+2.47.3
+

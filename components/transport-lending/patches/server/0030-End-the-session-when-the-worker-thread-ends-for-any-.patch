@@ -1,0 +1,184 @@
+From 84500221b68691b1550a49119eba751470e234df Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:47:52 +0000
+Subject: [PATCH 30/35] End the session when the worker thread ends for any
+ reason
+
+The session ended when handle_event() failed, but the worker thread
+could end elsewhere: in vhost-user-backend's event loop, by a panic, or
+by its exit event. A reset or a start then waited forever for an answer
+from a thread that no longer runs.
+
+vhost-user-backend now reports every end of a worker thread with
+worker_ended(). Mark the worker ended there, wake whoever waits for it
+with an error, and end the session, so that the server exits with
+status 1; unless the server stopped the worker itself once the session
+was over.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs | 121 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 119 insertions(+), 2 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 77bdbda..1c37621 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -49,7 +49,7 @@ use std::{
+         self,
+         atomic::{AtomicBool, Ordering},
+         mpsc::{sync_channel, SyncSender},
+-        Arc, Mutex,
++        Arc, Mutex, PoisonError,
+     },
+     time::Duration,
+ };
+@@ -305,8 +305,10 @@ pub struct VhostUserGpuBackend {
+ struct WorkerAnswer {
+     /// Where the worker reports the outcome of the event that it was sent.
+     waiting: Option<SyncSender<IoResult<()>>>,
+-    /// The worker thread ended after an error: nobody would answer.
++    /// The worker thread ended: nobody would answer.
+     ended: bool,
++    /// The server stopped the worker thread itself, which ends no session.
++    stopped: bool,
+ }
+ 
+ impl VhostUserGpuBackend {
+@@ -367,6 +369,7 @@ impl VhostUserGpuBackend {
+ 
+     /// Ends the worker threads, as VhostUserDaemon::serve() does once the frontend is gone.
+     pub fn stop_workers(&self) {
++        self.answer.lock().unwrap().stopped = true;
+         if let Err(e) = self.exit_notifier.notify() {
+             warn!("Failed to stop the worker threads: {e}");
+         }
+@@ -965,6 +968,26 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         buf[offset..offset + size].to_vec()
+     }
+ 
++    fn worker_ended(&self, _thread_index: usize) {
++        // A panic that ends the thread may leave the lock poisoned.
++        let mut worker = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
++        if worker.ended {
++            // An error ended it, and ended the session.
++            return;
++        }
++        worker.ended = true;
++        // A reset that waits for the worker gets an error now.
++        worker.waiting = None;
++        let stopped = worker.stopped;
++        drop(worker);
++        if !stopped {
++            // The frontend must not wait for a device that no longer works: the server exits.
++            error!("The worker thread ended");
++            let error = io::Error::other("The worker thread ended");
++            self.session.end(SessionEnd::WorkerEnded(error));
++        }
++    }
++
+     fn exit_event(&self, _thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
+         let consumer = self.exit_consumer.try_clone().ok()?;
+         let notifier = self.exit_notifier.try_clone().ok()?;
+@@ -1494,4 +1517,98 @@ mod tests {
+             "{pending} commands wait for their fence on a ring of {SIZE}"
+         );
+     }
++
++    /// The worker thread stops, here with its exit event when the daemon that runs it is dropped,
++    /// while its epoll handler stays, as it stays in a server whose worker ended: a reset after
++    /// that does not wait for the worker, and ends the session.
++    #[test]
++    fn a_reset_after_the_worker_stopped_ends_the_session_instead_of_waiting() {
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::new());
++        let daemon =
++            vhost_user_backend::VhostUserDaemon::new("test".to_string(), dev.clone(), mem).unwrap();
++        let handlers = daemon.get_epoll_handlers();
++        dev.set_epoll_handler(&handlers);
++        // Sends the worker its exit event and waits for it to end.
++        drop(daemon);
++        let (reset, done) = std::sync::mpsc::channel();
++        let resetting = dev.clone();
++        thread::spawn(move || {
++            resetting.reset_device();
++            reset.send(()).unwrap();
++        });
++        let waited = done.recv_timeout(Duration::from_secs(10));
++        assert!(waited.is_ok(), "the reset waits for a worker that stopped");
++        assert!(dev.session_end().is_some());
++    }
++
++    /// A reset waits for the worker thread, which ends before it handled the reset: when
++    /// vhost-user-backend reports that the worker ended, the reset gets an error and the session
++    /// ends. The epoll handler is another device's, whose worker thread is stopped already, so
++    /// that nothing handles the reset.
++    #[test]
++    fn a_worker_that_ends_while_a_reset_waits_ends_the_reset_and_the_session() {
++        let config = || {
++            GpuConfigBuilder::default()
++                .set_capset(GpuCapset::CROSS_DOMAIN)
++                .build()
++                .unwrap()
++        };
++        let dev = VhostUserGpuBackend::new(config()).unwrap();
++        let other = VhostUserGpuBackend::new(config()).unwrap();
++        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::new());
++        let daemon =
++            vhost_user_backend::VhostUserDaemon::new("test".to_string(), other.clone(), mem)
++                .unwrap();
++        let handlers = daemon.get_epoll_handlers();
++        dev.set_epoll_handler(&handlers);
++        drop(daemon);
++        // The stopped worker left its exit event set: once it is read, only the reset's event
++        // makes the epoll handler readable.
++        let (exit, _) = other.exit_event(0).unwrap();
++        exit.consume().unwrap();
++        let mut sent = libc::pollfd {
++            fd: handlers[0].as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        // SAFETY: poll() reads and writes the one pollfd, which outlives the call.
++        let ready = unsafe { libc::poll(&mut sent, 1, 0) };
++        assert_eq!(ready, 0, "the epoll handler has an event before the reset");
++        let (reset, done) = std::sync::mpsc::channel();
++        let resetting = dev.clone();
++        thread::spawn(move || {
++            resetting.reset_device();
++            reset.send(()).unwrap();
++        });
++        // The reset waits once it has sent the worker its event.
++        // SAFETY: as above.
++        assert_eq!(unsafe { libc::poll(&mut sent, 1, 10_000) }, 1);
++        assert!(done.try_recv().is_err(), "the reset did not wait");
++        dev.worker_ended(0);
++        let waited = done.recv_timeout(Duration::from_secs(10));
++        assert!(waited.is_ok(), "the reset still waits for the worker");
++        let ended = dev.session_end();
++        assert!(
++            matches!(ended, Some(SessionEnd::WorkerEnded(_))),
++            "{ended:?}"
++        );
++    }
++
++    /// The worker threads that the server stops, once the session is over, end no session.
++    #[test]
++    fn a_worker_that_the_server_stopped_ends_no_session() {
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        dev.stop_workers();
++        dev.worker_ended(0);
++        assert!(dev.session_end().is_none());
++    }
+ }
+-- 
+2.47.3
+

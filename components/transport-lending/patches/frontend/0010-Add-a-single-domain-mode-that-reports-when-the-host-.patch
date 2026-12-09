@@ -1,0 +1,498 @@
+From b50baccaa351f0914fa8c1acae59fd156ee5c14a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:03:07 +0000
+Subject: [PATCH 10/43] Add a single-domain mode that reports when the host
+ side is ready
+
+A toolstack that starts one frontend per domain needs to know when the
+frontend is ready to serve the domain's devices, before it lets the
+guest run. It cannot wait for the guest to connect: the guest is
+paused until then.
+
+Add --domid. The frontend then serves only the devices of that domain,
+which must exist when it starts, and watches only that domain's
+backend directory. Each device first sets up what does not need the
+guest: it reads what the toolstack wrote for it, opens lending into
+its shared memory window and connects to its backend. Once every
+device got that far, the frontend tells the service manager with
+READY=1, as sd_notify(3) does; if a device cannot get that far, the
+frontend exits with an error instead. Then the devices wait for the
+guest. A device whose directory is written again is not set up a
+second time, and the frontend exits when the last device of the
+domain is removed.
+
+Without --domid, each device also connects to its backend before it
+waits for the guest, without holding the lock on the device table, and
+a guest whose only device failed to set up no longer keeps its ioreq
+server. The arguments are parsed before anything is done to Xen, so
+--help no longer touches XenStore.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ README.md       |  13 +++-
+ src/device.rs   |  70 ++++++++++++-------
+ src/frontend.rs |  23 +++++--
+ src/guest.rs    |   8 ++-
+ src/main.rs     | 178 +++++++++++++++++++++++++++++++++++++++++++++++-
+ src/xs.rs       |  11 ++-
+ 6 files changed, 267 insertions(+), 36 deletions(-)
+
+diff --git a/README.md b/README.md
+index 3656a31..3fb5625 100644
+--- a/README.md
++++ b/README.md
+@@ -30,8 +30,8 @@ This is only tested for `AARCH64` currently.
+ 
+   ```
+ 
+-  xen-vhost-frontend accepts three arguments as of now, "socket-path",
+-  "foreign-mapping" and "per-domain-sockets".
++  xen-vhost-frontend accepts four arguments as of now, "socket-path",
++  "foreign-mapping", "per-domain-sockets" and "domid".
+ 
+   "socket-path" is the path where the socket will be present. xen-vhost-frontend
+   looks for a socket named in following format at this path:
+@@ -50,6 +50,15 @@ This is only tested for `AARCH64` currently.
+   started for one particular guest and device. There is no fallback to the
+   "<device-name>.sock<N>" name.
+ 
++  "domid" takes a domain ID. With it, xen-vhost-frontend serves only the
++  devices of that domain, which the toolstack must have created before it
++  starts: one frontend process per domain. Once each device is set up on the
++  host side, that is lending into its shared memory window and the connection
++  to its backend, it tells the service manager, as sd_notify(3) does with
++  "READY=1" to $NOTIFY_SOCKET, before the guest connects. If a device cannot be
++  set up that far, it exits with an error instead. It exits when the last
++  device of the domain is removed.
++
+   "foreign-mapping" is of boolean type. If present, the memory regions created
+   by xen-vhost-frontend will be of type xen-foreign memory, which maps the
+   entire guest space in advance. With this, the guest configurations should
+diff --git a/src/device.rs b/src/device.rs
+index 299b75b..2665f03 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -46,6 +46,11 @@ struct DeviceArgs {
+     /// using the frontend domain and device IDs instead of discovery order.
+     #[clap(long)]
+     per_domain_sockets: bool,
++    /// Serve only the devices of this domain, which must exist already, tell
++    /// the service manager when they are ready on the host side, and exit
++    /// when the last one is removed.
++    #[clap(long)]
++    domid: Option<u16>,
+ }
+ 
+ struct DeviceInfo {
+@@ -94,6 +99,11 @@ lazy_static! {
+     static ref DEVICE_ARGS: DeviceArgs = DeviceArgs::parse();
+ }
+ 
++/// The domain given with --domid. Parses the arguments, and answers --help, on its first call.
++pub fn single_domain() -> Option<u16> {
++    DEVICE_ARGS.domid
++}
++
+ pub struct XenDevice {
+     pub gdev: Mutex<Generic>,
+     pub mmio: Mutex<XenMmio>,
+@@ -110,12 +120,15 @@ pub struct XenDevice {
+ }
+ 
+ impl XenDevice {
+-    pub fn new(dev_id: u32, guest: Arc<XenGuest>) -> Result<Arc<Self>> {
++    /// Sets up device `dev_id` of `guest`. First the host side, which does not need the guest:
++    /// what the toolstack wrote for the device, lending into its shared memory window, and the
++    /// connection to its backend. Then `host_ready` is called, and the device waits for the
++    /// guest to connect.
++    pub fn new(dev_id: u32, guest: Arc<XenGuest>, host_ready: impl FnOnce()) -> Result<Arc<Self>> {
+         let mut xsh = XsHandle::new()?;
+-        let (be, fe) = xsh.connect_dom(dev_id, guest.fe_domid)?;
++        let be = format!("{}/{}/{}", BACKEND_PATH, guest.fe_domid, dev_id);
+ 
+-        let dev_dir = format!("{}/{}/{}", BACKEND_PATH, guest.fe_domid, dev_id);
+-        let compatible = xsh.read_str(&dev_dir, "type")?;
++        let compatible = xsh.read_str(&be, "type")?;
+         let addr = xsh.read_int(&be, "base")? as u64;
+         // A device with a shared memory window gets the backend's buffers only by lending:
+         // without it, the device is not set up.
+@@ -125,30 +138,29 @@ impl XenDevice {
+             )),
+             None => None,
+         };
+-        let irq = xsh.read_int(&fe, "event-channel")? as u32;
+-
+-        let mut xec = XenEventChannel::new()?;
+-        let local_evtch = xec.just_bind(guest.fe_domid, irq)?;
+-
+-        let mut devices = DEVICES.lock().unwrap();
+-        let dev = devices
+-            .get_mut(&compatible)
+-            .ok_or(Error::XenDevNotSupported(compatible))?;
+ 
+-        let device_type = VirtioDeviceType::from(dev.name);
+-        let (num, size) = device_type.queue_num_and_size();
+-
+-        let vu_cfg = VhostUserConfig {
+-            socket: dev.socket(&DEVICE_ARGS, guest.fe_domid, dev_id),
+-            num_queues: num,
+-            queue_size: size as u16,
++        let (vu_cfg, device_type) = {
++            let mut devices = DEVICES.lock().unwrap();
++            let dev = devices
++                .get_mut(&compatible)
++                .ok_or(Error::XenDevNotSupported(compatible))?;
++
++            let device_type = VirtioDeviceType::from(dev.name);
++            let (num, size) = device_type.queue_num_and_size();
++
++            let vu_cfg = VhostUserConfig {
++                socket: dev.socket(&DEVICE_ARGS, guest.fe_domid, dev_id),
++                num_queues: num,
++                queue_size: size as u16,
++            };
++
++            println!(
++                "Connecting to {} device backend over {} socket..",
++                dev.name, vu_cfg.socket
++            );
++            (vu_cfg, device_type)
+         };
+ 
+-        println!(
+-            "Connecting to {} device backend over {} socket..",
+-            dev.name, vu_cfg.socket
+-        );
+-
+         let gdev = Generic::new(
+             vu_cfg,
+             SeccompAction::Allow,
+@@ -157,6 +169,14 @@ impl XenDevice {
+         )
+         .map_err(Error::VhostFrontendError)?;
+ 
++        host_ready();
++
++        let (_, fe) = xsh.connect_dom(dev_id, guest.fe_domid)?;
++        let irq = xsh.read_int(&fe, "event-channel")? as u32;
++
++        let mut xec = XenEventChannel::new()?;
++        let local_evtch = xec.just_bind(guest.fe_domid, irq)?;
++
+         let mmio = XenMmio::new(
+             &gdev,
+             guest.clone(),
+diff --git a/src/frontend.rs b/src/frontend.rs
+index c1856ca..5ea0ef3 100644
+--- a/src/frontend.rs
++++ b/src/frontend.rs
+@@ -34,13 +34,23 @@ impl FrontendGuests {
+             .exit()
+     }
+ 
+-    fn add_device(&mut self, fe_domid: u16, dev_id: u32) -> Result<Arc<XenDevice>> {
++    fn add_device(
++        &mut self,
++        fe_domid: u16,
++        dev_id: u32,
++        host_ready: impl FnOnce(),
++    ) -> Result<Arc<XenDevice>> {
+         let guest = match self.find_guest(fe_domid) {
+             Some(guest) => guest,
+             None => self.add_guest(fe_domid)?,
+         };
+ 
+-        guest.add_device(dev_id)
++        let dev = guest.clone().add_device(dev_id, host_ready);
++        // Without a device, the guest would keep its ioreq server, for a domain that may be gone.
++        if dev.is_err() && guest.is_empty() {
++            self.remove_guest(fe_domid);
++        }
++        dev
+     }
+ 
+     fn remove_device(&mut self, fe_domid: u16, dev_id: u32) {
+@@ -70,13 +80,18 @@ impl XenFrontend {
+         }))
+     }
+ 
+-    pub fn add_device(&self, fe_domid: u16, dev_id: u32) -> Result<()> {
++    /// Sets up device `dev_id` of domain `fe_domid`, calling `host_ready` once its host side is.
++    pub fn add_device(&self, fe_domid: u16, dev_id: u32, host_ready: impl FnOnce()) -> Result<()> {
+         // TODO: We need some sign that all devid subdirs are already written to
+         // Xenstore, so it's time to parse them. This delay although works, doesn't
+         // guarantee that.
+         thread::sleep(std::time::Duration::from_millis(400));
+ 
+-        let dev = self.guests.lock().unwrap().add_device(fe_domid, dev_id)?;
++        let dev = self
++            .guests
++            .lock()
++            .unwrap()
++            .add_device(fe_domid, dev_id, host_ready)?;
+ 
+         // Device is ready to accept ioreq() updates now, lets enable that.
+         dev.setup_ioreq()?;
+diff --git a/src/guest.rs b/src/guest.rs
+index 16ace51..d287140 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -90,8 +90,12 @@ impl XenGuest {
+         Ok(guest)
+     }
+ 
+-    pub fn add_device(self: Arc<Self>, dev_id: u32) -> Result<Arc<XenDevice>> {
+-        let dev = XenDevice::new(dev_id, self.clone())?;
++    pub fn add_device(
++        self: Arc<Self>,
++        dev_id: u32,
++        host_ready: impl FnOnce(),
++    ) -> Result<Arc<XenDevice>> {
++        let dev = XenDevice::new(dev_id, self.clone(), host_ready)?;
+         self.devices.lock().unwrap().push(dev.clone());
+ 
+         println!("Created device {} / {}", self.fe_domid, dev_id);
+diff --git a/src/main.rs b/src/main.rs
+index 5a20587..0565aa2 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -18,7 +18,24 @@ mod xec;
+ mod xfm;
+ mod xs;
+ 
+-use std::{io, num::ParseIntError, str, thread::Builder};
++use std::{
++    cell::Cell,
++    collections::BTreeSet,
++    env,
++    ffi::OsStr,
++    io,
++    num::ParseIntError,
++    os::{
++        linux::net::SocketAddrExt,
++        unix::{
++            ffi::OsStrExt,
++            net::{SocketAddr, UnixDatagram},
++        },
++    },
++    str,
++    sync::{mpsc, Arc},
++    thread::Builder,
++};
+ 
+ use frontend::XenFrontend;
+ use xs::XsHandle;
+@@ -73,11 +90,28 @@ pub enum Error {
+     InvalidShmWindow(Option<String>, Option<String>),
+     #[error("Failed to open the shared memory window for lending: {0:?}")]
+     MemoryLending(io::Error),
++    #[error("Domain {0} has no virtio device")]
++    NoDevices(u16),
++    #[error("Failed to set up device {1} of domain {0}: {2}")]
++    DeviceSetup(u16, u32, String),
++    #[error("Failed to notify the service manager: {0:?}")]
++    Notify(io::Error),
+ }
+ 
+ fn main() -> Result<()> {
++    // Parses the arguments, and answers --help, before anything is done to Xen.
++    let domid = device::single_domain();
+     let frontend = XenFrontend::new()?;
+     let mut xsh = XsHandle::new_with_epoll()?;
++
++    match domid {
++        Some(domid) => serve_domain(&frontend, &mut xsh, domid),
++        None => serve_all(&frontend, &mut xsh),
++    }
++}
++
++/// Serves the devices of all domains, as they come and go.
++fn serve_all(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle) -> Result<()> {
+     xsh.create_watch(BACKEND_PATH.to_string(), BACKEND_PATH.to_string())?;
+ 
+     loop {
+@@ -91,7 +125,7 @@ fn main() -> Result<()> {
+                 .name(format!("frontend {} - {}", fe_domid, dev_id))
+                 .spawn(move || {
+                     if new {
+-                        f.add_device(fe_domid, dev_id).unwrap();
++                        f.add_device(fe_domid, dev_id, || ()).unwrap();
+                     } else {
+                         f.remove_device(fe_domid, dev_id);
+                     }
+@@ -100,3 +134,143 @@ fn main() -> Result<()> {
+         );
+     }
+ }
++
++/// What a device thread reports: its device is ready on the host side, or the error that stopped
++/// its setup before that.
++type HostReady = (u32, std::result::Result<(), String>);
++
++/// Serves the devices of domain `domid` only, which the toolstack created before it started the
++/// frontend. Tells the service manager once each of them is ready on the host side, before the
++/// guest connects, and returns when the last of them is removed.
++fn serve_domain(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle, domid: u16) -> Result<()> {
++    let path = format!("{}/{}", BACKEND_PATH, domid);
++    xsh.create_watch(path.clone(), path.clone())?;
++    let mut devices: BTreeSet<u32> = xsh.directory(&path)?.into_iter().collect();
++    if devices.is_empty() {
++        return Err(Error::NoDevices(domid));
++    }
++
++    let (ready, host_ready) = mpsc::channel();
++    for &dev_id in &devices {
++        spawn_device(frontend, domid, dev_id, Some(ready.clone()));
++    }
++    for _ in &devices {
++        let (dev_id, res) = host_ready
++            .recv()
++            .map_err(|_| Error::DeviceSetup(domid, 0, "a device setup thread ended".to_string()))?;
++        res.map_err(|e| Error::DeviceSetup(domid, dev_id, e))?;
++    }
++    notify_ready().map_err(Error::Notify)?;
++    println!("Host side of domain {} ready", domid);
++
++    loop {
++        let (fe_domid, dev_id, new) = xsh.wait_for_device()?;
++        if fe_domid != domid {
++            continue;
++        }
++
++        if new {
++            // The directory of a device can be written again: set it up only once.
++            if devices.insert(dev_id) {
++                spawn_device(frontend, domid, dev_id, None);
++            }
++        } else if devices.remove(&dev_id) {
++            frontend.remove_device(domid, dev_id);
++            if devices.is_empty() {
++                return Ok(());
++            }
++        }
++    }
++}
++
++/// Sets up device `dev_id` of domain `fe_domid` in a thread of its own, which sends one message on
++/// `ready`, if given (see HostReady).
++fn spawn_device(
++    frontend: &Arc<XenFrontend>,
++    fe_domid: u16,
++    dev_id: u32,
++    ready: Option<mpsc::Sender<HostReady>>,
++) {
++    let f = frontend.clone();
++    frontend.push(
++        Builder::new()
++            .name(format!("frontend {} - {}", fe_domid, dev_id))
++            .spawn(move || {
++                let ready = Cell::new(ready);
++                let res = f.add_device(fe_domid, dev_id, || {
++                    if let Some(ready) = ready.take() {
++                        let _ = ready.send((dev_id, Ok(())));
++                    }
++                });
++
++                if let Err(e) = res {
++                    match ready.take() {
++                        Some(ready) => {
++                            let _ = ready.send((dev_id, Err(e.to_string())));
++                        }
++                        None => {
++                            println!("Failed to set up device {} / {}: {}", fe_domid, dev_id, e)
++                        }
++                    }
++                }
++            })
++            .unwrap(),
++    );
++}
++
++/// Tells the service manager that the frontend is ready, like sd_notify(3), if it runs under one
++/// that asked for it.
++fn notify_ready() -> io::Result<()> {
++    match env::var_os("NOTIFY_SOCKET") {
++        Some(socket) => notify(&socket, "READY=1"),
++        None => Ok(()),
++    }
++}
++
++/// Sends `state` to the datagram socket `path` of the service manager. A path that starts with
++/// "@" names an abstract socket.
++fn notify(path: &OsStr, state: &str) -> io::Result<()> {
++    let socket = UnixDatagram::unbound()?;
++    match path.as_bytes().strip_prefix(b"@") {
++        Some(name) => socket.send_to_addr(state.as_bytes(), &SocketAddr::from_abstract_name(name)?),
++        None => socket.send_to(state.as_bytes(), path),
++    }
++    .map(drop)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{fs, process, time::Duration};
++
++    fn receive(socket: &UnixDatagram) -> Vec<u8> {
++        socket
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        let mut buf = [0u8; 64];
++        let n = socket.recv(&mut buf).unwrap();
++        buf[..n].to_vec()
++    }
++
++    #[test]
++    fn readiness_reaches_a_socket_path() {
++        let dir = env::temp_dir().join(format!("xen-vhost-frontend-notify-{}", process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("notify");
++        let socket = UnixDatagram::bind(&path).unwrap();
++
++        notify(path.as_os_str(), "READY=1").unwrap();
++        assert_eq!(receive(&socket), b"READY=1");
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn readiness_reaches_an_abstract_socket() {
++        let name = format!("xen-vhost-frontend-notify-{}", process::id());
++        let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
++        let socket = UnixDatagram::bind_addr(&addr).unwrap();
++
++        notify(OsStr::new(&format!("@{}", name)), "READY=1").unwrap();
++        assert_eq!(receive(&socket), b"READY=1");
++    }
++}
+diff --git a/src/xs.rs b/src/xs.rs
+index 0ec5d63..dad8e33 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -3,7 +3,7 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::{num::ParseIntError, str};
++use std::{convert::TryFrom, num::ParseIntError, str};
+ 
+ use xen_bindings::bindings::{
+     xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+@@ -62,6 +62,15 @@ impl XsHandle {
+         self.write_str(base, node, &val_str)
+     }
+ 
++    /// The numbered entries of the directory `path`, such as the device IDs of a domain.
++    pub fn directory(&self, path: &str) -> Result<Vec<u32>> {
++        let entries = self.handle.directory(path).map_err(Error::XenIoctlError)?;
++        Ok(entries
++            .into_iter()
++            .filter_map(|entry| u32::try_from(entry).ok())
++            .collect())
++    }
++
+     pub fn fileno(&self) -> Result<i32> {
+         self.handle.fileno().map_err(Error::XenIoctlError)
+     }
+-- 
+2.47.3
+

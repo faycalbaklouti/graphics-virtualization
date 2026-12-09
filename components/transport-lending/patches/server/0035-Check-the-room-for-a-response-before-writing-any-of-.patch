@@ -1,0 +1,294 @@
+From ce4dba73b7c26109d37afac6816b28e67a55b47e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:25:42 +0000
+Subject: [PATCH 35/35] Check the room for a response before writing any of it
+
+A response that did not fit in the room for it was partly written
+before its encoding failed: Writer::write_obj() is write_all(), which
+copies what fits before it fails, and the capset was written after its
+header. The caller then wrote VIRTIO_GPU_RESP_ERR_UNSPEC over the first
+24 bytes and returned 24 as the used length, so the guest's buffer held
+more than that length said: the header and part of the capset, or of
+any other response longer than the room. With less than 24 bytes of
+room, part of a header was written and the used length was 0.
+
+Write each response only once the room for all of it is known to be
+there. A response that does not fit now writes nothing, and so does the
+error that replaces it when it does not fit either, so the used length
+counts every byte written.
+
+On rust-vmm/vhost-device main (50c73d0a, 2026-12-09), the capset is
+written with write(), which copies what fits while the used length
+counts the whole capset, and the other responses use write_obj().
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/protocol.rs     | 134 ++++++++++++++++-----------
+ vhost-device-gpu/tests/vhost_user.rs |  42 +++++++++
+ 2 files changed, 120 insertions(+), 56 deletions(-)
+
+diff --git a/vhost-device-gpu/src/protocol.rs b/vhost-device-gpu/src/protocol.rs
+index eac96c7..fd33566 100644
+--- a/vhost-device-gpu/src/protocol.rs
++++ b/vhost-device-gpu/src/protocol.rs
+@@ -1047,8 +1047,24 @@ impl From<io::Error> for GpuResponseEncodeError {
+ 
+ pub type VirtioGpuResult = std::result::Result<GpuResponse, GpuResponse>;
+ 
++/// Writes `parts` one after the other, or nothing when they do not all fit: the guest never gets
++/// part of a response that the caller then replaces with an error. Returns the bytes written.
++fn write_whole(writer: &mut Writer, parts: &[&[u8]]) -> Result<usize, GpuResponseEncodeError> {
++    let len = parts.iter().map(|part| part.len()).sum();
++    if writer.available_bytes() < len {
++        return Err(Error::DescriptorWriteFailed.into());
++    }
++    for part in parts {
++        writer
++            .write_all(part)
++            .map_err(|_| Error::DescriptorWriteFailed)?;
++    }
++    Ok(len)
++}
++
+ impl GpuResponse {
+-    /// Encodes a this `GpuResponse` into `resp` and the given set of metadata.
++    /// Encodes a this `GpuResponse` into `resp` and the given set of metadata, whole or not at
++    /// all: a response that does not fit writes nothing.
+     pub fn encode(
+         &self,
+         flags: u32,
+@@ -1080,10 +1096,7 @@ impl GpuResponse {
+                     disp_mode.r.height = height.into();
+                     disp_mode.enabled = u32::from(enabled).into();
+                 }
+-                writer
+-                    .write_obj(disp_info)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of_val(&disp_info)
++                write_whole(writer, &[disp_info.as_slice()])?
+             }
+             Self::OkEdid { ref blob } => {
+                 let Ok(size) = u32::try_from(blob.len()) else {
+@@ -1096,37 +1109,23 @@ impl GpuResponse {
+                     padding: Le32::default(),
+                 };
+                 edid_info.edid[..blob.len()].copy_from_slice(blob);
+-                writer
+-                    .write_obj(edid_info)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of_val(&edid_info)
++                write_whole(writer, &[edid_info.as_slice()])?
+             }
+             Self::OkCapsetInfo {
+                 capset_id,
+                 version,
+                 size,
+             } => {
+-                writer
+-                    .write_obj(virtio_gpu_resp_capset_info {
+-                        hdr,
+-                        capset_id: capset_id.into(),
+-                        capset_max_version: version.into(),
+-                        capset_max_size: size.into(),
+-                        padding: 0u32.into(),
+-                    })
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of::<virtio_gpu_resp_capset_info>()
+-            }
+-            Self::OkCapset(ref data) => {
+-                writer
+-                    .write_obj(hdr)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                // The capset whole, or the error that the caller sends instead.
+-                writer
+-                    .write_all(data)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of_val(&hdr) + data.len()
++                let capset_info = virtio_gpu_resp_capset_info {
++                    hdr,
++                    capset_id: capset_id.into(),
++                    capset_max_version: version.into(),
++                    capset_max_size: size.into(),
++                    padding: 0u32.into(),
++                };
++                write_whole(writer, &[capset_info.as_slice()])?
+             }
++            Self::OkCapset(ref data) => write_whole(writer, &[hdr.as_slice(), data])?,
+             Self::OkResourcePlaneInfo {
+                 format_modifier,
+                 ref plane_info,
+@@ -1152,30 +1151,22 @@ impl GpuResponse {
+                     offsets,
+                 };
+                 if writer.available_bytes() >= size_of_val(&plane_info) {
+-                    writer
+-                        .write_obj(plane_info)
+-                        .map_err(|_| Error::DescriptorWriteFailed)?;
+-                    size_of_val(&plane_info)
++                    write_whole(writer, &[plane_info.as_slice()])?
+                 } else {
+                     // In case there is too little room in the response slice to store the
+                     // entire virtio_gpu_resp_resource_plane_info, convert response to a regular
+                     // VIRTIO_GPU_RESP_OK_NODATA and attempt to return that.
+-                    writer
+-                        .write_obj(virtio_gpu_ctrl_hdr {
+-                            type_: Le32::from(VIRTIO_GPU_RESP_OK_NODATA),
+-                            ..hdr
+-                        })
+-                        .map_err(|_| Error::DescriptorWriteFailed)?;
+-                    size_of_val(&hdr)
++                    let hdr = virtio_gpu_ctrl_hdr {
++                        type_: Le32::from(VIRTIO_GPU_RESP_OK_NODATA),
++                        ..hdr
++                    };
++                    write_whole(writer, &[hdr.as_slice()])?
+                 }
+             }
+             Self::OkResourceUuid { uuid } => {
+                 let resp_info = virtio_gpu_resp_resource_uuid { hdr, uuid };
+ 
+-                writer
+-                    .write_obj(resp_info)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of_val(&resp_info)
++                write_whole(writer, &[resp_info.as_slice()])?
+             }
+             Self::OkMapInfo { map_info } => {
+                 let resp_info = virtio_gpu_resp_map_info {
+@@ -1184,17 +1175,9 @@ impl GpuResponse {
+                     padding: Le32::default(),
+                 };
+ 
+-                writer
+-                    .write_obj(resp_info)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of_val(&resp_info)
+-            }
+-            _ => {
+-                writer
+-                    .write_obj(hdr)
+-                    .map_err(|_| Error::DescriptorWriteFailed)?;
+-                size_of_val(&hdr)
++                write_whole(writer, &[resp_info.as_slice()])?
+             }
++            _ => write_whole(writer, &[hdr.as_slice()])?,
+         };
+         let len = u32::try_from(len).map_err(|_| GpuResponseEncodeError::SizeOverflow)?;
+ 
+@@ -1656,8 +1639,11 @@ mod tests {
+         }
+     }
+ 
+-    /// Encodes `response` into one writable descriptor of `room` bytes, and returns the result
+-    /// and those bytes of the guest's memory.
++    /// What the guest's memory holds where nothing was written.
++    const UNWRITTEN: u8 = 0xee;
++
++    /// Encodes `response` into one writable descriptor of `room` bytes, which hold UNWRITTEN
++    /// before, and returns the result and those bytes of the guest's memory.
+     fn encode_in(
+         response: &GpuResponse,
+         room: u32,
+@@ -1674,6 +1660,8 @@ mod tests {
+                 0,
+             ))])
+             .unwrap();
++        mem.write_slice(&vec![UNWRITTEN; room as usize], GuestAddress(0x2000))
++            .unwrap();
+         let result = response.encode(0, 0, 0, 0, &mut desc_chain.writer(&mem).unwrap());
+         let mut bytes = vec![0; room as usize];
+         mem.read_slice(&mut bytes, GuestAddress(0x2000)).unwrap();
+@@ -1691,6 +1679,40 @@ mod tests {
+         assert_eq!(bytes[24..], [0xa5; 100]);
+     }
+ 
++    /// A response that does not fit in the room for it writes nothing: the caller then sends
++    /// VIRTIO_GPU_RESP_ERR_UNSPEC, and the used ring counts only the bytes written. The rooms:
++    /// the edges and one inside of the capset's range, from none of its bytes to all but one;
++    /// then a response of fixed size, and a header alone. A response that fits writes no more.
++    #[test]
++    fn a_response_that_does_not_fit_writes_nothing() {
++        let capset = GpuResponse::OkCapset(vec![0xa5; 100]);
++        let info = GpuResponse::OkCapsetInfo {
++            capset_id: 1,
++            version: 2,
++            size: 3,
++        };
++        let short = [
++            (&capset, 24),
++            (&capset, 25),
++            (&capset, 24 + 50),
++            (&capset, 24 + 99),
++            (&info, 25),
++            (&info, 39),
++            (&GpuResponse::OkNoData, 1),
++            (&GpuResponse::OkNoData, 23),
++        ];
++        for (response, room) in short {
++            let (result, bytes) = encode_in(response, room);
++            assert!(result.is_err(), "{response:?} in {room} bytes: {result:?}");
++            let unwritten = bytes.iter().all(|&byte| byte == UNWRITTEN);
++            assert!(unwritten, "{response:?} in {room} bytes: {bytes:?}");
++        }
++        let (result, bytes) = encode_in(&capset, 24 + 100 + 8);
++        assert_eq!(result.unwrap(), 124);
++        assert_eq!(bytes[24..124], [0xa5; 100]);
++        assert_eq!(bytes[124..], [UNWRITTEN; 8]);
++    }
++
+     #[test]
+     fn plane_info_is_written() {
+         let response = GpuResponse::OkResourcePlaneInfo {
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index c65752f..922897c 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -1651,3 +1651,45 @@ fn submit_3d_with_a_ring_fence_returns_once_the_renderer_signals_it_on_the_gpu()
+     assert_eq!(poll_response, (OK_NODATA, flags, 7), "{}", frontend.log());
+     assert!(frontend.running(), "{}", frontend.log());
+ }
++
++/// A capset that does not fit in the room for it, whatever that room from the header to one byte
++/// short of the capset: the guest gets VIRTIO_GPU_RESP_ERR_UNSPEC alone, the used length counts
++/// the 24 bytes written, and the rest of the room holds what the guest left there. With room for
++/// it, the capset arrives whole.
++#[test]
++fn a_capset_that_does_not_fit_leaves_the_rest_of_the_room_as_it_was() {
++    let mut frontend = FrontendDouble::start(&["--capset", "cross-domain"]);
++    frontend.activate();
++    frontend.send(&capset_info(0), CAPSET_INFO_LEN);
++    let (type_, info) = frontend.response();
++    assert_eq!(type_, OK_CAPSET_INFO, "{}", frontend.log());
++    let size = u32::from_le_bytes(info[8..12].try_into().unwrap());
++    assert!(size > 2, "capset size {size}");
++    let unwritten = 0xee;
++    for room in [
++        HDR_LEN,
++        HDR_LEN + 1,
++        HDR_LEN + size / 2,
++        HDR_LEN + size - 1,
++        HDR_LEN + size,
++    ] {
++        frontend
++            .mem
++            .write(RESPONSE, &vec![unwritten; room as usize]);
++        frontend.send(&get_capset(RUTABAGA_CAPSET_CROSS_DOMAIN), room);
++        let len = frontend.control.wait_used(&frontend.mem);
++        let bytes = frontend.mem.read(RESPONSE, room as usize);
++        let type_ = u32::from_le_bytes(bytes[..4].try_into().unwrap());
++        if room < HDR_LEN + size {
++            assert_eq!((len, type_), (Some(HDR_LEN), ERR_UNSPEC), "room {room}");
++            let rest = &bytes[HDR_LEN as usize..];
++            assert!(
++                rest.iter().all(|&byte| byte == unwritten),
++                "room {room}: {rest:?}"
++            );
++        } else {
++            assert_eq!((len, type_), (Some(room), OK_CAPSET), "room {room}");
++        }
++    }
++    assert!(frontend.running(), "{}", frontend.log());
++}
+-- 
+2.47.3
+

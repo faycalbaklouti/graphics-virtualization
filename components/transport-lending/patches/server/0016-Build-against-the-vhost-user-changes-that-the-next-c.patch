@@ -1,0 +1,62 @@
+From 0fecf359c9b4b2cd2b281d968fe5e8f65968c510 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:58:10 +0000
+Subject: [PATCH 16/35] Build against the vhost-user changes that the next
+ commits need
+
+The next commits need two changes to vhost (the socket of the backend
+request channel, and a receive that ends when the socket's receive
+timeout expires) and one to vhost-user-backend (a hook that chooses the
+file a memory region is mapped through). They are carried as their own
+series on vhost 0.17.0 and vhost-user-backend 0.23.0 (rust-vmm/vhost
+4cc2d89c). Until they are released, take both crates from a checkout of
+that series next to this one.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.lock | 4 ----
+ Cargo.toml | 6 ++++++
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 83b8774..467513c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -761,8 +761,6 @@ dependencies = [
+ [[package]]
+ name = "vhost"
+ version = "0.17.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1c63c14485260662b4257bd929d5fd4aaf96bbecbe61d2224bad8807849f5f8f"
+ dependencies = [
+  "bitflags 2.13.1",
+  "libc",
+@@ -774,8 +772,6 @@ dependencies = [
+ [[package]]
+ name = "vhost-user-backend"
+ version = "0.23.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "555753b65bc33837bd011f981e2c6d52d8ddc330d92c2deb9aa3f0b378a58bcc"
+ dependencies = [
+  "libc",
+  "log",
+diff --git a/Cargo.toml b/Cargo.toml
+index cdade2e..ae42545 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,6 +13,12 @@ virtio-queue = "0.18"
+ vm-memory = "0.18.0"
+ vmm-sys-util = "0.15"
+ 
++# The vhost-user changes that the server needs, as a series on vhost 0.17.0 and
++# vhost-user-backend 0.23.0, until they are released.
++[patch.crates-io]
++vhost = { path = "../server-vhost/vhost" }
++vhost-user-backend = { path = "../server-vhost/vhost-user-backend" }
++
+ [workspace.lints.rust]
+ unsafe_op_in_unsafe_fn = "deny"
+ 
+-- 
+2.47.3
+

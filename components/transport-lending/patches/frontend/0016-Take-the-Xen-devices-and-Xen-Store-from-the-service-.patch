@@ -1,0 +1,795 @@
+From 7601d63c369f91da5a800bf882f9dcb4f1f86a28 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:40:14 +0000
+Subject: [PATCH 16/43] Take the Xen devices and Xen Store from the service
+ manager
+
+Confined to one domain, the frontend cannot open /dev/xen/privcmd,
+evtchn or gntdev, or connect to xenstored. The service manager passes
+them open instead: privcmd and evtchn restricted to the domain, and a
+connection to a Xen Store proxy that allows only the domain's paths.
+
+When LISTEN_PID names this process, the frontend takes the files that
+LISTEN_FDNAMES names privcmd, evtchn, gntdev and xenbus, in any order
+(sd_listen_fds_with_names(3)), and opens none of these devices itself.
+It stops when a name is missing or comes twice, when privcmd, evtchn or
+gntdev is not a device or xenbus not a socket, and without --domid.
+Files of other names are closed. Without such files, it opens each
+device by its path, as before.
+
+All users share these files: the device model, the ioreq page mapping
+and lending use the one privcmd, which is never restricted again, and
+all event channels share the one evtchn. The thread of a guest now
+ignores an event of a port that is not one of its ioreq ports instead
+of panicking.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs  |  30 +++--
+ src/files.rs   | 294 +++++++++++++++++++++++++++++++++++++++++++++++++
+ src/guest.rs   |  23 +++-
+ src/main.rs    |  17 ++-
+ src/mmio.rs    |  24 ++--
+ src/privcmd.rs |  28 +++--
+ src/shmem.rs   |   9 +-
+ src/xdm.rs     |   4 +-
+ src/xec.rs     |  16 +--
+ src/xfm.rs     |  15 ++-
+ 10 files changed, 399 insertions(+), 61 deletions(-)
+ create mode 100644 src/files.rs
+
+diff --git a/src/device.rs b/src/device.rs
+index fe6a9f9..6e5202d 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -19,6 +19,7 @@ use xen_bindings::bindings::ioreq;
+ use crate::xec::XenEventChannel;
+ 
+ use super::{
++    files::XenFiles,
+     frontend::Platform,
+     guest::XenGuest,
+     interrupt::XenInterrupt,
+@@ -131,7 +132,15 @@ impl DeviceConfig {
+ }
+ 
+ /// The Xen side of the frontend.
+-pub struct XenPlatform;
++pub struct XenPlatform {
++    files: XenFiles,
++}
++
++impl XenPlatform {
++    pub fn new(files: XenFiles) -> Self {
++        Self { files }
++    }
++}
+ 
+ /// The part of a device that is set up before the guest connects.
+ pub struct HostSide {
+@@ -148,7 +157,7 @@ impl Platform for XenPlatform {
+     type Device = XenDevice;
+ 
+     fn new_guest(&self, fe_domid: u16) -> Result<Arc<XenGuest>> {
+-        XenGuest::new(fe_domid)
++        XenGuest::new(fe_domid, &self.files)
+     }
+ 
+     fn exit_guest(&self, guest: &XenGuest) {
+@@ -159,9 +168,12 @@ impl Platform for XenPlatform {
+         // A device with a shared memory window gets the backend's buffers only by lending:
+         // without it, the device is not set up.
+         let shmem = match config.window {
+-            Some(window) => Some(Arc::new(
+-                ShmemHandler::open(config.fe_domid, window).map_err(Error::MemoryLending)?,
+-            )),
++            Some(window) => {
++                let privcmd = self.files.restricted_privcmd(config.fe_domid);
++                let shmem = privcmd
++                    .and_then(|privcmd| ShmemHandler::open(config.fe_domid, window, privcmd));
++                Some(Arc::new(shmem.map_err(Error::MemoryLending)?))
++            }
+             None => None,
+         };
+ 
+@@ -205,7 +217,8 @@ impl Platform for XenPlatform {
+     }
+ 
+     fn guest_side(&self, host: HostSide, event_channel: u32) -> Result<Arc<XenDevice>> {
+-        XenDevice::new(host, event_channel)
++        let xec = self.files.event_channel().map_err(Error::XenIoctlError)?;
++        XenDevice::new(host, XenEventChannel::new(xec), event_channel)
+     }
+ 
+     fn start(&self, dev: &Arc<XenDevice>) -> Result<()> {
+@@ -232,8 +245,8 @@ pub struct XenDevice {
+ 
+ impl XenDevice {
+     /// Completes the device that `host` began, once the guest's driver connected to it with
+-    /// event channel `irq`.
+-    fn new(host: HostSide, irq: u32) -> Result<Arc<Self>> {
++    /// event channel `irq`, which `xec` binds.
++    fn new(host: HostSide, mut xec: XenEventChannel, irq: u32) -> Result<Arc<Self>> {
+         let HostSide {
+             guest,
+             dev_id,
+@@ -242,7 +255,6 @@ impl XenDevice {
+             shmem,
+         } = host;
+ 
+-        let mut xec = XenEventChannel::new()?;
+         let local_evtch = xec.just_bind(guest.fe_domid, irq)?;
+ 
+         let mmio = XenMmio::new(
+diff --git a/src/files.rs b/src/files.rs
+new file mode 100644
+index 0000000..27215e8
+--- /dev/null
++++ b/src/files.rs
+@@ -0,0 +1,294 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// The Xen devices and the Xen Store connection of the frontend. A service manager that confines
++// the frontend passes them open (sd_listen_fds_with_names(3)): privcmd and evtchn restricted to
++// the frontend's domain, gntdev, and xenbus, a connection to Xen Store. The frontend then opens
++// none of them, and never restricts them again. Without them, it opens each device by its path.
++
++use std::{
++    collections::HashMap,
++    env,
++    fs::{File, OpenOptions},
++    io,
++    os::unix::{
++        fs::FileTypeExt,
++        io::{AsRawFd, FromRawFd, OwnedFd, RawFd},
++        net::UnixStream,
++    },
++    process,
++};
++
++use xen_ioctls::{XenDeviceModelHandle, XenEventChannelHandle};
++
++use super::{privcmd, Error, Result};
++
++/// The first file descriptor that a service manager passes (SD_LISTEN_FDS_START).
++const LISTEN_FDS_START: RawFd = 3;
++
++/// The names of the files that the frontend takes from the service manager.
++const NAMES: [&str; 4] = ["privcmd", "evtchn", "gntdev", "xenbus"];
++
++struct Received {
++    privcmd: File,
++    evtchn: File,
++    gntdev: File,
++    xenbus: Option<UnixStream>,
++}
++
++pub struct XenFiles(Option<Received>);
++
++impl XenFiles {
++    /// Takes the files that the service manager passed to this process, if any, and unsets the
++    /// variables that describe them. Call it before any other thread runs.
++    pub fn from_service_manager() -> Result<Self> {
++        let var = |name| env::var(name).ok();
++        let fds = listen_fds(
++            process::id(),
++            var("LISTEN_PID"),
++            var("LISTEN_FDS"),
++            var("LISTEN_FDNAMES"),
++        )?;
++        for name in ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"] {
++            env::remove_var(name);
++        }
++        fds.map(received).transpose().map(Self)
++    }
++
++    /// The connection to Xen Store that the service manager passed. There is one only.
++    pub fn take_xenbus(&mut self) -> Option<UnixStream> {
++        self.0.as_mut().and_then(|received| received.xenbus.take())
++    }
++
++    pub fn device_model(&self) -> io::Result<XenDeviceModelHandle> {
++        match &self.0 {
++            Some(received) => Ok(XenDeviceModelHandle::from_file(
++                received.privcmd.try_clone()?,
++            )),
++            None => XenDeviceModelHandle::new(),
++        }
++    }
++
++    pub fn event_channel(&self) -> io::Result<XenEventChannelHandle> {
++        match &self.0 {
++            Some(received) => Ok(XenEventChannelHandle::from_file(
++                received.evtchn.try_clone()?,
++            )),
++            None => XenEventChannelHandle::new(),
++        }
++    }
++
++    pub fn privcmd(&self) -> io::Result<File> {
++        match &self.0 {
++            Some(received) => received.privcmd.try_clone(),
++            None => open("/dev/xen/privcmd"),
++        }
++    }
++
++    /// privcmd restricted to domain `domid`. The service manager passes it restricted already.
++    pub fn restricted_privcmd(&self, domid: u16) -> io::Result<File> {
++        match &self.0 {
++            Some(received) => received.privcmd.try_clone(),
++            None => {
++                let privcmd = open("/dev/xen/privcmd")?;
++                privcmd::restrict(&privcmd, domid)?;
++                Ok(privcmd)
++            }
++        }
++    }
++
++    pub fn gntdev(&self) -> io::Result<File> {
++        match &self.0 {
++            Some(received) => received.gntdev.try_clone(),
++            None => open("/dev/xen/gntdev"),
++        }
++    }
++}
++
++fn open(path: &str) -> io::Result<File> {
++    OpenOptions::new().read(true).write(true).open(path)
++}
++
++fn listen_error(message: String) -> Error {
++    Error::ListenFds(message)
++}
++
++/// The file descriptors, with their names, that LISTEN_PID, LISTEN_FDS and LISTEN_FDNAMES
++/// describe (sd_listen_fds_with_names(3)), or None when they are not for process `pid`.
++fn listen_fds(
++    pid: u32,
++    listen_pid: Option<String>,
++    listen_fds: Option<String>,
++    names: Option<String>,
++) -> Result<Option<Vec<(String, RawFd)>>> {
++    let (listen_pid, listen_fds) = match (listen_pid, listen_fds) {
++        (Some(listen_pid), Some(listen_fds)) => (listen_pid, listen_fds),
++        _ => return Ok(None),
++    };
++    if listen_pid.parse::<u32>().ok() != Some(pid) {
++        return Ok(None);
++    }
++    let count: usize = listen_fds
++        .parse()
++        .map_err(|_| listen_error(format!("LISTEN_FDS={}", listen_fds)))?;
++    if count == 0 {
++        return Ok(None);
++    }
++    let names = names.ok_or_else(|| listen_error("no LISTEN_FDNAMES".to_string()))?;
++    let names: Vec<&str> = names.split(':').collect();
++    if names.len() != count {
++        return Err(listen_error(format!(
++            "{} files with {} names",
++            count,
++            names.len()
++        )));
++    }
++    Ok(Some(
++        names
++            .into_iter()
++            .zip(LISTEN_FDS_START..)
++            .map(|(name, fd)| (name.to_string(), fd))
++            .collect(),
++    ))
++}
++
++/// Takes the files named in NAMES out of `fds`, which this process owns, and closes the others.
++/// Each name must come once, privcmd, evtchn and gntdev must be devices, and xenbus a socket.
++fn received(fds: Vec<(String, RawFd)>) -> Result<Received> {
++    let mut by_name = HashMap::new();
++    for (name, fd) in fds {
++        // SAFETY: the service manager passed `fd` to this process, which owns it from now on.
++        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
++        set_cloexec(&file).map_err(Error::XenIoctlError)?;
++        if !NAMES.contains(&name.as_str()) {
++            continue;
++        }
++        if by_name.insert(name.clone(), file).is_some() {
++            return Err(listen_error(format!("{} passed twice", name)));
++        }
++    }
++
++    let mut take = |name: &str, socket: bool| {
++        let file = by_name
++            .remove(name)
++            .ok_or_else(|| listen_error(format!("no {} passed", name)))?;
++        let file_type = file.metadata().map_err(Error::XenIoctlError)?.file_type();
++        match (socket, file_type.is_socket(), file_type.is_char_device()) {
++            (true, true, _) | (false, _, true) => Ok(file),
++            _ => Err(listen_error(format!(
++                "{} is not a {}",
++                name,
++                if socket { "socket" } else { "device" }
++            ))),
++        }
++    };
++    Ok(Received {
++        privcmd: take("privcmd", false)?,
++        evtchn: take("evtchn", false)?,
++        gntdev: take("gntdev", false)?,
++        xenbus: Some(UnixStream::from(OwnedFd::from(take("xenbus", true)?))),
++    })
++}
++
++fn set_cloexec(file: &File) -> io::Result<()> {
++    // SAFETY: F_SETFD only sets the close-on-exec flag of a descriptor that `file` owns.
++    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::{fs::MetadataExt, io::IntoRawFd};
++
++    fn vars(pid: &str, fds: &str, names: Option<&str>) -> Result<Option<Vec<(String, RawFd)>>> {
++        listen_fds(
++            42,
++            Some(pid.to_string()),
++            Some(fds.to_string()),
++            names.map(str::to_string),
++        )
++    }
++
++    #[test]
++    fn the_files_of_another_process_are_not_taken() {
++        assert!(listen_fds(42, None, None, None).unwrap().is_none());
++        assert!(vars("41", "4", Some("privcmd:evtchn:gntdev:xenbus"))
++            .unwrap()
++            .is_none());
++        assert!(vars("42", "0", None).unwrap().is_none());
++    }
++
++    #[test]
++    fn files_are_numbered_from_3_in_the_order_of_their_names() {
++        let fds = vars("42", "4", Some("xenbus:gntdev:evtchn:privcmd")).unwrap();
++        assert_eq!(
++            fds.unwrap(),
++            [("xenbus", 3), ("gntdev", 4), ("evtchn", 5), ("privcmd", 6)]
++                .map(|(name, fd)| (name.to_string(), fd))
++        );
++        assert!(vars("42", "4", Some("privcmd:evtchn:gntdev")).is_err());
++        assert!(vars("42", "4", None).is_err());
++        assert!(vars("42", "x", Some("privcmd")).is_err());
++    }
++
++    /// Stand-ins for the devices that a service manager passes: /dev/null is a character device
++    /// like /dev/xen/privcmd, and one end of a socket pair stands for the Xen Store connection.
++    /// They are not Xen devices.
++    fn stand_ins(names: &[&str]) -> Vec<(String, RawFd)> {
++        names
++            .iter()
++            .map(|&name| {
++                let fd = match name {
++                    "xenbus" => UnixStream::pair().unwrap().0.into_raw_fd(),
++                    _ => File::open("/dev/null").unwrap().into_raw_fd(),
++                };
++                (name.to_string(), fd)
++            })
++            .collect()
++    }
++
++    #[test]
++    fn the_frontend_uses_the_files_that_it_was_passed() {
++        let null = File::open("/dev/null").unwrap().metadata().unwrap();
++        let mut files = XenFiles(Some(
++            received(stand_ins(&[
++                "xenbus", "gntdev", "evtchn", "privcmd", "other",
++            ]))
++            .unwrap(),
++        ));
++
++        // The stand-in is no privcmd: restricting it again would fail.
++        for file in [
++            files.privcmd().unwrap(),
++            files.restricted_privcmd(5).unwrap(),
++            files.gntdev().unwrap(),
++        ] {
++            let meta = file.metadata().unwrap();
++            assert_eq!((meta.dev(), meta.ino()), (null.dev(), null.ino()));
++            // SAFETY: F_GETFD only reads the flags of a descriptor that `file` owns.
++            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
++            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
++        }
++        assert!(files.take_xenbus().is_some());
++        assert!(files.take_xenbus().is_none());
++    }
++
++    #[test]
++    fn every_file_must_be_passed_once_and_be_what_it_is_named() {
++        for names in [
++            &["privcmd", "evtchn", "gntdev"][..],
++            &["privcmd", "evtchn", "gntdev", "xenbus", "evtchn"],
++            &["privcmd", "evtchn", "xenbus", "xenbus"],
++        ] {
++            assert!(received(stand_ins(names)).is_err(), "{:?}", names);
++        }
++
++        let mut swapped = stand_ins(&["privcmd", "evtchn", "gntdev", "xenbus"]);
++        swapped[0].0 = "xenbus".to_string();
++        swapped[3].0 = "privcmd".to_string();
++        assert!(received(swapped).is_err());
++    }
++}
+diff --git a/src/guest.rs b/src/guest.rs
+index eae52c3..8b196b6 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use std::{
++    fs::File,
+     os::unix::io::AsRawFd,
+     sync::{atomic::fence, atomic::Ordering, Arc, Mutex},
+     thread::{Builder, JoinHandle},
+@@ -16,8 +17,8 @@ use xen_bindings::bindings::{
+ };
+ 
+ use super::{
+-    device::XenDevice, epoll::XenEpoll, xdm::XenDeviceModel, xec::XenEventChannel,
+-    xfm::XenForeignMemory, Result,
++    device::XenDevice, epoll::XenEpoll, files::XenFiles, xdm::XenDeviceModel, xec::XenEventChannel,
++    xfm::XenForeignMemory, Error, Result,
+ };
+ 
+ /// Handles an ioreq that a vCPU of the guest waits for, with `handle` for an access to device
+@@ -77,6 +78,8 @@ pub struct XenGuest {
+     pub xdm: Mutex<XenDeviceModel>,
+     pub xec: Mutex<XenEventChannel>,
+     pub xfm: Mutex<XenForeignMemory>,
++    /// Maps the pages that the guest grants to its devices.
++    pub gntdev: File,
+     pub fe_domid: u16,
+     devices: Mutex<GuestDevices>,
+     handle: Mutex<Option<JoinHandle<()>>>,
+@@ -89,21 +92,25 @@ unsafe impl Send for XenGuest {}
+ unsafe impl Sync for XenGuest {}
+ 
+ impl XenGuest {
+-    pub fn new(fe_domid: u16) -> Result<Arc<Self>> {
+-        let mut xdm = XenDeviceModel::new(fe_domid)?;
++    pub fn new(fe_domid: u16, files: &XenFiles) -> Result<Arc<Self>> {
++        let mut xdm = XenDeviceModel::new(
++            fe_domid,
++            files.device_model().map_err(Error::XenIoctlError)?,
++        )?;
+         xdm.create_ioreq_server()?;
+ 
+-        let mut xfm = XenForeignMemory::new()?;
++        let mut xfm = XenForeignMemory::new(files.privcmd().map_err(Error::XenIoctlError)?);
+         xfm.map_resource(fe_domid, xdm.ioserver_id())?;
+         xdm.set_ioreq_server_state(1)?;
+ 
+-        let mut xec = XenEventChannel::new()?;
++        let mut xec = XenEventChannel::new(files.event_channel().map_err(Error::XenIoctlError)?);
+         xec.bind(&xfm, fe_domid, xdm.vcpus())?;
+ 
+         let guest = Arc::new(Self {
+             xdm: Mutex::new(xdm),
+             xec: Mutex::new(xec),
+             xfm: Mutex::new(xfm),
++            gntdev: files.gntdev().map_err(Error::XenIoctlError)?,
+             fe_domid,
+             devices: Mutex::new(GuestDevices::default()),
+             handle: Mutex::new(None),
+@@ -132,6 +139,10 @@ impl XenGuest {
+ 
+         let (port, cpu) = xec.pending()?;
+         xec.unmask(port)?;
++        let cpu = match cpu {
++            Some(cpu) => cpu,
++            None => return Ok(()),
++        };
+ 
+         let ioreq = xfm.ioreq(cpu)?;
+         if ioreq.state() != STATE_IOREQ_READY as u8 {
+diff --git a/src/main.rs b/src/main.rs
+index ac9ee84..8658099 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -7,6 +7,7 @@ mod device;
+ mod epoll;
+ #[cfg(test)]
+ mod fake_xs;
++mod files;
+ mod frontend;
+ mod guest;
+ mod interrupt;
+@@ -40,6 +41,7 @@ use std::{
+ };
+ 
+ use device::XenPlatform;
++use files::XenFiles;
+ use frontend::{Platform, XenFrontend};
+ use xs::{backend_dir, domain_dir, DeviceEvent, XsConnection, XsHandle};
+ 
+@@ -104,6 +106,8 @@ pub enum Error {
+     DeviceClosed(u16, u32),
+     #[error("Xen Store kept changing {0} meanwhile")]
+     XenStoreBusy(String),
++    #[error("Invalid files from the service manager: {0}")]
++    ListenFds(String),
+     #[error("The guest set up queue {0} wrong")]
+     InvalidQueue(u32),
+     #[error("Failed to map guest memory: {0}")]
+@@ -113,7 +117,18 @@ pub enum Error {
+ fn main() -> Result<()> {
+     // Parses the arguments, and answers --help, before anything is done to Xen.
+     let domid = device::single_domain();
+-    let frontend = XenFrontend::new(XenPlatform, XsConnection::open()?);
++    // Before any other thread starts.
++    let mut files = XenFiles::from_service_manager()?;
++    let xs = match (files.take_xenbus(), domid) {
++        (Some(xenbus), Some(_)) => XsConnection::from_stream(xenbus)?,
++        (Some(_), None) => {
++            return Err(Error::ListenFds(
++                "the files of one domain need --domid".to_string(),
++            ))
++        }
++        (None, _) => XsConnection::open()?,
++    };
++    let frontend = XenFrontend::new(XenPlatform::new(files), xs);
+ 
+     match domid {
+         Some(domid) => serve_domain(&frontend, domid, notify_ready),
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 01b0b2c..71c13dd 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -3,7 +3,7 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::fs::OpenOptions;
++use std::fs::{File, OpenOptions};
+ use std::sync::Arc;
+ 
+ use vhost::vhost_user::message::{VhostUserProtocolFeatures, VHOST_USER_CONFIG_OFFSET};
+@@ -463,16 +463,10 @@ impl XenMmio {
+         &mut self,
+         addr: GuestAddress,
+         size: usize,
+-        path: &str,
++        file: File,
+         flags: u32,
+         data: u32,
+     ) -> Result<()> {
+-        let file = OpenOptions::new()
+-            .read(true)
+-            .write(true)
+-            .open(path)
+-            .map_err(Error::XenIoctlError)?;
+-
+         let range = MmapRange::new(size, Some(FileOffset::new(file, 0)), addr, flags, data);
+         let mapping =
+             MmapRegion::from_range(range).map_err(|e| Error::GuestMemory(format!("{:?}", e)))?;
+@@ -485,10 +479,15 @@ impl XenMmio {
+     }
+ 
+     fn map_foreign_region(&mut self, domid: u16, size: usize) -> Result<()> {
++        let privcmd = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open("/dev/xen/privcmd")
++            .map_err(Error::XenIoctlError)?;
+         self.map_region(
+             GuestAddress(GUEST_RAM0_BASE),
+             size,
+-            "/dev/xen/privcmd",
++            privcmd,
+             MmapXenFlags::FOREIGN.bits(),
+             domid as u32,
+         )
+@@ -507,10 +506,15 @@ impl XenMmio {
+             return Ok(());
+         }
+ 
++        let gntdev = self
++            .guest
++            .gntdev
++            .try_clone()
++            .map_err(Error::XenIoctlError)?;
+         self.map_region(
+             GuestAddress(addr),
+             size,
+-            "/dev/xen/gntdev",
++            gntdev,
+             flags | MmapXenFlags::GRANT.bits(),
+             domid as u32,
+         )
+diff --git a/src/privcmd.rs b/src/privcmd.rs
+index e943bbf..28037ca 100644
+--- a/src/privcmd.rs
++++ b/src/privcmd.rs
+@@ -2,9 +2,8 @@
+ //
+ // Lending pages of this process to a domain through /dev/xen/privcmd (see lend_uapi.rs).
+ 
+-use std::fs::{File, OpenOptions};
++use std::fs::File;
+ use std::io;
+-use std::os::unix::fs::OpenOptionsExt;
+ use std::os::unix::io::FromRawFd;
+ 
+ use vmm_sys_util::ioctl::ioctl_with_ref;
+@@ -24,7 +23,14 @@ pub trait LendIoctls: Send + Sync {
+     fn lend_slot(&self, arg: &PrivcmdLendSlot) -> io::Result<()>;
+ }
+ 
+-/// /dev/xen/privcmd restricted to one domain, and the lending file it opens for that domain.
++/// Restricts `privcmd`, a privcmd file, to domain `dom`.
++pub fn restrict(privcmd: &File, dom: u16) -> io::Result<()> {
++    // SAFETY: IOCTL_PRIVCMD_RESTRICT reads one domid_t from `dom`, which outlives the call, and
++    // keeps no pointer to it.
++    check(unsafe { ioctl_with_ref(privcmd, IOCTL_PRIVCMD_RESTRICT, &dom) }).map(drop)
++}
++
++/// A privcmd file restricted to one domain, and the lending file it opens for that domain.
+ /// Closing the lending file takes back everything still lent.
+ pub struct PrivcmdLending {
+     privcmd: File,
+@@ -32,20 +38,12 @@ pub struct PrivcmdLending {
+ }
+ 
+ impl PrivcmdLending {
+-    /// Opens /dev/xen/privcmd and restricts it to domain `dom`.
+-    pub fn restricted(dom: u16) -> io::Result<Self> {
+-        let privcmd = OpenOptions::new()
+-            .read(true)
+-            .write(true)
+-            .custom_flags(libc::O_CLOEXEC)
+-            .open("/dev/xen/privcmd")?;
+-        // SAFETY: IOCTL_PRIVCMD_RESTRICT reads one domid_t from `dom`, which outlives the call,
+-        // and keeps no pointer to it.
+-        check(unsafe { ioctl_with_ref(&privcmd, IOCTL_PRIVCMD_RESTRICT, &dom) })?;
+-        Ok(Self {
++    /// Lends through `privcmd`, which is restricted to the domain (see restrict()).
++    pub fn new(privcmd: File) -> Self {
++        Self {
+             privcmd,
+             lending: None,
+-        })
++        }
+     }
+ }
+ 
+diff --git a/src/shmem.rs b/src/shmem.rs
+index 0ede2fa..6d20358 100644
+--- a/src/shmem.rs
++++ b/src/shmem.rs
+@@ -6,6 +6,7 @@
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::convert::TryFrom;
++use std::fs::File;
+ use std::io;
+ use std::mem::MaybeUninit;
+ use std::os::unix::io::{AsRawFd, RawFd};
+@@ -220,10 +221,10 @@ pub struct ShmemHandler<L: LendIoctls = PrivcmdLending> {
+ }
+ 
+ impl ShmemHandler<PrivcmdLending> {
+-    /// Opens `window` of domain `domid` for lending through /dev/xen/privcmd. There is no other
+-    /// way to give the guest the backend's buffers: without lending, this fails.
+-    pub fn open(domid: u16, window: ShmWindow) -> io::Result<Self> {
+-        Self::with_lending(PrivcmdLending::restricted(domid)?, domid, window)
++    /// Opens `window` of domain `domid` for lending through `privcmd`, restricted to that domain.
++    /// There is no other way to give the guest the backend's buffers: without lending, this fails.
++    pub fn open(domid: u16, window: ShmWindow, privcmd: File) -> io::Result<Self> {
++        Self::with_lending(PrivcmdLending::new(privcmd), domid, window)
+     }
+ }
+ 
+diff --git a/src/xdm.rs b/src/xdm.rs
+index 7264977..560f373 100644
+--- a/src/xdm.rs
++++ b/src/xdm.rs
+@@ -21,9 +21,7 @@ pub struct XenDeviceModel {
+ }
+ 
+ impl XenDeviceModel {
+-    pub fn new(domid: u16) -> Result<Self> {
+-        let xdmh = XenDeviceModelHandle::new().map_err(Error::XenIoctlError)?;
+-
++    pub fn new(domid: u16, xdmh: XenDeviceModelHandle) -> Result<Self> {
+         // Create the domain struct earlier so Drop can be called in case of errors.
+         let mut xdm = Self {
+             xdmh,
+diff --git a/src/xec.rs b/src/xec.rs
+index 09e52f0..b515a64 100644
+--- a/src/xec.rs
++++ b/src/xec.rs
+@@ -12,13 +12,11 @@ pub struct XenEventChannel {
+ }
+ 
+ impl XenEventChannel {
+-    pub fn new() -> Result<Self> {
+-        let channel = XenEventChannelHandle::new().map_err(Error::XenIoctlError)?;
+-
+-        Ok(Self {
++    pub fn new(channel: XenEventChannelHandle) -> Self {
++        Self {
+             channel,
+             ports: Vec::new(),
+-        })
++        }
+     }
+ 
+     pub fn ports(&self) -> &[u32] {
+@@ -58,10 +56,12 @@ impl XenEventChannel {
+         Ok(self.channel.fd().map_err(Error::XenIoctlError)? as u32)
+     }
+ 
+-    pub fn pending(&mut self) -> Result<(u32, u32)> {
++    /// The port of the next pending event, and the vCPU whose ioreq port it is, if it is one.
++    /// Every event channel of the frontend may share one event channel device, and its events.
++    pub fn pending(&mut self) -> Result<(u32, Option<u32>)> {
+         let port = self.channel.pending().map_err(Error::XenIoctlError)?;
+-        let cpu = self.ports.iter().position(|&x| x == port).unwrap();
+-        Ok((port, cpu as u32))
++        let cpu = self.ports.iter().position(|&x| x == port);
++        Ok((port, cpu.map(|cpu| cpu as u32)))
+     }
+ 
+     pub fn unmask(&mut self, port: u32) -> Result<()> {
+diff --git a/src/xfm.rs b/src/xfm.rs
+index 67b12f1..88f2881 100644
+--- a/src/xfm.rs
++++ b/src/xfm.rs
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use field_offset::offset_of;
++use std::fs::File;
+ use std::os::raw::c_void;
+ use std::ptr;
+ use std::slice;
+@@ -11,25 +12,29 @@ use std::slice;
+ use super::{Error, Result};
+ use xen_bindings::bindings::{ioreq, ioservid_t, shared_iopage, XENMEM_resource_ioreq_server};
+ use xen_ioctls::{
+-    xenforeignmemory_map_resource, xenforeignmemory_unmap_resource, XenForeignMemoryResourceHandle,
++    xenforeignmemory_map_resource_with, xenforeignmemory_unmap_resource,
++    XenForeignMemoryResourceHandle,
+ };
+ 
+ pub struct XenForeignMemory {
++    privcmd: File,
+     res: Option<XenForeignMemoryResourceHandle>,
+     ioreq: *mut ioreq,
+ }
+ 
+ impl XenForeignMemory {
+-    pub fn new() -> Result<Self> {
+-        Ok(Self {
++    pub fn new(privcmd: File) -> Self {
++        Self {
++            privcmd,
+             res: None,
+             ioreq: ptr::null_mut::<ioreq>(),
+-        })
++        }
+     }
+ 
+     pub fn map_resource(&mut self, domid: u16, id: ioservid_t) -> Result<()> {
+         let paddr = ptr::null_mut::<c_void>();
+-        let resource_handle = unsafe { xenforeignmemory_map_resource(
++        let resource_handle = unsafe { xenforeignmemory_map_resource_with(
++            &self.privcmd,
+             domid,
+             XENMEM_resource_ioreq_server,
+             id as u32,
+-- 
+2.47.3
+

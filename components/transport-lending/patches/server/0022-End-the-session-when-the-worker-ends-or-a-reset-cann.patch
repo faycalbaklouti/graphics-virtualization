@@ -1,0 +1,280 @@
+From bffe47b6b717ed281fc5531f10ec20d20dd6fc3a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:02:38 +0000
+Subject: [PATCH 22/35] End the session when the worker ends or a reset cannot
+ happen
+
+When the worker thread ended after an internal error, the server went
+on serving the frontend's requests with nobody to handle the queues,
+and reset_device() only logged that the worker could not reset the
+renderer: vhost-user-backend then acknowledged a RESET_DEVICE that did
+not happen, and the guest set up a device that never answers.
+
+A worker that ends now ends the session: the connection to the
+frontend is closed, and the server exits with status 1. A reset that
+the worker cannot do ends the session before reset_device() returns,
+so the closed connection carries no acknowledgement. The reason, a lost
+frontend, a worker that ended or a failed reset, is what the server
+reports when it exits.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs       | 106 +++++++++++++++++++++------
+ vhost-device-gpu/src/lib.rs          |   8 +-
+ vhost-device-gpu/tests/vhost_user.rs |  21 ++++++
+ 3 files changed, 110 insertions(+), 25 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 6066994..c300c13 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -56,7 +56,7 @@ use std::{
+ #[cfg(feature = "xen")]
+ use vhost::vhost_user::message::VhostUserMemoryRegion;
+ 
+-use log::{debug, info, trace, warn};
++use log::{debug, error, info, trace, warn};
+ use rutabaga_gfx::RutabagaFence;
+ use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+@@ -187,7 +187,19 @@ struct VhostUserGpuBackendInner {
+ /// How long the frontend may take to answer a request on the backend request channel.
+ const REPLY_DEADLINE: Duration = Duration::from_secs(5);
+ 
+-/// The session with the frontend, which ends early when the frontend stops answering requests.
++/// Why a session with the frontend ended before the frontend closed it.
++#[derive(Debug, ThisError)]
++pub enum SessionEnd {
++    #[error("The frontend did not answer a request: {0}")]
++    LostFrontend(io::Error),
++    #[error("The worker thread ended: {0}")]
++    WorkerEnded(io::Error),
++    #[error("The device could not be reset: {0}")]
++    ResetFailed(io::Error),
++}
++
++/// The session with the frontend, which ends early when the frontend stops answering requests
++/// or when the device stops working.
+ #[derive(Default)]
+ struct Session(Mutex<SessionState>);
+ 
+@@ -196,24 +208,26 @@ struct SessionState {
+     /// Closes the connection to the frontend.
+     connection: Option<ShutdownHandle>,
+     /// Why the session ended early, if it did.
+-    lost_frontend: Option<io::Error>,
++    ended: Option<SessionEnd>,
+ }
+ 
+ impl Session {
+     fn connected(&self, connection: ShutdownHandle) {
+         let mut state = self.0.lock().unwrap();
+-        if state.lost_frontend.is_some() {
++        if state.ended.is_some() {
+             connection.shutdown();
+         }
+         state.connection = Some(connection);
+     }
+ 
+-    fn lose_frontend(&self, error: io::Error) {
++    /// Ends the session: the connection to the frontend is closed before this returns, so the
++    /// frontend gets no further answer.
++    fn end(&self, why: SessionEnd) {
+         let mut state = self.0.lock().unwrap();
+         if let Some(connection) = &state.connection {
+             connection.shutdown();
+         }
+-        state.lost_frontend.get_or_insert(error);
++        state.ended.get_or_insert(why);
+     }
+ }
+ 
+@@ -237,8 +251,8 @@ impl Channel {
+             if lost_frontend(e) {
+                 // A late answer would be taken for the answer to the next request.
+                 self.backend.set_failed(libc::EIO);
+-                self.session
+-                    .lose_frontend(io::Error::new(e.kind(), e.to_string()));
++                let error = io::Error::new(e.kind(), e.to_string());
++                self.session.end(SessionEnd::LostFrontend(error));
+             }
+         }
+         result
+@@ -340,14 +354,15 @@ impl VhostUserGpuBackend {
+         *handler = Arc::downgrade(&epoll_handlers[0]);
+     }
+ 
+-    /// Ends the session through `connection` when the frontend stops answering requests.
++    /// Ends the session through `connection` when the frontend stops answering requests, or
++    /// when the device stops working.
+     pub fn set_connection(&self, connection: ShutdownHandle) {
+         self.session.connected(connection);
+     }
+ 
+-    /// Why the session ended early, if the frontend stopped answering requests.
+-    pub fn lost_frontend(&self) -> Option<io::Error> {
+-        self.session.0.lock().unwrap().lost_frontend.take()
++    /// Why the session ended early, if it did.
++    pub fn session_end(&self) -> Option<SessionEnd> {
++        self.session.0.lock().unwrap().ended.take()
+     }
+ 
+     /// Ends the worker threads, as VhostUserDaemon::serve() does once the frontend is gone.
+@@ -909,9 +924,11 @@ impl VhostUserBackend for VhostUserGpuBackend {
+             channel.closed.store(true, Ordering::Release);
+         }
+         // The worker resets the renderer once it has handled that event. vhost-user-backend
+-        // answers RESET_DEVICE only when this returns.
++        // acknowledges RESET_DEVICE when this returns: a reset that did not happen ends the
++        // session first, so the frontend gets no acknowledgement, and the server exits.
+         if let Err(e) = self.run_on_worker(RESET_EVENT) {
+-            warn!("Failed to reset the renderer: {e}");
++            error!("Failed to reset the device, ending the session: {e}");
++            self.session.end(SessionEnd::ResetFailed(e));
+         }
+     }
+ 
+@@ -954,11 +971,17 @@ impl VhostUserBackend for VhostUserGpuBackend {
+             };
+             waiting.send(outcome).ok();
+         }
+-        if result.is_err() {
+-            // The error ends the worker thread.
+-            let mut worker = self.answer.lock().unwrap();
+-            worker.ended = true;
+-            worker.waiting = None;
++        if let Err(e) = &result {
++            // The error ends the worker thread. The session ends too: the frontend must not wait
++            // for a device that no longer works, and the server exits.
++            error!("The worker thread ends: {e}");
++            {
++                let mut worker = self.answer.lock().unwrap();
++                worker.ended = true;
++                worker.waiting = None;
++            }
++            let error = io::Error::new(e.kind(), e.to_string());
++            self.session.end(SessionEnd::WorkerEnded(error));
+         }
+         result
+     }
+@@ -1311,9 +1334,14 @@ mod tests {
+         backend.set_shmem_flag(true);
+         dev.set_backend_req_fd(backend);
+         let channel = dev.inner.lock().unwrap().backend.clone().unwrap();
+-        // Without a worker thread, only the channel is reset here.
++        // Without a worker thread the renderer cannot be reset: the session ends instead.
+         dev.reset_device();
+         assert!(dev.inner.lock().unwrap().backend.is_none());
++        let ended = dev.session_end();
++        assert!(
++            matches!(ended, Some(SessionEnd::ResetFailed(_))),
++            "{ended:?}"
++        );
+         let unmap = channel.shmem_unmap(&VhostUserMMap {
+             shmid: 1,
+             padding: Default::default(),
+@@ -1327,6 +1355,42 @@ mod tests {
+         theirs.set_nonblocking(true).unwrap();
+         let nothing = (&theirs).read(&mut [0; 1]).unwrap_err();
+         assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
+-        assert!(dev.lost_frontend().is_none());
++        assert!(dev.session_end().is_none());
++    }
++
++    #[test]
++    fn a_reset_after_the_worker_ended_ends_the_session() {
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::new());
++        let daemon =
++            vhost_user_backend::VhostUserDaemon::new("test".to_string(), dev.clone(), mem).unwrap();
++        let handlers = daemon.get_epoll_handlers();
++        dev.set_epoll_handler(&handlers);
++        // An internal error ends the worker thread: here an event that is not EPOLLIN alone.
++        let (hung_up, peer) = UnixStream::pair().unwrap();
++        drop(peer);
++        handlers[0]
++            .register_listener(hung_up.as_raw_fd(), EventSet::IN, 100)
++            .unwrap();
++        let deadline = std::time::Instant::now() + Duration::from_secs(10);
++        let ended = loop {
++            if let Some(why) = dev.session_end() {
++                break why;
++            }
++            assert!(std::time::Instant::now() < deadline, "the worker goes on");
++            thread::yield_now();
++        };
++        assert!(matches!(ended, SessionEnd::WorkerEnded(_)), "{ended}");
++        // The reset cannot happen, so it ends the session rather than being acknowledged.
++        dev.reset_device();
++        let ended = dev.session_end();
++        assert!(
++            matches!(ended, Some(SessionEnd::ResetFailed(_))),
++            "{ended:?}"
++        );
+     }
+ }
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index de6653c..c1c02db 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -319,8 +319,8 @@ pub enum StartError {
+     CouldNotNotify(io::Error),
+     #[error("Fatal error: {0}")]
+     ServeFailed(vhost_user_backend::Error),
+-    #[error("The frontend did not answer a request: {0}")]
+-    LostFrontend(io::Error),
++    #[error("{0}")]
++    SessionEnded(device::SessionEnd),
+ }
+ 
+ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartError> {
+@@ -351,8 +351,8 @@ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartE
+     }
+     let result = daemon.wait();
+     backend.stop_workers();
+-    if let Some(e) = backend.lost_frontend() {
+-        return Err(StartError::LostFrontend(e));
++    if let Some(why) = backend.session_end() {
++        return Err(StartError::SessionEnded(why));
+     }
+     // As VhostUserDaemon::serve(): a frontend that went away is no error.
+     match result {
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 8f887f3..234d591 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -937,6 +937,27 @@ fn a_malformed_request_gets_an_error_or_no_response_and_the_server_goes_on() {
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++/// When the worker thread ends from an internal error, here because the frontend's call eventfd
++/// is full and refuses the notification, the server ends the session: it exits with status 1, and
++/// the RESET_DEVICE that the frontend sends next is not acknowledged.
++#[test]
++fn a_server_whose_worker_ended_ends_the_session() {
++    let mut frontend = FrontendDouble::start(&["--capset", "cross-domain"]);
++    frontend.activate();
++    // The largest count that an eventfd holds: no notification can be added.
++    frontend.control.call.write(0xffff_ffff_ffff_fffe).unwrap();
++    frontend.send(&capset_info(0), CAPSET_INFO_LEN);
++    let Some(status) = frontend.exit_status(STEP) else {
++        panic!("the server goes on without its worker\n{}", frontend.log());
++    };
++    assert_eq!(status.code(), Some(1), "{}", frontend.log());
++    let reset = frontend.within(STEP, |vu| vu.reset_device());
++    assert!(
++        reset.is_err(),
++        "a reset was acknowledged after the worker ended"
++    );
++}
++
+ /// A reset forgets every context and resource: on the same connection, the guest sets the device
+ /// up again and creates them with the same ids, and the server goes on.
+ #[test]
+-- 
+2.47.3
+

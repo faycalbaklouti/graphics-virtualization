@@ -1,0 +1,52 @@
+From 8ad5a648d2a6dc50ea8e553a30540b9c5dcdd1ca Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:51:05 +0000
+Subject: [PATCH 04/24] vhost-user-frontend: Keep handling backend requests
+ after a refusal
+
+FrontendReqHandler::handle_request() returns an error both when the
+channel to the backend broke and when the request handler refused a
+request. The vhost-user thread stopped on any error, so a single refused
+request, for example a SHMEM_MAP of a range that is already mapped, left
+every later backend request unanswered, and the thread no longer
+reconnected to the backend either. A backend that waits for the reply to
+its next request then hangs.
+
+When the handler refused the request, vhost has already sent the error
+to the backend in the reply, if the backend asked for one, and the
+channel still works: log it and keep going. Any other error still stops
+the thread.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/vhost_user/mod.rs | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/vhost_user/mod.rs b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+index 5ec526a..7fbeabd 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -258,9 +258,17 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
+             }
+             BACKEND_REQ_EVENT => {
+                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
+-                    if let Err(e) = backend_req_handler.handle_request() {
+-                        error!("Failed to handle request from vhost-user backend: {:?}", e);
+-                        return true;
++                    match backend_req_handler.handle_request() {
++                        Ok(_) => {}
++                        // The handler refused the request and the backend got the error in its
++                        // reply, if it asked for one. The channel still works.
++                        Err(vhost::vhost_user::Error::ReqHandlerError(e)) => {
++                            warn!("Refused request from vhost-user backend: {}", e);
++                        }
++                        Err(e) => {
++                            error!("Failed to handle request from vhost-user backend: {:?}", e);
++                            return true;
++                        }
+                     }
+                 }
+             }
+-- 
+2.47.3
+

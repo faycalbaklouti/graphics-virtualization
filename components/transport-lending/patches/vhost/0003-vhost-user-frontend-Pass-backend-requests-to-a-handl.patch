@@ -1,0 +1,161 @@
+From d7879f4f568b35943343409c078122ac83b32922 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:50:36 +0000
+Subject: [PATCH 03/24] vhost-user-frontend: Pass backend requests to a handler
+ set by the user
+
+A backend that supports VHOST_USER_PROTOCOL_F_BACKEND_REQ sends requests
+to the frontend on a channel of its own, for example SHMEM_MAP and
+SHMEM_UNMAP to map its buffers into a shared memory region of the
+device. Generic::activate() never set that channel up: the request
+handler it passed on was always None.
+
+Add Generic::set_backend_req_handler() and make BackendReqHandler pass
+every request to the handler set there; requests the handler does not
+implement still get ENOSYS from the trait's defaults. activate() sets
+up the channel when a handler is set and the backend acked BACKEND_REQ,
+and replies to requests that ask for a reply when REPLY_ACK was
+negotiated, so that a backend waiting for the result of SHMEM_MAP gets
+it. Without a handler nothing changes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs | 76 ++++++++++++++++++++---
+ 1 file changed, 69 insertions(+), 7 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index dc6146f..86268e8 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -4,21 +4,25 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use seccompiler::SeccompAction;
++use std::os::unix::io::AsRawFd;
+ use std::sync::{Arc, Barrier, Mutex};
+ use std::thread;
+ use std::vec::Vec;
+ 
+ use vhost::vhost_user::message::{
+-    VhostUserConfigFlags, VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserVirtioFeatures,
++    VhostUserConfigFlags, VhostUserMMap, VhostUserProtocolFeatures, VhostUserShMemConfig,
++    VhostUserSharedMsg, VhostUserVirtioFeatures,
++};
++use vhost::vhost_user::{
++    FrontendReqHandler, HandlerResult, VhostUserFrontend, VhostUserFrontendReqHandler,
+ };
+-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
+ use virtio_queue::Queue;
+ use vm_memory::GuestMemoryAtomic;
+ use vmm_sys_util::eventfd::EventFd;
+ 
+ use crate::{
+-    spawn_virtio_thread, ActivateResult, Error, GuestMemoryMmap, GuestRegionMmap, Result, Thread,
+-    VhostUserCommon, VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice,
++    spawn_virtio_thread, ActivateError, ActivateResult, Error, GuestMemoryMmap, GuestRegionMmap,
++    Result, Thread, VhostUserCommon, VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice,
+     VirtioDeviceType, VirtioInterrupt,
+ };
+ 
+@@ -31,8 +35,38 @@ pub struct State {
+     pub vu_num_queues: usize,
+ }
+ 
+-struct BackendReqHandler {}
+-impl VhostUserFrontendReqHandler for BackendReqHandler {}
++/// Passes the requests of the backend to the handler set with Generic::set_backend_req_handler().
++struct BackendReqHandler(Arc<dyn VhostUserFrontendReqHandler + Send + Sync>);
++
++impl VhostUserFrontendReqHandler for BackendReqHandler {
++    fn handle_config_change(&self) -> HandlerResult<u64> {
++        self.0.handle_config_change()
++    }
++
++    fn shared_object_add(&self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
++        self.0.shared_object_add(uuid)
++    }
++
++    fn shared_object_remove(&self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
++        self.0.shared_object_remove(uuid)
++    }
++
++    fn shared_object_lookup(
++        &self,
++        uuid: &VhostUserSharedMsg,
++        fd: &dyn AsRawFd,
++    ) -> HandlerResult<u64> {
++        self.0.shared_object_lookup(uuid, fd)
++    }
++
++    fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
++        self.0.shmem_map(req, fd)
++    }
++
++    fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
++        self.0.shmem_unmap(req)
++    }
++}
+ 
+ pub struct Generic {
+     common: VirtioCommon,
+@@ -45,6 +79,7 @@ pub struct Generic {
+     device_features: u64,
+     num_queues: u32,
+     name: String,
++    backend_req_handler: Option<Arc<dyn VhostUserFrontendReqHandler + Send + Sync>>,
+ }
+ 
+ impl Generic {
+@@ -86,6 +121,7 @@ impl Generic {
+             device_features,
+             num_queues: 0,
+             name: String::from(device_type),
++            backend_req_handler: None,
+         })
+     }
+ 
+@@ -152,6 +188,16 @@ impl Generic {
+             .map_err(Error::VhostUserGetShmemConfig)
+     }
+ 
++    /// Sets the handler of the requests that the backend sends on its own channel, such as
++    /// SHMEM_MAP and SHMEM_UNMAP. activate() sets up that channel only when a handler is set and
++    /// the backend acked VhostUserProtocolFeatures::BACKEND_REQ, so set it before activation.
++    pub fn set_backend_req_handler(
++        &mut self,
++        handler: Arc<dyn VhostUserFrontendReqHandler + Send + Sync>,
++    ) {
++        self.backend_req_handler = Some(handler);
++    }
++
+     pub fn state(&self) -> State {
+         State {
+             avail_features: self.common.avail_features,
+@@ -239,7 +285,23 @@ impl VirtioDevice for Generic {
+         self.common.activate(&queues, &interrupt)?;
+         self.guest_memory = Some(mem.clone());
+ 
+-        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
++        let acked_protocol_features =
++            VhostUserProtocolFeatures::from_bits_truncate(self.vu_common.acked_protocol_features);
++        let backend_req_handler = match &self.backend_req_handler {
++            Some(handler)
++                if acked_protocol_features.contains(VhostUserProtocolFeatures::BACKEND_REQ) =>
++            {
++                let backend = Arc::new(BackendReqHandler(handler.clone()));
++                let mut req_handler = FrontendReqHandler::new(backend).map_err(|e| {
++                    ActivateError::VhostUserBlkSetup(Error::FrontendReqHandlerCreation(e))
++                })?;
++                req_handler.set_reply_ack_flag(
++                    acked_protocol_features.contains(VhostUserProtocolFeatures::REPLY_ACK),
++                );
++                Some(req_handler)
++            }
++            _ => None,
++        };
+ 
+         // Run a dedicated thread for handling potential reconnections with
+         // the backend.
+-- 
+2.47.3
+

@@ -1,0 +1,70 @@
+From 7371884e1f860cdcc7f6b53244e5a07d0c25df9a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:36:07 +0000
+Subject: [PATCH 01/10] vhost: Let a backend reach the socket of its request
+ channel
+
+Backend keeps the endpoint of its request channel private, so a backend
+cannot set socket options on it. A backend that must not wait without
+end for the frontend's reply to a request, for example, needs to set a
+receive timeout (SO_RCVTIMEO) on that socket.
+
+Implement AsRawFd for Backend, as Frontend and FrontendReqHandler
+already do.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost/CHANGELOG.md                  |  3 +++
+ vhost/src/vhost_user/backend_req.rs | 15 +++++++++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/vhost/CHANGELOG.md b/vhost/CHANGELOG.md
+index e17cee7..055d9f3 100644
+--- a/vhost/CHANGELOG.md
++++ b/vhost/CHANGELOG.md
+@@ -3,6 +3,9 @@
+ ## [Unreleased]
+ 
+ ### Added
++- Implement `AsRawFd` for `Backend`, so that a backend can set socket options, such as a
++  receive timeout, on its request channel.
++
+ ### Changed
+ ### Deprecated
+ ### Fixed
+diff --git a/vhost/src/vhost_user/backend_req.rs b/vhost/src/vhost_user/backend_req.rs
+index 3b28bcf..33a89f3 100644
+--- a/vhost/src/vhost_user/backend_req.rs
++++ b/vhost/src/vhost_user/backend_req.rs
+@@ -145,6 +145,13 @@ impl Backend {
+     }
+ }
+ 
++impl AsRawFd for Backend {
++    /// The socket of the channel, for example to set a receive timeout on it.
++    fn as_raw_fd(&self) -> RawFd {
++        self.inner.lock().unwrap().sock.as_raw_fd()
++    }
++}
++
+ impl VhostUserFrontendReqHandler for Backend {
+     /// Forward vhost-user shared-object add request to the frontend.
+     fn shared_object_add(&self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
+@@ -213,6 +220,14 @@ mod tests {
+         (frontend, backend)
+     }
+ 
++    #[test]
++    fn test_backend_req_as_raw_fd() {
++        let (p1, _p2) = UnixStream::pair().unwrap();
++        let fd = p1.as_raw_fd();
++        let backend = Backend::from_stream(p1);
++        assert_eq!(backend.as_raw_fd(), fd);
++    }
++
+     #[test]
+     fn test_backend_req_set_failed() {
+         let (_, backend) = frontend_backend_pair();
+-- 
+2.47.3
+

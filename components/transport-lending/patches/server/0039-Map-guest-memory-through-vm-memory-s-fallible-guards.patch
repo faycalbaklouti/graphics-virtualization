@@ -1,0 +1,396 @@
+From 4ae19652025fc2fe419d5230063a52d84d337917 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:04:42 +0000
+Subject: [PATCH 39/49] Map guest memory through vm-memory's fallible guards
+
+A guest memory entry is mapped when the server takes its pointer guard.
+With Xen grants mapped when used, as xen-vhost-frontend sends all guest
+memory but the queues, that mapping fails for pages that the guest did
+not grant, and vm-memory 0.18.0 panicked: the guest could stop its own
+GPU server. Use vm-memory with fallible mappings, from its lending
+branch for now (patched in [patch.crates-io], as vhost is), and take
+the guards of memory entries with try_ptr_guard_mut(): an entry that
+cannot be mapped is refused with an error.
+
+The test double of the grant device can now refuse the grants from a
+reference on and count its maps, so that a test shows that a refused
+mapping leaves nothing mapped in the grant device.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.lock                               |  2 -
+ Cargo.toml                               |  1 +
+ vhost-device-gpu/src/renderer.rs         |  9 ++-
+ vhost-device-gpu/tests/common/mod.rs     | 23 ++++++
+ vhost-device-gpu/tests/gntdev-double.c   | 45 +++++++++---
+ vhost-device-gpu/tests/grant_device.rs   | 91 ++++++++++++++++++++++++
+ vhost-device-gpu/tests/memory_entries.rs | 35 ++++++++-
+ vhost-device-gpu/tests/vhost_user.rs     | 20 +-----
+ 8 files changed, 195 insertions(+), 31 deletions(-)
+ create mode 100644 vhost-device-gpu/tests/common/mod.rs
+ create mode 100644 vhost-device-gpu/tests/grant_device.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 467513c..a28acb6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -804,8 +804,6 @@ dependencies = [
+ [[package]]
+ name = "vm-memory"
+ version = "0.18.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9b55e753c7725603745cb32b2287ef7ef3da05c03c7702cda3fa8abe25ae0465"
+ dependencies = [
+  "arc-swap",
+  "bitflags 2.13.1",
+diff --git a/Cargo.toml b/Cargo.toml
+index ae42545..fb39e2d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -18,6 +18,7 @@ vmm-sys-util = "0.15"
+ [patch.crates-io]
+ vhost = { path = "../server-vhost/vhost" }
+ vhost-user-backend = { path = "../server-vhost/vhost-user-backend" }
++vm-memory = { path = "../vm-memory" }
+ 
+ [workspace.lints.rust]
+ unsafe_op_in_unsafe_fn = "deny"
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 6a1d884..338f59f 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -162,8 +162,13 @@ fn sglist_to_rutabaga_iovecs(
+     let mut guards = Vec::new();
+     for &(addr, len) in vecs {
+         // Take each slice once: with Xen grants a slice maps the guest's pages anew, and the
+-        // guest may have revoked them since an earlier check.
+-        let guard = mem.get_slice(addr, len).map_err(|_| ())?.ptr_guard_mut();
++        // guest may have revoked them since an earlier check. Mapping fails for pages that the
++        // guest did not grant.
++        let guard = mem
++            .get_slice(addr, len)
++            .map_err(|_| ())?
++            .try_ptr_guard_mut()
++            .map_err(|_| ())?;
+         rutabaga_iovecs.push(RutabagaIovec {
+             base: guard.as_ptr().cast::<c_void>(),
+             len,
+diff --git a/vhost-device-gpu/tests/common/mod.rs b/vhost-device-gpu/tests/common/mod.rs
+new file mode 100644
+index 0000000..33a3d31
+--- /dev/null
++++ b/vhost-device-gpu/tests/common/mod.rs
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++//! What more than one test binary uses.
++
++use std::{
++    path::{Path, PathBuf},
++    process::Command,
++};
++
++/// Builds the TEST DOUBLE of the grant device's ioctl() (tests/gntdev-double.c) into `dir`.
++pub fn gntdev_double(dir: &Path) -> PathBuf {
++    let library = dir.join("libgntdev-double.so");
++    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gntdev-double.c");
++    let status = Command::new("cc")
++        .args([
++            "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror", "-o",
++        ])
++        .arg(&library)
++        .arg(&source)
++        .status()
++        .unwrap();
++    assert!(status.success(), "cc: {status}");
++    library
++}
+diff --git a/vhost-device-gpu/tests/gntdev-double.c b/vhost-device-gpu/tests/gntdev-double.c
+index e8fc4a4..30f1388 100644
+--- a/vhost-device-gpu/tests/gntdev-double.c
++++ b/vhost-device-gpu/tests/gntdev-double.c
+@@ -1,11 +1,16 @@
+ // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+ //
+-// TEST DOUBLE of the Xen grant device, for tests/vhost_user.rs. The test gives the server /dev/zero
+-// as its grant device, a character device as the real one is, and preloads this ioctl(), which
+-// answers the two requests that vm-memory makes on it: IOCTL_GNTDEV_MAP_GRANT_REF gives offset 0,
+-// where a shared mapping of /dev/zero starts its own anonymous memory, and
+-// IOCTL_GNTDEV_UNMAP_GRANT_REF succeeds. Every other ioctl() goes to the C library. The mappings
+-// are not the guest's memory: the test counts them.
++// TEST DOUBLE of the Xen grant device, for tests/vhost_user.rs and tests/grant_device.rs. The test
++// gives the server /dev/zero as its grant device, a character device as the real one is, and
++// preloads this ioctl(), which answers the two requests that vm-memory makes on it:
++// IOCTL_GNTDEV_MAP_GRANT_REF gives offset 0, where a shared mapping of /dev/zero starts its own
++// anonymous memory, and IOCTL_GNTDEV_UNMAP_GRANT_REF succeeds. Every other ioctl() goes to the C
++// library. The mappings are not the guest's memory: the test counts them.
++//
++// With GNTDEV_DOUBLE_REFUSE_FROM set to a grant reference, a map that names that reference or a
++// higher one gets offset 1 instead, which mmap() refuses: as Linux's gntdev accepts the map
++// request and then fails the mmap() of grants that the guest did not give.
++// gntdev_double_maps() returns how many maps are not unmapped yet.
+ // Nothing here involves Xen.
+ 
+ #define _GNU_SOURCE
+@@ -14,6 +19,7 @@
+ #include <stdarg.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
+ #include <unistd.h>
+@@ -28,7 +34,7 @@ struct ioctl_gntdev_map_grant_ref {
+ 	uint32_t count;
+ 	uint32_t pad;
+ 	uint64_t index;
+-	struct ioctl_gntdev_grant_ref refs[1];
++	struct ioctl_gntdev_grant_ref refs[];
+ };
+ 
+ #define GNTDEV_MAP_GRANT_REF 0
+@@ -36,6 +42,27 @@ struct ioctl_gntdev_map_grant_ref {
+ 
+ static const char double_name[] = "/dev/zero";
+ 
++static unsigned int maps;
++
++unsigned int gntdev_double_maps(void)
++{
++	return __atomic_load_n(&maps, __ATOMIC_SEQ_CST);
++}
++
++// Whether `map` names a grant that the test made this double refuse.
++static int refused(const struct ioctl_gntdev_map_grant_ref *map)
++{
++	const char *from = getenv("GNTDEV_DOUBLE_REFUSE_FROM");
++	uint32_t i;
++
++	if (!from)
++		return 0;
++	for (i = 0; i < map->count; i++)
++		if (map->refs[i].ref >= strtoul(from, NULL, 0))
++			return 1;
++	return 0;
++}
++
+ static int is_the_double(int fd)
+ {
+ 	char link[64], target[PATH_MAX];
+@@ -64,9 +91,11 @@ int ioctl(int fd, unsigned long request, ...)
+ 
+ 		switch (_IOC_NR(request)) {
+ 		case GNTDEV_MAP_GRANT_REF:
+-			map->index = 0;
++			map->index = refused(map) ? 1 : 0;
++			__atomic_add_fetch(&maps, 1, __ATOMIC_SEQ_CST);
+ 			return 0;
+ 		case GNTDEV_UNMAP_GRANT_REF:
++			__atomic_sub_fetch(&maps, 1, __ATOMIC_SEQ_CST);
+ 			return 0;
+ 		}
+ 	}
+diff --git a/vhost-device-gpu/tests/grant_device.rs b/vhost-device-gpu/tests/grant_device.rs
+new file mode 100644
+index 0000000..e9bf2a9
+--- /dev/null
++++ b/vhost-device-gpu/tests/grant_device.rs
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++
++//! A grant mapping that fails leaves nothing mapped in the grant device. Linux's gntdev accepts a
++//! request to map grants that the guest did not give, then fails their mmap(); the map stays until
++//! it is unmapped, so a guest that names such pages again and again would grow the grant device's
++//! maps for as long as the server runs. The TEST DOUBLE of the grant device in
++//! tests/gntdev-double.c behaves that way and counts the maps. The test runs in a child process
++//! with the double preloaded. Nothing here involves Xen.
++
++#![cfg(feature = "xen")]
++
++mod common;
++
++use std::{env, fs::OpenOptions, panic, process::Command};
++
++use vm_memory::{
++    Bytes as _, FileOffset, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRange, MmapRegion,
++    MmapXenFlags,
++};
++
++/// Set in the child process.
++const CHILD: &str = "GRANT_DEVICE_TEST_CHILD";
++/// The first page that the double refuses to map: grant references are the guest's page numbers.
++const REFUSED_PAGE: u64 = 0x80;
++
++#[test]
++fn a_grant_mapping_that_fails_leaves_nothing_mapped() {
++    if env::var_os(CHILD).is_none() {
++        let dir = tempfile::tempdir().unwrap();
++        let output = Command::new(env::current_exe().unwrap())
++            .args([
++                "a_grant_mapping_that_fails_leaves_nothing_mapped",
++                "--exact",
++            ])
++            .args(["--nocapture", "--test-threads=1"])
++            .env(CHILD, "1")
++            .env("LD_PRELOAD", common::gntdev_double(dir.path()))
++            .env("GNTDEV_DOUBLE_REFUSE_FROM", REFUSED_PAGE.to_string())
++            .output()
++            .unwrap();
++        let stdout = String::from_utf8_lossy(&output.stdout);
++        let stderr = String::from_utf8_lossy(&output.stderr);
++        assert!(
++            stdout.contains("running 1 test"),
++            "the child ran no test:\n{stdout}"
++        );
++        assert!(
++            output.status.success(),
++            "{}\n{stdout}\n{stderr}",
++            output.status
++        );
++        return;
++    }
++    let grants = (MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP).bits();
++    let device = OpenOptions::new()
++        .read(true)
++        .write(true)
++        .open("/dev/zero")
++        .unwrap();
++    let device = FileOffset::new(device, 0);
++    let range = MmapRange::new(0x10_0000, Some(device), GuestAddress(0), grants, 0);
++    let region = MmapRegion::from_range(range).unwrap();
++    let region = GuestRegionMmap::new(region, GuestAddress(0)).unwrap();
++    let mem: GuestMemoryMmap = GuestMemoryMmap::from_regions(vec![region]).unwrap();
++    // A page that the double maps is read, and unmapped once read.
++    let mut bytes = [0u8; 16];
++    mem.read_slice(&mut bytes, GuestAddress(0x1000)).unwrap();
++    assert_eq!(maps(), 0);
++    for _ in 0..3 {
++        let read = panic::catch_unwind(panic::AssertUnwindSafe(|| {
++            let mut bytes = [0u8; 16];
++            mem.read_slice(&mut bytes, GuestAddress(REFUSED_PAGE * 0x1000))
++        }));
++        assert!(matches!(read, Ok(Err(_))), "a refused mapping: {read:?}");
++    }
++    assert_eq!(
++        maps(),
++        0,
++        "the maps of refused grants stay in the grant device"
++    );
++}
++
++/// How many maps the preloaded double has not seen unmapped.
++fn maps() -> u32 {
++    // SAFETY: dlsym() reads the NUL-terminated name.
++    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gntdev_double_maps".as_ptr()) };
++    assert!(!symbol.is_null(), "the double is not preloaded");
++    // SAFETY: the double defines the symbol as `unsigned int gntdev_double_maps(void)`.
++    let maps: extern "C" fn() -> libc::c_uint = unsafe { std::mem::transmute(symbol) };
++    maps()
++}
+diff --git a/vhost-device-gpu/tests/memory_entries.rs b/vhost-device-gpu/tests/memory_entries.rs
+index 7fcb9db..817e80d 100644
+--- a/vhost-device-gpu/tests/memory_entries.rs
++++ b/vhost-device-gpu/tests/memory_entries.rs
+@@ -126,6 +126,38 @@ fn entries_that_fill_the_resource_exactly_are_accepted() {
+     assert_matches!(refused, Err(GpuResponse::ErrUnspec));
+ }
+ 
++/// 64 KiB of the test's own memory at 0, and 4 GiB of grants that are mapped when used at
++/// GRANTS, through /dev/null: a TEST DOUBLE of the grant device through which nothing can be
++/// mapped, as nothing can be for pages that the guest did not grant.
++#[cfg(feature = "xen")]
++const GRANTS: u64 = 1 << 32;
++
++#[cfg(feature = "xen")]
++fn memory_and_grants() -> GuestMemoryMmap {
++    use std::fs::File;
++
++    use vm_memory::{FileOffset, GuestRegionMmap, MmapRange, MmapRegion, MmapXenFlags};
++
++    let plain = GuestRegionMmap::from_range(GuestAddress(0), 0x1_0000, None).unwrap();
++    let grants = (MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP).bits();
++    let device = FileOffset::new(File::open("/dev/null").unwrap(), 0);
++    let range = MmapRange::new(1 << 32, Some(device), GuestAddress(GRANTS), grants, 0);
++    let region = MmapRegion::from_range(range).unwrap();
++    let grants = GuestRegionMmap::new(region, GuestAddress(GRANTS)).unwrap();
++    GuestMemoryMmap::from_regions(vec![plain, grants]).unwrap()
++}
++
++/// An entry within its blob whose pages cannot be mapped, as pages that the guest did not grant:
++/// the blob is refused with an error, and its id stays free.
++#[cfg(feature = "xen")]
++#[test]
++fn an_entry_whose_pages_cannot_be_mapped_is_refused() {
++    let mut fixture = Fixture::with_memory(memory_and_grants());
++    let refused = fixture.guest_blob(1, 0x1000, &[(GRANTS, 0x1000)]);
++    assert_matches!(refused, Err(GpuResponse::ErrUnspec));
++    fixture.guest_blob(1, 0x1000, &[(0, 0x1000)]).unwrap();
++}
++
+ /// The guest's memory as Xen grants that are mapped when used, as xen-vhost-frontend sends all of
+ /// it but the queues. Mapping an entry asks the grant device for each of its pages, in an array
+ /// with an element per page (vm-memory's GntDevMapGrantRef::new()). An entry longer than its blob
+@@ -145,8 +177,7 @@ fn a_long_entry_is_refused_before_anything_is_allocated_for_its_pages() {
+     let region = GuestRegionMmap::new(region, GuestAddress(0)).unwrap();
+     let mem = GuestMemoryMmap::from_regions(vec![region]).unwrap();
+     let mut fixture = Fixture::with_memory(mem);
+-    // A mapping that fails panics in vm-memory, after its array is allocated: catch the panic to
+-    // report the allocation.
++    // Catch a panic, as vm-memory's when a mapping failed, to report the allocation.
+     let (result, largest) = largest_allocation::during(|| {
+         panic::catch_unwind(panic::AssertUnwindSafe(|| {
+             fixture.guest_blob(1, 0x1000, &[(0, LONG)])
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 188d714..cd8f4c3 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -7,6 +7,8 @@
+ 
+ #![cfg(feature = "native-contexts")]
+ 
++mod common;
++
+ use std::{
+     fs::{self, File},
+     os::{
+@@ -16,7 +18,6 @@ use std::{
+             net::{UnixDatagram, UnixListener, UnixStream},
+         },
+     },
+-    path::{Path, PathBuf},
+     process::{Child, Command, ExitStatus, Stdio},
+     sync::{
+         atomic::{AtomicBool, Ordering},
+@@ -26,6 +27,7 @@ use std::{
+     time::{Duration, Instant},
+ };
+ 
++use common::gntdev_double;
+ use qubes_virtgpu_host::protocol::{
+     virtio_gpu_cmd_submit, virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_ctx_resource,
+     virtio_gpu_get_capset, virtio_gpu_get_capset_info, virtio_gpu_mem_entry,
+@@ -755,22 +757,6 @@ impl Drop for FrontendDouble {
+     }
+ }
+ 
+-/// Builds the TEST DOUBLE of the grant device's ioctl() (tests/gntdev-double.c) into `dir`.
+-fn gntdev_double(dir: &Path) -> PathBuf {
+-    let library = dir.join("libgntdev-double.so");
+-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gntdev-double.c");
+-    let status = Command::new("cc")
+-        .args([
+-            "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror", "-o",
+-        ])
+-        .arg(&library)
+-        .arg(&source)
+-        .status()
+-        .unwrap();
+-    assert!(status.success(), "cc: {status}");
+-    library
+-}
+-
+ /// A split virtqueue descriptor for the buffer (address, length).
+ fn descriptor((addr, len): (u64, u32), flags: u32, next: u16) -> Vec<u8> {
+     let flags = u16::try_from(flags).unwrap();
+-- 
+2.47.3
+

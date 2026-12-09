@@ -1,0 +1,425 @@
+From c4c3267f498ef4c60d8a6d4e03251fd3d094086d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:08:05 +0000
+Subject: [PATCH 12/35] Size the host-visible region to fit the device's window
+
+The server asked the frontend for an 8 GiB host-visible region, while
+the toolstack gives a Qubes OS virtio-GPU device a 1 GiB shared memory
+window to place it in. A region that does not fit cannot be placed, and
+guest offsets beyond the window passed the server's own check.
+
+Take the size from --host-visible-size, by default the 1 GiB window of
+Qubes OS, and refuse a size that is not a positive number of pages.
+GET_SHMEM_CONFIG reports it, and RESOURCE_MAP_BLOB checks guest offsets
+against it. The vhost-user protocol has no message in which the
+frontend tells the backend the window's size, so the two are set to
+match.
+
+Check the guest's range before the blob's rights, so that a range
+outside the region is always VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER; a
+blob without map_info is refused as before.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs   | 29 +++++++++--
+ vhost-device-gpu/src/lib.rs      | 43 ++++++++++++++-
+ vhost-device-gpu/src/main.rs     |  9 ++++
+ vhost-device-gpu/src/renderer.rs | 89 ++++++++++++++++++++++----------
+ 4 files changed, 140 insertions(+), 30 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 507070e..2a9c1cc 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -86,7 +86,7 @@ use crate::{
+         VirtioGpuResult, CONTROL_QUEUE, CURSOR_QUEUE, NUM_QUEUES, POLL_EVENT, QUEUE_SIZE,
+         VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX,
+     },
+-    renderer::{Renderer, RendererError, HOST_VISIBLE_SIZE},
++    renderer::{Renderer, RendererError},
+     GpuConfig,
+ };
+ 
+@@ -726,8 +726,8 @@ impl VhostUserBackend for VhostUserGpuBackend {
+ 
+     fn get_shmem_config(&self) -> IoResult<VhostUserShMemConfig> {
+         debug!("Get shmem config called");
+-        // TODO: customizable size?
+-        Ok(VhostUserShMemConfig::new(2, &[0, HOST_VISIBLE_SIZE]))
++        let host_visible_size = self.inner.lock().unwrap().gpu_config.host_visible_size();
++        Ok(VhostUserShMemConfig::new(2, &[0, host_visible_size]))
+     }
+ 
+     fn set_backend_req_fd(&self, backend: Backend) {
+@@ -906,6 +906,29 @@ mod tests {
+         assert_eq!(mem.memory().num_regions(), 0);
+     }
+ 
++    #[test]
++    fn the_host_visible_region_is_the_qubes_window_by_default() {
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        let shmem = dev.get_shmem_config().unwrap();
++        assert_eq!(shmem.nregions, 2);
++        assert_eq!(shmem.memory_sizes[..2], [0, 1 << 30]);
++    }
++
++    #[test]
++    fn the_host_visible_region_has_the_configured_size() {
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .set_host_visible_size(0x200_0000)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        assert_eq!(dev.get_shmem_config().unwrap().memory_sizes[1], 0x200_0000);
++    }
++
+     #[test]
+     fn backend_requests_wait_for_the_frontends_answer() {
+         let mut frontend = FrontendReqHandler::new(Arc::new(RefusingFrontend)).unwrap();
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index b921afe..4d44231 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -44,7 +44,11 @@ use vhost::vhost_user::{Error as VhostUserError, Listener};
+ use vhost_user_backend::VhostUserDaemon;
+ use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
+ 
+-use crate::device::VhostUserGpuBackend;
++use crate::{device::VhostUserGpuBackend, renderer::PAGE_SIZE};
++
++/// The size of the shared memory window that Qubes OS gives a virtio-GPU device. The host-visible
++/// region is placed in the device's window, so it must fit.
++pub const DEFAULT_HOST_VISIBLE_SIZE: u64 = 1 << 30;
+ 
+ bitflags! {
+     /// A bitmask for representing supported gpu capability sets.
+@@ -134,6 +138,7 @@ pub struct GpuConfig {
+     capset: GpuCapset,
+     gpu_device_fd: Option<OwnedFd>,
+     grant_device: Option<OwnedFd>,
++    host_visible_size: u64,
+ }
+ 
+ #[derive(Debug)]
+@@ -141,6 +146,7 @@ pub struct GpuConfigBuilder {
+     capset: Option<GpuCapset>,
+     gpu_device: Option<PathBuf>,
+     grant_device: Option<OwnedFd>,
++    host_visible_size: u64,
+     /// Where the render nodes are that the renderer could open.
+     drm_dir: PathBuf,
+ }
+@@ -151,6 +157,7 @@ impl Default for GpuConfigBuilder {
+             capset: None,
+             gpu_device: None,
+             grant_device: None,
++            host_visible_size: DEFAULT_HOST_VISIBLE_SIZE,
+             drm_dir: PathBuf::from(render_node::DRM_DIR),
+         }
+     }
+@@ -174,6 +181,12 @@ impl GpuConfigBuilder {
+         self
+     }
+ 
++    /// The size of the host-visible region, which must fit in the device's shared memory window.
++    pub fn set_host_visible_size(mut self, host_visible_size: u64) -> Self {
++        self.host_visible_size = host_visible_size;
++        self
++    }
++
+     pub fn build(self) -> Result<GpuConfig, GpuConfigError> {
+         // There is no default: the server offers only what it is told to.
+         let capset = self
+@@ -202,6 +215,9 @@ impl GpuConfigBuilder {
+             (false, None) => None,
+         };
+ 
++        if self.host_visible_size == 0 || self.host_visible_size & (PAGE_SIZE - 1) != 0 {
++            return Err(GpuConfigError::HostVisibleSize(self.host_visible_size));
++        }
+         #[cfg(not(feature = "xen"))]
+         if self.grant_device.is_some() {
+             return Err(GpuConfigError::GrantDeviceWithoutXen);
+@@ -226,6 +242,7 @@ impl GpuConfigBuilder {
+             capset,
+             gpu_device_fd,
+             grant_device: self.grant_device,
++            host_visible_size: self.host_visible_size,
+         })
+     }
+ }
+@@ -252,6 +269,8 @@ pub enum GpuConfigError {
+     NotARenderNode(PathBuf),
+     #[error("The render node {0} can be opened as well, and virglrenderer could use it")]
+     AnotherRenderNode(PathBuf),
++    #[error("The host-visible size {0:#x} is not a positive number of pages")]
++    HostVisibleSize(u64),
+     #[error("Failed to read the grant device: {0}")]
+     GrantDevice(io::Error),
+     #[error("The grant device is not a character device")]
+@@ -273,6 +292,10 @@ impl GpuConfig {
+     pub fn grant_device(&self) -> Option<&OwnedFd> {
+         self.grant_device.as_ref()
+     }
++
++    pub const fn host_visible_size(&self) -> u64 {
++        self.host_visible_size
++    }
+ }
+ 
+ #[derive(Debug, ThisError)]
+@@ -443,6 +466,24 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn the_host_visible_size_is_a_positive_number_of_pages() {
++        let build = |size| {
++            GpuConfigBuilder::default()
++                .set_capset(GpuCapset::CROSS_DOMAIN)
++                .set_host_visible_size(size)
++                .build()
++        };
++        for size in [0, 0x800, (1 << 30) + 1] {
++            assert_matches!(
++                build(size),
++                Err(GpuConfigError::HostVisibleSize(_)),
++                "{size:#x}"
++            );
++        }
++        assert_eq!(build(2 << 30).unwrap().host_visible_size(), 2 << 30);
++    }
++
+     #[test]
+     fn capset_ids_name_only_enabled_capsets() {
+         assert!(GpuCapset::DRM.contains_id(RUTABAGA_CAPSET_DRM));
+diff --git a/vhost-device-gpu/src/main.rs b/vhost-device-gpu/src/main.rs
+index 8259c0a..2f7c26e 100644
+--- a/vhost-device-gpu/src/main.rs
++++ b/vhost-device-gpu/src/main.rs
+@@ -59,6 +59,11 @@ pub struct GpuFlagsArgs {
+     /// GPU device path (e.g., /dev/dri/renderD128)
+     #[clap(long, value_name = "PATH")]
+     pub gpu_device: Option<PathBuf>,
++
++    /// Size of the host-visible shared memory region. It must fit in the shared memory window
++    /// that the toolstack gives the device. [default: 1 GiB, the window of Qubes OS]
++    #[clap(long, value_name = "BYTES")]
++    pub host_visible_size: Option<u64>,
+ }
+ 
+ pub fn config_from_args(
+@@ -82,6 +87,10 @@ pub fn config_from_args(
+         builder = builder.set_grant_device(grant_device);
+     }
+ 
++    if let Some(host_visible_size) = args.flags.host_visible_size {
++        builder = builder.set_host_visible_size(host_visible_size);
++    }
++
+     let config = builder.build()?;
+     Ok((args.socket_path, config))
+ }
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index d9a64a1..b899d3e 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -40,12 +40,8 @@ use vmm_sys_util::eventfd::EventFd;
+ 
+ pub const RUTABAGA_HANDLE_TYPE_MEM_SHM: u32 = 0x0004; // XXX: not reexported
+ 
+-/// Size of the host-visible shared memory region (VIRTIO_GPU_SHM_ID_HOST_VISIBLE) that the device
+-/// asks the frontend for.
+-pub const HOST_VISIBLE_SIZE: u64 = 1 << 33;
+-
+ /// The frontend maps whole pages, so a blob starts on a page boundary of the host-visible region.
+-const PAGE_SIZE: u64 = 4096;
++pub const PAGE_SIZE: u64 = 4096;
+ 
+ /// Why the renderer could not start.
+ #[derive(Debug, ThisError)]
+@@ -182,6 +178,7 @@ pub struct Renderer {
+     resources: BTreeMap<u32, VirtioGpuResource>,
+     fence_state: Arc<Mutex<FenceState>>,
+     capsets: GpuCapset,
++    host_visible_size: u64,
+ }
+ 
+ /// Whether rutabaga offers exactly the configured capsets, given their ids.
+@@ -254,6 +251,7 @@ impl Renderer {
+             resources: BTreeMap::new(),
+             fence_state,
+             capsets,
++            host_visible_size: gpu_config.host_visible_size(),
+         })
+     }
+ 
+@@ -528,8 +526,10 @@ impl Renderer {
+             return Err(ErrInvalidParameter);
+         }
+ 
+-        let map_info = self.rutabaga.map_info(resource_id).map_err(|_| ErrUnspec)?;
+-        let mapping = host_visible_mapping(map_info, offset, resource.size)?;
++        // A blob without map_info has no rights, so it is refused as one that cannot be read.
++        let map_info = self.rutabaga.map_info(resource_id).unwrap_or(0);
++        let mapping =
++            host_visible_mapping(map_info, offset, resource.size, self.host_visible_size)?;
+ 
+         let export = self
+             .rutabaga
+@@ -574,29 +574,30 @@ impl Renderer {
+     }
+ }
+ 
+-/// The SHMEM_MAP request for a blob of `size` bytes at `offset` in the host-visible region, with
+-/// the least rights its map_info allows: read-only unless the blob is writable as well. A mapping
+-/// can always be read, so a blob that cannot be read is not mapped.
++/// The SHMEM_MAP request for a blob of `size` bytes at `offset` in the host-visible region of
++/// `region_size` bytes, with the least rights its map_info allows: read-only unless the blob is
++/// writable as well. A mapping can always be read, so a blob that cannot be read is not mapped.
+ fn host_visible_mapping(
+     map_info: u32,
+     offset: u64,
+     size: u64,
++    region_size: u64,
+ ) -> Result<VhostUserMMap, GpuResponse> {
+-    let flags = match map_info & RUTABAGA_MAP_ACCESS_MASK {
+-        RUTABAGA_MAP_ACCESS_READ => VhostUserMMapFlags::empty(),
+-        RUTABAGA_MAP_ACCESS_RW => VhostUserMMapFlags::WRITABLE,
+-        _ => return Err(ErrUnspec),
+-    };
+     // The offset comes from the guest. Never ask for a range that does not start on a page,
+     // lies outside the region, or wraps around.
+     let fits = size > 0
+         && offset & (PAGE_SIZE - 1) == 0
+         && offset
+             .checked_add(size)
+-            .is_some_and(|end| end <= HOST_VISIBLE_SIZE);
++            .is_some_and(|end| end <= region_size);
+     if !fits {
+         return Err(ErrInvalidParameter);
+     }
++    let flags = match map_info & RUTABAGA_MAP_ACCESS_MASK {
++        RUTABAGA_MAP_ACCESS_READ => VhostUserMMapFlags::empty(),
++        RUTABAGA_MAP_ACCESS_RW => VhostUserMMapFlags::WRITABLE,
++        _ => return Err(ErrUnspec),
++    };
+ 
+     Ok(VhostUserMMap {
+         shmid: virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE as _,
+@@ -631,9 +632,13 @@ mod tests {
+     use super::*;
+     use crate::{protocol::VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE, GpuConfigBuilder};
+ 
++    /// The size of the host-visible region in these tests.
++    const REGION: u64 = 1 << 30;
++
+     #[test]
+     fn mappings_get_the_least_rights_that_their_blob_allows() {
+-        let read_only = host_visible_mapping(RUTABAGA_MAP_ACCESS_READ, 0x1000, 0x2000).unwrap();
++        let read_only =
++            host_visible_mapping(RUTABAGA_MAP_ACCESS_READ, 0x1000, 0x2000, REGION).unwrap();
+         assert_eq!({ read_only.flags }, 0);
+         assert_eq!(
+             ({ read_only.shm_offset }, { read_only.len }, {
+@@ -645,12 +650,13 @@ mod tests {
+             u32::from(read_only.shmid),
+             virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE
+         );
+-        let writable = host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, 0x1000, 0x2000).unwrap();
++        let writable =
++            host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, 0x1000, 0x2000, REGION).unwrap();
+         assert_eq!({ writable.flags }, VhostUserMMapFlags::WRITABLE.bits());
+ 
+         for map_info in [RUTABAGA_MAP_ACCESS_WRITE, 0] {
+             assert_matches!(
+-                host_visible_mapping(map_info, 0x1000, 0x2000),
++                host_visible_mapping(map_info, 0x1000, 0x2000, REGION),
+                 Err(ErrUnspec)
+             );
+         }
+@@ -658,11 +664,11 @@ mod tests {
+ 
+     #[test]
+     fn mappings_must_fit_the_host_visible_region() {
+-        let end = HOST_VISIBLE_SIZE;
+-        assert!(host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, end - 0x1000, 0x1000).is_ok());
++        let end = REGION;
++        assert!(host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, end - 0x1000, 0x1000, REGION).is_ok());
+         for (offset, size) in [(0, 0), (end - 0x1000, 0x1001), (end, 0x1000), (u64::MAX, 2)] {
+             assert_matches!(
+-                host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, offset, size),
++                host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, offset, size, REGION),
+                 Err(ErrInvalidParameter),
+                 "{offset:#x} {size:#x}"
+             );
+@@ -671,11 +677,11 @@ mod tests {
+ 
+     #[test]
+     fn mappings_start_on_a_page_boundary() {
+-        let end = HOST_VISIBLE_SIZE;
+-        assert!(host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, 0x1000, 0x800).is_ok());
++        let end = REGION;
++        assert!(host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, 0x1000, 0x800, REGION).is_ok());
+         for offset in [0x800, 0x1001, end - 0x1800, end - 0x10] {
+             assert_matches!(
+-                host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, offset, 0x10),
++                host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, offset, 0x10, REGION),
+                 Err(ErrInvalidParameter),
+                 "{offset:#x}"
+             );
+@@ -763,7 +769,7 @@ mod tests {
+             )
+             .unwrap();
+         renderer.resources.get_mut(&8).unwrap().mapping =
+-            Some(host_visible_mapping(flags, 0x10000, 0x1000).unwrap());
++            Some(host_visible_mapping(flags, 0x10000, 0x1000, REGION).unwrap());
+         renderer
+     }
+ 
+@@ -857,6 +863,37 @@ mod tests {
+             .unwrap();
+     }
+ 
++    #[test]
++    fn mappings_must_fit_the_configured_region() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(mem.clone()), 8).unwrap();
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .set_host_visible_size(0x10_0000)
++            .build()
++            .unwrap();
++        let mut renderer = Renderer::new(&vring, &config).unwrap();
++        renderer
++            .resource_create_blob(
++                0,
++                9,
++                0,
++                0x1000,
++                VIRTIO_GPU_BLOB_MEM_GUEST,
++                VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++                vec![(GuestAddress(0x3000), 0x1000)],
++                &mem,
++            )
++            .unwrap();
++        let (backend, frontend, served) = backend(false, 0);
++        assert_matches!(
++            renderer.resource_map_blob(&backend, 9, 0x10_0000),
++            Err(ErrInvalidParameter)
++        );
++        served.join().unwrap();
++        assert!(frontend.unmaps.lock().unwrap().is_empty());
++    }
++
+     #[test]
+     fn unref_unmaps_a_mapped_blob_before_releasing_it() {
+         let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_RW);
+-- 
+2.47.3
+

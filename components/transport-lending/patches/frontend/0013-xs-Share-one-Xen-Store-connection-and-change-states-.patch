@@ -1,0 +1,1454 @@
+From ba7aa751ea6d2a1e9605970f76a218c29f645388 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:29:56 +0000
+Subject: [PATCH 13/43] xs: Share one Xen Store connection and change states
+ atomically
+
+A frontend that runs confined gets one connection to Xen Store, to a
+proxy that allows only the paths of its domain, and cannot open more.
+Every XsHandle used to open its own. Now they all share one, and a
+thread hands each watch event to the handles that watch a path above
+it. Watch tokens are unique, and a handle removes its watches when it
+goes away. Paths are absolute, under /local/domain/0/backend/virtio, so
+that such a proxy can recognise them.
+
+The backend state moves from Initialising to InitWait, from InitWait to
+Connected and from Closing to Closed in Xen Store transactions that
+check the current state first. A state that the toolstack set meanwhile
+is no longer overwritten, and a backend directory that it removed is no
+longer created again. Connected was written unconditionally, and could
+undo a Closing or bring back a removed directory.
+
+Waiting for the guest's driver now ends as soon as the backend leaves
+InitWait, the frontend closes, or either directory goes away. A device
+whose guest never connected could not be closed before.
+
+The toolstack can remove the directory of a domain with all its devices
+at once, which Xen Store reports at that directory only. Such an event
+was ignored, and in single-domain mode the frontend never exited. Now
+the devices whose directory is gone are removed.
+
+The tests use a test double of xenstored (fake_xs.rs).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs   |  35 ++-
+ src/fake_xs.rs  | 341 +++++++++++++++++++++++++++++
+ src/frontend.rs |  36 +++-
+ src/guest.rs    |  13 +-
+ src/main.rs     |  76 ++++---
+ src/shmem.rs    |   7 +-
+ src/xs.rs       | 564 ++++++++++++++++++++++++++++++++++++++----------
+ 7 files changed, 910 insertions(+), 162 deletions(-)
+ create mode 100644 src/fake_xs.rs
+
+diff --git a/src/device.rs b/src/device.rs
+index 2665f03..4f41330 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -14,7 +14,9 @@ use std::{
+ use lazy_static::lazy_static;
+ use vhost_user_frontend::{Generic, VhostUserConfig, VirtioDevice, VirtioDeviceType};
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+-use xen_bindings::bindings::{ioreq, xenbus_state_XenbusStateConnected};
++use xen_bindings::bindings::{
++    ioreq, xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitWait,
++};
+ 
+ use crate::xec::XenEventChannel;
+ 
+@@ -24,7 +26,8 @@ use super::{
+     mmio::XenMmio,
+     shmem::{ShmWindow, ShmemHandler},
+     supported_devices::SUPPORTED_DEVICES,
+-    Error, Result, XsHandle, BACKEND_PATH,
++    xs::{backend_dir, XsConnection},
++    Error, Result, XsHandle,
+ };
+ 
+ pub const VIRTIO_MMIO_IO_SIZE: u64 = 0x200;
+@@ -124,9 +127,14 @@ impl XenDevice {
+     /// what the toolstack wrote for the device, lending into its shared memory window, and the
+     /// connection to its backend. Then `host_ready` is called, and the device waits for the
+     /// guest to connect.
+-    pub fn new(dev_id: u32, guest: Arc<XenGuest>, host_ready: impl FnOnce()) -> Result<Arc<Self>> {
+-        let mut xsh = XsHandle::new()?;
+-        let be = format!("{}/{}/{}", BACKEND_PATH, guest.fe_domid, dev_id);
++    pub fn new(
++        dev_id: u32,
++        guest: Arc<XenGuest>,
++        xs: &Arc<XsConnection>,
++        host_ready: impl FnOnce(),
++    ) -> Result<Arc<Self>> {
++        let mut xsh = XsHandle::new(xs);
++        let be = backend_dir(guest.fe_domid, dev_id);
+ 
+         let compatible = xsh.read_str(&be, "type")?;
+         let addr = xsh.read_int(&be, "base")? as u64;
+@@ -171,7 +179,7 @@ impl XenDevice {
+ 
+         host_ready();
+ 
+-        let (_, fe) = xsh.connect_dom(dev_id, guest.fe_domid)?;
++        let fe = xsh.connect_dom(dev_id, guest.fe_domid)?;
+         let irq = xsh.read_int(&fe, "event-channel")? as u32;
+ 
+         let mut xec = XenEventChannel::new()?;
+@@ -215,9 +223,18 @@ impl XenDevice {
+             .lock()
+             .unwrap()
+             .map_io_range_to_ioreq_server(self.addr, VIRTIO_MMIO_IO_SIZE)?;
+-        self.xsh
+-            .write_int(&self.be, "state", xenbus_state_XenbusStateConnected)?;
+-        Ok(())
++        // Only from InitWait: a device that the toolstack closed or removed meanwhile is not
++        // connected again.
++        if self.xsh.switch_state(
++            &self.be,
++            xenbus_state_XenbusStateInitWait,
++            xenbus_state_XenbusStateConnected,
++        )? {
++            Ok(())
++        } else {
++            self.destroy_ioreq().ok();
++            Err(Error::DeviceClosed(self.guest.fe_domid, self.dev_id))
++        }
+     }
+ 
+     pub fn destroy_ioreq(&self) -> Result<()> {
+diff --git a/src/fake_xs.rs b/src/fake_xs.rs
+new file mode 100644
+index 0000000..540dd26
+--- /dev/null
++++ b/src/fake_xs.rs
+@@ -0,0 +1,341 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// TEST DOUBLE of xenstored for the frontend's tests: a Xen Store in memory, served with the wire
++// protocol of xs_wire.h on Unix stream sockets. It serves reads, writes, directories, watches and
++// transactions, and can refuse every request outside a set, as a per-domain Xen Store filter
++// does. It is not xenstored, and nothing that it shows is a result from Xen.
++
++use std::{
++    collections::{BTreeMap, HashMap},
++    convert::TryInto,
++    io::{Read, Write},
++    net::Shutdown,
++    os::unix::net::UnixStream,
++    sync::{Arc, Condvar, Mutex},
++    thread,
++    time::{Duration, Instant},
++};
++
++pub const XS_DIRECTORY: u32 = 1;
++pub const XS_READ: u32 = 2;
++pub const XS_WATCH: u32 = 4;
++pub const XS_UNWATCH: u32 = 5;
++pub const XS_TRANSACTION_START: u32 = 6;
++pub const XS_TRANSACTION_END: u32 = 7;
++pub const XS_WRITE: u32 = 11;
++const XS_WATCH_EVENT: u32 = 15;
++const XS_ERROR: u32 = 16;
++
++pub struct FakeStore {
++    inner: Arc<Inner>,
++}
++
++struct Inner {
++    state: Mutex<State>,
++    changed: Condvar,
++}
++
++#[derive(Default)]
++struct State {
++    nodes: BTreeMap<String, String>,
++    generation: u64,
++    conns: Vec<Conn>,
++    transactions: HashMap<u32, Tx>,
++    next_tx: u32,
++    conflicts: usize,
++}
++
++struct Conn {
++    stream: Mutex<UnixStream>,
++    watches: Vec<(String, String)>,
++    open: bool,
++}
++
++struct Tx {
++    generation: u64,
++    writes: BTreeMap<String, String>,
++}
++
++/// A watch event to send: connection, path, token.
++type Event = (usize, String, String);
++
++fn under(path: &str, dir: &str) -> bool {
++    path.strip_prefix(dir)
++        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
++}
++
++impl State {
++    fn get(&self, tx_id: u32, path: &str) -> Option<String> {
++        self.transactions
++            .get(&tx_id)
++            .and_then(|tx| tx.writes.get(path))
++            .or_else(|| self.nodes.get(path))
++            .cloned()
++    }
++
++    fn events_at(&self, path: &str, removed: bool) -> Vec<Event> {
++        let mut events = Vec::new();
++        for (id, conn) in self.conns.iter().enumerate().filter(|(_, c)| c.open) {
++            for (watched, token) in &conn.watches {
++                if under(path, watched) {
++                    events.push((id, path.to_string(), token.clone()));
++                } else if removed && under(watched, path) {
++                    events.push((id, watched.clone(), token.clone()));
++                }
++            }
++        }
++        events
++    }
++
++    fn set(&mut self, path: &str, value: &str) -> Vec<Event> {
++        let mut parent = String::new();
++        for part in path.trim_start_matches('/').split('/') {
++            parent = format!("{}/{}", parent, part);
++            self.nodes.entry(parent.clone()).or_default();
++        }
++        self.nodes.insert(path.to_string(), value.to_string());
++        self.generation += 1;
++        self.events_at(path, false)
++    }
++
++    fn rm(&mut self, path: &str) -> Vec<Event> {
++        self.nodes.retain(|node, _| !under(node, path));
++        self.generation += 1;
++        self.events_at(path, true)
++    }
++
++    fn send(&self, id: usize, r#type: u32, req_id: u32, tx_id: u32, body: &[u8]) {
++        let conn = &self.conns[id];
++        if !conn.open {
++            return;
++        }
++        let mut msg = Vec::new();
++        for word in [r#type, req_id, tx_id, body.len() as u32] {
++            msg.extend_from_slice(&word.to_ne_bytes());
++        }
++        msg.extend_from_slice(body);
++        let _ = conn.stream.lock().unwrap().write_all(&msg);
++    }
++
++    fn send_events(&self, events: Vec<Event>) {
++        for (id, path, token) in events {
++            let body = format!("{}\0{}\0", path, token);
++            self.send(id, XS_WATCH_EVENT, 0, 0, body.as_bytes());
++        }
++    }
++
++    fn request(
++        &mut self,
++        id: usize,
++        op: u32,
++        tx_id: u32,
++        payload: &[u8],
++    ) -> (Result<Vec<u8>, &'static str>, Vec<Event>) {
++        let text = String::from_utf8_lossy(payload).into_owned();
++        let mut args = text.splitn(2, '\0');
++        let path = args.next().unwrap_or("").to_string();
++        let rest = args.next().unwrap_or("").to_string();
++        let ok = || b"OK\0".to_vec();
++
++        match op {
++            XS_READ => (
++                self.get(tx_id, &path)
++                    .map(String::into_bytes)
++                    .ok_or("ENOENT"),
++                Vec::new(),
++            ),
++            XS_WRITE => match self.transactions.get_mut(&tx_id) {
++                Some(tx) => {
++                    tx.writes.insert(path, rest);
++                    (Ok(ok()), Vec::new())
++                }
++                None => {
++                    let events = self.set(&path, &rest);
++                    (Ok(ok()), events)
++                }
++            },
++            XS_DIRECTORY if self.nodes.contains_key(&path) => {
++                let prefix = format!("{}/", path);
++                let mut body = Vec::new();
++                for node in self.nodes.keys() {
++                    if let Some(name) = node.strip_prefix(&prefix).filter(|n| !n.contains('/')) {
++                        body.extend_from_slice(name.as_bytes());
++                        body.push(0);
++                    }
++                }
++                (Ok(body), Vec::new())
++            }
++            XS_DIRECTORY => (Err("ENOENT"), Vec::new()),
++            XS_WATCH => {
++                let token = rest.trim_end_matches('\0').to_string();
++                self.conns[id].watches.push((path.clone(), token.clone()));
++                (Ok(ok()), vec![(id, path, token)])
++            }
++            XS_UNWATCH => {
++                let token = rest.trim_end_matches('\0');
++                let watches = &mut self.conns[id].watches;
++                match watches.iter().position(|(p, t)| *p == path && t == token) {
++                    Some(index) => {
++                        watches.remove(index);
++                        (Ok(ok()), Vec::new())
++                    }
++                    None => (Err("ENOENT"), Vec::new()),
++                }
++            }
++            XS_TRANSACTION_START => {
++                self.next_tx += 1;
++                let tx = Tx {
++                    generation: self.generation,
++                    writes: BTreeMap::new(),
++                };
++                self.transactions.insert(self.next_tx, tx);
++                (Ok(format!("{}\0", self.next_tx).into_bytes()), Vec::new())
++            }
++            XS_TRANSACTION_END => {
++                let tx = match self.transactions.remove(&tx_id) {
++                    Some(tx) => tx,
++                    None => return (Err("ENOENT"), Vec::new()),
++                };
++                if path != "T" {
++                    (Ok(ok()), Vec::new())
++                } else if self.conflicts > 0 || tx.generation != self.generation {
++                    self.conflicts = self.conflicts.saturating_sub(1);
++                    (Err("EAGAIN"), Vec::new())
++                } else {
++                    let mut events = Vec::new();
++                    for (path, value) in tx.writes {
++                        events.extend(self.set(&path, &value));
++                    }
++                    (Ok(ok()), events)
++                }
++            }
++            _ => (Err("ENOSYS"), Vec::new()),
++        }
++    }
++}
++
++impl Inner {
++    fn serve(&self, id: usize, mut stream: UnixStream) {
++        loop {
++            let mut hdr = [0u8; 16];
++            if stream.read_exact(&mut hdr).is_err() {
++                break;
++            }
++            let word = |i: usize| u32::from_ne_bytes(hdr[i * 4..i * 4 + 4].try_into().unwrap());
++            let mut payload = vec![0u8; word(3) as usize];
++            if stream.read_exact(&mut payload).is_err() {
++                break;
++            }
++
++            let mut state = self.state.lock().unwrap();
++            let (op, req_id, tx_id) = (word(0), word(1), word(2));
++            let (reply, events) = state.request(id, op, tx_id, &payload);
++            match reply {
++                Ok(body) => state.send(id, op, req_id, tx_id, &body),
++                Err(errno) => state.send(
++                    id,
++                    XS_ERROR,
++                    req_id,
++                    tx_id,
++                    format!("{}\0", errno).as_bytes(),
++                ),
++            }
++            state.send_events(events);
++            drop(state);
++            self.changed.notify_all();
++        }
++
++        let mut state = self.state.lock().unwrap();
++        state.conns[id].open = false;
++        state.conns[id].watches.clear();
++    }
++
++    fn change(&self, f: impl FnOnce(&mut State) -> Vec<Event>) {
++        let mut state = self.state.lock().unwrap();
++        let events = f(&mut state);
++        state.send_events(events);
++        drop(state);
++        self.changed.notify_all();
++    }
++}
++
++impl FakeStore {
++    pub fn new() -> Self {
++        Self {
++            inner: Arc::new(Inner {
++                state: Mutex::new(State::default()),
++                changed: Condvar::new(),
++            }),
++        }
++    }
++
++    pub fn connect(&self) -> UnixStream {
++        let (client, server) = UnixStream::pair().unwrap();
++        let id = {
++            let mut state = self.inner.state.lock().unwrap();
++            state.conns.push(Conn {
++                stream: Mutex::new(server.try_clone().unwrap()),
++                watches: Vec::new(),
++                open: true,
++            });
++            state.conns.len() - 1
++        };
++        let inner = self.inner.clone();
++        thread::spawn(move || inner.serve(id, server));
++        client
++    }
++
++    pub fn write(&self, path: &str, value: &str) {
++        self.inner.change(|state| state.set(path, value));
++    }
++
++    pub fn rm(&self, path: &str) {
++        self.inner.change(|state| state.rm(path));
++    }
++
++    pub fn read(&self, path: &str) -> Option<String> {
++        self.inner.state.lock().unwrap().nodes.get(path).cloned()
++    }
++
++    /// Waits until the node at `path` holds `value` (or, for None, does not exist), for at most
++    /// `timeout`. Returns whether it did.
++    pub fn wait_for(&self, path: &str, value: Option<&str>, timeout: Duration) -> bool {
++        let deadline = Instant::now() + timeout;
++        let mut state = self.inner.state.lock().unwrap();
++        loop {
++            if state.nodes.get(path).map(String::as_str) == value {
++                return true;
++            }
++            let left = deadline.saturating_duration_since(Instant::now());
++            if left.is_zero() {
++                return false;
++            }
++            state = self.inner.changed.wait_timeout(state, left).unwrap().0;
++        }
++    }
++
++    /// Makes the next `n` commits of a transaction fail with EAGAIN.
++    pub fn conflict_next_commits(&self, n: usize) {
++        self.inner.state.lock().unwrap().conflicts = n;
++    }
++
++    /// The paths of the watches set on the connections that are still open.
++    pub fn watches(&self) -> Vec<String> {
++        let state = self.inner.state.lock().unwrap();
++        state
++            .conns
++            .iter()
++            .filter(|conn| conn.open)
++            .flat_map(|conn| conn.watches.iter().map(|(path, _)| path.clone()))
++            .collect()
++    }
++}
++
++impl Drop for FakeStore {
++    fn drop(&mut self) {
++        let state = self.inner.state.lock().unwrap();
++        for conn in &state.conns {
++            let _ = conn.stream.lock().unwrap().shutdown(Shutdown::Both);
++        }
++    }
++}
+diff --git a/src/frontend.rs b/src/frontend.rs
+index b368e20..bb492e9 100644
+--- a/src/frontend.rs
++++ b/src/frontend.rs
+@@ -8,7 +8,12 @@ use std::{
+     thread::{self, JoinHandle},
+ };
+ 
+-use super::{device::XenDevice, guest::XenGuest, Result, XsHandle};
++use super::{
++    device::XenDevice,
++    guest::XenGuest,
++    xs::{XsConnection, XsHandle},
++    Result,
++};
+ 
+ #[derive(Default)]
+ struct FrontendGuests(Vec<Arc<XenGuest>>);
+@@ -38,6 +43,7 @@ impl FrontendGuests {
+         &mut self,
+         fe_domid: u16,
+         dev_id: u32,
++        xs: &Arc<XsConnection>,
+         host_ready: impl FnOnce(),
+     ) -> Result<Arc<XenDevice>> {
+         let guest = match self.find_guest(fe_domid) {
+@@ -45,7 +51,7 @@ impl FrontendGuests {
+             None => self.add_guest(fe_domid)?,
+         };
+ 
+-        let dev = guest.clone().add_device(dev_id, host_ready);
++        let dev = guest.clone().add_device(dev_id, xs, host_ready);
+         // Without a device, the guest would keep its ioreq server, for a domain that may be gone.
+         if dev.is_err() && guest.is_empty() {
+             self.remove_guest(fe_domid);
+@@ -70,16 +76,31 @@ impl FrontendGuests {
+ pub struct XenFrontend {
+     guests: Mutex<FrontendGuests>,
+     threads: Mutex<Vec<JoinHandle<()>>>,
++    xs: Arc<XsConnection>,
+ }
+ 
+ impl XenFrontend {
+-    pub fn new() -> Result<Arc<Self>> {
++    pub fn new(xs: Arc<XsConnection>) -> Result<Arc<Self>> {
+         Ok(Arc::new(Self {
+             guests: Mutex::new(FrontendGuests::default()),
+             threads: Mutex::new(Vec::new()),
++            xs,
+         }))
+     }
+ 
++    pub fn xs(&self) -> &Arc<XsConnection> {
++        &self.xs
++    }
++
++    /// The devices that the frontend has for domain `fe_domid`.
++    pub fn devices(&self, fe_domid: u16) -> Vec<u32> {
++        self.guests
++            .lock()
++            .unwrap()
++            .find_guest(fe_domid)
++            .map_or_else(Vec::new, |guest| guest.device_ids())
++    }
++
+     /// Sets up device `dev_id` of domain `fe_domid`, calling `host_ready` once its host side is.
+     pub fn add_device(&self, fe_domid: u16, dev_id: u32, host_ready: impl FnOnce()) -> Result<()> {
+         // TODO: We need some sign that all devid subdirs are already written to
+@@ -91,7 +112,7 @@ impl XenFrontend {
+             .guests
+             .lock()
+             .unwrap()
+-            .add_device(fe_domid, dev_id, host_ready)?;
++            .add_device(fe_domid, dev_id, &self.xs, host_ready)?;
+ 
+         // Device is ready to accept ioreq() updates now, lets enable that.
+         dev.setup_ioreq()?;
+@@ -106,7 +127,7 @@ impl XenFrontend {
+     /// what the guest was lent, then sets its state to Closed.
+     pub fn close_device(&self, fe_domid: u16, dev_id: u32) -> Result<()> {
+         self.remove_device(fe_domid, dev_id);
+-        XsHandle::new()?.close_device(fe_domid, dev_id)
++        XsHandle::new(&self.xs).close_device(fe_domid, dev_id)
+     }
+ 
+     pub fn push(&self, handle: JoinHandle<()>) {
+@@ -125,10 +146,13 @@ impl Drop for XenFrontend {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::fake_xs::FakeStore;
+ 
+     #[test]
+     fn removing_a_device_that_was_not_set_up_keeps_the_frontend_usable() {
+-        let frontend = XenFrontend::new().unwrap();
++        let store = FakeStore::new();
++        let frontend =
++            XenFrontend::new(XsConnection::from_stream(store.connect()).unwrap()).unwrap();
+         let f = frontend.clone();
+ 
+         // What the main loop does when the backend directory of a device whose setup failed is
+diff --git a/src/guest.rs b/src/guest.rs
+index d287140..e426474 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -17,7 +17,7 @@ use xen_bindings::bindings::{
+ 
+ use super::{
+     device::XenDevice, epoll::XenEpoll, xdm::XenDeviceModel, xec::XenEventChannel,
+-    xfm::XenForeignMemory, Result,
++    xfm::XenForeignMemory, xs::XsConnection, Result,
+ };
+ 
+ #[derive(Default)]
+@@ -47,6 +47,10 @@ impl GuestDevices {
+     fn is_empty(&self) -> bool {
+         self.0.is_empty()
+     }
++
++    fn ids(&self) -> Vec<u32> {
++        self.0.iter().map(|dev| dev.dev_id).collect()
++    }
+ }
+ 
+ pub struct XenGuest {
+@@ -93,9 +97,10 @@ impl XenGuest {
+     pub fn add_device(
+         self: Arc<Self>,
+         dev_id: u32,
++        xs: &Arc<XsConnection>,
+         host_ready: impl FnOnce(),
+     ) -> Result<Arc<XenDevice>> {
+-        let dev = XenDevice::new(dev_id, self.clone(), host_ready)?;
++        let dev = XenDevice::new(dev_id, self.clone(), xs, host_ready)?;
+         self.devices.lock().unwrap().push(dev.clone());
+ 
+         println!("Created device {} / {}", self.fe_domid, dev_id);
+@@ -180,6 +185,10 @@ impl XenGuest {
+         self.devices.lock().unwrap().is_empty()
+     }
+ 
++    pub fn device_ids(&self) -> Vec<u32> {
++        self.devices.lock().unwrap().ids()
++    }
++
+     pub fn exit(&self) {
+         self.exit.write(1).unwrap();
+         if let Some(handle) = self.handle.lock().unwrap().take() {
+diff --git a/src/main.rs b/src/main.rs
+index f67d882..0402856 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,6 +5,8 @@
+ 
+ mod device;
+ mod epoll;
++#[cfg(test)]
++mod fake_xs;
+ mod frontend;
+ mod guest;
+ mod interrupt;
+@@ -38,9 +40,10 @@ use std::{
+ };
+ 
+ use frontend::XenFrontend;
+-use xs::{DeviceEvent, XsHandle};
++use xs::{backend_dir, domain_dir, DeviceEvent, XsConnection, XsHandle};
+ 
+-pub const BACKEND_PATH: &str = "backend/virtio";
++/// Where the toolstack creates the backend directories of virtio devices: dom0's backends.
++pub const BACKEND_PATH: &str = "/local/domain/0/backend/virtio";
+ 
+ /// Result for xen-vhost-frontend operations
+ pub type Result<T> = std::result::Result<T, Error>;
+@@ -96,42 +99,49 @@ pub enum Error {
+     DeviceSetup(u16, u32, String),
+     #[error("Failed to notify the service manager: {0:?}")]
+     Notify(io::Error),
++    #[error("Device {1} of domain {0} closed or went away")]
++    DeviceClosed(u16, u32),
++    #[error("Xen Store kept changing {0} meanwhile")]
++    XenStoreBusy(String),
+ }
+ 
+ fn main() -> Result<()> {
+     // Parses the arguments, and answers --help, before anything is done to Xen.
+     let domid = device::single_domain();
+-    let frontend = XenFrontend::new()?;
+-    let mut xsh = XsHandle::new_with_epoll()?;
++    let frontend = XenFrontend::new(XsConnection::open()?)?;
+ 
+     match domid {
+-        Some(domid) => serve_domain(&frontend, &mut xsh, domid),
+-        None => serve_all(&frontend, &mut xsh),
++        Some(domid) => serve_domain(&frontend, domid, notify_ready),
++        None => serve_all(&frontend),
+     }
+ }
+ 
+ /// Serves the devices of all domains, as they come and go.
+-fn serve_all(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle) -> Result<()> {
+-    xsh.create_watch(BACKEND_PATH.to_string(), BACKEND_PATH.to_string())?;
++fn serve_all(frontend: &Arc<XenFrontend>) -> Result<()> {
++    let mut xsh = XsHandle::new(frontend.xs());
++    xsh.watch(BACKEND_PATH)?;
+ 
+     loop {
+         let event = xsh.wait_for_event()?;
+-        let (fe_domid, dev_id) = match event {
+-            DeviceEvent::Added(d, v) | DeviceEvent::Removed(d, v) | DeviceEvent::Closing(d, v) => {
+-                (d, v)
+-            }
+-        };
+ 
+         // Handle events in individual threads, in order to support multiple
+         // devices / guests.
+         let f = frontend.clone();
+         frontend.push(
+             Builder::new()
+-                .name(format!("frontend {} - {}", fe_domid, dev_id))
++                .name(format!("frontend {:?}", event))
+                 .spawn(move || match event {
+-                    DeviceEvent::Added(..) => f.add_device(fe_domid, dev_id, || ()).unwrap(),
+-                    DeviceEvent::Removed(..) => f.remove_device(fe_domid, dev_id),
+-                    DeviceEvent::Closing(..) => close(&f, fe_domid, dev_id),
++                    DeviceEvent::Added(d, v) => f.add_device(d, v, || ()).unwrap(),
++                    DeviceEvent::Removed(d, v) => f.remove_device(d, v),
++                    DeviceEvent::Closing(d, v) => close(&f, d, v),
++                    DeviceEvent::Domain(d) => {
++                        let xsh = XsHandle::new(f.xs());
++                        for dev_id in f.devices(d) {
++                            if matches!(xsh.exists(&backend_dir(d, dev_id)), Ok(false)) {
++                                f.remove_device(d, dev_id);
++                            }
++                        }
++                    }
+                 })
+                 .unwrap(),
+         );
+@@ -145,9 +155,14 @@ type HostReady = (u32, std::result::Result<(), String>);
+ /// Serves the devices of domain `domid` only, which the toolstack created before it started the
+ /// frontend. Tells the service manager once each of them is ready on the host side, before the
+ /// guest connects, and returns when the last of them is removed.
+-fn serve_domain(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle, domid: u16) -> Result<()> {
+-    let path = format!("{}/{}", BACKEND_PATH, domid);
+-    xsh.create_watch(path.clone(), path.clone())?;
++fn serve_domain(
++    frontend: &Arc<XenFrontend>,
++    domid: u16,
++    notify_ready: impl FnOnce() -> io::Result<()>,
++) -> Result<()> {
++    let mut xsh = XsHandle::new(frontend.xs());
++    let path = domain_dir(domid);
++    xsh.watch(&path)?;
+     let mut devices: BTreeSet<u32> = xsh.directory(&path)?.into_iter().collect();
+     if devices.is_empty() {
+         return Err(Error::NoDevices(domid));
+@@ -166,7 +181,7 @@ fn serve_domain(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle, domid: u16) ->
+     notify_ready().map_err(Error::Notify)?;
+     println!("Host side of domain {} ready", domid);
+ 
+-    loop {
++    while !devices.is_empty() {
+         match xsh.wait_for_event()? {
+             // The directory of a device can be written again: set it up only once.
+             DeviceEvent::Added(fe_domid, dev_id) if fe_domid == domid => {
+@@ -177,9 +192,6 @@ fn serve_domain(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle, domid: u16) ->
+             DeviceEvent::Removed(fe_domid, dev_id) if fe_domid == domid => {
+                 if devices.remove(&dev_id) {
+                     frontend.remove_device(domid, dev_id);
+-                    if devices.is_empty() {
+-                        return Ok(());
+-                    }
+                 }
+             }
+             DeviceEvent::Closing(fe_domid, dev_id) if fe_domid == domid => {
+@@ -187,9 +199,23 @@ fn serve_domain(frontend: &Arc<XenFrontend>, xsh: &mut XsHandle, domid: u16) ->
+                     close(frontend, domid, dev_id);
+                 }
+             }
+-            DeviceEvent::Added(..) | DeviceEvent::Removed(..) | DeviceEvent::Closing(..) => {}
++            // The toolstack may remove the directory of the domain with all its devices at
++            // once, which Xen Store reports at the directory only.
++            DeviceEvent::Domain(fe_domid) if fe_domid == domid => {
++                for dev_id in devices.clone() {
++                    if !xsh.exists(&backend_dir(domid, dev_id))? {
++                        devices.remove(&dev_id);
++                        frontend.remove_device(domid, dev_id);
++                    }
++                }
++            }
++            DeviceEvent::Added(..)
++            | DeviceEvent::Removed(..)
++            | DeviceEvent::Closing(..)
++            | DeviceEvent::Domain(..) => {}
+         }
+     }
++    Ok(())
+ }
+ 
+ /// Closes device `dev_id` of domain `fe_domid` at the toolstack's request (XenBus Closing).
+diff --git a/src/shmem.rs b/src/shmem.rs
+index 06fc52e..0ede2fa 100644
+--- a/src/shmem.rs
++++ b/src/shmem.rs
+@@ -49,12 +49,7 @@ impl ShmWindow {
+     /// Reads the window from the "shm_base" and "shm_size" keys that the toolstack writes to the
+     /// backend directory `be` of the device. Without both keys, the device has no window.
+     pub fn read(xsh: &XsHandle, be: &str) -> Result<Option<Self>> {
+-        // XsHandle reports a missing key like any other XenStore failure, so a key that cannot be
+-        // read counts as missing.
+-        Self::parse(
+-            xsh.read_str(be, "shm_base").ok(),
+-            xsh.read_str(be, "shm_size").ok(),
+-        )
++        Self::parse(xsh.read_opt(be, "shm_base")?, xsh.read_opt(be, "shm_size")?)
+     }
+ 
+     fn parse(base: Option<String>, size: Option<String>) -> Result<Option<Self>> {
+diff --git a/src/xs.rs b/src/xs.rs
+index 5ff5021..a30585a 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -3,52 +3,196 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::{convert::TryFrom, num::ParseIntError, str};
++use std::{
++    collections::VecDeque,
++    convert::TryFrom,
++    io,
++    num::ParseIntError,
++    os::unix::net::UnixStream,
++    str,
++    sync::{
++        atomic::{AtomicU64, Ordering},
++        Arc, Condvar, Mutex, Weak,
++    },
++    thread::Builder,
++};
+ 
+ use xen_bindings::bindings::{
+     xenbus_state_XenbusStateClosed, xenbus_state_XenbusStateClosing,
+-    xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+-    xs_watch_type_XS_WATCH_PATH,
++    xenbus_state_XenbusStateInitWait, xenbus_state_XenbusStateInitialised,
++    xenbus_state_XenbusStateInitialising, xs_watch_type_XS_WATCH_PATH,
+ };
+ use xen_store::XenStoreHandle;
+ 
+-use super::{epoll::XenEpoll, Error, Result, BACKEND_PATH};
++use super::{Error, Result, BACKEND_PATH};
+ 
+-use xen_bindings::bindings::{
+-    xenbus_state_XenbusStateInitWait, xenbus_state_XenbusStateInitialising,
+-    xenbus_state_XenbusStateUnknown,
+-};
++/// How often a state change is tried again when its transaction conflicts with another change.
++const TRANSACTION_ATTEMPTS: usize = 16;
+ 
+-pub struct XsHandle {
+-    handle: XenStoreHandle,
+-    epoll: Option<XenEpoll>,
++/// The connection of the frontend to Xen Store, which every XsHandle shares: a confined frontend
++/// gets only one (see XenFiles). Xen Store sends the events of all the watches of a connection
++/// down that connection, so a thread hands each event to the handles that watch its path.
++pub struct XsConnection {
++    store: XenStoreHandle,
++    watchers: Mutex<Vec<Weak<Watcher>>>,
++    tokens: AtomicU64,
+ }
+ 
+-impl XsHandle {
+-    pub fn new() -> Result<Self> {
+-        Ok(Self {
+-            handle: XenStoreHandle::new().map_err(Error::XenIoctlError)?,
+-            epoll: None,
+-        })
++/// The watch events of one XsHandle: the paths it watches, and the events under them.
++#[derive(Default)]
++struct Watcher {
++    paths: Mutex<Vec<String>>,
++    events: Mutex<Events>,
++    arrived: Condvar,
++}
++
++#[derive(Default)]
++struct Events {
++    paths: VecDeque<String>,
++    /// The connection ended: no event will arrive any more.
++    ended: bool,
++}
++
++impl XsConnection {
++    pub fn open() -> Result<Arc<Self>> {
++        Self::new(XenStoreHandle::new().map_err(Error::XenIoctlError)?)
++    }
++
++    /// Uses `stream`, a connection to Xen Store that is open already.
++    pub fn from_stream(stream: UnixStream) -> Result<Arc<Self>> {
++        Self::new(XenStoreHandle::from_stream(stream).map_err(Error::XenIoctlError)?)
++    }
++
++    fn new(store: XenStoreHandle) -> Result<Arc<Self>> {
++        let conn = Arc::new(Self {
++            store,
++            watchers: Mutex::new(Vec::new()),
++            tokens: AtomicU64::new(0),
++        });
++        let router = conn.clone();
++        Builder::new()
++            .name("xenstore watches".to_string())
++            .spawn(move || router.route())
++            .map_err(Error::XenIoctlError)?;
++        Ok(conn)
++    }
++
++    fn route(&self) {
++        loop {
++            match self.store.read_watch(xs_watch_type_XS_WATCH_PATH) {
++                Ok(path) => self.deliver(Some(&path)),
++                Err(e) => {
++                    println!("Xen Store connection ended: {}", e);
++                    self.deliver(None);
++                    return;
++                }
++            }
++        }
++    }
++
++    /// Hands the event at `path` to every handle that watches it, or, without a path, tells every
++    /// handle that the connection ended.
++    fn deliver(&self, path: Option<&str>) {
++        let mut watchers = self.watchers.lock().unwrap();
++        watchers.retain(|watcher| watcher.strong_count() > 0);
++        for watcher in watchers.iter().filter_map(Weak::upgrade) {
++            match path {
++                Some(path) if watcher.watches(path) => watcher.push(path),
++                Some(_) => {}
++                None => watcher.end(),
++            }
++        }
+     }
++}
+ 
+-    pub fn new_with_epoll() -> Result<Self> {
+-        let mut xsh = Self::new()?;
+-        xsh.epoll = Some(XenEpoll::new(vec![xsh.fileno()?])?);
++impl Watcher {
++    fn watches(&self, path: &str) -> bool {
++        self.paths
++            .lock()
++            .unwrap()
++            .iter()
++            .any(|watched| under(path, watched))
++    }
+ 
+-        Ok(xsh)
++    fn push(&self, path: &str) {
++        self.events
++            .lock()
++            .unwrap()
++            .paths
++            .push_back(path.to_string());
++        self.arrived.notify_one();
++    }
++
++    fn end(&self) {
++        self.events.lock().unwrap().ended = true;
++        self.arrived.notify_one();
++    }
++
++    fn next(&self) -> Result<String> {
++        let mut events = self.events.lock().unwrap();
++        loop {
++            if let Some(path) = events.paths.pop_front() {
++                return Ok(path);
++            }
++            if events.ended {
++                return Err(Error::XenIoctlError(io::Error::from(
++                    io::ErrorKind::ConnectionAborted,
++                )));
++            }
++            events = self.arrived.wait(events).unwrap();
++        }
++    }
++}
++
++fn under(path: &str, dir: &str) -> bool {
++    path.strip_prefix(dir)
++        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
++}
++
++pub fn backend_dir(fe_domid: u16, dev_id: u32) -> String {
++    format!("{}/{}/{}", BACKEND_PATH, fe_domid, dev_id)
++}
++
++pub fn domain_dir(fe_domid: u16) -> String {
++    format!("{}/{}", BACKEND_PATH, fe_domid)
++}
++
++pub fn is_missing(err: &Error) -> bool {
++    matches!(err, Error::XenIoctlError(e) if e.raw_os_error() == Some(libc::ENOENT))
++}
++
++/// A user of the connection to Xen Store, with watch events of its own.
++pub struct XsHandle {
++    conn: Arc<XsConnection>,
++    watcher: Arc<Watcher>,
++    watches: Vec<(String, String)>,
++}
++
++impl XsHandle {
++    pub fn new(conn: &Arc<XsConnection>) -> Self {
++        let watcher = Arc::new(Watcher::default());
++        conn.watchers.lock().unwrap().push(Arc::downgrade(&watcher));
++        Self {
++            conn: conn.clone(),
++            watcher,
++            watches: Vec::new(),
++        }
+     }
+ 
+     pub fn read_str(&self, base: &str, node: &str) -> Result<String> {
+-        self.handle
++        self.conn
++            .store
+             .read_str(format!("{}/{}", base, node).as_str())
+             .map_err(Error::XenIoctlError)
+     }
+ 
+-    fn write_str(&self, base: &str, node: &str, val: &str) -> Result<()> {
+-        self.handle
+-            .write_str(format!("{}/{}", base, node).as_str(), val)
+-            .map_err(Error::XenIoctlError)
++    /// Reads `base`/`node`, or None if it does not exist.
++    pub fn read_opt(&self, base: &str, node: &str) -> Result<Option<String>> {
++        match self.read_str(base, node) {
++            Ok(value) => Ok(Some(value)),
++            Err(e) if is_missing(&e) => Ok(None),
++            Err(e) => Err(e),
++        }
+     }
+ 
+     pub fn read_int(&self, base: &str, node: &str) -> Result<u32> {
+@@ -57,97 +201,146 @@ impl XsHandle {
+         parse_int(&res, u32::from_str_radix).map_err(Error::ParseFailure)
+     }
+ 
+-    pub fn write_int(&self, base: &str, node: &str, val: u32) -> Result<()> {
+-        let val_str = format!("{}", val);
+-
+-        self.write_str(base, node, &val_str)
+-    }
+-
+     /// The numbered entries of the directory `path`, such as the device IDs of a domain.
+     pub fn directory(&self, path: &str) -> Result<Vec<u32>> {
+-        let entries = self.handle.directory(path).map_err(Error::XenIoctlError)?;
++        let entries = self
++            .conn
++            .store
++            .directory(path)
++            .map_err(Error::XenIoctlError)?;
+         Ok(entries
+             .into_iter()
+             .filter_map(|entry| u32::try_from(entry).ok())
+             .collect())
+     }
+ 
+-    pub fn fileno(&self) -> Result<i32> {
+-        self.handle.fileno().map_err(Error::XenIoctlError)
+-    }
+-
+-    fn wait_state(&self, base: &str, state: u32) -> Result<u32> {
+-        let state = state | 1 << xenbus_state_XenbusStateUnknown;
+-
+-        loop {
+-            let val = self.read_int(base, "state")?;
+-
+-            if ((1 << val) & state) != 0 {
+-                return Ok(val);
+-            }
+-
+-            self.read_path()?;
++    pub fn exists(&self, path: &str) -> Result<bool> {
++        match self.conn.store.read_str(path) {
++            Ok(_) => Ok(true),
++            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(false),
++            Err(e) => Err(Error::XenIoctlError(e)),
+         }
+     }
+ 
+-    pub fn create_watch(&mut self, path: String, token: String) -> Result<()> {
+-        self.handle
+-            .create_watch(path.as_str(), token.as_str())
+-            .map_err(Error::XenIoctlError)
++    /// The XenBus state of the device end at `dir`, or None when the directory is gone.
++    fn state(&self, dir: &str) -> Result<Option<u32>> {
++        match self.read_int(dir, "state") {
++            Ok(state) => Ok(Some(state)),
++            Err(e) if is_missing(&e) => Ok(None),
++            Err(e) => Err(e),
++        }
+     }
+ 
+-    pub fn read_watch(&self, index: xs_watch_type) -> Result<String> {
+-        self.handle.read_watch(index).map_err(Error::XenIoctlError)
++    /// Watches `path` and what is under it: read_path() returns their events.
++    pub fn watch(&mut self, path: &str) -> Result<()> {
++        let token = format!(
++            "{}:{}",
++            self.conn.tokens.fetch_add(1, Ordering::Relaxed),
++            path
++        );
++        // Before the watch is set, so that its first event finds this handle.
++        self.watcher.paths.lock().unwrap().push(path.to_string());
++        self.conn
++            .store
++            .create_watch(path, &token)
++            .map_err(Error::XenIoctlError)?;
++        self.watches.push((path.to_string(), token));
++        Ok(())
+     }
+ 
++    /// Waits for the next event under a path that this handle watches, and returns its path.
+     pub fn read_path(&self) -> Result<String> {
+-        self.read_watch(xs_watch_type_XS_WATCH_PATH)
++        self.watcher.next()
+     }
+ 
+-    pub fn connect_dom(&mut self, dev_id: u32, fe_domid: u16) -> Result<(String, String)> {
+-        let be = format!("{}/{}/{}", BACKEND_PATH, fe_domid, dev_id);
++    /// Moves the device end at `dir` from XenBus state `from` to `to` in one transaction: a state
++    /// that the toolstack set meanwhile is never overwritten, and a directory that it removed is
++    /// never created again. Returns false, having written nothing, when the state was not `from`.
++    pub fn switch_state(&self, dir: &str, from: u32, to: u32) -> Result<bool> {
++        let path = format!("{}/state", dir);
++        let store = &self.conn.store;
++
++        for _ in 0..TRANSACTION_ATTEMPTS {
++            let tx = store.transaction_start().map_err(Error::XenIoctlError)?;
++            let state = match store.read_str_tx(tx, &path) {
++                Ok(state) => parse_int(&state, u32::from_str_radix).ok(),
++                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => None,
++                Err(e) => {
++                    let _ = store.transaction_end(tx, false);
++                    return Err(Error::XenIoctlError(e));
++                }
++            };
++            if state != Some(from) {
++                store
++                    .transaction_end(tx, false)
++                    .map_err(Error::XenIoctlError)?;
++                return Ok(false);
++            }
++            if let Err(e) = store.write_str_tx(tx, &path, &to.to_string()) {
++                let _ = store.transaction_end(tx, false);
++                return Err(Error::XenIoctlError(e));
++            }
++            match store.transaction_end(tx, true) {
++                Ok(()) => return Ok(true),
++                Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => continue,
++                Err(e) => return Err(Error::XenIoctlError(e)),
++            }
++        }
++        Err(Error::XenStoreBusy(path))
++    }
+ 
+-        let state = self.read_int(&be, "state")?;
+-        if state != xenbus_state_XenbusStateInitialising {
++    /// Starts connecting device `dev_id` of domain `fe_domid`: moves its backend from
++    /// Initialising to InitWait, then waits for the guest's driver to initialise its end. Gives up
++    /// as soon as either end closes or goes away, so that the toolstack can always take the
++    /// device back. Returns the frontend directory.
++    pub fn connect_dom(&mut self, dev_id: u32, fe_domid: u16) -> Result<String> {
++        let be = backend_dir(fe_domid, dev_id);
++        if !self.switch_state(
++            &be,
++            xenbus_state_XenbusStateInitialising,
++            xenbus_state_XenbusStateInitWait,
++        )? {
+             return Err(Error::XBInvalidState);
+         }
+-        self.write_int(&be, "state", xenbus_state_XenbusStateInitWait)?;
+ 
+-        let fe = self.read_str(&be, "frontend")?;
+-        self.create_watch(be.clone(), be.clone())?;
+-        self.create_watch(fe.clone(), fe.clone())?;
++        let fe = self
++            .read_opt(&be, "frontend")?
++            .ok_or(Error::DeviceClosed(fe_domid, dev_id))?;
++        self.watch(&be)?;
++        self.watch(&fe)?;
+ 
+-        let state = self.wait_state(&fe, 1 << xenbus_state_XenbusStateInitialised)?;
+-        if state != xenbus_state_XenbusStateInitialised {
+-            return Err(Error::XBInvalidState);
+-        }
++        loop {
++            if self.state(&be)? != Some(xenbus_state_XenbusStateInitWait) {
++                return Err(Error::DeviceClosed(fe_domid, dev_id));
++            }
++            match self.state(&fe)? {
++                Some(state) if state == xenbus_state_XenbusStateInitialised => return Ok(fe),
++                Some(state)
++                    if state != xenbus_state_XenbusStateClosing
++                        && state != xenbus_state_XenbusStateClosed => {}
++                _ => return Err(Error::DeviceClosed(fe_domid, dev_id)),
++            }
+ 
+-        let state = self.wait_state(&be, 1 << xenbus_state_XenbusStateInitWait)?;
+-        if state != xenbus_state_XenbusStateInitWait {
+-            return Err(Error::XBInvalidState);
++            self.read_path()?;
+         }
+-
+-        Ok((be, fe))
+     }
+ 
+-    /// Waits for a watch event about a device: its directory was created or removed, or the
+-    /// toolstack set its state to Closing.
++    /// Waits for a watch event about the devices of BACKEND_PATH.
+     pub fn wait_for_event(&mut self) -> Result<DeviceEvent> {
+         loop {
+-            self.epoll.as_ref().unwrap().wait()?;
+-
+             let path = self.read_path()?;
+-            match watched_device(&path) {
+-                Some((fe_domid, dev_id, false)) => {
+-                    let dir = format!("{}/{}", fe_domid, dev_id);
+-                    return Ok(match self.read_str(BACKEND_PATH, &dir) {
+-                        Ok(_) => DeviceEvent::Added(fe_domid, dev_id),
+-                        Err(_) => DeviceEvent::Removed(fe_domid, dev_id),
++            match watched(&path) {
++                Some(Watched::Domain(fe_domid)) => return Ok(DeviceEvent::Domain(fe_domid)),
++                Some(Watched::Device(fe_domid, dev_id)) => {
++                    return Ok(if self.exists(&backend_dir(fe_domid, dev_id))? {
++                        DeviceEvent::Added(fe_domid, dev_id)
++                    } else {
++                        DeviceEvent::Removed(fe_domid, dev_id)
+                     });
+                 }
+-                Some((fe_domid, dev_id, true)) => {
+-                    let be = format!("{}/{}/{}", BACKEND_PATH, fe_domid, dev_id);
+-                    if self.read_int(&be, "state").ok() == Some(xenbus_state_XenbusStateClosing) {
++                Some(Watched::State(fe_domid, dev_id)) => {
++                    let be = backend_dir(fe_domid, dev_id);
++                    if self.state(&be)? == Some(xenbus_state_XenbusStateClosing) {
+                         return Ok(DeviceEvent::Closing(fe_domid, dev_id));
+                     }
+                 }
+@@ -160,34 +353,56 @@ impl XsHandle {
+     /// state is still Closing: after the toolstack removed the directory, writing the state would
+     /// create it again.
+     pub fn close_device(&self, fe_domid: u16, dev_id: u32) -> Result<()> {
+-        let be = format!("{}/{}/{}", BACKEND_PATH, fe_domid, dev_id);
+-        if self.read_int(&be, "state").ok() == Some(xenbus_state_XenbusStateClosing) {
+-            self.write_int(&be, "state", xenbus_state_XenbusStateClosed)
+-        } else {
+-            Ok(())
++        self.switch_state(
++            &backend_dir(fe_domid, dev_id),
++            xenbus_state_XenbusStateClosing,
++            xenbus_state_XenbusStateClosed,
++        )
++        .map(drop)
++    }
++}
++
++impl Drop for XsHandle {
++    fn drop(&mut self) {
++        for (path, token) in &self.watches {
++            let _ = self.conn.store.remove_watch(path, token);
+         }
+     }
+ }
+ 
+-/// A watch event about a device of BACKEND_PATH.
++/// A watch event about the devices of BACKEND_PATH.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum DeviceEvent {
+     Added(u16, u32),
+     Removed(u16, u32),
+     /// The toolstack asks the backend to close the device: tear it down, then answer Closed.
+     Closing(u16, u32),
++    /// The directory of a domain's devices was created or removed, with all its devices.
++    Domain(u16),
+ }
+ 
+-/// The domain and device of a watch event at "BACKEND_PATH/<domid>/<devid>", or at
+-/// "BACKEND_PATH/<domid>/<devid>/state" (then with true).
+-fn watched_device(path: &str) -> Option<(u16, u32, bool)> {
++/// What a watch event under BACKEND_PATH is about.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Watched {
++    /// "BACKEND_PATH/<domid>"
++    Domain(u16),
++    /// "BACKEND_PATH/<domid>/<devid>"
++    Device(u16, u32),
++    /// "BACKEND_PATH/<domid>/<devid>/state"
++    State(u16, u32),
++}
++
++fn watched(path: &str) -> Option<Watched> {
+     let rest = path.strip_prefix(BACKEND_PATH)?.strip_prefix('/')?;
+     let mut parts = rest.split('/');
+     let fe_domid = parts.next()?.parse().ok()?;
+-    let dev_id = parts.next()?.parse().ok()?;
++    let dev_id = match parts.next() {
++        None => return Some(Watched::Domain(fe_domid)),
++        Some(dev_id) => dev_id.parse().ok()?,
++    };
+     match (parts.next(), parts.next()) {
+-        (None, _) => Some((fe_domid, dev_id, false)),
+-        (Some("state"), None) => Some((fe_domid, dev_id, true)),
++        (None, _) => Some(Watched::Device(fe_domid, dev_id)),
++        (Some("state"), None) => Some(Watched::State(fe_domid, dev_id)),
+         _ => None,
+     }
+ }
+@@ -206,26 +421,147 @@ pub fn parse_int<T>(
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::fake_xs::FakeStore;
++    use std::{sync::mpsc, thread, time::Duration};
++
++    const TIMEOUT: Duration = Duration::from_secs(10);
+ 
+     #[test]
+-    fn watch_events_name_a_device_or_its_state() {
+-        assert_eq!(watched_device("backend/virtio/5/0"), Some((5, 0, false)));
+-        assert_eq!(
+-            watched_device("backend/virtio/5/12/state"),
+-            Some((5, 12, true))
+-        );
+-        for path in [
+-            "backend/virtio",
+-            "backend/virtio/5",
+-            "backend/virtio/5/0/base",
+-            "backend/virtio/5/0/state/x",
+-            "backend/virtio/5/x",
+-            "backend/virtio/x/0",
+-            "backend/virtio/70000/0",
+-            "backend/virtio5/0",
+-            "backend/vif/5/0",
++    fn watch_events_name_a_domain_a_device_or_its_state() {
++        let path = |rest: &str| format!("{}{}", BACKEND_PATH, rest);
++        assert_eq!(watched(&path("/5")), Some(Watched::Domain(5)));
++        assert_eq!(watched(&path("/5/0")), Some(Watched::Device(5, 0)));
++        assert_eq!(watched(&path("/5/12/state")), Some(Watched::State(5, 12)));
++        for rest in [
++            "",
++            "/5/0/base",
++            "/5/0/state/x",
++            "/5/x",
++            "/x/0",
++            "/70000/0",
++            "5/0",
+         ] {
+-            assert_eq!(watched_device(path), None, "{}", path);
++            assert_eq!(watched(&path(rest)), None, "{}", rest);
+         }
++        assert_eq!(watched("backend/virtio/5/0"), None);
++        assert_eq!(watched("/local/domain/0/backend/vif/5/0"), None);
++    }
++
++    /// A device as the toolstack creates it, with its backend in state `be` and its frontend in
++    /// state `fe`.
++    fn device(store: &FakeStore, fe_domid: u16, dev_id: u32, be: u32, fe: u32) -> (String, String) {
++        let be_dir = backend_dir(fe_domid, dev_id);
++        let fe_dir = format!("/local/domain/{}/device/virtio-mmio/{}", fe_domid, dev_id);
++        store.write(&format!("{}/frontend", be_dir), &fe_dir);
++        store.write(&format!("{}/state", be_dir), &be.to_string());
++        store.write(&format!("{}/state", fe_dir), &fe.to_string());
++        (be_dir, fe_dir)
++    }
++
++    fn connect_in_thread(store: &FakeStore, dev_id: u32) -> mpsc::Receiver<Result<String>> {
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let (done, result) = mpsc::channel();
++        thread::spawn(move || done.send(XsHandle::new(&conn).connect_dom(dev_id, 5)));
++        result
++    }
++
++    #[test]
++    fn a_device_connects_once_the_guest_initialised_its_end() {
++        let store = FakeStore::new();
++        let (be, fe) = device(&store, 5, 0, 1, 1);
++        let result = connect_in_thread(&store, 0);
++
++        assert!(store.wait_for(&format!("{}/state", be), Some("2"), TIMEOUT));
++        store.write(&format!("{}/state", fe), "3");
++        assert_eq!(result.recv_timeout(TIMEOUT).unwrap().unwrap(), fe);
++    }
++
++    #[test]
++    fn waiting_for_the_guest_ends_when_the_toolstack_closes_the_device() {
++        let store = FakeStore::new();
++        let (be, _) = device(&store, 5, 0, 1, 1);
++        let result = connect_in_thread(&store, 0);
++
++        assert!(store.wait_for(&format!("{}/state", be), Some("2"), TIMEOUT));
++        store.write(&format!("{}/state", be), "5");
++        assert!(matches!(
++            result.recv_timeout(TIMEOUT).unwrap(),
++            Err(Error::DeviceClosed(5, 0))
++        ));
++    }
++
++    #[test]
++    fn waiting_for_the_guest_ends_when_the_device_is_removed_or_the_guest_closes() {
++        let store = FakeStore::new();
++        let (be, _) = device(&store, 5, 0, 1, 1);
++        let result = connect_in_thread(&store, 0);
++        assert!(store.wait_for(&format!("{}/state", be), Some("2"), TIMEOUT));
++        store.rm(&domain_dir(5));
++        assert!(matches!(
++            result.recv_timeout(TIMEOUT).unwrap(),
++            Err(Error::DeviceClosed(5, 0))
++        ));
++
++        let (be, fe) = device(&store, 5, 1, 1, 1);
++        let result = connect_in_thread(&store, 1);
++        assert!(store.wait_for(&format!("{}/state", be), Some("2"), TIMEOUT));
++        store.write(&format!("{}/state", fe), "5");
++        assert!(matches!(
++            result.recv_timeout(TIMEOUT).unwrap(),
++            Err(Error::DeviceClosed(5, 1))
++        ));
++    }
++
++    #[test]
++    fn state_switches_never_overwrite_the_toolstack_or_recreate_a_directory() {
++        let store = FakeStore::new();
++        let xsh = XsHandle::new(&XsConnection::from_stream(store.connect()).unwrap());
++        let (be, _) = device(&store, 5, 0, 2, 1);
++        let state = format!("{}/state", be);
++
++        store.write(&state, "5");
++        assert!(!xsh.switch_state(&be, 2, 4).unwrap());
++        assert_eq!(store.read(&state).as_deref(), Some("5"));
++
++        store.rm(&be);
++        assert!(!xsh.switch_state(&be, 5, 6).unwrap());
++        assert_eq!(store.read(&be), None);
++
++        let (be, _) = device(&store, 5, 1, 5, 1);
++        assert!(xsh.switch_state(&be, 5, 6).unwrap());
++        assert_eq!(store.read(&format!("{}/state", be)).as_deref(), Some("6"));
++    }
++
++    #[test]
++    fn a_state_change_that_conflicts_is_tried_again() {
++        let store = FakeStore::new();
++        let xsh = XsHandle::new(&XsConnection::from_stream(store.connect()).unwrap());
++        let (be, _) = device(&store, 5, 0, 5, 1);
++
++        store.conflict_next_commits(2);
++        assert!(xsh.switch_state(&be, 5, 6).unwrap());
++        assert_eq!(store.read(&format!("{}/state", be)).as_deref(), Some("6"));
++    }
++
++    #[test]
++    fn handles_that_share_the_connection_get_the_events_of_their_own_watches() {
++        let store = FakeStore::new();
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let mut a = XsHandle::new(&conn);
++        let mut b = XsHandle::new(&conn);
++        a.watch("/local/domain/5/a").unwrap();
++        b.watch("/local/domain/5/b").unwrap();
++        assert_eq!(a.read_path().unwrap(), "/local/domain/5/a");
++        assert_eq!(b.read_path().unwrap(), "/local/domain/5/b");
++
++        store.write("/local/domain/5/b/x", "1");
++        store.write("/local/domain/5/a/y", "1");
++        assert_eq!(a.read_path().unwrap(), "/local/domain/5/a/y");
++        assert_eq!(b.read_path().unwrap(), "/local/domain/5/b/x");
++
++        drop(b);
++        assert_eq!(store.watches(), vec!["/local/domain/5/a".to_string()]);
++        drop(store);
++        assert!(a.read_path().is_err());
+     }
+ }
+-- 
+2.47.3
+

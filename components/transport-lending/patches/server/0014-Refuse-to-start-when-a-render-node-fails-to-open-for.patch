@@ -1,0 +1,119 @@
+From bade52c506a426d207e42b7a0e39c205e73dd201 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:47:41 +0000
+Subject: [PATCH 14/35] Refuse to start when a render node fails to open for
+ another reason
+
+The check that the GPU device is the only render node the server can
+open skipped every node that failed to open, as if its device cgroup had
+closed it. A node that failed for another reason, such as too many open
+files, was skipped too, although virglrenderer might open it later.
+
+Skip only the nodes that the device cgroup (EPERM) or the permission
+bits (EACCES) close, and refuse to start on any other error.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/lib.rs         |  2 ++
+ vhost-device-gpu/src/render_node.rs | 51 ++++++++++++++++++++++++++---
+ 2 files changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 6af2c69..7d85ed0 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -274,6 +274,8 @@ pub enum GpuConfigError {
+     NotARenderNode(PathBuf),
+     #[error("The render node {0} can be opened as well, and virglrenderer could use it")]
+     AnotherRenderNode(PathBuf),
++    #[error("Failed to open the render node {0}, which virglrenderer might open: {1}")]
++    RenderNode(PathBuf, io::Error),
+     #[error("The host-visible size {0:#x} is not a positive number of pages")]
+     HostVisibleSize(u64),
+     #[error("Failed to read the grant device: {0}")]
+diff --git a/vhost-device-gpu/src/render_node.rs b/vhost-device-gpu/src/render_node.rs
+index 3dc63d1..f89869e 100644
+--- a/vhost-device-gpu/src/render_node.rs
++++ b/vhost-device-gpu/src/render_node.rs
+@@ -92,7 +92,14 @@ pub fn open(path: &Path) -> std::io::Result<File> {
+         .open(path)
+ }
+ 
+-/// Checks that `device` is a render node in `dir` and that no other render node there opens.
++/// Whether an error from opening a render node means that the node is closed to this process: the
++/// device cgroup (EPERM) or the permission bits (EACCES) refuse it.
++fn is_closed(error: &io::Error) -> bool {
++    matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES))
++}
++
++/// Checks that `device` is a render node in `dir` and that no other render node there opens. A node
++/// that fails to open for another reason than being closed to this process is an error.
+ pub fn check_only_render_node(dir: &Path, device: &File) -> Result<(), GpuConfigError> {
+     let read_dir = |e| GpuConfigError::DrmDir(dir.to_owned(), e);
+     let device = device.metadata().map_err(read_dir)?;
+@@ -106,8 +113,11 @@ pub fn check_only_render_node(dir: &Path, device: &File) -> Result<(), GpuConfig
+             continue;
+         }
+         // Only opening tells what the device cgroup allows; the permission bits do not.
+-        let Ok(node) = open(&path) else {
+-            continue;
++        let node = match open(&path) {
++            Ok(node) => node,
++            Err(e) if is_closed(&e) => continue,
++            // Too many open files, for example: virglrenderer might open the node later.
++            Err(e) => return Err(GpuConfigError::RenderNode(path, e)),
+         };
+         let node = node.metadata().map_err(read_dir)?;
+         if !(device.file_type().is_char_device() && node.rdev() == device.rdev()) {
+@@ -139,7 +149,6 @@ mod tests {
+         };
+         // TEST DOUBLES of render nodes: links to other character devices.
+         node("card0", "/dev/zero");
+-        node("renderD130", "/nonexistent");
+         node("other", "/dev/full");
+         assert_matches!(check("other"), Err(GpuConfigError::NotARenderNode(_)));
+         node("renderD128", "/dev/null");
+@@ -152,6 +161,40 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_render_node_that_fails_to_open_for_another_reason_is_an_error() {
++        let dir = tempfile::tempdir().unwrap();
++        // TEST DOUBLES of render nodes: links to other files.
++        symlink("/dev/null", dir.path().join("renderD128")).unwrap();
++        let gpu = open(&dir.path().join("renderD128")).unwrap();
++        // Closed by its permission bits (EACCES), so not counted.
++        symlink("/proc/version", dir.path().join("renderD129")).unwrap();
++        check_only_render_node(dir.path(), &gpu).unwrap();
++        // ENOENT tells nothing about whether virglrenderer could open the node.
++        symlink("/nonexistent", dir.path().join("renderD130")).unwrap();
++        assert_matches!(
++            check_only_render_node(dir.path(), &gpu),
++            Err(GpuConfigError::RenderNode(path, e))
++                if path.ends_with("renderD130") && e.raw_os_error() == Some(libc::ENOENT)
++        );
++    }
++
++    #[test]
++    fn only_the_cgroup_and_the_permission_bits_close_a_render_node() {
++        for errno in [libc::EPERM, libc::EACCES] {
++            assert!(is_closed(&io::Error::from_raw_os_error(errno)), "{errno}");
++        }
++        for errno in [
++            libc::EMFILE,
++            libc::ENFILE,
++            libc::ENOENT,
++            libc::ENXIO,
++            libc::ENODEV,
++        ] {
++            assert!(!is_closed(&io::Error::from_raw_os_error(errno)), "{errno}");
++        }
++    }
++
+     #[test]
+     fn a_device_without_a_drm_driver_has_no_driver_name() {
+         // TEST DOUBLE of a GPU device.
+-- 
+2.47.3
+

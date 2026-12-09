@@ -1,0 +1,395 @@
+From dab1e7330eb4470e0d03418a5c80e56dc0458bb2 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:52:07 +0000
+Subject: [PATCH 08/43] Update vhost to 0.17 and use the local
+ vhost-user-frontend
+
+The shared memory protocol of vhost-user (the SHMEM protocol feature,
+GET_SHMEM_CONFIG, SHMEM_MAP and SHMEM_UNMAP) needs vhost 0.17. Move to
+it, and to the vm-memory 0.18, virtio-queue 0.18 and vmm-sys-util 0.15
+it requires, and build vhost-user-frontend from
+../vhost/crates/vhost-user-frontend, which moved to the same versions,
+instead of from git.
+
+xen-ioctls and xen-store accept any vmm-sys-util from 0.9 on. Lock them
+to 0.15.0 as well, so that the EventFd given to set_ioeventfd() has the
+same type as the one given to vhost-user-frontend.
+
+The sources build unchanged.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.lock | 177 +++++++++++++++--------------------------------------
+ Cargo.toml |  11 ++--
+ 2 files changed, 55 insertions(+), 133 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 92c5325..40c2b7f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -94,12 +94,6 @@ version = "2.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c4512299f36f043ab09a583e57bceb5a5aab7a73db1805848e8fef3c9e8c78b3"
+ 
+-[[package]]
+-name = "bumpalo"
+-version = "3.20.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5d20789868f4b01b2f2caec9f5c4e0213b41e3e5702a50157d699ae31ced2fcb"
+-
+ [[package]]
+ name = "cfg-if"
+ version = "1.0.4"
+@@ -148,7 +142,7 @@ dependencies = [
+  "heck",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.117",
+ ]
+ 
+ [[package]]
+@@ -227,30 +221,6 @@ version = "0.1.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+ 
+-[[package]]
+-name = "futures-core"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7e3450815272ef58cec6d564423f6e755e25379b217b0bc688e295ba24df6b1d"
+-
+-[[package]]
+-name = "futures-task"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "037711b3d59c33004d3856fbdc83b99d4ff37a24768fa1be9ce3538a1cde4393"
+-
+-[[package]]
+-name = "futures-util"
+-version = "0.3.32"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "389ca41296e6190b48053de0321d02a77f32f8a5d2461dd38762c0593805c6d6"
+-dependencies = [
+- "futures-core",
+- "futures-task",
+- "pin-project-lite",
+- "slab",
+-]
+-
+ [[package]]
+ name = "getrandom"
+ version = "0.4.2"
+@@ -337,19 +307,7 @@ checksum = "e000de030ff8022ea1da3f466fbb0f3a809f5e51ed31f6dd931c35181ad8e6d7"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
+-]
+-
+-[[package]]
+-name = "js-sys"
+-version = "0.3.97"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a1840c94c045fbcf8ba2812c95db44499f7c64910a912551aaaa541decebcacf"
+-dependencies = [
+- "cfg-if",
+- "futures-util",
+- "once_cell",
+- "wasm-bindgen",
++ "syn 2.0.117",
+ ]
+ 
+ [[package]]
+@@ -412,24 +370,12 @@ dependencies = [
+  "memoffset 0.6.5",
+ ]
+ 
+-[[package]]
+-name = "once_cell"
+-version = "1.21.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+-
+ [[package]]
+ name = "once_cell_polyfill"
+ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+ 
+-[[package]]
+-name = "pin-project-lite"
+-version = "0.2.17"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+-
+ [[package]]
+ name = "portable-atomic"
+ version = "1.13.1"
+@@ -452,7 +398,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+ dependencies = [
+  "proc-macro2",
+- "syn",
++ "syn 2.0.117",
+ ]
+ 
+ [[package]]
+@@ -581,7 +527,7 @@ checksum = "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.117",
+ ]
+ 
+ [[package]]
+@@ -597,12 +543,6 @@ dependencies = [
+  "zmij",
+ ]
+ 
+-[[package]]
+-name = "slab"
+-version = "0.4.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+-
+ [[package]]
+ name = "strsim"
+ version = "0.11.1"
+@@ -620,13 +560,33 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "syn"
++version = "3.0.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
+ [[package]]
+ name = "thiserror"
+ version = "1.0.69"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+ dependencies = [
+- "thiserror-impl",
++ "thiserror-impl 1.0.69",
++]
++
++[[package]]
++name = "thiserror"
++version = "2.0.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
++dependencies = [
++ "thiserror-impl 2.0.21",
+ ]
+ 
+ [[package]]
+@@ -637,7 +597,18 @@ checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.117",
++]
++
++[[package]]
++name = "thiserror-impl"
++version = "2.0.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.10",
+ ]
+ 
+ [[package]]
+@@ -665,16 +636,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ddd74a9687298c6858e9b88ec8935ec45d22e8fd5e6394fa1bd4e99a87789c76"
+ dependencies = [
+  "getrandom",
+- "js-sys",
+  "rand",
+- "wasm-bindgen",
+ ]
+ 
+ [[package]]
+ name = "vhost"
+-version = "0.14.0"
++version = "0.17.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2a4dcad85a129d97d5d4b2f3c47a4affdeedd76bdcd02094bcb5d9b76cac2d05"
++checksum = "1c63c14485260662b4257bd929d5fd4aaf96bbecbe61d2224bad8807849f5f8f"
+ dependencies = [
+  "bitflags 2.11.1",
+  "libc",
+@@ -686,13 +655,11 @@ dependencies = [
+ [[package]]
+ name = "vhost-user-frontend"
+ version = "0.1.0"
+-source = "git+https://github.com/valpackett/vhost?branch=val%2Fluuuukvzunpo#800061f7496f3792a3bf6f3f1be6622192216899"
+ dependencies = [
+  "epoll",
+  "libc",
+  "log",
+  "seccompiler",
+- "thiserror",
+  "vhost",
+  "virtio-bindings",
+  "virtio-queue",
+@@ -708,10 +675,11 @@ checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
+ 
+ [[package]]
+ name = "virtio-queue"
+-version = "0.16.0"
++version = "0.18.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fb0479158f863e59323771a1f684d843962f76960b86fecfec2bfa9c8f0f9180"
++checksum = "f631bfd09362a9b17f0cfd5ca3b0a1b179d153fa276f9ce86919d560891e61d6"
+ dependencies = [
++ "libc",
+  "log",
+  "virtio-bindings",
+  "vm-memory",
+@@ -720,23 +688,23 @@ dependencies = [
+ 
+ [[package]]
+ name = "vm-memory"
+-version = "0.16.2"
++version = "0.18.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1fd5e56d48353c5f54ef50bd158a0452fc82f5383da840f7b8efc31695dd3b9d"
++checksum = "9b55e753c7725603745cb32b2287ef7ef3da05c03c7702cda3fa8abe25ae0465"
+ dependencies = [
+  "arc-swap",
+  "bitflags 2.11.1",
+  "libc",
+- "thiserror",
++ "thiserror 2.0.21",
+  "vmm-sys-util",
+  "winapi",
+ ]
+ 
+ [[package]]
+ name = "vmm-sys-util"
+-version = "0.14.0"
++version = "0.15.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d21f366bf22bfba3e868349978766a965cbe628c323d58e026be80b8357ab789"
++checksum = "506c62fdf617a5176827c2f9afbcf1be155b03a9b4bf9617a60dbc07e3a1642f"
+ dependencies = [
+  "bitflags 1.3.2",
+  "libc",
+@@ -760,51 +728,6 @@ dependencies = [
+  "wit-bindgen 0.51.0",
+ ]
+ 
+-[[package]]
+-name = "wasm-bindgen"
+-version = "0.2.120"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "df52b6d9b87e0c74c9edfa1eb2d9bf85e5d63515474513aa50fa181b3c4f5db1"
+-dependencies = [
+- "cfg-if",
+- "once_cell",
+- "rustversion",
+- "wasm-bindgen-macro",
+- "wasm-bindgen-shared",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-macro"
+-version = "0.2.120"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "78b1041f495fb322e64aca85f5756b2172e35cd459376e67f2a6c9dffcedb103"
+-dependencies = [
+- "quote",
+- "wasm-bindgen-macro-support",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-macro-support"
+-version = "0.2.120"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9dcd0ff20416988a18ac686d4d4d0f6aae9ebf08a389ff5d29012b05af2a1b41"
+-dependencies = [
+- "bumpalo",
+- "proc-macro2",
+- "quote",
+- "syn",
+- "wasm-bindgen-shared",
+-]
+-
+-[[package]]
+-name = "wasm-bindgen-shared"
+-version = "0.2.120"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "49757b3c82ebf16c57d69365a142940b384176c24df52a087fb748e2085359ea"
+-dependencies = [
+- "unicode-ident",
+-]
+-
+ [[package]]
+ name = "wasm-encoder"
+ version = "0.244.0"
+@@ -912,7 +835,7 @@ dependencies = [
+  "heck",
+  "indexmap",
+  "prettyplease",
+- "syn",
++ "syn 2.0.117",
+  "wasm-metadata",
+  "wit-bindgen-core",
+  "wit-component",
+@@ -928,7 +851,7 @@ dependencies = [
+  "prettyplease",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.117",
+  "wit-bindgen-core",
+  "wit-bindgen-rust",
+ ]
+@@ -1008,7 +931,7 @@ dependencies = [
+  "libc",
+  "log",
+  "seccompiler",
+- "thiserror",
++ "thiserror 1.0.69",
+  "vhost",
+  "vhost-user-frontend",
+  "virtio-bindings",
+diff --git a/Cargo.toml b/Cargo.toml
+index 6ed2e0f..5a4eb7d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -17,13 +17,12 @@ libc = ">=0.2.95"
+ log = "0.4.14"
+ seccompiler = "0.2.0"
+ thiserror = "1.0"
+-vhost = { version = "0.14", features = ["vhost-user-backend", "vhost-kern", "vhost-user-frontend", "xen"] }
++vhost = { version = "0.17", features = ["vhost-user-backend", "vhost-kern", "vhost-user-frontend", "xen"] }
+ virtio-bindings = "0.2.6"
+-# vhost-user-frontend = { path = "../vhost/crates/vhost-user-frontend", features = ["xen"] }
+-vhost-user-frontend = { git = "https://github.com/valpackett/vhost", branch = "val/luuuukvzunpo", features = ["xen"] }
+-virtio-queue = "0.16"
+-vm-memory = { version = "0.16", features = ["backend-mmap", "backend-atomic", "backend-bitmap", "xen"] }
+-vmm-sys-util = "^0.14"
++vhost-user-frontend = { path = "../vhost/crates/vhost-user-frontend", features = ["xen"] }
++virtio-queue = "0.18"
++vm-memory = { version = "0.18", features = ["backend-mmap", "backend-atomic", "backend-bitmap", "xen"] }
++vmm-sys-util = "^0.15"
+ # xen-ioctls = { path = "../xen-sys/xen-ioctls" }
+ # xen-store = { path = "../xen-sys/xen-store" }
+ # xen-bindings = { path = "../xen-sys/xen-bindings" }
+-- 
+2.47.3
+

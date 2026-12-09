@@ -1,0 +1,50 @@
+From d41bcccc35a768e5db8b2104491c8a89bff1ebd3 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 15:13:23 +0000
+Subject: [PATCH 05/43] device: Do not recreate the backend directory on
+ removal
+
+A device is removed only after the toolstack has deleted its backend
+directory: the main loop calls remove_device() once
+backend/virtio/<domid>/<devid> can no longer be read. XenDevice::exit()
+then wrote state = Closed into that directory, which created it again,
+owned by dom0, and nothing removed it. In a Qubes test, stopping a qube
+with a virtio GPU left backend/virtio/<domid>/0/state = 6 behind while
+the daemon kept running.
+
+Still unmap the ioreq range, but do not write the state.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs | 8 +++-----
+ 1 file changed, 3 insertions(+), 5 deletions(-)
+
+diff --git a/src/device.rs b/src/device.rs
+index 04041ff..f172032 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -13,9 +13,7 @@ use std::{
+ use lazy_static::lazy_static;
+ use vhost_user_frontend::{Generic, VhostUserConfig, VirtioDevice, VirtioDeviceType};
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+-use xen_bindings::bindings::{
+-    ioreq, xenbus_state_XenbusStateClosed, xenbus_state_XenbusStateConnected,
+-};
++use xen_bindings::bindings::{ioreq, xenbus_state_XenbusStateConnected};
+ 
+ use crate::xec::XenEventChannel;
+ 
+@@ -176,8 +174,8 @@ impl XenDevice {
+             .lock()
+             .unwrap()
+             .ummap_io_range_from_ioreq_server(self.addr, VIRTIO_MMIO_IO_SIZE)?;
+-        self.xsh
+-            .write_int(&self.be, "state", xenbus_state_XenbusStateClosed)?;
++        // Devices are removed only after the toolstack deleted the backend directory (see
++        // XsHandle::wait_for_device), so do not write "state": that would create it again.
+         Ok(())
+     }
+ 
+-- 
+2.47.3
+

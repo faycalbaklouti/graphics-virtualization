@@ -1,0 +1,312 @@
+From 55d3d6616f54fe2a5c22b6cd2eb407bf7d5f768c Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:15:34 +0000
+Subject: [PATCH 42/49] Check a request's fence before its command runs
+
+The fence of a request was created after its command ran, so a fence
+that the renderer then refused left the command done and reported an
+error, with the fence signalled: a SUBMIT_3D whose fence id did not fit
+in the 48 bits that the server tags, or that named a ring its context
+does not have, ran on the GPU while its fence completed at once.
+
+Check the fence before the command runs: its id must fit, its context
+must exist before and after the command (so CTX_DESTROY of the fence's
+own context is refused), and its ring must be one of the context's.
+The renderer knows a context's rings: virglrenderer counts them from
+the GPU for a native context, and rutabaga's cross-domain contexts
+have two. Count them once for each capset, when the renderer starts,
+with fences on a scratch context that are of an earlier generation and
+so retire nothing.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs   | 100 ++++++++++++++++++++++++++++---
+ vhost-device-gpu/src/renderer.rs |  78 +++++++++++++++++++++---
+ 2 files changed, 162 insertions(+), 16 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index fb4cfa8..0165efe 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -91,7 +91,7 @@ use crate::{
+         virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_resource_create_blob,
+         virtio_gpu_resp_capset_info, virtio_gpu_resp_map_info, virtio_gpu_resp_resource_plane_info,
+         GpuCommand, GpuCommandDecodeError,
+-        GpuResponse::{self, ErrUnspec},
++        GpuResponse::{self, ErrInvalidParameter, ErrUnspec},
+         RequestReader, ResponseRoom, VirtioGpuConfig, VirtioGpuResult, CONTROL_QUEUE, CURSOR_QUEUE,
+         MAX_RESPONSE_SIZE, NUM_QUEUES, POLL_EVENT, QUEUE_SIZE, VIRTIO_GPU_FLAG_FENCE,
+         VIRTIO_GPU_FLAG_INFO_RING_IDX,
+@@ -653,6 +653,7 @@ impl VhostUserGpuBackendInner {
+     /// `room` bytes for its response. A command that fails a check runs nothing, and the check's
+     /// error is its response.
+     fn check(
++        renderer: &Renderer,
+         queue: u16,
+         hdr: &virtio_gpu_ctrl_hdr,
+         cmd: &GpuCommand,
+@@ -663,11 +664,24 @@ impl VhostUserGpuBackendInner {
+             return Err(ErrUnspec);
+         }
+         if queue == CONTROL_QUEUE && flags & VIRTIO_GPU_FLAG_FENCE != 0 {
+-            // A fence of the global ring completes when it is created (create_fence()): the
+-            // native-only virglrenderer has no timeline for it. After work that may still run,
+-            // it would complete too early.
+-            if flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0 && !Self::work_done_on_return(cmd) {
+-                return Err(ErrUnspec);
++            if !renderer.fence_id_fits(hdr.fence_id.into()) {
++                return Err(ErrInvalidParameter);
++            }
++            if flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0 {
++                // A fence of the global ring completes when it is created (create_fence()): the
++                // native-only virglrenderer has no timeline for it. After work that may still
++                // run, it would complete too early.
++                if !Self::work_done_on_return(cmd) {
++                    return Err(ErrUnspec);
++                }
++            } else {
++                // The fence's context must exist before and after the command, and have its
++                // ring: the fence is created once the command ran. The error is the one that the
++                // renderer's refusal of the fence gave.
++                let rings = renderer.context_rings(hdr.ctx_id.into()).ok_or(ErrUnspec)?;
++                if hdr.ring_idx >= rings || matches!(cmd, GpuCommand::CtxDestroy(_)) {
++                    return Err(ErrUnspec);
++                }
+             }
+         }
+         Ok(())
+@@ -727,7 +741,7 @@ impl VhostUserGpuBackendInner {
+                 ctx_id = ctrl_hdr.ctx_id.into();
+                 ring_idx = ctrl_hdr.ring_idx;
+             }
+-            match Self::check(queue, &ctrl_hdr, &gpu_cmd, (room.len(), needs)) {
++            match Self::check(renderer, queue, &ctrl_hdr, &gpu_cmd, (room.len(), needs)) {
+                 // A refused command runs nothing and creates no fence: it returns at once, with
+                 // the error and the fence.
+                 Err(error) => {
+@@ -2392,4 +2406,76 @@ mod tests {
+             )
+             .expect("the resource was created");
+     }
++
++    /// A fence id that does not fit in the 48 bits that the server tags: the command does not
++    /// run, and returns at once with an error and its fence. CTX_CREATE with a fence of the global
++    /// ring leaves its context id free, and SUBMIT_3D with a fence of a context's ring never
++    /// reaches the renderer.
++    #[test]
++    fn a_command_whose_fence_id_is_out_of_range_does_not_run() {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++        use virtio_bindings::virtio_gpu::virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
++
++        let mut bench = Bench::with_context();
++        let global = VIRTIO_GPU_FLAG_FENCE;
++        let ring = VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX;
++        let requests = [
++            (ctx_create(2, (global, 1 << 48)), global),
++            (submit_3d((ring, 1 << 48), 0, (8, 0), 8), ring),
++        ];
++        for (bytes, flags) in requests {
++            assert_eq!(
++                bench.send_request(CONTROL_QUEUE, &bytes, (ROOM, 24)),
++                Some(24)
++            );
++            let expected = (
++                virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
++                flags,
++            );
++            assert_eq!(bench.response(), expected);
++        }
++        assert_eq!(bench.renderer.submitted_commands(), 0);
++        bench
++            .renderer
++            .create_context(2, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .expect("the context was created");
++    }
++
++    /// A fence on a ring that its context cannot have: the command does not run. Rutabaga's
++    /// cross-domain contexts have rings 0 and 1. SUBMIT_3D with a fence of ring 2 or 99, or of a
++    /// context that does not exist, never reaches the renderer; CTX_DESTROY with a fence of the
++    /// context that it would destroy leaves the context. A fence of ring 1 still reaches it.
++    #[test]
++    fn a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run() {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++        use virtio_bindings::virtio_gpu::virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_DESTROY;
++
++        let mut bench = Bench::with_context();
++        let ring = VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX;
++        let mut no_context = submit_3d((ring, 3), 0, (8, 0), 8);
++        // ctx_id is at bytes 16 to 19 of the header.
++        no_context[16..20].copy_from_slice(&7u32.to_le_bytes());
++        let destroy_type = virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_DESTROY;
++        let requests = [
++            ("ring 2", submit_3d((ring, 1), 2, (8, 0), 8)),
++            ("ring 99", submit_3d((ring, 2), 99, (8, 0), 8)),
++            ("context 7", no_context),
++            ("CTX_DESTROY", request(destroy_type, (ring, 4), (1, 0), &[])),
++        ];
++        for (name, bytes) in requests {
++            let used = bench.send_request(CONTROL_QUEUE, &bytes, (ROOM, 24));
++            assert_eq!(used, Some(24), "{name}");
++            assert_eq!(bench.renderer.submitted_commands(), 0, "{name}");
++        }
++        bench
++            .renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .expect_err("the context was destroyed");
++        bench.send_request(
++            CONTROL_QUEUE,
++            &submit_3d((ring, 5), 1, (8, 0), 8),
++            (ROOM, 24),
++        );
++        assert_eq!(bench.renderer.submitted_commands(), 1);
++    }
+ }
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 255a1cc..64caf6e 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -62,10 +62,11 @@ const SUPPORTED_BLOB_FLAGS: u32 = VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE
+     | VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE;
+ 
+ use crate::{
+-    gpu_types::{FenceDescriptor, FenceState, VirtioGpuRing},
++    gpu_types::{FenceDescriptor, FenceState, VirtioGpuRing, FENCE_ID_BITS},
+     protocol::{
+         GpuResponse::{self, *},
+-        GpuResponsePlaneInfo, VirtioGpuResult, VIRTIO_GPU_FLAG_INFO_RING_IDX,
++        GpuResponsePlaneInfo, VirtioGpuResult, VIRTIO_GPU_FLAG_FENCE,
++        VIRTIO_GPU_FLAG_INFO_RING_IDX,
+     },
+     GpuCapset, GpuConfig,
+ };
+@@ -208,8 +209,10 @@ pub struct Renderer {
+     // worker thread it joins when dropped, is gone before a guest page is unmapped.
+     rutabaga: Rutabaga,
+     resources: BTreeMap<u32, VirtioGpuResource>,
+-    /// The contexts that the guest created and has not destroyed.
+-    contexts: BTreeSet<u32>,
++    /// The contexts that the guest created and has not destroyed, with the number of their rings.
++    contexts: BTreeMap<u32, u8>,
++    /// The number of rings of a context of each capset that the renderer offers.
++    rings: BTreeMap<u32, u8>,
+     fence_state: Arc<Mutex<FenceState>>,
+     capsets: GpuCapset,
+     host_visible_size: u64,
+@@ -218,6 +221,36 @@ pub struct Renderer {
+     submitted: usize,
+ }
+ 
++/// The rings that a virtio-gpu context may have: Linux allows no more (MAX_RINGS).
++const MAX_RINGS: u8 = 64;
++
++/// The number of rings of a context of the capset `capset_id`. Rutabaga creates fences only on the
++/// rings that a context has: virglrenderer counts the rings of a native context from the GPU's,
++/// and rutabaga's cross-domain contexts have two. Counted on a scratch context, before any context
++/// of the guest exists, with fences of the generation before `generation`, which retire nothing.
++fn count_rings(
++    rutabaga: &mut Rutabaga,
++    capset_id: u32,
++    generation: u16,
++) -> Result<u8, RutabagaError> {
++    const SCRATCH: u32 = 1;
++    rutabaga.create_context(SCRATCH, capset_id, Some("ring count"))?;
++    let fence_id = u64::from(generation.wrapping_sub(1)) << FENCE_ID_BITS;
++    let rings = (0..MAX_RINGS)
++        .take_while(|&ring_idx| {
++            let fence = RutabagaFence {
++                flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,
++                fence_id,
++                ctx_id: SCRATCH,
++                ring_idx,
++            };
++            rutabaga.create_fence(fence).is_ok()
++        })
++        .count();
++    rutabaga.destroy_context(SCRATCH)?;
++    Ok(u8::try_from(rings).unwrap_or(MAX_RINGS))
++}
++
+ /// Whether rutabaga offers exactly the configured capsets, given their ids.
+ fn check_capsets(configured: GpuCapset, offered: Vec<u32>) -> Result<(), RendererError> {
+     let offers = |capset: GpuCapset| offered.iter().any(|&id| capset.contains_id(id));
+@@ -270,7 +303,7 @@ impl Renderer {
+         let capsets = gpu_config.capsets();
+         let fence = create_fence_handler(queue_ctl.clone(), fence_state.clone());
+ 
+-        let rutabaga = RutabagaBuilder::new(capsets.bits(), fence)
++        let mut rutabaga = RutabagaBuilder::new(capsets.bits(), fence)
+             .set_default_component(rutabaga_gfx::RutabagaComponentType::VirglRenderer)
+             .set_rutabaga_paths(host_channels(capsets))
+             .set_use_egl(false)
+@@ -290,12 +323,24 @@ impl Renderer {
+             .map(|index| rutabaga.get_capset_info(index).map(|(id, ..)| id))
+             .collect::<Result<Vec<_>, _>>()
+             .map_err(RendererError::Build)?;
+-        check_capsets(capsets, offered)?;
++        check_capsets(capsets, offered.clone())?;
++        let generation = fence_state.lock().unwrap().generation;
++        let rings: BTreeMap<u32, u8> = offered
++            .into_iter()
++            .map(|capset_id| {
++                Ok((
++                    capset_id,
++                    count_rings(&mut rutabaga, capset_id, generation)?,
++                ))
++            })
++            .collect::<Result<_, _>>()
++            .map_err(RendererError::Build)?;
+ 
+         Ok(Self {
+             rutabaga,
+             resources: BTreeMap::new(),
+-            contexts: BTreeSet::new(),
++            contexts: BTreeMap::new(),
++            rings,
+             fence_state,
+             capsets,
+             host_visible_size: gpu_config.host_visible_size(),
+@@ -409,9 +454,14 @@ impl Renderer {
+         {
+             return Err(ErrInvalidParameter);
+         }
++        let rings = self
++            .rings
++            .get(&(context_init & RUTABAGA_CONTEXT_INIT_CAPSET_ID_MASK))
++            .copied()
++            .ok_or(ErrInvalidParameter)?;
+         self.rutabaga
+             .create_context(ctx_id, context_init, context_name)?;
+-        self.contexts.insert(ctx_id);
++        self.contexts.insert(ctx_id, rings);
+         Ok(OkNoData)
+     }
+ 
+@@ -433,7 +483,7 @@ impl Renderer {
+             self.contexts,
+             self.resources.keys()
+         );
+-        for ctx_id in std::mem::take(&mut self.contexts) {
++        for ctx_id in std::mem::take(&mut self.contexts).into_keys() {
+             if let Err(e) = self.rutabaga.destroy_context(ctx_id) {
+                 warn!("Failed to destroy context {ctx_id} in a reset: {e}");
+             }
+@@ -472,6 +522,16 @@ impl Renderer {
+         Ok(OkNoData)
+     }
+ 
++    /// The number of rings of the context `ctx_id`, if the guest created it.
++    pub fn context_rings(&self, ctx_id: u32) -> Option<u8> {
++        self.contexts.get(&ctx_id).copied()
++    }
++
++    /// Whether the renderer can tag the fence id `fence_id` (create_fence()).
++    pub fn fence_id_fits(&self, fence_id: u64) -> bool {
++        self.fence_state.lock().unwrap().tag(fence_id).is_some()
++    }
++
+     pub fn submit_command(
+         &mut self,
+         ctx_id: u32,
+-- 
+2.47.3
+

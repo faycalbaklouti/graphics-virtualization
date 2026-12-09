@@ -1,0 +1,527 @@
+From ed2922dffc1954030137101519d924e71a2735c7 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:30:40 +0000
+Subject: [PATCH 25/35] vhost-device-gpu: Check guest-declared counts against
+ the request
+
+GpuCommand::decode() sized allocations by counts and sizes that the
+guest declares, before reading anything that they describe:
+
+- RESOURCE_ATTACH_BACKING: Vec::with_capacity(nr_entries), up to
+  2^32 - 1 entries of 16 bytes, 64 GiB;
+- SUBMIT_3D: vec![0; size], up to 4 GiB, and
+  Vec::with_capacity(num_in_fences), up to 32 GiB;
+- RESOURCE_CREATE_BLOB: Vec::with_capacity(nr_entries), 64 GiB, where
+  the existing check refused only a request with no byte left.
+
+A request of 32 bytes was enough. When such an allocation fails, the
+process aborts (handle_alloc_error); when it succeeds, the process holds
+gigabytes for one request.
+
+Check each count and size against the bytes that the descriptor chain
+still holds, with checked arithmetic, before allocating. A request that
+declares more than it carries fails to decode, and the device answers it
+with VIRTIO_GPU_RESP_ERR_UNSPEC, as any request that it cannot read. The
+other commands decode fixed-size structures only.
+
+The bug exists at the upstream base of this series, b81683f9. At
+rust-vmm/vhost-device main 50c73d0a (2026-12-09), read_mem_entries()
+caps the entries of the first and third command at MAX_MEM_ENTRIES
+(16384), and SUBMIT_3D's size and num_in_fences are still unchecked.
+
+The unit test decodes each such request in a child process whose
+address space is limited to 512 MiB more than it uses, so that an
+allocation of what the request declares aborts the child rather than
+the test binary. Requests that carry exactly what they declare still
+decode.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/lib.rs          |  32 ++++
+ vhost-device-gpu/src/protocol.rs     | 243 +++++++++++++++++++++++++--
+ vhost-device-gpu/tests/vhost_user.rs | 104 +++++++++++-
+ 3 files changed, 359 insertions(+), 20 deletions(-)
+
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index c1c02db..b3f056c 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -378,6 +378,38 @@ fn notify_ready() -> io::Result<()> {
+     Ok(())
+ }
+ 
++/// Runs a case of a test in a child process of the test binary: a case that aborts, or that sets
++/// state for the whole process (a resource limit, virglrenderer's one initialisation), cannot
++/// disturb the other tests.
++#[cfg(test)]
++mod test_child {
++    use std::process::{Command, Output};
++
++    /// Tells the test binary which case of a test to run.
++    const CASE: &str = "QUBES_VIRTGPU_HOST_TEST_CASE";
++
++    /// The case that this process runs, if it is a child.
++    pub fn case() -> Option<String> {
++        std::env::var(CASE).ok()
++    }
++
++    /// Runs `case` of `test`, named as libtest names it, in a child process, and returns its
++    /// output. The child runs the test also if it is ignored, as the parent runs only when asked
++    /// to: a child that runs no test, or ignores it, proves nothing and fails the test.
++    pub fn run(test: &str, case: &str) -> Output {
++        let output = Command::new(std::env::current_exe().unwrap())
++            .args([test, "--exact", "--include-ignored", "--nocapture"])
++            .arg("--test-threads=1")
++            .env(CASE, case)
++            .output()
++            .unwrap();
++        let stdout = String::from_utf8_lossy(&output.stdout);
++        let ran = stdout.contains("running 1 test") && !stdout.contains(" ... ignored");
++        assert!(ran, "the child did not run {test}:\n{stdout}");
++        output
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use assert_matches::assert_matches;
+diff --git a/vhost-device-gpu/src/protocol.rs b/vhost-device-gpu/src/protocol.rs
+index 5a6e8b8..ec16106 100644
+--- a/vhost-device-gpu/src/protocol.rs
++++ b/vhost-device-gpu/src/protocol.rs
+@@ -754,6 +754,16 @@ impl fmt::Debug for GpuCommand {
+     }
+ }
+ 
++/// Fails unless the rest of the request carries `len` bytes, the length of what the guest declared
++/// is in it; `None` is a length that overflows. A count or a size from the guest then sizes
++/// nothing that the request does not hold.
++fn check_carried(reader: &Reader, len: Option<usize>) -> Result<(), GpuCommandDecodeError> {
++    match len {
++        Some(len) if len <= reader.available_bytes() => Ok(()),
++        _ => Err(GpuCommandDecodeError::DescriptorReadFailed),
++    }
++}
++
+ impl GpuCommand {
+     pub const fn command_name(&self) -> &'static str {
+         use GpuCommand::*;
+@@ -787,7 +797,9 @@ impl GpuCommand {
+         }
+     }
+ 
+-    /// Decodes a command from the given chunk of memory.
++    /// Decodes a command from the given chunk of memory. The counts and sizes in a command are the
++    /// guest's: each is checked against the bytes that the request carries before anything is
++    /// allocated for it.
+     pub fn decode(
+         reader: &mut Reader,
+     ) -> Result<(virtio_gpu_ctrl_hdr, Self), GpuCommandDecodeError> {
+@@ -825,9 +837,13 @@ impl GpuCommand {
+             VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING => {
+                 let info: virtio_gpu_resource_attach_backing =
+                     reader.read_obj().map_err(|_| Error::DescriptorReadFailed)?;
+-                let mut entries =
+-                    Vec::with_capacity(<Le32 as Into<u32>>::into(info.nr_entries) as usize);
+-                for _ in 0..info.nr_entries.into() {
++                let nr_entries = <Le32 as Into<u32>>::into(info.nr_entries) as usize;
++                check_carried(
++                    reader,
++                    nr_entries.checked_mul(size_of::<virtio_gpu_mem_entry>()),
++                )?;
++                let mut entries = Vec::with_capacity(nr_entries);
++                for _ in 0..nr_entries {
+                     let entry: virtio_gpu_mem_entry =
+                         reader.read_obj().map_err(|_| Error::DescriptorReadFailed)?;
+                     entries.push((
+@@ -870,12 +886,19 @@ impl GpuCommand {
+             VIRTIO_GPU_CMD_SUBMIT_3D => {
+                 let info: virtio_gpu_cmd_submit =
+                     reader.read_obj().map_err(|_| Error::DescriptorReadFailed)?;
+-
+-                let mut cmd_data = vec![0; <Le32 as Into<u32>>::into(info.size) as usize];
+-                let mut fence_ids: Vec<u64> =
+-                    Vec::with_capacity(<Le32 as Into<u32>>::into(info.num_in_fences) as usize);
+-
+-                for _ in 0..info.num_in_fences.into() {
++                let size = <Le32 as Into<u32>>::into(info.size) as usize;
++                let num_in_fences = <Le32 as Into<u32>>::into(info.num_in_fences) as usize;
++                check_carried(
++                    reader,
++                    num_in_fences
++                        .checked_mul(size_of::<u64>())
++                        .and_then(|len| len.checked_add(size)),
++                )?;
++
++                let mut cmd_data = vec![0; size];
++                let mut fence_ids: Vec<u64> = Vec::with_capacity(num_in_fences);
++
++                for _ in 0..num_in_fences {
+                     let fence_id = reader
+                         .read_obj::<u64>()
+                         .map_err(|_| Error::DescriptorReadFailed)?;
+@@ -895,12 +918,13 @@ impl GpuCommand {
+                 let info: virtio_gpu_resource_create_blob =
+                     reader.read_obj().map_err(|_| Error::DescriptorReadFailed)?;
+ 
+-                let entry_count = info.nr_entries.into();
+-                if reader.available_bytes() == 0 && entry_count > 0 {
+-                    return Err(GpuCommandDecodeError::DescriptorReadFailed);
+-                }
++                let entry_count = <Le32 as Into<u32>>::into(info.nr_entries) as usize;
++                check_carried(
++                    reader,
++                    entry_count.checked_mul(size_of::<virtio_gpu_mem_entry>()),
++                )?;
+ 
+-                let mut vecs = Vec::with_capacity(entry_count as usize);
++                let mut vecs = Vec::with_capacity(entry_count);
+                 for _ in 0..entry_count {
+                     match reader.read_obj::<virtio_gpu_mem_entry>() {
+                         Ok(entry) => {
+@@ -1438,4 +1462,193 @@ mod tests {
+         let resp_map_info = GpuResponse::encode(&resp, 0, 0, 0, 0, &mut writer).unwrap();
+         assert_eq!(resp_map_info, 32);
+     }
++
++    /// Decodes the command `type_` with `body` from one readable descriptor.
++    fn decode_request(
++        type_: u32,
++        body: &[u8],
++    ) -> Result<(virtio_gpu_ctrl_hdr, GpuCommand), GpuCommandDecodeError> {
++        use vm_memory::Bytes as _;
++
++        let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x1_0000)]).unwrap();
++        let hdr = virtio_gpu_ctrl_hdr {
++            type_: type_.into(),
++            ..Default::default()
++        };
++        let request = [hdr.as_slice(), body].concat();
++        mem.write_slice(&request, GuestAddress(0x2000)).unwrap();
++        let vq = MockSplitQueue::new(&mem, 8);
++        let desc_chain = vq
++            .build_desc_chain(&[RawDescriptor::from(SplitDescriptor::new(
++                0x2000,
++                u32::try_from(request.len()).unwrap(),
++                0,
++                0,
++            ))])
++            .unwrap();
++        GpuCommand::decode(&mut desc_chain.reader(&mem).unwrap())
++    }
++
++    fn mem_entry(addr: u64, length: u32) -> virtio_gpu_mem_entry {
++        virtio_gpu_mem_entry {
++            addr: addr.into(),
++            length: length.into(),
++            padding: 0.into(),
++        }
++    }
++
++    /// The commands with a count or a size that the guest declares, each with a request that
++    /// carries nothing after its fixed part, but for one byte after the blob's: (case, command,
++    /// the request after its header).
++    fn oversized_requests() -> [(&'static str, u32, Vec<u8>); 4] {
++        let attach = virtio_gpu_resource_attach_backing {
++            resource_id: 1.into(),
++            nr_entries: u32::MAX.into(),
++        };
++        let size = virtio_gpu_cmd_submit {
++            size: u32::MAX.into(),
++            num_in_fences: 0.into(),
++        };
++        let fences = virtio_gpu_cmd_submit {
++            size: 0.into(),
++            num_in_fences: u32::MAX.into(),
++        };
++        let blob = virtio_gpu_resource_create_blob {
++            resource_id: 1.into(),
++            blob_mem: 0.into(),
++            blob_flags: 0.into(),
++            nr_entries: u32::MAX.into(),
++            blob_id: 0.into(),
++            size: 0x1000.into(),
++        };
++        [
++            (
++                "attach-backing",
++                VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
++                attach.as_slice().to_vec(),
++            ),
++            (
++                "submit-size",
++                VIRTIO_GPU_CMD_SUBMIT_3D,
++                size.as_slice().to_vec(),
++            ),
++            (
++                "submit-in-fences",
++                VIRTIO_GPU_CMD_SUBMIT_3D,
++                fences.as_slice().to_vec(),
++            ),
++            (
++                "create-blob",
++                VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
++                [blob.as_slice(), &[0]].concat(),
++            ),
++        ]
++    }
++
++    /// Limits the address space of this process to what it uses now and 512 MiB more, as in a
++    /// dom0 with little memory: an allocation of gigabytes fails. A process that aborts leaves no
++    /// core file.
++    fn limit_address_space() {
++        let status = std::fs::read_to_string("/proc/self/status").unwrap();
++        let used: u64 = status
++            .lines()
++            .find_map(|line| line.strip_prefix("VmSize:"))
++            .and_then(|size| size.trim().strip_suffix(" kB"))
++            .unwrap()
++            .parse()
++            .unwrap();
++        let limit = used * 1024 + (512 << 20);
++        for (resource, limit) in [(libc::RLIMIT_AS, limit), (libc::RLIMIT_CORE, 0)] {
++            let limit = libc::rlimit {
++                rlim_cur: limit,
++                rlim_max: limit,
++            };
++            // SAFETY: setrlimit() reads the one rlimit, which outlives the call.
++            assert_eq!(unsafe { libc::setrlimit(resource, &limit) }, 0);
++        }
++    }
++
++    /// Each case runs in a child process: an allocation that fails aborts the child, not the test
++    /// binary.
++    #[test]
++    fn a_request_that_declares_more_than_it_carries_is_refused_without_allocating() {
++        const TEST: &str =
++            "protocol::tests::a_request_that_declares_more_than_it_carries_is_refused_without_allocating";
++        if let Some(case) = crate::test_child::case() {
++            limit_address_space();
++            let (_, type_, body) = oversized_requests()
++                .into_iter()
++                .find(|(name, ..)| *name == case)
++                .unwrap();
++            let result = decode_request(type_, &body);
++            assert!(result.is_err(), "{result:?}");
++            return;
++        }
++        let failures: Vec<_> = oversized_requests()
++            .into_iter()
++            .map(|(case, ..)| (case, crate::test_child::run(TEST, case)))
++            .filter(|(_, output)| !output.status.success())
++            .map(|(case, output)| {
++                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
++                format!("{case}: {}\n{stderr}", output.status)
++            })
++            .collect();
++        assert!(failures.is_empty(), "{}", failures.join("\n"));
++    }
++
++    #[test]
++    fn requests_that_carry_what_they_declare_are_decoded() {
++        let attach = virtio_gpu_resource_attach_backing {
++            resource_id: 1.into(),
++            nr_entries: 2.into(),
++        };
++        let body = [
++            attach.as_slice(),
++            mem_entry(0x1000, 0x100).as_slice(),
++            mem_entry(0x3000, 0x200).as_slice(),
++        ]
++        .concat();
++        match decode_request(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING, &body) {
++            Ok((_, GpuCommand::ResourceAttachBacking(_, entries))) => assert_eq!(
++                entries,
++                [(GuestAddress(0x1000), 0x100), (GuestAddress(0x3000), 0x200)]
++            ),
++            other => panic!("{other:?}"),
++        }
++
++        let submit = virtio_gpu_cmd_submit {
++            size: 4.into(),
++            num_in_fences: 1.into(),
++        };
++        let body = [submit.as_slice(), &7u64.to_le_bytes(), &[1, 2, 3, 4]].concat();
++        match decode_request(VIRTIO_GPU_CMD_SUBMIT_3D, &body) {
++            Ok((
++                _,
++                GpuCommand::CmdSubmit3d {
++                    cmd_data,
++                    fence_ids,
++                },
++            )) => {
++                assert_eq!(cmd_data, [1, 2, 3, 4]);
++                assert_eq!(fence_ids, [7]);
++            }
++            other => panic!("{other:?}"),
++        }
++
++        let blob = virtio_gpu_resource_create_blob {
++            resource_id: 1.into(),
++            blob_mem: 0.into(),
++            blob_flags: 0.into(),
++            nr_entries: 1.into(),
++            blob_id: 0.into(),
++            size: 0x1000.into(),
++        };
++        let body = [blob.as_slice(), mem_entry(0x5000, 0x1000).as_slice()].concat();
++        match decode_request(VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB, &body) {
++            Ok((_, GpuCommand::ResourceCreateBlob(_, entries))) => {
++                assert_eq!(entries, [(GuestAddress(0x5000), 0x1000)]);
++            }
++            other => panic!("{other:?}"),
++        }
++    }
+ }
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 06b4384..16d0e26 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -25,8 +25,8 @@ use std::{
+ 
+ use qubes_virtgpu_host::protocol::{
+     virtio_gpu_cmd_submit, virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_ctx_resource,
+-    virtio_gpu_get_capset_info, virtio_gpu_mem_entry, virtio_gpu_resource_create_blob,
+-    virtio_gpu_resource_map_blob,
++    virtio_gpu_get_capset_info, virtio_gpu_mem_entry, virtio_gpu_resource_attach_backing,
++    virtio_gpu_resource_create_blob, virtio_gpu_resource_map_blob,
+ };
+ use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM};
+ use tempfile::TempDir;
+@@ -50,6 +50,7 @@ use virtio_bindings::{
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_CREATE,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_GET_CAPSET_INFO,
++        virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
+         virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
+@@ -355,7 +356,13 @@ impl FrontendDouble {
+     /// Starts the server with `args`, connects once it is ready, takes ownership and negotiates
+     /// the protocol features, once for the connection.
+     fn start(args: &[&str]) -> Self {
+-        Self::spawn(args, GuestMemory::new(), false)
++        Self::spawn(args, GuestMemory::new(), false, None)
++    }
++
++    /// Starts the server as start() does, with at most `limit` bytes of address space, as in a
++    /// dom0 with little memory.
++    fn start_with_address_space(args: &[&str], limit: u64) -> Self {
++        Self::spawn(args, GuestMemory::new(), false, Some(limit))
+     }
+ 
+     /// Starts the server as start() does, with the guest's memory as grants, and /dev/zero as
+@@ -363,10 +370,10 @@ impl FrontendDouble {
+     /// passed as systemd passes the real one.
+     #[cfg(feature = "xen")]
+     fn start_with_grants(args: &[&str]) -> Self {
+-        Self::spawn(args, GuestMemory::grants(), true)
++        Self::spawn(args, GuestMemory::grants(), true, None)
+     }
+ 
+-    fn spawn(args: &[&str], mem: GuestMemory, grant_device: bool) -> Self {
++    fn spawn(args: &[&str], mem: GuestMemory, grant_device: bool, limit: Option<u64>) -> Self {
+         let dir = tempfile::tempdir().unwrap();
+         let socket = dir.path().join("gpu.sock");
+         let notify_path = dir.path().join("notify");
+@@ -385,6 +392,13 @@ impl FrontendDouble {
+                 .env("LISTEN_FDNAMES", "gntdev")
+                 .env("LD_PRELOAD", gntdev_double(dir.path()));
+         }
++        if let Some(limit) = limit {
++            command = Command::new("sh");
++            command
++                .arg("-c")
++                .arg(format!(r#"ulimit -v {} && exec "$0" "$@""#, limit >> 10))
++                .arg(SERVER);
++        }
+         let server = command
+             .arg("--socket-path")
+             .arg(&socket)
+@@ -1099,3 +1113,83 @@ fn a_reset_releases_every_blob_and_the_gpu_answers_after_it() {
+     );
+     assert!(frontend.running(), "{}", frontend.log());
+ }
++
++/// The commands with a count or a size that the guest declares, each in a request that carries
++/// nothing after its fixed part, but for one byte after the blob's.
++fn oversized_requests() -> [Vec<u8>; 4] {
++    let attach = virtio_gpu_resource_attach_backing {
++        resource_id: 1.into(),
++        nr_entries: u32::MAX.into(),
++    };
++    let size = virtio_gpu_cmd_submit {
++        size: u32::MAX.into(),
++        num_in_fences: 0.into(),
++    };
++    let fences = virtio_gpu_cmd_submit {
++        size: 0.into(),
++        num_in_fences: u32::MAX.into(),
++    };
++    let blob = virtio_gpu_resource_create_blob {
++        resource_id: 1.into(),
++        blob_mem: VIRTIO_GPU_BLOB_MEM_GUEST.into(),
++        blob_flags: VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE.into(),
++        nr_entries: u32::MAX.into(),
++        blob_id: 0.into(),
++        size: 0x1000.into(),
++    };
++    [
++        request(
++            virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING,
++            0,
++            attach.as_slice(),
++        ),
++        request(
++            virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
++            0,
++            size.as_slice(),
++        ),
++        request(
++            virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_SUBMIT_3D,
++            0,
++            fences.as_slice(),
++        ),
++        request(
++            virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
++            0,
++            &[blob.as_slice(), &[0]].concat(),
++        ),
++    ]
++}
++
++/// A request that declares more entries, in-fences or command bytes than it carries gets
++/// VIRTIO_GPU_RESP_ERR_UNSPEC, and the server goes on. Each request goes to its own server, which
++/// has 2 GiB of address space, as in a dom0 with little memory, where allocating what such a
++/// request declares fails.
++#[test]
++fn a_request_that_declares_more_than_it_carries_gets_an_error_and_the_server_goes_on() {
++    let mut failures = Vec::new();
++    for (index, request) in oversized_requests().iter().enumerate() {
++        let mut frontend =
++            FrontendDouble::start_with_address_space(&["--capset", "cross-domain"], 2 << 30);
++        frontend.activate();
++        let answer = |frontend: &mut FrontendDouble, request: &[u8], room| {
++            frontend.send(request, room);
++            let len = frontend.control.wait_used(&frontend.mem)?;
++            let bytes = frontend.mem.read(RESPONSE, 4);
++            Some((len, u32::from_le_bytes(bytes.try_into().unwrap())))
++        };
++        let oversized = answer(&mut frontend, request, HDR_LEN);
++        let next = answer(&mut frontend, &capset_info(0), CAPSET_INFO_LEN);
++        let expected = (
++            Some((HDR_LEN, ERR_UNSPEC)),
++            Some((CAPSET_INFO_LEN, OK_CAPSET_INFO)),
++        );
++        if (oversized, next) != expected || !frontend.running() {
++            failures.push(format!(
++                "request {index}: {oversized:x?}, then {next:x?}\n{}",
++                frontend.log()
++            ));
++        }
++    }
++    assert!(failures.is_empty(), "{}", failures.join("\n"));
++}
+-- 
+2.47.3
+

@@ -1,0 +1,81 @@
+From 073f8fd0717a552bf3a4c34b31479ec1d389969d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:44:41 +0000
+Subject: [PATCH 48/49] Forget the completed fences of a destroyed context
+
+The record of the last completed fence of each ring kept the rings of
+destroyed contexts: a guest that keeps creating contexts with new ids,
+each with a completed fence, grew it without bound. Forget a context's
+rings when it is destroyed; no fence of them completes any more.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs   | 32 ++++++++++++++++++++++++++++++++
+ vhost-device-gpu/src/renderer.rs | 10 ++++++++++
+ 2 files changed, 42 insertions(+)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 0f72a53..98831e7 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -2572,4 +2572,36 @@ mod tests {
+             .create_context(1025, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+             .unwrap();
+     }
++
++    /// A guest that keeps creating and destroying contexts, each with a fence of its query ring
++    /// that rutabaga completes at once, does not grow the record of completed fences: a destroyed
++    /// context's rings are forgotten.
++    #[test]
++    fn a_guest_that_recreates_contexts_does_not_grow_the_completed_fences() {
++        use rutabaga_gfx::{RutabagaFence, RUTABAGA_CAPSET_CROSS_DOMAIN};
++
++        let mut bench = Bench::new();
++        for ctx_id in 1..=100 {
++            bench
++                .renderer
++                .create_context(ctx_id, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++                .unwrap();
++            let fence = RutabagaFence {
++                flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,
++                fence_id: 1,
++                ctx_id,
++                ring_idx: 0,
++            };
++            bench.renderer.create_fence(fence).unwrap();
++            bench.renderer.destroy_context(ctx_id).unwrap();
++        }
++        let recorded = bench
++            .inner
++            .fence_state
++            .lock()
++            .unwrap()
++            .completed_fences
++            .len();
++        assert_eq!(recorded, 0);
++    }
+ }
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 796117a..ae660bf 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -548,6 +548,16 @@ impl Renderer {
+     pub fn destroy_context(&mut self, ctx_id: u32) -> VirtioGpuResult {
+         self.rutabaga.destroy_context(ctx_id)?;
+         self.contexts.remove(&ctx_id);
++        // No fence of its rings completes any more: forget them, so that a guest that keeps
++        // creating and destroying contexts does not grow the record of completed fences.
++        self.fence_state
++            .lock()
++            .unwrap()
++            .completed_fences
++            .retain(|ring, _| match ring {
++                VirtioGpuRing::ContextSpecific { ctx_id: id, .. } => *id != ctx_id,
++                VirtioGpuRing::Global => true,
++            });
+         for resource in self.resources.values_mut() {
+             resource.contexts.remove(&ctx_id);
+             resource.release_unused_backing();
+-- 
+2.47.3
+

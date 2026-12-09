@@ -1,0 +1,251 @@
+From 8c31328040d8b605edaff738bea042aa75728c8e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:21:50 +0000
+Subject: [PATCH 07/10] vhost-user-backend: Tell the backend when a worker
+ thread ends
+
+A worker thread ends when its exit event comes, when handling an event
+fails, or when the backend panics in handle_event(). The backend could
+not tell the last two from the outside, and anything that waited for an
+event of the thread waited forever.
+
+Call VhostUserBackend::worker_ended() on the worker thread when it stops
+handling events, whatever stops it, from a guard that a panic drops too.
+The default does nothing.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md      |   2 +
+ vhost-user-backend/src/backend.rs    |  30 +++++++-
+ vhost-user-backend/src/event_loop.rs | 106 ++++++++++++++++++++++++++-
+ 3 files changed, 136 insertions(+), 2 deletions(-)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index 3bc4b39..1495295 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -6,6 +6,8 @@
+ - `VhostUserBackend::memory_region_file()` lets a backend refuse a region of guest memory, or
+   choose the file that the region is mapped through, before any region of a SET_MEM_TABLE or
+   ADD_MEM_REG request is mapped.
++- `VhostUserBackend::worker_ended()` tells a backend that a worker thread stopped handling
++  events, whatever stopped it: its exit event, an error, or a panic in `handle_event()`.
+ 
+ ### Changed
+ - RESET_DEVICE forgets the guest memory table: the guest's memory stays unmapped until the
+diff --git a/vhost-user-backend/src/backend.rs b/vhost-user-backend/src/backend.rs
+index dfffb5a..2da3171 100644
+--- a/vhost-user-backend/src/backend.rs
++++ b/vhost-user-backend/src/backend.rs
+@@ -21,7 +21,7 @@
+ use std::fs::File;
+ use std::io::Result;
+ use std::ops::Deref;
+-use std::sync::{Arc, Mutex, RwLock};
++use std::sync::{Arc, Mutex, PoisonError, RwLock};
+ 
+ use vhost::vhost_user::message::{
+     VhostTransferStateDirection, VhostTransferStatePhase, VhostUserMemoryRegion,
+@@ -149,6 +149,11 @@ pub trait VhostUserBackend: Send + Sync {
+         None
+     }
+ 
++    /// Called on worker thread `thread_index` when it stops handling events, whatever stops it:
++    /// its exit event, an error, or a panic in `handle_event()`. A backend that waits for an
++    /// event that the thread would handle stops waiting.
++    fn worker_ended(&self, _thread_index: usize) {}
++
+     /// Handle IO events for backend registered file descriptors.
+     ///
+     /// This function gets called if the backend registered some additional listeners onto specific
+@@ -312,6 +317,11 @@ pub trait VhostUserBackendMut: Send + Sync {
+         None
+     }
+ 
++    /// Called on worker thread `thread_index` when it stops handling events, whatever stops it:
++    /// its exit event, an error, or a panic in `handle_event()`. A backend that waits for an
++    /// event that the thread would handle stops waiting.
++    fn worker_ended(&mut self, _thread_index: usize) {}
++
+     /// Handle IO events for backend registered file descriptors.
+     ///
+     /// This function gets called if the backend registered some additional listeners onto specific
+@@ -430,6 +440,10 @@ impl<T: VhostUserBackend> VhostUserBackend for Arc<T> {
+         self.deref().exit_event(thread_index)
+     }
+ 
++    fn worker_ended(&self, thread_index: usize) {
++        self.deref().worker_ended(thread_index)
++    }
++
+     fn handle_event(
+         &self,
+         device_event: u16,
+@@ -527,6 +541,13 @@ impl<T: VhostUserBackendMut> VhostUserBackend for Mutex<T> {
+         self.lock().unwrap().exit_event(thread_index)
+     }
+ 
++    fn worker_ended(&self, thread_index: usize) {
++        // A panic in handle_event() that ends the thread leaves the lock poisoned.
++        self.lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .worker_ended(thread_index)
++    }
++
+     fn handle_event(
+         &self,
+         device_event: u16,
+@@ -627,6 +648,13 @@ impl<T: VhostUserBackendMut> VhostUserBackend for RwLock<T> {
+         self.read().unwrap().exit_event(thread_index)
+     }
+ 
++    fn worker_ended(&self, thread_index: usize) {
++        // A panic in handle_event() that ends the thread leaves the lock poisoned.
++        self.write()
++            .unwrap_or_else(PoisonError::into_inner)
++            .worker_ended(thread_index)
++    }
++
+     fn handle_event(
+         &self,
+         device_event: u16,
+diff --git a/vhost-user-backend/src/event_loop.rs b/vhost-user-backend/src/event_loop.rs
+index d0456f2..1324b93 100644
+--- a/vhost-user-backend/src/event_loop.rs
++++ b/vhost-user-backend/src/event_loop.rs
+@@ -101,6 +101,16 @@ impl Drop for Busy<'_> {
+     }
+ }
+ 
++/// Tells the backend that the worker thread of a `VringEpollHandler` stopped handling events, once
++/// dropped: when the event loop returns, or a panic unwinds it.
++struct Ended<'a, T: VhostUserBackend>(&'a VringEpollHandler<T>);
++
++impl<T: VhostUserBackend> Drop for Ended<'_, T> {
++    fn drop(&mut self) {
++        self.0.backend.worker_ended(self.0.thread_id);
++    }
++}
++
+ fn lock(activity: &Mutex<Activity>) -> MutexGuard<'_, Activity> {
+     activity.lock().unwrap_or_else(PoisonError::into_inner)
+ }
+@@ -208,6 +218,7 @@ where
+     /// The event loop will be terminated once an event is received from the `exit event fd`
+     /// associated with the backend.
+     pub(crate) fn run(&self) -> VringEpollResult<()> {
++        let _ended = Ended(self);
+         const EPOLL_EVENTS_LEN: usize = 100;
+         let mut events = vec![EpollEvent::new(EventSet::empty(), 0); EPOLL_EVENTS_LEN];
+ 
+@@ -292,8 +303,11 @@ mod tests {
+     use std::fs::File;
+     use std::os::fd::{FromRawFd, IntoRawFd};
+     use std::sync::{Arc, Mutex};
++    use vhost::vhost_user::message::VhostUserProtocolFeatures;
+     use vm_memory::{GuestAddress, GuestMemoryAtomic, GuestMemoryMmap};
+-    use vmm_sys_util::event::{new_event_consumer_and_notifier, EventFlag};
++    use vmm_sys_util::event::{
++        new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier,
++    };
+ 
+     #[test]
+     fn test_vring_epoll_handler() {
+@@ -404,4 +418,94 @@ mod tests {
+         let events = backend.lock().unwrap().events();
+         assert_eq!(events, 0);
+     }
++
++    /// TEST DOUBLE of a backend whose events end its worker thread, with an error or with a panic,
++    /// and that records the worker threads that told it they ended.
++    struct EndingBackend {
++        panics: bool,
++        ended: Mutex<Vec<usize>>,
++        exit: (EventConsumer, EventNotifier),
++    }
++
++    impl VhostUserBackend for EndingBackend {
++        type Bitmap = ();
++        type Vring = VringRwLock;
++
++        fn num_queues(&self) -> usize {
++            1
++        }
++
++        fn max_queue_size(&self) -> usize {
++            256
++        }
++
++        fn features(&self) -> u64 {
++            0
++        }
++
++        fn protocol_features(&self) -> VhostUserProtocolFeatures {
++            VhostUserProtocolFeatures::empty()
++        }
++
++        fn set_event_idx(&self, _enabled: bool) {}
++
++        fn update_memory(&self, _mem: GuestMemoryAtomic<GuestMemoryMmap>) -> io::Result<()> {
++            Ok(())
++        }
++
++        fn exit_event(&self, _thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
++            Some((self.exit.0.try_clone().ok()?, self.exit.1.try_clone().ok()?))
++        }
++
++        fn worker_ended(&self, thread_index: usize) {
++            self.ended.lock().unwrap().push(thread_index);
++        }
++
++        fn handle_event(
++            &self,
++            _device_event: u16,
++            _evset: EventSet,
++            _vrings: &[VringRwLock],
++            _thread_id: usize,
++        ) -> io::Result<()> {
++            assert!(!self.panics, "the backend panics");
++            Err(io::Error::other("the backend fails"))
++        }
++    }
++
++    /// A worker thread tells its backend that it stopped handling events, whatever stopped it:
++    /// its exit event, an error of the backend, or a panic of the backend.
++    #[test]
++    fn test_a_worker_thread_that_ends_tells_its_backend() {
++        for ending in ["exit event", "error", "panic"] {
++            let backend = Arc::new(EndingBackend {
++                panics: ending == "panic",
++                ended: Mutex::default(),
++                exit: new_event_consumer_and_notifier(EventFlag::NONBLOCK).unwrap(),
++            });
++            let mem = GuestMemoryAtomic::new(
++                GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x100000), 0x10000)]).unwrap(),
++            );
++            let vring = VringRwLock::new(mem, 256).unwrap();
++            let handler =
++                Arc::new(VringEpollHandler::new(backend.clone(), vec![vring], 3).unwrap());
++            // An event of the backend's own, after the vring's and the exit event.
++            let (event, notifier) = new_event_consumer_and_notifier(EventFlag::NONBLOCK).unwrap();
++            handler
++                .register_listener(event.as_raw_fd(), EventSet::IN, 2)
++                .unwrap();
++            let worker = {
++                let handler = handler.clone();
++                std::thread::spawn(move || handler.run())
++            };
++            if ending == "exit event" {
++                handler.send_exit_event();
++            } else {
++                notifier.notify().unwrap();
++            }
++            let ended = worker.join();
++            let reported = backend.ended.lock().unwrap().clone();
++            assert_eq!(reported, [3], "{ending}: {ended:?}");
++        }
++    }
+ }
+-- 
+2.47.3
+

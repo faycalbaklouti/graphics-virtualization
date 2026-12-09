@@ -1,0 +1,136 @@
+From 4dfc3a70c182df49e99440f5853aa3179dc50c4d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:56:13 +0000
+Subject: [PATCH 08/35] Refuse a virglrenderer with the OpenGL renderer or
+ Venus
+
+Native contexts need only virglrenderer's DRM renderer. A library that
+also carries the OpenGL renderer (vrend) or Venus brings their large
+attack surface into the server, so with the DRM capset refuse to start
+unless the library reports size 0 for the VIRGL, VIRGL2 and Venus
+capsets. virgl_renderer_get_cap_set() may be called before
+virgl_renderer_init() and reports 0 for a renderer that was not built.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/lib.rs | 76 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 76 insertions(+)
+
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 28f8ba6..3924888 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -25,6 +25,8 @@ use std::{
+ use bitflags::bitflags;
+ use log::info;
+ use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM};
++#[cfg(feature = "native-contexts")]
++use rutabaga_gfx::{RUTABAGA_CAPSET_VENUS, RUTABAGA_CAPSET_VIRGL, RUTABAGA_CAPSET_VIRGL2};
+ use thiserror::Error as ThisError;
+ use vhost_user_backend::VhostUserDaemon;
+ use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
+@@ -81,6 +83,38 @@ impl GpuCapset {
+     }
+ }
+ 
++#[cfg(feature = "native-contexts")]
++extern "C" {
++    /// From virglrenderer: the version and size of a capset, both 0 if virglrenderer was built
++    /// without it. It may be called before virgl_renderer_init().
++    fn virgl_renderer_get_cap_set(cap_set: u32, max_ver: *mut u32, max_size: *mut u32);
++}
++
++/// The size of the capset with the id `capset_id` in the virglrenderer that the server runs with.
++#[cfg(feature = "native-contexts")]
++fn virglrenderer_capset_size(capset_id: u32) -> u32 {
++    let (mut version, mut size) = (0, 0);
++    // SAFETY: virglrenderer writes one u32 through each pointer and keeps neither.
++    unsafe { virgl_renderer_get_cap_set(capset_id, &mut version, &mut size) };
++    size
++}
++
++/// Refuses a virglrenderer that has the OpenGL renderer (vrend) or Venus, given the size that it
++/// reports for each capset. Native contexts need neither.
++#[cfg(feature = "native-contexts")]
++fn check_native_only(capset_size: impl Fn(u32) -> u32) -> Result<(), GpuConfigError> {
++    for (capset_id, renderer) in [
++        (RUTABAGA_CAPSET_VIRGL, "the OpenGL renderer (vrend)"),
++        (RUTABAGA_CAPSET_VIRGL2, "the OpenGL renderer (vrend)"),
++        (RUTABAGA_CAPSET_VENUS, "Venus"),
++    ] {
++        if capset_size(capset_id) != 0 {
++            return Err(GpuConfigError::LegacyRenderer(renderer));
++        }
++    }
++    Ok(())
++}
++
+ #[derive(Debug)]
+ /// This structure holds the configuration for the GPU backend
+ pub struct GpuConfig {
+@@ -115,6 +149,10 @@ impl GpuConfigBuilder {
+         if capset != GpuCapset::CROSS_DOMAIN || self.gpu_device.is_some() {
+             return Err(GpuConfigError::CrossDomainOnly);
+         }
++        #[cfg(feature = "native-contexts")]
++        if capset.contains(GpuCapset::DRM) {
++            check_native_only(virglrenderer_capset_size)?;
++        }
+ 
+         let gpu_device_fd = if let Some(gpu_device) = self.gpu_device {
+             // Open DRM device with the same flags virglrenderer uses for GBM:
+@@ -145,6 +183,9 @@ impl GpuConfigBuilder {
+ pub enum GpuConfigError {
+     #[error("No capset was chosen")]
+     NoCapset,
++    #[cfg(feature = "native-contexts")]
++    #[error("The virglrenderer library includes {0}, which native contexts do not need")]
++    LegacyRenderer(&'static str),
+     #[cfg(not(feature = "native-contexts"))]
+     #[error("This build supports only cross-domain and does not use a GPU device")]
+     CrossDomainOnly,
+@@ -217,6 +258,41 @@ mod tests {
+         assert_eq!(config.capsets(), GpuCapset::CROSS_DOMAIN);
+     }
+ 
++    #[test]
++    #[cfg(feature = "native-contexts")]
++    fn virglrenderer_must_be_native_only() {
++        // TEST DOUBLES of virgl_renderer_get_cap_set(): the capset sizes that Debian's
++        // libvirglrenderer1 1.1.0-2 reports, then builds with only one legacy capset.
++        let legacy: [fn(u32) -> u32; 4] = [
++            |id| match id {
++                RUTABAGA_CAPSET_VIRGL => 308,
++                RUTABAGA_CAPSET_VIRGL2 => 1384,
++                RUTABAGA_CAPSET_VENUS => 160,
++                _ => 0,
++            },
++            |id| {
++                u32::from(id == RUTABAGA_CAPSET_VIRGL) * 308
++                    + u32::from(id == RUTABAGA_CAPSET_DRM) * 592
++            },
++            |id| {
++                u32::from(id == RUTABAGA_CAPSET_VIRGL2) * 1384
++                    + u32::from(id == RUTABAGA_CAPSET_DRM) * 592
++            },
++            |id| {
++                u32::from(id == RUTABAGA_CAPSET_VENUS) * 160
++                    + u32::from(id == RUTABAGA_CAPSET_DRM) * 592
++            },
++        ];
++        for capset_size in legacy {
++            assert_matches!(
++                check_native_only(capset_size),
++                Err(GpuConfigError::LegacyRenderer(_))
++            );
++        }
++        // The native-only build reports only the DRM capset.
++        check_native_only(|id| u32::from(id == RUTABAGA_CAPSET_DRM) * 592).unwrap();
++    }
++
+     #[test]
+     fn capset_ids_name_only_enabled_capsets() {
+         assert!(GpuCapset::DRM.contains_id(RUTABAGA_CAPSET_DRM));
+-- 
+2.47.3
+

@@ -1,0 +1,67 @@
+From 91e3bed4bc8bc700c1e4829f4956747b795991be Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:57:45 +0000
+Subject: [PATCH 32/43] mmio: Test that a backend that stops answering lets the
+ device go
+
+vhost-user-frontend ends a connection whose backend does not answer a
+request within 5 seconds. A guest whose access waits for a backend that
+hangs used to hold the device until the backend answered, and the
+teardown that the toolstack asks for, which ends with XenBus Closed,
+waited for it without end.
+
+Test it with a backend double that stops answering while the guest reads
+the configuration: the teardown, as XenDevice::exit() does it, ends
+within the deadline and a margin, the guest's access is answered, and
+the device needs a reset.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 6e631a7..11706e4 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -1452,6 +1452,37 @@ mod tests {
+         });
+     }
+ 
++    #[test]
++    fn a_backend_that_stops_answering_lets_the_device_be_torn_down() {
++        answered(|| {
++            let gpu = FakeGpu::start(Options::default());
++            let dev = Arc::new(TestDevice::new(&gpu, None));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++
++            // The backend stops answering while the guest reads the configuration.
++            gpu.stall();
++            let guest = dev.clone();
++            let (done, read) = std::sync::mpsc::channel();
++            std::thread::spawn(move || {
++                let data = config(&mut mmio, &guest, 0, 4);
++                let _ = done.send((data, status(&mut mmio, &guest)));
++            });
++            assert!(gpu.wait_for_stalled(TIMEOUT));
++
++            // The device is torn down meanwhile, as XenDevice::exit() does it: within the 5 s
++            // deadline of the request, and some time.
++            let started = std::time::Instant::now();
++            dev.gdev.lock().unwrap().reset();
++            dev.gdev.lock().unwrap().shutdown();
++            assert!(started.elapsed() < std::time::Duration::from_secs(10));
++            // The guest's access was answered, and the device needs a reset.
++            let (data, status) = read.recv_timeout(TIMEOUT).unwrap();
++            assert_eq!(data, 0);
++            assert_ne!(status & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++        });
++    }
++
+     #[test]
+     fn a_reset_takes_everything_back_and_the_device_works_again_on_the_same_connection() {
+         answered(|| {
+-- 
+2.47.3
+

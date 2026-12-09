@@ -1,0 +1,331 @@
+From cd0ac89006e2adb057c5baf7c7bdb547b496b702 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:21:51 +0000
+Subject: [PATCH 09/10] vhost-user-backend: Hand out the shutdown handle before
+ the connection
+
+VhostUserDaemon::shutdown_handle() returned None until start() or
+start_client() had made the connection, and they start handling its
+requests at once. A backend that must end the connection from a request
+handler, for example when a reset fails, could not do it for the first
+requests, which vhost-user-backend then acknowledged.
+
+Keep the state of the connection that the daemon makes next, and make
+the connection part of it before the request thread starts.
+shutdown_handle() returns a handle for it at any time, and a shutdown
+requested before the connection is made ends the connection as soon as
+it is made. wait() still starts afresh for the next connection.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md |   4 +
+ vhost-user-backend/src/lib.rs   | 178 +++++++++++++++++++++++++++-----
+ 2 files changed, 156 insertions(+), 26 deletions(-)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index 26747ca..be4debf 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -15,6 +15,10 @@
+ ### Changed
+ - RESET_DEVICE forgets the guest memory table: the guest's memory stays unmapped until the
+   frontend sends SET_MEM_TABLE again.
++- `VhostUserDaemon::shutdown_handle()` returns a handle before `start()` or `start_client()`
++  too, for the connection that it makes next, so that a backend can end the connection from the
++  first request on. A shutdown requested before the connection is made ends it as soon as it is
++  made.
+ 
+ ### Deprecated
+ ### Fixed
+diff --git a/vhost-user-backend/src/lib.rs b/vhost-user-backend/src/lib.rs
+index da94632..4f34d74 100644
+--- a/vhost-user-backend/src/lib.rs
++++ b/vhost-user-backend/src/lib.rs
+@@ -93,11 +93,32 @@ impl Display for Error {
+ /// Result of vhost-user daemon operations.
+ pub type Result<T> = std::result::Result<T, Error>;
+ 
++/// The connection that a daemon has, or makes next.
++#[derive(Default)]
+ struct ConnectionState {
+-    conn: UnixStream,
++    /// The connection, once start() or start_client() made it.
++    conn: Mutex<Option<UnixStream>>,
+     shutdown_requested: AtomicBool,
+ }
+ 
++impl ConnectionState {
++    /// Makes `conn` the connection, and ends it at once if a shutdown was requested before.
++    fn connect(&self, conn: UnixStream) {
++        let mut slot = self.conn.lock().unwrap();
++        if self.shutdown_requested.load(Ordering::Acquire) {
++            let _ = conn.shutdown(Shutdown::Both);
++        }
++        *slot = Some(conn);
++    }
++
++    /// Ends the connection, if it was made.
++    fn close(&self) {
++        if let Some(conn) = self.conn.lock().unwrap().as_ref() {
++            let _ = conn.shutdown(Shutdown::Both);
++        }
++    }
++}
++
+ /// Thread-safe handle to request shutdown of a running [`VhostUserDaemon`].
+ ///
+ /// Safe to call multiple times or after the connection has already closed.
+@@ -110,7 +131,7 @@ impl ShutdownHandle {
+     /// Request the daemon to shut down.
+     pub fn shutdown(&self) {
+         self.state.shutdown_requested.store(true, Ordering::Release);
+-        let _ = self.state.conn.shutdown(Shutdown::Both);
++        self.state.close();
+     }
+ }
+ 
+@@ -122,7 +143,7 @@ pub struct VhostUserDaemon<T: VhostUserBackend> {
+     name: String,
+     handler: Arc<Mutex<VhostUserHandler<T>>>,
+     main_thread: Option<thread::JoinHandle<Result<()>>>,
+-    conn_state: Option<Arc<ConnectionState>>,
++    conn_state: Arc<ConnectionState>,
+ }
+ 
+ impl<T> VhostUserDaemon<T>
+@@ -149,12 +170,12 @@ where
+             name,
+             handler,
+             main_thread: None,
+-            conn_state: None,
++            conn_state: Arc::default(),
+         })
+     }
+ 
+     fn reset_connection_state(&mut self) {
+-        self.conn_state = None;
++        self.conn_state = Arc::default();
+     }
+ 
+     /// Run a dedicated thread handling all requests coming through the socket.
+@@ -168,12 +189,11 @@ where
+         &mut self,
+         mut handler: BackendReqHandler<Mutex<VhostUserHandler<T>>>,
+     ) -> Result<()> {
+-        let state = Arc::new(ConnectionState {
+-            conn: handler.try_clone_connection().map_err(Error::StartDaemon)?,
+-            shutdown_requested: AtomicBool::new(false),
+-        });
++        // Before the first request is handled: a shutdown handle taken before ends it.
++        self.conn_state
++            .connect(handler.try_clone_connection().map_err(Error::StartDaemon)?);
+ 
+-        let thread_state = state.clone();
++        let thread_state = self.conn_state.clone();
+         let handle = thread::Builder::new()
+             .name(self.name.clone())
+             .spawn(move || {
+@@ -182,12 +202,11 @@ where
+                         break Err(e);
+                     }
+                 };
+-                let _ = thread_state.conn.shutdown(Shutdown::Both);
++                thread_state.close();
+                 result
+             })
+             .map_err(Error::StartDaemon)?;
+ 
+-        self.conn_state = Some(state);
+         self.main_thread = Some(handle);
+ 
+         Ok(())
+@@ -241,11 +260,7 @@ where
+             return Ok(());
+         };
+ 
+-        let shutdown_requested = || {
+-            self.conn_state
+-                .as_ref()
+-                .is_some_and(|s| s.shutdown_requested.load(Ordering::Acquire))
+-        };
++        let shutdown_requested = || self.conn_state.shutdown_requested.load(Ordering::Acquire);
+ 
+         let result = match handle.join().map_err(Error::WaitDaemon)? {
+             Ok(()) => Ok(()),
+@@ -259,11 +274,14 @@ where
+         result
+     }
+ 
+-    /// Returns a handle to shut down the daemon, or `None` if not connected.
++    /// Returns a handle to shut down the daemon's connection: the one that it has, or the one that
++    /// start() or start_client() makes next. A backend that takes it before can end the connection
++    /// from the first request on; a shutdown before the connection is made ends it as soon as it is
++    /// made.
+     pub fn shutdown_handle(&self) -> Option<ShutdownHandle> {
+-        self.conn_state
+-            .as_ref()
+-            .map(|s| ShutdownHandle { state: s.clone() })
++        Some(ShutdownHandle {
++            state: self.conn_state.clone(),
++        })
+     }
+ 
+     /// Shut down the connection to unblock the daemon thread.
+@@ -321,9 +339,7 @@ where
+ 
+ impl<T: VhostUserBackend> Drop for VhostUserDaemon<T> {
+     fn drop(&mut self) {
+-        if let Some(state) = self.conn_state.take() {
+-            let _ = state.conn.shutdown(Shutdown::Both);
+-        }
++        self.conn_state.close();
+     }
+ }
+ 
+@@ -332,10 +348,14 @@ mod tests {
+     use super::backend::tests::MockVhostBackend;
+     use super::*;
+     use libc::EAGAIN;
++    use std::io;
+     use std::os::unix::net::{UnixListener, UnixStream};
+     use std::sync::Barrier;
+     use std::time::Duration;
++    use vhost::vhost_user::message::{VhostUserProtocolFeatures, VhostUserVirtioFeatures};
+     use vm_memory::{GuestAddress, GuestMemoryAtomic, GuestMemoryMmap};
++    use vmm_sys_util::epoll::EventSet;
++    use vmm_sys_util::event::{EventConsumer, EventNotifier};
+ 
+     #[test]
+     fn test_new_daemon() {
+@@ -480,7 +500,12 @@ mod tests {
+             handle.shutdown();
+ 
+             daemon.wait().unwrap();
+-            assert!(daemon.shutdown_handle().is_none());
++            // The daemon's handle is now the next connection's, which is not made yet.
++            assert!(daemon.conn_state.conn.lock().unwrap().is_none());
++            assert!(!Arc::ptr_eq(
++                &daemon.shutdown_handle().unwrap().state,
++                &handle.state
++            ));
+             barrier.wait();
+ 
+             let barrier = Arc::new(Barrier::new(2));
+@@ -497,7 +522,7 @@ mod tests {
+             daemon.start(&mut listener).unwrap();
+             barrier.wait();
+             daemon.wait().unwrap_err();
+-            assert!(daemon.shutdown_handle().is_none());
++            assert!(daemon.conn_state.conn.lock().unwrap().is_none());
+         });
+     }
+ 
+@@ -541,4 +566,105 @@ mod tests {
+         fn assert_send_sync<T: Send + Sync>() {}
+         assert_send_sync::<ShutdownHandle>();
+     }
++
++    /// TEST DOUBLE of a backend whose device cannot be reset: it ends the session through the
++    /// shutdown handle that it holds, if it holds one, so that the reset is not acknowledged.
++    struct FailingReset {
++        connection: Mutex<Option<ShutdownHandle>>,
++        exit: (EventConsumer, EventNotifier),
++    }
++
++    impl VhostUserBackend for FailingReset {
++        type Bitmap = ();
++        type Vring = VringRwLock;
++
++        fn num_queues(&self) -> usize {
++            1
++        }
++
++        fn max_queue_size(&self) -> usize {
++            256
++        }
++
++        fn features(&self) -> u64 {
++            VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits()
++        }
++
++        fn protocol_features(&self) -> VhostUserProtocolFeatures {
++            VhostUserProtocolFeatures::all()
++        }
++
++        fn reset_device(&self) {
++            if let Some(connection) = self.connection.lock().unwrap().as_ref() {
++                connection.shutdown();
++            }
++        }
++
++        fn set_event_idx(&self, _enabled: bool) {}
++
++        fn update_memory(&self, _mem: GuestMemoryAtomic<GuestMemoryMmap>) -> io::Result<()> {
++            Ok(())
++        }
++
++        fn exit_event(&self, _thread_index: usize) -> Option<(EventConsumer, EventNotifier)> {
++            Some((self.exit.0.try_clone().ok()?, self.exit.1.try_clone().ok()?))
++        }
++
++        fn handle_event(
++            &self,
++            _device_event: u16,
++            _evset: EventSet,
++            _vrings: &[VringRwLock],
++            _thread_id: usize,
++        ) -> io::Result<()> {
++            Ok(())
++        }
++    }
++
++    /// A backend takes the shutdown handle before the daemon handles any request of the
++    /// connection, so that a reset that fails, even right after the frontend connected, is not
++    /// acknowledged.
++    #[test]
++    fn test_a_reset_that_fails_on_the_first_request_is_not_acknowledged() {
++        use vhost::vhost_user::message::VhostUserHeaderFlag;
++        use vhost::vhost_user::{Frontend, VhostUserFrontend};
++        use vhost::VhostBackend;
++        use vmm_sys_util::event::{new_event_consumer_and_notifier, EventFlag};
++
++        let mem = GuestMemoryAtomic::new(
++            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x100000), 0x10000)]).unwrap(),
++        );
++        let backend = Arc::new(FailingReset {
++            connection: Mutex::new(None),
++            exit: new_event_consumer_and_notifier(EventFlag::NONBLOCK).unwrap(),
++        });
++        let mut daemon = VhostUserDaemon::new("test".to_owned(), backend.clone(), mem).unwrap();
++        *backend.connection.lock().unwrap() = daemon.shutdown_handle();
++        let tmpdir = tempfile::tempdir().unwrap();
++        let path = tmpdir.path().join("socket");
++        let mut listener = Listener::new(&path, false).unwrap();
++
++        thread::scope(|s| {
++            let frontend = s.spawn(|| {
++                let mut vu = Frontend::connect(&path, 1).unwrap();
++                vu.set_owner().unwrap();
++                vu.get_features().unwrap();
++                vu.get_protocol_features().unwrap();
++                let mut acked =
++                    VhostUserProtocolFeatures::REPLY_ACK | VhostUserProtocolFeatures::RESET_DEVICE;
++                #[cfg(feature = "xen")]
++                acked.insert(VhostUserProtocolFeatures::XEN_MMAP);
++                vu.set_protocol_features(acked).unwrap();
++                vu.set_hdr_flags(VhostUserHeaderFlag::NEED_REPLY);
++                vu.reset_device()
++            });
++            daemon.start(&mut listener).unwrap();
++            let reset = frontend.join().unwrap();
++            assert!(
++                reset.is_err(),
++                "the frontend got the acknowledgement of a reset that failed"
++            );
++            let _ = daemon.wait();
++        });
++    }
+ }
+-- 
+2.47.3
+

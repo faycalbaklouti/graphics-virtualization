@@ -1,0 +1,118 @@
+From f55536c52dae7992b02905abff2675a85fd627fe Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:27:29 +0000
+Subject: [PATCH 30/43] files: Check the passed descriptors before taking any
+ of them
+
+The frontend made each descriptor that LISTEN_FDS counted into an
+OwnedFd and only then looked at it. When LISTEN_FDS counted more files
+than were passed, it took a descriptor that was not open, which
+FromRawFd forbids, and closed it, and with it the descriptors that it
+had taken before; a debug build aborts on such a close. The count was
+not bounded either.
+
+Bound LISTEN_FDS so that the descriptors from 3 on stay within the
+range of descriptors, and check with F_GETFD that every one of them is
+open before taking any: otherwise the frontend refuses the files and
+closes none.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/files.rs | 60 ++++++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 56 insertions(+), 4 deletions(-)
+
+diff --git a/src/files.rs b/src/files.rs
+index 27215e8..a072691 100644
+--- a/src/files.rs
++++ b/src/files.rs
+@@ -127,15 +127,18 @@ fn listen_fds(
+     if listen_pid.parse::<u32>().ok() != Some(pid) {
+         return Ok(None);
+     }
+-    let count: usize = listen_fds
++    // The descriptors LISTEN_FDS_START to LISTEN_FDS_START + count - 1, which must exist.
++    let count: RawFd = listen_fds
+         .parse()
+-        .map_err(|_| listen_error(format!("LISTEN_FDS={}", listen_fds)))?;
++        .ok()
++        .filter(|count| (0..=RawFd::MAX - LISTEN_FDS_START).contains(count))
++        .ok_or_else(|| listen_error(format!("LISTEN_FDS={}", listen_fds)))?;
+     if count == 0 {
+         return Ok(None);
+     }
+     let names = names.ok_or_else(|| listen_error("no LISTEN_FDNAMES".to_string()))?;
+     let names: Vec<&str> = names.split(':').collect();
+-    if names.len() != count {
++    if names.len() != count as usize {
+         return Err(listen_error(format!(
+             "{} files with {} names",
+             count,
+@@ -153,10 +156,23 @@ fn listen_fds(
+ 
+ /// Takes the files named in NAMES out of `fds`, which this process owns, and closes the others.
+ /// Each name must come once, privcmd, evtchn and gntdev must be devices, and xenbus a socket.
++/// When a descriptor is not open, none is taken: this process closes no descriptor that it does
++/// not own.
+ fn received(fds: Vec<(String, RawFd)>) -> Result<Received> {
++    for (name, fd) in &fds {
++        // SAFETY: F_GETFD only reads the flags of a descriptor, and fails if it is not open.
++        if unsafe { libc::fcntl(*fd, libc::F_GETFD) } == -1 {
++            return Err(listen_error(format!(
++                "{} (descriptor {}) is not open",
++                name, fd
++            )));
++        }
++    }
++
+     let mut by_name = HashMap::new();
+     for (name, fd) in fds {
+-        // SAFETY: the service manager passed `fd` to this process, which owns it from now on.
++        // SAFETY: the service manager passed `fd`, which is open, to this process, which owns it
++        // from now on.
+         let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+         set_cloexec(&file).map_err(Error::XenIoctlError)?;
+         if !NAMES.contains(&name.as_str()) {
+@@ -291,4 +307,40 @@ mod tests {
+         swapped[3].0 = "privcmd".to_string();
+         assert!(received(swapped).is_err());
+     }
++
++    /// Taking a descriptor that is not open aborts a debug build when it is closed: the files are
++    /// taken in a process of its own, this test binary run again for this test only, which must
++    /// end normally.
++    #[test]
++    fn a_descriptor_that_is_not_open_makes_the_frontend_take_none() {
++        const CHILD: &str = "XEN_VHOST_FRONTEND_TEST_CHILD";
++        if env::var_os(CHILD).is_none() {
++            let name = concat!(
++                "files::tests::",
++                "a_descriptor_that_is_not_open_makes_the_frontend_take_none"
++            );
++            let child = std::process::Command::new(env::current_exe().unwrap())
++                .args(["--exact", "--test-threads=1", name])
++                .env(CHILD, "1")
++                .output()
++                .unwrap();
++            let stderr = String::from_utf8_lossy(&child.stderr);
++            assert!(child.status.success(), "{}: {}", child.status, stderr);
++            return;
++        }
++
++        let mut fds = stand_ins(&["privcmd", "evtchn", "gntdev", "xenbus"]);
++        // LISTEN_FDS counts one more file than was passed; no descriptor can be this large.
++        fds.push(("other".to_string(), RawFd::MAX));
++        assert!(received(fds.clone()).is_err());
++
++        for &(_, fd) in &fds[..4] {
++            // SAFETY: F_GETFD only reads the flags of the descriptor.
++            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
++            assert_ne!(flags, -1, "descriptor {} was closed", fd);
++            // SAFETY: the stand-in is open, and the test owns it.
++            drop(unsafe { OwnedFd::from_raw_fd(fd) });
++        }
++        assert!(vars("42", &RawFd::MAX.to_string(), Some("privcmd")).is_err());
++    }
+ }
+-- 
+2.47.3
+

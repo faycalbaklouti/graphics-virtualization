@@ -1,0 +1,566 @@
+From 3379244e6d226cee1a832993be7d4cccd9a1336a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:09:37 +0000
+Subject: [PATCH 04/35] Map blobs with the least rights and unmap them before
+ release
+
+The frontend lends a mapped blob to the guest with exactly the rights
+that SHMEM_MAP asks for, and keeps lending it until it has replied to
+SHMEM_UNMAP. Make the requests fit that:
+
+- Ask for a read-only mapping unless the blob is writable as well, and
+  do not map a blob that cannot be read, since a mapping can always be
+  read. An unexpected map_info no longer panics.
+- Never ask for a range that does not start on a page, lies outside
+  the host-visible region, or wraps around: the offset comes from the
+  guest.
+- Refuse to map a blob that is mapped already, which left the first
+  mapping where nothing unmapped it, and to unmap a blob that is not
+  mapped, which panicked.
+- Unmap with the request that mapped the blob.
+- On RESOURCE_UNREF of a mapped blob, unmap it first. The backing is
+  released only after the frontend has answered; if the unmap fails,
+  the resource stays.
+- Ask for an answer to every request on the backend request channel.
+  vhost-user-backend asks for one only when REPLY_ACK was negotiated,
+  and it does not tell the backend whether it was, so an unmap could
+  return before the frontend had unmapped anything.
+- RESOURCE_MAP_BLOB of a blob that cannot be exported now fails,
+  instead of reporting a mapping that does not exist.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs          |  82 +++++-
+ vhost-device-gpu/src/renderer.rs        | 339 ++++++++++++++++++++----
+ vhost-device-gpu/tests/guest_backing.rs |   2 +-
+ 3 files changed, 365 insertions(+), 58 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 671345d..b2862f6 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -75,7 +75,7 @@ use crate::{
+         VirtioGpuResult, CONTROL_QUEUE, CURSOR_QUEUE, NUM_QUEUES, POLL_EVENT, QUEUE_SIZE,
+         VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX,
+     },
+-    renderer::Renderer,
++    renderer::{Renderer, HOST_VISIBLE_SIZE},
+     GpuConfig,
+ };
+ 
+@@ -209,7 +209,9 @@ impl VhostUserGpuBackendInner {
+                 warn!("virtio_gpu: GpuCommand::ResourceCreate2d unimplemented");
+                 return Err(ErrUnspec);
+             }
+-            GpuCommand::ResourceUnref(req) => renderer.unref_resource(req.resource_id.into()),
++            GpuCommand::ResourceUnref(req) => {
++                renderer.unref_resource(backend, req.resource_id.into())
++            }
+             GpuCommand::SetScanout(_) => {
+                 warn!("virtio_gpu: GpuCommand::SetScanout unimplemented");
+                 return Err(ErrUnspec);
+@@ -598,11 +600,15 @@ impl VhostUserBackend for VhostUserGpuBackend {
+     fn get_shmem_config(&self) -> IoResult<VhostUserShMemConfig> {
+         debug!("Get shmem config called");
+         // TODO: customizable size?
+-        Ok(VhostUserShMemConfig::new(2, &[0, 1 << 33]))
++        Ok(VhostUserShMemConfig::new(2, &[0, HOST_VISIBLE_SIZE]))
+     }
+ 
+     fn set_backend_req_fd(&self, backend: Backend) {
+         debug!("Set backend called");
++        // A blob's backing is released only after the frontend has answered its SHMEM_UNMAP, so
++        // every request waits for the answer. vhost-user-backend asks for answers only when
++        // REPLY_ACK was negotiated, and it does not tell the backend whether it was.
++        backend.set_reply_ack_flag(true);
+         self.inner.lock().unwrap().backend = Some(backend);
+     }
+ 
+@@ -656,3 +662,73 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        io,
++        os::{fd::FromRawFd as _, unix::net::UnixStream},
++        thread,
++        time::Duration,
++    };
++
++    use vhost::vhost_user::{
++        message::VhostUserMMap, FrontendReqHandler, HandlerResult, VhostUserFrontendReqHandler,
++    };
++
++    use super::*;
++    use crate::{GpuCapset, GpuConfigBuilder};
++
++    /// TEST DOUBLE of a frontend that negotiated REPLY_ACK and answers every SHMEM_UNMAP that
++    /// asks for an answer with EBUSY.
++    struct RefusingFrontend;
++
++    impl VhostUserFrontendReqHandler for RefusingFrontend {
++        fn shmem_unmap(&self, _req: &VhostUserMMap) -> HandlerResult<u64> {
++            Err(io::Error::from_raw_os_error(libc::EBUSY))
++        }
++    }
++
++    #[test]
++    fn backend_requests_wait_for_the_frontends_answer() {
++        let mut frontend = FrontendReqHandler::new(Arc::new(RefusingFrontend)).unwrap();
++        frontend.set_reply_ack_flag(true);
++        // SAFETY: dup() returns a new file descriptor that nothing else owns.
++        let stream = unsafe { UnixStream::from_raw_fd(libc::dup(frontend.get_tx_raw_fd())) };
++        // An answer that never comes ends the request after a timeout instead of hanging the test.
++        stream
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        // The channel as vhost-user-backend hands it over without REPLY_ACK: it would not wait.
++        let channel = Backend::from_stream(stream);
++        channel.set_shmem_flag(true);
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        dev.set_backend_req_fd(channel);
++        let backend = dev.inner.lock().unwrap().backend.clone().unwrap();
++
++        let unmap = thread::spawn(move || {
++            backend.shmem_unmap(&VhostUserMMap {
++                shmid: 1,
++                padding: Default::default(),
++                fd_offset: 0,
++                shm_offset: 0,
++                len: 0x1000,
++                flags: 0,
++            })
++        });
++        let mut request = libc::pollfd {
++            fd: frontend.as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        // SAFETY: poll() reads and writes the one pollfd, which outlives the call.
++        assert_eq!(unsafe { libc::poll(&mut request, 1, 10_000) }, 1);
++        assert!(frontend.handle_request().is_err());
++        // The server saw the frontend's refusal, so it waited for the answer.
++        assert!(unmap.join().unwrap().is_err());
++    }
++}
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index cb5120a..cf287ef 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -19,7 +19,7 @@ use rutabaga_gfx::{
+     Rutabaga, RutabagaBuilder, RutabagaError, RutabagaFence, RutabagaFenceHandler,
+     RutabagaIntoRawDescriptor as _, RutabagaIovec, RutabagaPath, RUTABAGA_HANDLE_TYPE_MEM_DMABUF,
+     RUTABAGA_MAP_ACCESS_MASK, RUTABAGA_MAP_ACCESS_READ, RUTABAGA_MAP_ACCESS_RW,
+-    RUTABAGA_MAP_ACCESS_WRITE, RUTABAGA_MAP_CACHE_MASK, RUTABAGA_PATH_TYPE_WAYLAND,
++    RUTABAGA_MAP_CACHE_MASK, RUTABAGA_PATH_TYPE_WAYLAND,
+ };
+ use vhost::vhost_user::{
+     message::{VhostUserMMap, VhostUserMMapFlags},
+@@ -36,6 +36,13 @@ use vmm_sys_util::eventfd::EventFd;
+ 
+ pub const RUTABAGA_HANDLE_TYPE_MEM_SHM: u32 = 0x0004; // XXX: not reexported
+ 
++/// Size of the host-visible shared memory region (VIRTIO_GPU_SHM_ID_HOST_VISIBLE) that the device
++/// asks the frontend for.
++pub const HOST_VISIBLE_SIZE: u64 = 1 << 33;
++
++/// The frontend maps whole pages, so a blob starts on a page boundary of the host-visible region.
++const PAGE_SIZE: u64 = 4096;
++
+ use crate::{
+     gpu_types::{FenceDescriptor, FenceState, VirtioGpuRing},
+     protocol::{
+@@ -134,7 +141,8 @@ struct VirtioGpuResource {
+     #[allow(dead_code)]
+     id: u32,
+     size: u64,
+-    shmem_offset: Option<u64>,
++    /// The SHMEM_MAP request that mapped the blob into the host-visible region, if it is mapped.
++    mapping: Option<VhostUserMMap>,
+     /// Keeps the guest pages mapped while rutabaga holds pointers into them.
+     backing: Vec<PtrGuardMut>,
+     /// Whether `backing` is still attached in rutabaga. After a detach, the guards stay while
+@@ -206,7 +214,23 @@ impl Renderer {
+         }
+     }
+ 
+-    pub fn unref_resource(&mut self, resource_id: u32) -> VirtioGpuResult {
++    pub fn unref_resource(
++        &mut self,
++        backend: Option<&Backend>,
++        resource_id: u32,
++    ) -> VirtioGpuResult {
++        let mapped = self
++            .resources
++            .get(&resource_id)
++            .ok_or(ErrInvalidResourceId)?
++            .mapping
++            .is_some();
++        // The backing of a mapped blob is released only after the frontend has replied that the
++        // guest can no longer reach it. If the unmap fails, the resource stays.
++        if mapped {
++            self.resource_unmap_blob(backend.ok_or(ErrUnspec)?, resource_id)?;
++        }
++
+         let resource = self
+             .resources
+             .get_mut(&resource_id)
+@@ -425,7 +449,7 @@ impl Renderer {
+         let resource = VirtioGpuResource {
+             id: resource_id,
+             size,
+-            shmem_offset: None,
++            mapping: None,
+             backing,
+             backing_attached: true,
+             contexts: BTreeSet::new(),
+@@ -446,46 +470,33 @@ impl Renderer {
+             .resources
+             .get_mut(&resource_id)
+             .ok_or(ErrInvalidResourceId)?;
++        // A second mapping would leave the first one where nothing unmaps it.
++        if resource.mapping.is_some() {
++            return Err(ErrInvalidParameter);
++        }
+ 
+         let map_info = self.rutabaga.map_info(resource_id).map_err(|_| ErrUnspec)?;
+-
+-        let prot = match map_info & RUTABAGA_MAP_ACCESS_MASK {
+-            RUTABAGA_MAP_ACCESS_READ => VhostUserMMapFlags::empty(),
+-            RUTABAGA_MAP_ACCESS_WRITE | RUTABAGA_MAP_ACCESS_RW => VhostUserMMapFlags::WRITABLE,
+-            _ => panic!("unexpected prot mode for mapping"),
+-        };
+-
+-        if let Ok(export) = self.rutabaga.export_blob(resource_id) {
+-            if let Some(mesa_handle) = export.as_mesa_handle() {
+-                if mesa_handle.handle_type == RUTABAGA_HANDLE_TYPE_MEM_SHM
+-                    || mesa_handle.handle_type == RUTABAGA_HANDLE_TYPE_MEM_DMABUF
+-                {
+-                    backend
+-                        .shmem_map(
+-                            &VhostUserMMap {
+-                                shmid: virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE as _,
+-                                padding: Default::default(),
+-                                fd_offset: 0,
+-                                shm_offset: offset,
+-                                len: resource.size,
+-                                flags: prot.bits(),
+-                            },
+-                            &mesa_handle.os_handle.as_fd(),
+-                        )
+-                        .map_err(|e| {
+-                            error!("shmem_map: {e:?}");
+-                            ErrUnspec
+-                        })?;
+-                } else {
+-                    warn!("unexpected blob handle type");
+-                    return Err(ErrUnspec);
+-                };
+-            } else {
+-                return Err(ErrUnspec);
+-            }
++        let mapping = host_visible_mapping(map_info, offset, resource.size)?;
++
++        let export = self
++            .rutabaga
++            .export_blob(resource_id)
++            .map_err(|_| ErrUnspec)?;
++        let mesa_handle = export.as_mesa_handle().ok_or(ErrUnspec)?;
++        if mesa_handle.handle_type != RUTABAGA_HANDLE_TYPE_MEM_SHM
++            && mesa_handle.handle_type != RUTABAGA_HANDLE_TYPE_MEM_DMABUF
++        {
++            warn!("unexpected blob handle type");
++            return Err(ErrUnspec);
+         }
++        backend
++            .shmem_map(&mapping, &mesa_handle.os_handle.as_fd())
++            .map_err(|e| {
++                error!("shmem_map: {e:?}");
++                ErrUnspec
++            })?;
+ 
+-        resource.shmem_offset = Some(offset);
++        resource.mapping = Some(mapping);
+         // Access flags not a part of the virtio-gpu spec.
+         Ok(OkMapInfo {
+             map_info: map_info & RUTABAGA_MAP_CACHE_MASK,
+@@ -497,22 +508,242 @@ impl Renderer {
+             .resources
+             .get_mut(&resource_id)
+             .ok_or(ErrInvalidResourceId)?;
++        let mapping = resource.mapping.ok_or(ErrInvalidParameter)?;
+ 
+-        backend
+-            .shmem_unmap(&VhostUserMMap {
+-                shmid: virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE as _,
+-                padding: Default::default(),
+-                fd_offset: 0,
+-                shm_offset: resource.shmem_offset.unwrap(),
+-                len: resource.size,
+-                flags: VhostUserMMapFlags::empty().bits(), // XXX: store used ones?
+-            })
+-            .map_err(|e| {
+-                error!("shmem_unmap: {e:?}");
+-                ErrUnspec
+-            })?;
++        // Returns once the frontend has replied (REPLY_ACK): only then is the backing unused.
++        backend.shmem_unmap(&mapping).map_err(|e| {
++            error!("shmem_unmap: {e:?}");
++            ErrUnspec
++        })?;
+ 
+-        resource.shmem_offset = None;
++        resource.mapping = None;
+         Ok(OkNoData)
+     }
+ }
++
++/// The SHMEM_MAP request for a blob of `size` bytes at `offset` in the host-visible region, with
++/// the least rights its map_info allows: read-only unless the blob is writable as well. A mapping
++/// can always be read, so a blob that cannot be read is not mapped.
++fn host_visible_mapping(
++    map_info: u32,
++    offset: u64,
++    size: u64,
++) -> Result<VhostUserMMap, GpuResponse> {
++    let flags = match map_info & RUTABAGA_MAP_ACCESS_MASK {
++        RUTABAGA_MAP_ACCESS_READ => VhostUserMMapFlags::empty(),
++        RUTABAGA_MAP_ACCESS_RW => VhostUserMMapFlags::WRITABLE,
++        _ => return Err(ErrUnspec),
++    };
++    // The offset comes from the guest. Never ask for a range that does not start on a page,
++    // lies outside the region, or wraps around.
++    let fits = size > 0
++        && offset & (PAGE_SIZE - 1) == 0
++        && offset
++            .checked_add(size)
++            .is_some_and(|end| end <= HOST_VISIBLE_SIZE);
++    if !fits {
++        return Err(ErrInvalidParameter);
++    }
++
++    Ok(VhostUserMMap {
++        shmid: virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE as _,
++        padding: Default::default(),
++        fd_offset: 0,
++        shm_offset: offset,
++        len: size,
++        flags: flags.bits(),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        io,
++        os::{fd::AsRawFd as _, unix::net::UnixStream},
++        thread,
++        time::Duration,
++    };
++
++    use assert_matches::assert_matches;
++    use rutabaga_gfx::RUTABAGA_MAP_ACCESS_WRITE;
++    use vhost::vhost_user::{FrontendReqHandler, HandlerResult};
++    use virtio_bindings::virtio_gpu::{
++        VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE, VIRTIO_GPU_BLOB_MEM_GUEST,
++    };
++    use vm_memory::GuestMemoryAtomic;
++
++    use super::*;
++    use crate::GpuConfigBuilder;
++
++    #[test]
++    fn mappings_get_the_least_rights_that_their_blob_allows() {
++        let read_only = host_visible_mapping(RUTABAGA_MAP_ACCESS_READ, 0x1000, 0x2000).unwrap();
++        assert_eq!({ read_only.flags }, 0);
++        assert_eq!(
++            ({ read_only.shm_offset }, { read_only.len }, {
++                read_only.fd_offset
++            }),
++            (0x1000, 0x2000, 0)
++        );
++        assert_eq!(
++            u32::from(read_only.shmid),
++            virtio_gpu_shm_id_VIRTIO_GPU_SHM_ID_HOST_VISIBLE
++        );
++        let writable = host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, 0x1000, 0x2000).unwrap();
++        assert_eq!({ writable.flags }, VhostUserMMapFlags::WRITABLE.bits());
++
++        for map_info in [RUTABAGA_MAP_ACCESS_WRITE, 0] {
++            assert_matches!(
++                host_visible_mapping(map_info, 0x1000, 0x2000),
++                Err(ErrUnspec)
++            );
++        }
++    }
++
++    #[test]
++    fn mappings_must_fit_the_host_visible_region() {
++        let end = HOST_VISIBLE_SIZE;
++        assert!(host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, end - 0x1000, 0x1000).is_ok());
++        for (offset, size) in [(0, 0), (end - 0x1000, 0x1001), (end, 0x1000), (u64::MAX, 2)] {
++            assert_matches!(
++                host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, offset, size),
++                Err(ErrInvalidParameter),
++                "{offset:#x} {size:#x}"
++            );
++        }
++    }
++
++    #[test]
++    fn mappings_start_on_a_page_boundary() {
++        let end = HOST_VISIBLE_SIZE;
++        assert!(host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, 0x1000, 0x800).is_ok());
++        for offset in [0x800, 0x1001, end - 0x1800, end - 0x10] {
++            assert_matches!(
++                host_visible_mapping(RUTABAGA_MAP_ACCESS_RW, offset, 0x10),
++                Err(ErrInvalidParameter),
++                "{offset:#x}"
++            );
++        }
++    }
++
++    /// TEST DOUBLE of the frontend's end of the backend request channel: records each
++    /// SHMEM_UNMAP and answers it with success, or with EBUSY when it refuses.
++    struct FakeFrontend {
++        refuse: bool,
++        unmaps: Mutex<Vec<(u64, u64)>>,
++    }
++
++    impl VhostUserFrontendReqHandler for FakeFrontend {
++        fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
++            self.unmaps
++                .lock()
++                .unwrap()
++                .push(({ req.shm_offset }, { req.len }));
++            if self.refuse {
++                return Err(io::Error::from_raw_os_error(libc::EBUSY));
++            }
++            Ok(0)
++        }
++    }
++
++    /// A Backend connected to a FakeFrontend, which a thread serves for `requests` requests. A
++    /// request that nobody answers, or one that never comes, ends after a timeout instead of
++    /// hanging the test.
++    fn backend(
++        refuse: bool,
++        requests: usize,
++    ) -> (Backend, Arc<FakeFrontend>, thread::JoinHandle<()>) {
++        let frontend = Arc::new(FakeFrontend {
++            refuse,
++            unmaps: Mutex::default(),
++        });
++        let mut channel = FrontendReqHandler::new(frontend.clone()).unwrap();
++        channel.set_reply_ack_flag(true);
++        // SAFETY: dup() returns a new file descriptor that nothing else owns.
++        let stream = unsafe { UnixStream::from_raw_fd(libc::dup(channel.get_tx_raw_fd())) };
++        stream
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        let backend = Backend::from_stream(stream);
++        backend.set_reply_ack_flag(true);
++        backend.set_shmem_flag(true);
++        let served = thread::spawn(move || {
++            for _ in 0..requests {
++                let mut request = libc::pollfd {
++                    fd: channel.as_raw_fd(),
++                    events: libc::POLLIN,
++                    revents: 0,
++                };
++                // SAFETY: poll() reads and writes the one pollfd, which outlives the call.
++                if unsafe { libc::poll(&mut request, 1, 10_000) } != 1 {
++                    return;
++                }
++                let _ = channel.handle_request();
++            }
++        });
++        (backend, frontend, served)
++    }
++
++    /// A renderer with blob resource 8, which counts as mapped at 0x10000. Exporting a blob for
++    /// a real mapping needs a GPU or a Wayland compositor, so the mapping is set directly.
++    fn mapped_blob(flags: u32) -> Renderer {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(mem.clone()), 8).unwrap();
++        let mut renderer = Renderer::new(&vring, &GpuConfigBuilder::default().build().unwrap());
++        renderer
++            .resource_create_blob(
++                0,
++                8,
++                0,
++                0x1000,
++                VIRTIO_GPU_BLOB_MEM_GUEST,
++                VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++                vec![(GuestAddress(0x2000), 0x1000)],
++                &mem,
++            )
++            .unwrap();
++        renderer.resources.get_mut(&8).unwrap().mapping =
++            Some(host_visible_mapping(flags, 0x10000, 0x1000).unwrap());
++        renderer
++    }
++
++    #[test]
++    fn unref_unmaps_a_mapped_blob_before_releasing_it() {
++        let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_RW);
++        let (backend, frontend, served) = backend(false, 1);
++
++        renderer.unref_resource(Some(&backend), 8).unwrap();
++        served.join().unwrap();
++        assert_eq!(*frontend.unmaps.lock().unwrap(), [(0x10000, 0x1000)]);
++        assert!(!renderer.resources.contains_key(&8));
++    }
++
++    #[test]
++    fn a_blob_that_the_frontend_did_not_unmap_stays() {
++        let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_RW);
++        let (backend, frontend, served) = backend(true, 1);
++
++        assert_matches!(renderer.unref_resource(Some(&backend), 8), Err(ErrUnspec));
++        served.join().unwrap();
++        assert_eq!(frontend.unmaps.lock().unwrap().len(), 1);
++        assert!(renderer.resources[&8].mapping.is_some());
++    }
++
++    #[test]
++    fn a_blob_is_mapped_once_and_unmapped_once() {
++        let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_READ);
++        let (backend, frontend, served) = backend(false, 1);
++
++        assert_matches!(
++            renderer.resource_map_blob(&backend, 8, 0x20000),
++            Err(ErrInvalidParameter)
++        );
++        renderer.resource_unmap_blob(&backend, 8).unwrap();
++        served.join().unwrap();
++        assert_matches!(
++            renderer.resource_unmap_blob(&backend, 8),
++            Err(ErrInvalidParameter)
++        );
++        assert_eq!(*frontend.unmaps.lock().unwrap(), [(0x10000, 0x1000)]);
++    }
++}
+diff --git a/vhost-device-gpu/tests/guest_backing.rs b/vhost-device-gpu/tests/guest_backing.rs
+index acf755f..776b2ae 100644
+--- a/vhost-device-gpu/tests/guest_backing.rs
++++ b/vhost-device-gpu/tests/guest_backing.rs
+@@ -66,7 +66,7 @@ fn released_guest_buffer_is_detached_from_every_context() {
+     f.renderer.context_attach_resource(2, 7).unwrap();
+     f.renderer.context_attach_resource(1, 8).unwrap();
+ 
+-    f.renderer.unref_resource(8).unwrap();
++    f.renderer.unref_resource(None, 8).unwrap();
+ 
+     // The released buffer must be gone from each context, not only from the resource table:
+     // a context would otherwise keep a pointer to guest pages that are no longer mapped.
+-- 
+2.47.3
+

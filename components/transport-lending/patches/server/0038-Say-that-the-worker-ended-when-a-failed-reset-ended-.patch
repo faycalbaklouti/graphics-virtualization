@@ -1,0 +1,91 @@
+From e4fd96cd8b3b21688dbf70c023f9cb96fcf641c9 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:12:37 +0000
+Subject: [PATCH 38/49] Say that the worker ended when a failed reset ended the
+ session first
+
+A reset that waits for the worker thread fails when the worker ends,
+and then ends the session too. worker_ended(), and handle_event() when
+an error ends the worker, let a waiting reset go before they record
+why the session ended, and the session kept the first end: whether it
+said that the worker ended or that the reset failed depended on which
+thread ran first. The test
+a_worker_that_ends_while_a_reset_waits_ends_the_reset_and_the_session
+failed in 2 of 50 runs of the library's tests on a busy host. The
+session now keeps the worker's end over a failed reset. Either way the
+session ended; only the reason that the server reports changes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs | 43 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 35664ba..c1240e2 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -223,13 +223,23 @@ impl Session {
+     }
+ 
+     /// Ends the session: the connection to the frontend is closed before this returns, so the
+-    /// frontend gets no further answer.
++    /// frontend gets no further answer. The session keeps the first end, except that the end of the
++    /// worker thread replaces a failed reset: a reset that waits for the worker fails when the
++    /// worker ends, and may record its failure first.
+     fn end(&self, why: SessionEnd) {
+         let mut state = self.0.lock().unwrap();
+         if let Some(connection) = &state.connection {
+             connection.shutdown();
+         }
+-        state.ended.get_or_insert(why);
++        let explains = matches!(
++            (&state.ended, &why),
++            (Some(SessionEnd::ResetFailed(_)), SessionEnd::WorkerEnded(_))
++        );
++        if explains {
++            state.ended = Some(why);
++        } else {
++            state.ended.get_or_insert(why);
++        }
+     }
+ }
+ 
+@@ -1795,6 +1805,35 @@ mod tests {
+         );
+     }
+ 
++    /// A reset that waits for the worker thread fails when the worker ends, and ends the session
++    /// too. The session ends because the worker ended, whichever of the two is recorded first.
++    /// Without a worker thread a reset fails at once, so each order is taken in turn.
++    #[test]
++    fn the_session_ends_because_the_worker_ended_whichever_end_comes_first() {
++        let config = || {
++            GpuConfigBuilder::default()
++                .set_capset(GpuCapset::CROSS_DOMAIN)
++                .build()
++                .unwrap()
++        };
++        let dev = VhostUserGpuBackend::new(config()).unwrap();
++        dev.reset_device();
++        dev.worker_ended(0);
++        let ended = dev.session_end();
++        assert!(
++            matches!(ended, Some(SessionEnd::WorkerEnded(_))),
++            "the failed reset first: {ended:?}"
++        );
++        let dev = VhostUserGpuBackend::new(config()).unwrap();
++        dev.worker_ended(0);
++        dev.reset_device();
++        let ended = dev.session_end();
++        assert!(
++            matches!(ended, Some(SessionEnd::WorkerEnded(_))),
++            "the worker's end first: {ended:?}"
++        );
++    }
++
+     /// A stop of the control queue forgets the commands that wait for fences, which came from it;
+     /// a stop of the cursor queue forgets none.
+     #[test]
+-- 
+2.47.3
+

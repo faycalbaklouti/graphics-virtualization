@@ -1,0 +1,76 @@
+From c978f4a0bb249c06f6c5233925875d3968837ed9 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 15:49:14 +0000
+Subject: [PATCH 02/35] Make native renderer support a default-on build feature
+
+Allow grant-based desktop transport and enumeration to be tested without loading a native renderer. Cross-domain-only builds reject an explicit DRM capset and GPU device instead of silently falling back.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/Cargo.toml  | 4 +++-
+ vhost-device-gpu/src/lib.rs  | 7 +++++++
+ vhost-device-gpu/src/main.rs | 1 +
+ 3 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/vhost-device-gpu/Cargo.toml b/vhost-device-gpu/Cargo.toml
+index d0f8f4c..0b51424 100644
+--- a/vhost-device-gpu/Cargo.toml
++++ b/vhost-device-gpu/Cargo.toml
+@@ -13,6 +13,8 @@ edition = "2021"
+ resolver = "2"
+ 
+ [features]
++default = ["native-contexts"]
++native-contexts = ["rutabaga_gfx/virgl_renderer"]
+ xen = ["vm-memory/xen", "vhost/xen", "vhost-user-backend/xen"]
+ 
+ [dependencies]
+@@ -20,7 +22,7 @@ clap = { version = "4.6", features = ["derive"] }
+ env_logger = "0.11.10"
+ libc = "0.2"
+ log = "0.4"
+-rutabaga_gfx = { version = "0.1.85", features = ["virgl_renderer"] }
++rutabaga_gfx = "0.1.85"
+ thiserror = "2.0.18"
+ vhost = { workspace = true }
+ vhost-user-backend = { workspace = true }
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 2b82d48..0e13975 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -100,6 +100,10 @@ impl GpuConfigBuilder {
+ 
+     pub fn build(self) -> Result<GpuConfig, GpuConfigError> {
+         let capset = self.capset.unwrap_or(GpuCapset::CROSS_DOMAIN);
++        #[cfg(not(feature = "native-contexts"))]
++        if capset != GpuCapset::CROSS_DOMAIN || self.gpu_device.is_some() {
++            return Err(GpuConfigError::CrossDomainOnly);
++        }
+ 
+         let gpu_device_fd = if let Some(gpu_device) = self.gpu_device {
+             // Open DRM device with the same flags virglrenderer uses for GBM:
+@@ -128,6 +132,9 @@ impl GpuConfigBuilder {
+ 
+ #[derive(Debug, ThisError)]
+ pub enum GpuConfigError {
++    #[cfg(not(feature = "native-contexts"))]
++    #[error("This build supports only cross-domain and does not use a GPU device")]
++    CrossDomainOnly,
+     #[error("Failed to open GPU device '{0}': {1}")]
+     InvalidGpuDevice(PathBuf, std::io::Error),
+ }
+diff --git a/vhost-device-gpu/src/main.rs b/vhost-device-gpu/src/main.rs
+index 4c1d945..2c94429 100644
+--- a/vhost-device-gpu/src/main.rs
++++ b/vhost-device-gpu/src/main.rs
+@@ -18,6 +18,7 @@ pub enum CapsetName {
+     CrossDomain = GpuCapset::CROSS_DOMAIN.bits(),
+ 
+     /// GPU native contexts (vDRM)
++    #[cfg(feature = "native-contexts")]
+     Drm = GpuCapset::DRM.bits(),
+ }
+ 
+-- 
+2.47.3
+

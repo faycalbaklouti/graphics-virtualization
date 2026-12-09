@@ -1,0 +1,65 @@
+From 7fd6e07deb7d3d7c517096a9730cdc9398b4276d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:16:18 +0000
+Subject: [PATCH 43/49] Accept only cursor commands on the cursor queue
+
+Any command ran on the cursor queue, where the server creates no fences:
+a SUBMIT_3D there with a fence of the global ring bypassed the refusal
+of such fences on the control queue, and returned at once while its
+work ran on the GPU. Refuse every command but UPDATE_CURSOR and
+MOVE_CURSOR on the cursor queue before it runs.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 0165efe..3d7e7f6 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -660,6 +660,13 @@ impl VhostUserGpuBackendInner {
+         (room, needs): (usize, usize),
+     ) -> std::result::Result<(), GpuResponse> {
+         let flags = <Le32 as Into<u32>>::into(hdr.flags);
++        // The cursor queue is for the cursor: commands of the control queue there would bypass
++        // its fences.
++        if queue == CURSOR_QUEUE
++            && !matches!(cmd, GpuCommand::UpdateCursor(_) | GpuCommand::MoveCursor(_))
++        {
++            return Err(ErrUnspec);
++        }
+         if room < needs {
+             return Err(ErrUnspec);
+         }
+@@ -2478,4 +2485,27 @@ mod tests {
+         );
+         assert_eq!(bench.renderer.submitted_commands(), 1);
+     }
++
++    /// The cursor queue takes only UPDATE_CURSOR and MOVE_CURSOR: SUBMIT_3D there never reaches
++    /// the renderer, and CTX_CREATE there creates nothing. Each returns with an error.
++    #[test]
++    fn only_cursor_commands_run_on_the_cursor_queue() {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++        use virtio_bindings::virtio_gpu::virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_UNSPEC;
++
++        let mut bench = Bench::with_context();
++        for bytes in [submit_3d((0, 0), 0, (8, 0), 8), ctx_create(2, (0, 0))] {
++            assert_eq!(
++                bench.send_request(CURSOR_QUEUE, &bytes, (ROOM, 24)),
++                Some(24)
++            );
++            let (type_, _) = bench.response();
++            assert_eq!(type_, virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_ERR_UNSPEC);
++        }
++        assert_eq!(bench.renderer.submitted_commands(), 0);
++        bench
++            .renderer
++            .create_context(2, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .expect("the context was created");
++    }
+ }
+-- 
+2.47.3
+

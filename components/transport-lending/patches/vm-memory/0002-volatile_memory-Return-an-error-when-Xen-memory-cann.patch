@@ -1,0 +1,380 @@
+From 86c868cb721d214941afb2d325234f73482014bd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:00:48 +0000
+Subject: [PATCH 2/3] volatile_memory: Return an error when Xen memory cannot
+ be mapped
+
+Xen memory that is mapped when used (grants with NO_ADVANCE_MAP) is
+mapped when a slice's pointer guard is taken. MmapXen::mmap() unwrapped
+the result, so a mapping that fails, as one does for grants that the
+domain did not give, panicked in every accessor, the fallible ones
+included.
+
+Return the error from MmapXen::mmap() and the guard constructors, and
+add VolatileSlice::try_ptr_guard() and try_ptr_guard_mut(). The
+fallible accessors (Bytes, and the ReadVolatile and WriteVolatile
+implementations) return it as Error::IOError. The infallible accessors
+keep their signatures and panic, with a message.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ CHANGELOG.md           |  8 ++++
+ src/io.rs              | 10 ++---
+ src/mmap/xen.rs        | 41 ++++++++++++++++++--
+ src/volatile_memory.rs | 88 ++++++++++++++++++++++++++++++++----------
+ 4 files changed, 118 insertions(+), 29 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 087e7fa..997913d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,8 +2,16 @@
+ 
+ ## Upcoming version
+ 
++### Added
++
++- `VolatileSlice::try_ptr_guard()` and `VolatileSlice::try_ptr_guard_mut()`, which return the
++  error with which mapping Xen memory that is mapped when used failed.
++
+ ### Fixed
+ 
++- A failed mapping of Xen memory that is mapped when used is an error of the fallible accessors
++  (`Bytes`, `ReadVolatile` and `WriteVolatile` on volatile slices and guest memory) instead of a
++  panic. The infallible accessors still panic, with a message.
+ - A Xen grant mapping whose mmap() fails no longer stays in the grant device until it is
+   closed: the map is released.
+ 
+diff --git a/src/io.rs b/src/io.rs
+index 3c33849..327e1d4 100644
+--- a/src/io.rs
++++ b/src/io.rs
+@@ -229,7 +229,7 @@ fn read_volatile_raw_fd(
+     buf: &mut VolatileSlice<impl BitmapSlice>,
+ ) -> Result<usize, VolatileMemoryError> {
+     let fd = raw_fd.as_raw_fd();
+-    let guard = buf.ptr_guard_mut();
++    let guard = buf.try_ptr_guard_mut()?;
+ 
+     let dst = guard.as_ptr().cast::<libc::c_void>();
+ 
+@@ -260,7 +260,7 @@ fn write_volatile_raw_fd(
+     buf: &VolatileSlice<impl BitmapSlice>,
+ ) -> Result<usize, VolatileMemoryError> {
+     let fd = raw_fd.as_raw_fd();
+-    let guard = buf.ptr_guard();
++    let guard = buf.try_ptr_guard()?;
+ 
+     let src = guard.as_ptr().cast::<libc::c_void>();
+ 
+@@ -291,7 +291,7 @@ impl WriteVolatile for &mut [u8] {
+         // of the memory areas pointed to. The areas do not overlap, since the source is inside guest
+         // memory, and the destination is a pointer derived from a slice (no slices to guest memory
+         // are possible without violating rust's aliasing rules).
+-        let written = unsafe { copy_from_volatile_slice(self.as_mut_ptr(), buf, total) };
++        let written = unsafe { copy_from_volatile_slice(self.as_mut_ptr(), buf, total) }?;
+ 
+         // Advance the slice, just like the stdlib: https://doc.rust-lang.org/src/std/io/impls.rs.html#335
+         *self = std::mem::take(self).split_at_mut(written).1;
+@@ -330,7 +330,7 @@ impl ReadVolatile for &[u8] {
+         // of the memory areas pointed to. The areas do not overlap, since the destination is inside
+         // guest memory, and the source is a pointer derived from a slice (no slices to guest memory
+         // are possible without violating rust's aliasing rules).
+-        let read = unsafe { copy_to_volatile_slice(buf, self.as_ptr(), total) };
++        let read = unsafe { copy_to_volatile_slice(buf, self.as_ptr(), total) }?;
+ 
+         // Advance the slice, just like the stdlib: https://doc.rust-lang.org/src/std/io/impls.rs.html#232-310
+         *self = self.split_at(read).1;
+@@ -376,7 +376,7 @@ impl WriteVolatile for Vec<u8> {
+         // `len + count` is at most the reserved capacity of the vector. Thus the call to `set_len`
+         // is safe.
+         unsafe {
+-            let copied_len = copy_from_volatile_slice(self.as_mut_ptr().add(len), buf, count);
++            let copied_len = copy_from_volatile_slice(self.as_mut_ptr().add(len), buf, count)?;
+ 
+             assert_eq!(copied_len, count);
+             self.set_len(len + count);
+diff --git a/src/mmap/xen.rs b/src/mmap/xen.rs
+index d97bf11..ab57ac1 100644
+--- a/src/mmap/xen.rs
++++ b/src/mmap/xen.rs
+@@ -1013,10 +1013,16 @@ impl MmapXen {
+         addr: *mut u8,
+         prot: i32,
+         len: usize,
+-    ) -> MmapXenSlice {
++    ) -> io::Result<MmapXenSlice> {
+         match mmap_xen {
+-            Some(mmap_xen) => mmap_xen.mmap.mmap_slice(addr, prot, len).unwrap(),
+-            None => MmapXenSlice::raw(addr),
++            Some(mmap_xen) => mmap_xen
++                .mmap
++                .mmap_slice(addr, prot, len)
++                .map_err(|e| match e {
++                    Error::Mmap(e) => e,
++                    e => io::Error::other(e),
++                }),
++            None => Ok(MmapXenSlice::raw(addr)),
+         }
+     }
+ }
+@@ -1026,6 +1032,8 @@ mod tests {
+     #![allow(clippy::undocumented_unsafe_blocks)]
+ 
+     use super::*;
++    use crate::io::{ReadVolatile, WriteVolatile};
++    use crate::Bytes;
+     use matches::assert_matches;
+     use std::{cell::Cell, fs::OpenOptions};
+     use vmm_sys_util::tempfile::TempFile;
+@@ -1225,6 +1233,33 @@ mod tests {
+         assert_eq!(GRANT_UNMAPS.get() - unmaps, 1);
+     }
+ 
++    #[test]
++    fn test_grant_map_failure_is_an_error() {
++        // Grants mapped when used whose mapping fails: the grant device is opened for writing
++        // only. The fallible accessors return the error instead of panicking.
++        let file = TempFile::new().unwrap();
++        let device = OpenOptions::new().write(true).open(file.as_path()).unwrap();
++        let mut range = MmapRange::initialized(true);
++        range.file_offset = Some(FileOffset::new(device, 0));
++        range.mmap_flags = (MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP).bits();
++        let region = MmapRegion::<()>::from_range(range).unwrap();
++        let slice = region.get_slice(0, 0x10).unwrap();
++
++        slice.try_ptr_guard().unwrap_err();
++        slice.try_ptr_guard_mut().unwrap_err();
++        let mut buf = [0u8; 0x10];
++        assert_matches!(
++            slice.read(&mut buf, 0).unwrap_err(),
++            volatile_memory::Error::IOError(e) if e.raw_os_error() == Some(libc::EACCES)
++        );
++        slice.write(&buf, 0).unwrap_err();
++        // The fallible accessors of the slice's bytes.
++        let mut dst = &mut buf[..];
++        dst.write_volatile(&slice).unwrap_err();
++        let mut src = &[0u8; 0x10][..];
++        src.read_volatile(&mut slice.clone()).unwrap_err();
++    }
++
+     #[test]
+     fn test_grant_ref_alloc() {
+         let wrapper = GntDevMapGrantRef::new(0, 0x1000, 0x100).unwrap();
+diff --git a/src/volatile_memory.rs b/src/volatile_memory.rs
+index c4a24ae..08c246b 100644
+--- a/src/volatile_memory.rs
++++ b/src/volatile_memory.rs
+@@ -317,6 +317,10 @@ impl<'a> From<&'a mut [u8]> for VolatileSlice<'a, ()> {
+ #[repr(C, packed)]
+ struct Packed<T>(T);
+ 
++/// The panic of the infallible accessors when Xen memory that is mapped when used cannot be
++/// mapped. The fallible ones return the error instead.
++const MAPPING_FAILED: &str = "failed to map Xen memory that is mapped when used";
++
+ /// A guard to perform mapping and protect unmapping of the memory.
+ #[derive(Debug)]
+ pub struct PtrGuard {
+@@ -332,7 +336,7 @@ pub struct PtrGuard {
+ #[allow(clippy::len_without_is_empty)]
+ impl PtrGuard {
+     #[allow(unused_variables)]
+-    fn new(mmap: Option<&MmapInfo>, addr: *mut u8, write: bool, len: usize) -> Self {
++    fn new(mmap: Option<&MmapInfo>, addr: *mut u8, write: bool, len: usize) -> Result<Self> {
+         #[cfg(all(feature = "xen", target_family = "unix"))]
+         let (addr, _slice) = {
+             let prot = if write {
+@@ -340,20 +344,20 @@ impl PtrGuard {
+             } else {
+                 libc::PROT_READ
+             };
+-            let slice = MmapInfo::mmap(mmap, addr, prot, len);
++            let slice = MmapInfo::mmap(mmap, addr, prot, len).map_err(Error::IOError)?;
+             (slice.addr(), slice)
+         };
+ 
+-        Self {
++        Ok(Self {
+             addr,
+             len,
+ 
+             #[cfg(all(feature = "xen", target_family = "unix"))]
+             _slice,
+-        }
++        })
+     }
+ 
+-    fn read(mmap: Option<&MmapInfo>, addr: *mut u8, len: usize) -> Self {
++    fn read(mmap: Option<&MmapInfo>, addr: *mut u8, len: usize) -> Result<Self> {
+         Self::new(mmap, addr, false, len)
+     }
+ 
+@@ -374,8 +378,8 @@ pub struct PtrGuardMut(PtrGuard);
+ 
+ #[allow(clippy::len_without_is_empty)]
+ impl PtrGuardMut {
+-    fn write(mmap: Option<&MmapInfo>, addr: *mut u8, len: usize) -> Self {
+-        Self(PtrGuard::new(mmap, addr, true, len))
++    fn write(mmap: Option<&MmapInfo>, addr: *mut u8, len: usize) -> Result<Self> {
++        PtrGuard::new(mmap, addr, true, len).map(Self)
+     }
+ 
+     /// Returns a mutable pointer to the beginning of the slice. Mutable accesses performed
+@@ -450,12 +454,34 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
+     }
+ 
+     /// Returns a guard for the pointer to the underlying memory.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the memory is Xen memory that is mapped when used, and mapping it fails;
++    /// [`VolatileSlice::try_ptr_guard`] returns the error instead.
+     pub fn ptr_guard(&self) -> PtrGuard {
+-        PtrGuard::read(self.mmap, self.addr, self.len())
++        self.try_ptr_guard().expect(MAPPING_FAILED)
+     }
+ 
+     /// Returns a mutable guard for the pointer to the underlying memory.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the memory is Xen memory that is mapped when used, and mapping it fails;
++    /// [`VolatileSlice::try_ptr_guard_mut`] returns the error instead.
+     pub fn ptr_guard_mut(&self) -> PtrGuardMut {
++        self.try_ptr_guard_mut().expect(MAPPING_FAILED)
++    }
++
++    /// Returns a guard for the pointer to the underlying memory, or the error with which mapping
++    /// it failed if it is Xen memory that is mapped when used.
++    pub fn try_ptr_guard(&self) -> Result<PtrGuard> {
++        PtrGuard::read(self.mmap, self.addr, self.len())
++    }
++
++    /// Returns a mutable guard for the pointer to the underlying memory, or the error with which
++    /// mapping it failed if it is Xen memory that is mapped when used.
++    pub fn try_ptr_guard_mut(&self) -> Result<PtrGuardMut> {
+         PtrGuardMut::write(self.mmap, self.addr, self.len())
+     }
+ 
+@@ -585,6 +611,7 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
+             //   guest memory without violating rust's aliasing rules)
+             // - size is always a multiple of alignment, so treating *mut T as *mut u8 is fine
+             unsafe { copy_from_volatile_slice(buf.as_mut_ptr() as *mut u8, self, total) }
++                .expect(MAPPING_FAILED)
+         } else {
+             let count = self.size / size_of::<T>();
+             let source = self.get_array_ref::<T>(0, count).unwrap();
+@@ -662,7 +689,8 @@ impl<'a, B: BitmapSlice> VolatileSlice<'a, B> {
+             //   a slice and thus has to live outside of guest memory (there can be more slices to
+             //   guest memory without violating rust's aliasing rules)
+             // - size is always a multiple of alignment, so treating *mut T as *mut u8 is fine
+-            unsafe { copy_to_volatile_slice(self, buf.as_ptr() as *const u8, total) };
++            unsafe { copy_to_volatile_slice(self, buf.as_ptr() as *const u8, total) }
++                .expect(MAPPING_FAILED);
+         } else {
+             let count = self.size / size_of::<T>();
+             // It's ok to use unwrap here because `count` was computed based on the current
+@@ -929,13 +957,21 @@ where
+     }
+ 
+     /// Returns a guard for the pointer to the underlying memory.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the memory is Xen memory that is mapped when used, and mapping it fails.
+     pub fn ptr_guard(&self) -> PtrGuard {
+-        PtrGuard::read(self.mmap, self.addr as *mut u8, self.len())
++        PtrGuard::read(self.mmap, self.addr as *mut u8, self.len()).expect(MAPPING_FAILED)
+     }
+ 
+     /// Returns a mutable guard for the pointer to the underlying memory.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the memory is Xen memory that is mapped when used, and mapping it fails.
+     pub fn ptr_guard_mut(&self) -> PtrGuardMut {
+-        PtrGuardMut::write(self.mmap, self.addr as *mut u8, self.len())
++        PtrGuardMut::write(self.mmap, self.addr as *mut u8, self.len()).expect(MAPPING_FAILED)
+     }
+ 
+     /// Gets the size of the referenced type `T`.
+@@ -1110,13 +1146,21 @@ where
+     }
+ 
+     /// Returns a guard for the pointer to the underlying memory.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the memory is Xen memory that is mapped when used, and mapping it fails.
+     pub fn ptr_guard(&self) -> PtrGuard {
+-        PtrGuard::read(self.mmap, self.addr, self.len())
++        PtrGuard::read(self.mmap, self.addr, self.len()).expect(MAPPING_FAILED)
+     }
+ 
+     /// Returns a mutable guard for the pointer to the underlying memory.
++    ///
++    /// # Panics
++    ///
++    /// Panics if the memory is Xen memory that is mapped when used, and mapping it fails.
+     pub fn ptr_guard_mut(&self) -> PtrGuardMut {
+-        PtrGuardMut::write(self.mmap, self.addr, self.len())
++        PtrGuardMut::write(self.mmap, self.addr, self.len()).expect(MAPPING_FAILED)
+     }
+ 
+     /// Borrows the inner `BitmapSlice`.
+@@ -1201,7 +1245,8 @@ where
+             // - size is always a multiple of alignment, so treating *mut T as *mut u8 is fine
+             return unsafe {
+                 copy_from_volatile_slice(buf.as_mut_ptr() as *mut u8, &source, total)
+-            };
++            }
++            .expect(MAPPING_FAILED);
+         }
+ 
+         let guard = self.ptr_guard();
+@@ -1288,7 +1333,8 @@ where
+             //   a slice and thus has to live outside of guest memory (there can be more slices to
+             //   guest memory without violating rust's aliasing rules)
+             // - size is always a multiple of alignment, so treating *const T as *const u8 is fine
+-            unsafe { copy_to_volatile_slice(&destination, buf.as_ptr() as *const u8, total) };
++            unsafe { copy_to_volatile_slice(&destination, buf.as_ptr() as *const u8, total) }
++                .expect(MAPPING_FAILED);
+         } else {
+             let guard = self.ptr_guard_mut();
+             let start = guard.as_ptr();
+@@ -1427,11 +1473,11 @@ pub(crate) mod copy_slice_impl {
+         dst: *mut u8,
+         slice: &VolatileSlice<'_, B>,
+         total: usize,
+-    ) -> usize {
+-        let guard = slice.ptr_guard();
++    ) -> Result<usize> {
++        let guard = slice.try_ptr_guard()?;
+ 
+         // SAFETY: guaranteed by function invariants.
+-        copy_slice(dst, guard.as_ptr(), total)
++        Ok(copy_slice(dst, guard.as_ptr(), total))
+     }
+ 
+     /// Copies `total` bytes from 'src' to `slice`
+@@ -1442,13 +1488,13 @@ pub(crate) mod copy_slice_impl {
+         slice: &VolatileSlice<'_, B>,
+         src: *const u8,
+         total: usize,
+-    ) -> usize {
+-        let guard = slice.ptr_guard_mut();
++    ) -> Result<usize> {
++        let guard = slice.try_ptr_guard_mut()?;
+ 
+         // SAFETY: guaranteed by function invariants.
+         let count = copy_slice(guard.as_ptr(), src, total);
+         slice.bitmap.mark_dirty(0, count);
+-        count
++        Ok(count)
+     }
+ }
+ 
+-- 
+2.47.3
+

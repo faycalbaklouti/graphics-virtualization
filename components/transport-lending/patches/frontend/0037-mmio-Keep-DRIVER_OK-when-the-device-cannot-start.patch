@@ -1,0 +1,113 @@
+From e918d1e7453eb30b433377fccf4d236526181efd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:56:46 +0000
+Subject: [PATCH 37/43] mmio: Keep DRIVER_OK when the device cannot start
+
+write_status() took DRIVER_OK out of Status before it started the
+device, and set it again only when the device started. When it did not,
+for example because the backend went away after FEATURES_OK, Status
+showed DEVICE_NEEDS_RESET without the DRIVER_OK that the driver wrote,
+the driver was not sent the configuration change notification that a
+device which needs a reset sends (virtio 1.2, 2.1.1), and the backend
+could still lend its buffers.
+
+Keep the DRIVER_OK that the driver wrote, also when the device is set
+up out of order or cannot start, so that fail() tells the driver, and
+stop lending when the device does not start.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 54 ++++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 51 insertions(+), 3 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 73d879d..26bf127 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -612,8 +612,9 @@ impl XenMmio {
+         }
+         if added & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
+             // The backend runs the queues once the driver set every one of them up, with
+-            // features that the backend accepted. Anything else is out of order.
+-            status &= !VIRTIO_CONFIG_S_DRIVER_OK;
++            // features that the backend accepted. Anything else is out of order. Status keeps the
++            // DRIVER_OK that the driver wrote, also when the device does not start, so that the
++            // driver is told that it needs a reset (virtio 1.2, 2.1.1).
+             self.status = status;
+             let ready = self.vq.iter().all(|vq| vq.rings.is_some());
+             if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 || !ready {
+@@ -621,9 +622,12 @@ impl XenMmio {
+             }
+             if let Err(e) = self.activate_device(dev) {
+                 println!("Failed to activate the device: {}", e);
++                // A device that did not start lends nothing.
++                if let Some(lending) = dev.lending() {
++                    lending.stop();
++                }
+                 return self.fail(dev);
+             }
+-            status |= VIRTIO_CONFIG_S_DRIVER_OK;
+         }
+         self.status = status;
+     }
+@@ -867,6 +871,8 @@ mod tests {
+     use seccompiler::SeccompAction;
+     use std::sync::atomic::{AtomicUsize, Ordering};
+     use std::time::Instant;
++    use vhost::vhost_user::message::{VhostUserMMap, VhostUserMMapFlags};
++    use vhost::vhost_user::VhostUserFrontendReqHandler;
+     use vhost_user_frontend::vu_common_ctrl::REPLY_DEADLINE;
+     use vhost_user_frontend::{VhostUserConfig, VirtioDeviceType, VirtioInterruptType};
+     use virtio_bindings::virtio_config::{
+@@ -1786,6 +1792,48 @@ mod tests {
+         });
+     }
+ 
++    #[test]
++    fn driver_ok_shows_whether_the_device_starts_or_not() {
++        answered(|| {
++            // The device starts: Status shows DRIVER_OK, and the backend can lend.
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            assert_eq!(status(&mut mmio, &dev), DRIVER_OK);
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            assert_eq!(lending.live_slots().len(), 1);
++
++            // The backend goes away after FEATURES_OK: the device cannot start.
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            negotiate(&mut mmio, &dev);
++            set_up_queue(&mut mmio, &dev, 0);
++            set_up_queue(&mut mmio, &dev, 1);
++            gpu.disconnect();
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++            // DRIVER_OK stays set, the device needs a reset, and the driver is told once.
++            let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++            assert_eq!(status(&mut mmio, &dev), needs_reset);
++            assert_eq!(dev.interrupt.configs.load(Ordering::SeqCst), 1);
++            let interrupt = read(&mut mmio, &dev, VIRTIO_MMIO_INTERRUPT_STATUS);
++            assert_ne!(interrupt & VIRTIO_MMIO_INT_CONFIG, 0);
++            // Nothing is lent: a request that still reaches the handler is refused.
++            let req = VhostUserMMap {
++                shmid: 1,
++                len: 0x1000,
++                flags: VhostUserMMapFlags::WRITABLE.bits(),
++                ..Default::default()
++            };
++            let shmem = dev.lending.as_ref().unwrap();
++            assert!(shmem.shmem_map(&req, &memfd("lent-late", 1)).is_err());
++            assert!(lending.live_slots().is_empty());
++        });
++    }
++
+     #[test]
+     fn a_device_is_set_up_and_lends_as_a_linux_driver_drives_it() {
+         let lending = FakeLendIoctls::default();
+-- 
+2.47.3
+

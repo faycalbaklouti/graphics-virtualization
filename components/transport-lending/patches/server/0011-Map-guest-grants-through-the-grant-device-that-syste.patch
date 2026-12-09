@@ -1,0 +1,601 @@
+From e00d75f7ab2ee6b35a25ba09df70382fd72f0efb Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:05:02 +0000
+Subject: [PATCH 11/35] Map guest grants through the grant device that systemd
+ passes
+
+A sandboxed server cannot open /dev/xen/gntdev, and it should not have
+to trust the frontend's file descriptors for its grant mappings. The
+server never opens /dev/xen/gntdev itself: vm-memory maps each Xen
+grant region through the file descriptor that came with it in the
+frontend's memory table.
+
+When systemd passes file descriptors to the server (LISTEN_PID,
+LISTEN_FDS and LISTEN_FDNAMES, as sd_listen_fds_with_names(3) reads
+them), take the one named gntdev; any other set of names is an error.
+Each memory table is then mapped through that device instead: every
+Xen grant region is recreated on it, with the same address, size,
+flags and domain, and any other region is refused. Without that
+environment nothing changes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs     | 121 +++++++++++++++++++++++++++-
+ vhost-device-gpu/src/lib.rs        |  45 +++++++++++
+ vhost-device-gpu/src/listen_fds.rs | 123 +++++++++++++++++++++++++++++
+ vhost-device-gpu/src/main.rs       |  26 +++++-
+ vhost-device-gpu/tests/startup.rs  |  57 ++++++++++---
+ 5 files changed, 358 insertions(+), 14 deletions(-)
+ create mode 100644 vhost-device-gpu/src/listen_fds.rs
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index e2c8b19..507070e 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -47,6 +47,8 @@ use std::{
+         Arc, Mutex,
+     },
+ };
++#[cfg(feature = "xen")]
++use std::{fs::File, os::fd::OwnedFd};
+ 
+ use log::{debug, info, trace, warn};
+ use rutabaga_gfx::RutabagaFence;
+@@ -65,6 +67,11 @@ use virtio_bindings::{
+ };
+ use virtio_queue::{QueueOwnedT, Reader, Writer};
+ use vm_memory::{ByteValued, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap, Le32};
++#[cfg(feature = "xen")]
++use vm_memory::{
++    FileOffset, GuestMemoryBackend as _, GuestMemoryRegion as _, GuestRegionMmap, MmapRange,
++    MmapRegion, MmapXenFlags,
++};
+ use vmm_sys_util::{
+     epoll::EventSet,
+     event::{new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier},
+@@ -613,6 +620,32 @@ impl VhostUserGpuBackendInner {
+     }
+ }
+ 
++/// The Xen grant region `region`, with its grants mapped through `grant_device` instead of the
++/// file descriptor that came with it. Any other region is refused.
++#[cfg(feature = "xen")]
++fn on_grant_device(region: &GuestRegionMmap, grant_device: &OwnedFd) -> IoResult<GuestRegionMmap> {
++    if region.xen_mmap_flags() & MmapXenFlags::GRANT.bits() == 0 {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "Only Xen grant regions are mapped through the grant device",
++        ));
++    }
++    let start = region.file_offset().map_or(0, FileOffset::start);
++    let range = MmapRange::new(
++        usize::try_from(region.len()).map_err(io::Error::other)?,
++        Some(FileOffset::new(
++            File::from(grant_device.try_clone()?),
++            start,
++        )),
++        region.start_addr(),
++        region.xen_mmap_flags(),
++        region.xen_mmap_data(),
++    );
++    let mapping = MmapRegion::from_range(range).map_err(io::Error::other)?;
++    GuestRegionMmap::new(mapping, region.start_addr())
++        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid region"))
++}
++
+ /// `VhostUserBackend` trait methods
+ impl VhostUserBackend for VhostUserGpuBackend {
+     type Vring = VringRwLock;
+@@ -666,7 +699,28 @@ impl VhostUserBackend for VhostUserGpuBackend {
+ 
+     fn update_memory(&self, mem: GuestMemoryAtomic<GuestMemoryMmap>) -> IoResult<()> {
+         debug!("Update memory called");
+-        self.inner.lock().unwrap().mem = Some(mem);
++        let mut inner = self.inner.lock().unwrap();
++        #[cfg(feature = "xen")]
++        if let Some(grant_device) = inner.gpu_config.grant_device() {
++            // The queues use this memory already: on failure leave them none.
++            let regions: IoResult<Vec<_>> = mem
++                .memory()
++                .iter()
++                .map(|region| on_grant_device(region, grant_device))
++                .collect();
++            let regranted = regions.and_then(|regions| {
++                GuestMemoryMmap::from_regions(regions).map_err(io::Error::other)
++            });
++            let failed = regranted
++                .as_ref()
++                .err()
++                .map(|e| io::Error::new(e.kind(), e.to_string()));
++            mem.lock().unwrap().replace(regranted.unwrap_or_default());
++            if let Some(e) = failed {
++                return Err(e);
++            }
++        }
++        inner.mem = Some(mem);
+         Ok(())
+     }
+ 
+@@ -787,6 +841,71 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(feature = "xen")]
++    fn with_grant_device() -> Arc<VhostUserGpuBackend> {
++        // TEST DOUBLE of the grant device that the service manager passes.
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .set_grant_device(File::open("/dev/null").unwrap().into())
++            .build()
++            .unwrap();
++        VhostUserGpuBackend::new(config).unwrap()
++    }
++
++    #[test]
++    #[cfg(feature = "xen")]
++    fn grants_are_mapped_through_the_grant_device_from_the_service_manager() {
++        use std::os::unix::fs::MetadataExt as _;
++
++        use vm_memory::GuestAddress;
++
++        let dev = with_grant_device();
++        // TEST DOUBLE of the grant device that comes with the frontend's memory table.
++        let sent = File::open("/dev/zero").unwrap();
++        let grants = MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP;
++        let base = GuestAddress(0x1_0000_0000);
++        let range = MmapRange::new(
++            0x4000,
++            Some(FileOffset::new(sent, 0)),
++            base,
++            grants.bits(),
++            7,
++        );
++        let region = GuestRegionMmap::new(MmapRegion::from_range(range).unwrap(), base).unwrap();
++        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::from_regions(vec![region]).unwrap());
++        dev.update_memory(mem.clone()).unwrap();
++
++        let memory = mem.memory();
++        let region = memory.iter().next().unwrap();
++        let file = region.file_offset().unwrap().file();
++        let passed = File::open("/dev/null").unwrap();
++        assert_eq!(
++            file.metadata().unwrap().rdev(),
++            passed.metadata().unwrap().rdev()
++        );
++        assert_eq!(
++            (
++                region.start_addr(),
++                region.len(),
++                region.xen_mmap_flags(),
++                region.xen_mmap_data()
++            ),
++            (base, 0x4000, grants.bits(), 7)
++        );
++    }
++
++    #[test]
++    #[cfg(feature = "xen")]
++    fn with_the_grant_device_only_grants_are_mapped() {
++        use vm_memory::GuestAddress;
++
++        let dev = with_grant_device();
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let mem = GuestMemoryAtomic::new(mem);
++        assert!(dev.update_memory(mem.clone()).is_err());
++        assert_eq!(mem.memory().num_regions(), 0);
++    }
++
+     #[test]
+     fn backend_requests_wait_for_the_frontends_answer() {
+         let mut frontend = FrontendReqHandler::new(Arc::new(RefusingFrontend)).unwrap();
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 1a6aac1..b921afe 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -12,6 +12,7 @@
+ 
+ pub mod device;
+ pub mod gpu_types;
++pub mod listen_fds;
+ pub mod protocol;
+ pub mod render_node;
+ pub mod renderer;
+@@ -19,12 +20,14 @@ pub mod renderer;
+ use std::{
+     env,
+     fmt::{Display, Formatter},
++    fs::File,
+     io,
+     os::{
+         fd::OwnedFd,
+         linux::net::SocketAddrExt as _,
+         unix::{
+             ffi::OsStrExt as _,
++            fs::FileTypeExt as _,
+             net::{SocketAddr, UnixDatagram},
+         },
+     },
+@@ -130,12 +133,14 @@ fn check_native_only(capset_size: impl Fn(u32) -> u32) -> Result<(), GpuConfigEr
+ pub struct GpuConfig {
+     capset: GpuCapset,
+     gpu_device_fd: Option<OwnedFd>,
++    grant_device: Option<OwnedFd>,
+ }
+ 
+ #[derive(Debug)]
+ pub struct GpuConfigBuilder {
+     capset: Option<GpuCapset>,
+     gpu_device: Option<PathBuf>,
++    grant_device: Option<OwnedFd>,
+     /// Where the render nodes are that the renderer could open.
+     drm_dir: PathBuf,
+ }
+@@ -145,6 +150,7 @@ impl Default for GpuConfigBuilder {
+         Self {
+             capset: None,
+             gpu_device: None,
++            grant_device: None,
+             drm_dir: PathBuf::from(render_node::DRM_DIR),
+         }
+     }
+@@ -161,6 +167,13 @@ impl GpuConfigBuilder {
+         self
+     }
+ 
++    /// The Xen grant device (/dev/xen/gntdev), open already: guest grants are mapped through it
++    /// instead of through the file descriptors that come with the frontend's memory table.
++    pub fn set_grant_device(mut self, grant_device: OwnedFd) -> Self {
++        self.grant_device = Some(grant_device);
++        self
++    }
++
+     pub fn build(self) -> Result<GpuConfig, GpuConfigError> {
+         // There is no default: the server offers only what it is told to.
+         let capset = self
+@@ -189,9 +202,30 @@ impl GpuConfigBuilder {
+             (false, None) => None,
+         };
+ 
++        #[cfg(not(feature = "xen"))]
++        if self.grant_device.is_some() {
++            return Err(GpuConfigError::GrantDeviceWithoutXen);
++        }
++        if let Some(grant_device) = &self.grant_device {
++            let grant_device = File::from(
++                grant_device
++                    .try_clone()
++                    .map_err(GpuConfigError::GrantDevice)?,
++            );
++            if !grant_device
++                .metadata()
++                .map_err(GpuConfigError::GrantDevice)?
++                .file_type()
++                .is_char_device()
++            {
++                return Err(GpuConfigError::GrantDeviceNotADevice);
++            }
++        }
++
+         Ok(GpuConfig {
+             capset,
+             gpu_device_fd,
++            grant_device: self.grant_device,
+         })
+     }
+ }
+@@ -218,6 +252,13 @@ pub enum GpuConfigError {
+     NotARenderNode(PathBuf),
+     #[error("The render node {0} can be opened as well, and virglrenderer could use it")]
+     AnotherRenderNode(PathBuf),
++    #[error("Failed to read the grant device: {0}")]
++    GrantDevice(io::Error),
++    #[error("The grant device is not a character device")]
++    GrantDeviceNotADevice,
++    #[cfg(not(feature = "xen"))]
++    #[error("This build has no Xen support and does not map grants")]
++    GrantDeviceWithoutXen,
+ }
+ 
+ impl GpuConfig {
+@@ -228,6 +269,10 @@ impl GpuConfig {
+     pub fn gpu_device_fd(&self) -> Option<&OwnedFd> {
+         self.gpu_device_fd.as_ref()
+     }
++
++    pub fn grant_device(&self) -> Option<&OwnedFd> {
++        self.grant_device.as_ref()
++    }
+ }
+ 
+ #[derive(Debug, ThisError)]
+diff --git a/vhost-device-gpu/src/listen_fds.rs b/vhost-device-gpu/src/listen_fds.rs
+new file mode 100644
+index 0000000..ea8524d
+--- /dev/null
++++ b/vhost-device-gpu/src/listen_fds.rs
+@@ -0,0 +1,123 @@
++// Copyright 2026 Invisible Things Lab
++//
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++//! File descriptors that the service manager passes with LISTEN_FDS, read as
++//! sd_listen_fds_with_names(3) reads them.
++
++use std::{
++    env,
++    os::fd::{FromRawFd as _, OwnedFd, RawFd},
++    process,
++};
++
++use thiserror::Error as ThisError;
++
++/// The first file descriptor that the service manager passes.
++const LISTEN_FDS_START: RawFd = 3;
++
++#[derive(Debug, ThisError, PartialEq, Eq)]
++pub enum ListenFdsError {
++    #[error("{0} is not valid")]
++    Invalid(&'static str),
++    #[error("The service manager passed file descriptors named {0:?}, not only one named {1}")]
++    Names(Vec<String>, &'static str),
++    #[error("The file descriptor named {0} is not open")]
++    NotOpen(&'static str),
++}
++
++/// The names of the file descriptors that the service manager passed to the process `pid`, given
++/// LISTEN_PID, LISTEN_FDS and LISTEN_FDNAMES. None if it passed none to it.
++fn names(
++    pid: u32,
++    listen_pid: Option<&str>,
++    listen_fds: Option<&str>,
++    listen_fdnames: Option<&str>,
++) -> Result<Option<Vec<String>>, ListenFdsError> {
++    let (Some(listen_pid), Some(listen_fds)) = (listen_pid, listen_fds) else {
++        return Ok(None);
++    };
++    let listen_pid: u32 = listen_pid
++        .parse()
++        .map_err(|_| ListenFdsError::Invalid("LISTEN_PID"))?;
++    if listen_pid != pid {
++        return Ok(None);
++    }
++    let count: RawFd = listen_fds
++        .parse()
++        .ok()
++        .filter(|count| (1..=RawFd::MAX - LISTEN_FDS_START).contains(count))
++        .ok_or(ListenFdsError::Invalid("LISTEN_FDS"))?;
++    let names: Vec<String> = match listen_fdnames {
++        Some(names) => names.split(':').map(str::to_owned).collect(),
++        None => vec!["unknown".to_owned(); usize::try_from(count).unwrap_or_default()],
++    };
++    if usize::try_from(count) != Ok(names.len()) {
++        return Err(ListenFdsError::Invalid("LISTEN_FDNAMES"));
++    }
++    Ok(Some(names))
++}
++
++/// Takes the file descriptor named `name`, the only one that the service manager may pass to
++/// this process. None if it passed none.
++pub fn take(name: &'static str) -> Result<Option<OwnedFd>, ListenFdsError> {
++    let var = |key: &'static str| match env::var(key) {
++        Ok(value) => Ok(Some(value)),
++        Err(env::VarError::NotPresent) => Ok(None),
++        Err(env::VarError::NotUnicode(_)) => Err(ListenFdsError::Invalid(key)),
++    };
++    let Some(names) = names(
++        process::id(),
++        var("LISTEN_PID")?.as_deref(),
++        var("LISTEN_FDS")?.as_deref(),
++        var("LISTEN_FDNAMES")?.as_deref(),
++    )?
++    else {
++        return Ok(None);
++    };
++    if names != [name] {
++        return Err(ListenFdsError::Names(names, name));
++    }
++    // SAFETY: fcntl() only sets the close-on-exec flag of a file descriptor of this process.
++    if unsafe { libc::fcntl(LISTEN_FDS_START, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
++        return Err(ListenFdsError::NotOpen(name));
++    }
++    // SAFETY: the service manager passed this open file descriptor, and nothing else owns it.
++    Ok(Some(unsafe { OwnedFd::from_raw_fd(LISTEN_FDS_START) }))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn names_of_the_passed_file_descriptors() {
++        let names_for_42 = |pid, fds, fdnames| names(42, pid, fds, fdnames);
++        assert_eq!(names_for_42(None, Some("1"), Some("gntdev")), Ok(None));
++        assert_eq!(
++            names_for_42(Some("41"), Some("1"), Some("gntdev")),
++            Ok(None)
++        );
++        assert_eq!(names_for_42(Some("42"), None, Some("gntdev")), Ok(None));
++        assert_eq!(
++            names_for_42(Some("42"), Some("2"), Some("xenbus:gntdev")),
++            Ok(Some(vec!["xenbus".to_owned(), "gntdev".to_owned()]))
++        );
++        assert_eq!(
++            names_for_42(Some("42"), Some("1"), None),
++            Ok(Some(vec!["unknown".to_owned()]))
++        );
++        for (pid, fds, fdnames) in [
++            ("forty-two", "1", "gntdev"),
++            ("42", "0", ""),
++            ("42", "-1", "gntdev"),
++            ("42", "2", "gntdev"),
++            ("42", "1", "xenbus:gntdev"),
++        ] {
++            assert!(
++                names_for_42(Some(pid), Some(fds), Some(fdnames)).is_err(),
++                "{pid} {fds} {fdnames}"
++            );
++        }
++    }
++}
+diff --git a/vhost-device-gpu/src/main.rs b/vhost-device-gpu/src/main.rs
+index 2c94429..8259c0a 100644
+--- a/vhost-device-gpu/src/main.rs
++++ b/vhost-device-gpu/src/main.rs
+@@ -5,11 +5,13 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
+ 
+-use std::{path::PathBuf, process::exit};
++use std::{os::fd::OwnedFd, path::PathBuf, process::exit};
+ 
+ use clap::{Parser, ValueEnum};
+ use log::error;
+-use qubes_virtgpu_host::{start_backend, GpuCapset, GpuConfig, GpuConfigBuilder, GpuConfigError};
++use qubes_virtgpu_host::{
++    listen_fds, start_backend, GpuCapset, GpuConfig, GpuConfigBuilder, GpuConfigError,
++};
+ 
+ #[derive(ValueEnum, Debug, Copy, Clone, Eq, PartialEq)]
+ #[repr(u64)]
+@@ -59,7 +61,10 @@ pub struct GpuFlagsArgs {
+     pub gpu_device: Option<PathBuf>,
+ }
+ 
+-pub fn config_from_args(args: GpuArgs) -> Result<(PathBuf, GpuConfig), GpuConfigError> {
++pub fn config_from_args(
++    args: GpuArgs,
++    grant_device: Option<OwnedFd>,
++) -> Result<(PathBuf, GpuConfig), GpuConfigError> {
+     let gpu_device = args.flags.gpu_device.clone();
+ 
+     let capset = args.capset.map(capset_names_into_capset);
+@@ -73,6 +78,10 @@ pub fn config_from_args(args: GpuArgs) -> Result<(PathBuf, GpuConfig), GpuConfig
+         builder = builder.set_gpu_device(gpu_device);
+     }
+ 
++    if let Some(grant_device) = grant_device {
++        builder = builder.set_grant_device(grant_device);
++    }
++
+     let config = builder.build()?;
+     Ok((args.socket_path, config))
+ }
+@@ -82,7 +91,16 @@ pub fn main() {
+ 
+     let args = GpuArgs::parse();
+ 
+-    let (socket_path, config) = match config_from_args(args) {
++    // Under systemd the grant device comes open, as LISTEN_FDNAMES=gntdev.
++    let grant_device = match listen_fds::take("gntdev") {
++        Ok(grant_device) => grant_device,
++        Err(e) => {
++            error!("{e}");
++            exit(1);
++        }
++    };
++
++    let (socket_path, config) = match config_from_args(args, grant_device) {
+         Ok(config) => config,
+         Err(e) => {
+             error!("{e}");
+diff --git a/vhost-device-gpu/tests/startup.rs b/vhost-device-gpu/tests/startup.rs
+index e42d547..965ec07 100644
+--- a/vhost-device-gpu/tests/startup.rs
++++ b/vhost-device-gpu/tests/startup.rs
+@@ -108,16 +108,26 @@ fn notify_socket(address: &SocketAddr) -> UnixDatagram {
+     socket
+ }
+ 
+-/// Starts a cross-domain server whose NOTIFY_SOCKET is `notify`, waits for its first message and
+-/// tries to connect to the server right then. Returns the message and the connection.
++/// The cross-domain server, started with the file descriptor 3 open on /dev/null, a TEST DOUBLE of
++/// the grant device, which it gets as systemd passes it: LISTEN_PID, LISTEN_FDS=1 and
++/// LISTEN_FDNAMES=`name`.
++fn with_passed_fd(name: &str, socket: &Path) -> Command {
++    let script = "exec 3</dev/null; export LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=$1; \
++                  exec \"$0\" --socket-path \"$2\" --capset cross-domain";
++    let mut command = Command::new("sh");
++    command.args(["-c", script, SERVER, name]).arg(socket);
++    command
++}
++
++/// Starts `command`, a server on `socket` whose NOTIFY_SOCKET is `notify`, waits for its first
++/// message and tries to connect to it right then. Returns the message and the connection.
+ fn ready(
++    mut command: Command,
++    socket: &Path,
+     notify: &str,
+     notify_socket: &UnixDatagram,
+ ) -> (io::Result<Vec<u8>>, io::Result<UnixStream>) {
+-    let dir = tempfile::tempdir().unwrap();
+-    let socket = dir.path().join("gpu.sock");
+-    let mut child = server(&socket)
+-        .args(["--capset", "cross-domain"])
++    let mut child = command
+         .env("NOTIFY_SOCKET", notify)
+         .stdin(Stdio::null())
+         .stdout(Stdio::null())
+@@ -128,7 +138,7 @@ fn ready(
+     let message = notify_socket
+         .recv(&mut message)
+         .map(|len| message[..len].to_vec());
+-    let connected = UnixStream::connect(&socket);
++    let connected = UnixStream::connect(socket);
+     child.kill().unwrap();
+     child.wait().unwrap();
+     (message, connected)
+@@ -139,16 +149,23 @@ fn ready_once_the_socket_accepts_connections() {
+     let dir = tempfile::tempdir().unwrap();
+     let path = dir.path().join("notify");
+     let notify = notify_socket(&SocketAddr::from_pathname(&path).unwrap());
+-    let (message, connected) = ready(path.to_str().unwrap(), &notify);
++    let socket = dir.path().join("gpu.sock");
++    let mut command = server(&socket);
++    command.args(["--capset", "cross-domain"]);
++    let (message, connected) = ready(command, &socket, path.to_str().unwrap(), &notify);
+     assert_eq!(message.unwrap(), b"READY=1");
+     connected.unwrap();
+ }
+ 
+ #[test]
+ fn ready_through_an_abstract_notification_socket() {
++    let dir = tempfile::tempdir().unwrap();
+     let name = format!("qubes-virtgpu-host-test-{}", std::process::id());
+     let notify = notify_socket(&SocketAddr::from_abstract_name(&name).unwrap());
+-    let (message, connected) = ready(&format!("@{name}"), &notify);
++    let socket = dir.path().join("gpu.sock");
++    let mut command = server(&socket);
++    command.args(["--capset", "cross-domain"]);
++    let (message, connected) = ready(command, &socket, &format!("@{name}"), &notify);
+     assert_eq!(message.unwrap(), b"READY=1");
+     connected.unwrap();
+ }
+@@ -168,3 +185,25 @@ fn a_server_that_cannot_listen_is_never_ready() {
+     let nothing = notify.recv(&mut [0; 64]).unwrap_err();
+     assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
+ }
++
++#[test]
++#[cfg(feature = "xen")]
++fn takes_the_grant_device_that_systemd_passes() {
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("notify");
++    let notify = notify_socket(&SocketAddr::from_pathname(&path).unwrap());
++    let socket = dir.path().join("gpu.sock");
++    let command = with_passed_fd("gntdev", &socket);
++    let (message, connected) = ready(command, &socket, path.to_str().unwrap(), &notify);
++    assert_eq!(message.unwrap(), b"READY=1");
++    connected.unwrap();
++}
++
++#[test]
++fn refuses_passed_file_descriptors_without_the_grant_device() {
++    let dir = tempfile::tempdir().unwrap();
++    let socket = dir.path().join("gpu.sock");
++    let run = run(&mut with_passed_fd("xenbus", &socket));
++    assert_eq!(run.code, Some(1), "{}", run.stderr);
++    assert!(!socket.exists());
++}
+-- 
+2.47.3
+

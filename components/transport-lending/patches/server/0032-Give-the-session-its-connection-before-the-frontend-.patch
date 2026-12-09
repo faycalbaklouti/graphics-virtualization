@@ -1,0 +1,48 @@
+From 626e2ee7f7ccd8705a2814601a2cefc928a2fc52 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:47:53 +0000
+Subject: [PATCH 32/35] Give the session its connection before the frontend
+ connects
+
+The session got its shutdown handle only after vhost-user-backend had
+started handling the requests of the connection. A reset that failed in
+that window could not close the connection, and vhost-user-backend
+acknowledged it.
+
+vhost-user-backend now hands out the shutdown handle before start():
+take it before listening, so that the session can end the connection
+from the first request on.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/lib.rs | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index b3f056c..d79ede4 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -340,15 +340,17 @@ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartE
+         .start_renderer()
+         .map_err(StartError::CouldNotStartRenderer)?;
+ 
++    // Before the connection is made: the session can end it from its first request on, so that a
++    // reset that fails then is not acknowledged.
++    if let Some(connection) = daemon.shutdown_handle() {
++        backend.set_connection(connection);
++    }
+     let mut listener = Listener::new(socket_path, true).map_err(StartError::CouldNotListen)?;
+     // Only now can a frontend connect.
+     notify_ready().map_err(StartError::CouldNotNotify)?;
+     daemon
+         .start(&mut listener)
+         .map_err(StartError::ServeFailed)?;
+-    if let Some(connection) = daemon.shutdown_handle() {
+-        backend.set_connection(connection);
+-    }
+     let result = daemon.wait();
+     backend.stop_workers();
+     if let Some(why) = backend.session_end() {
+-- 
+2.47.3
+

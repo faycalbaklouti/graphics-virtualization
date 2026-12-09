@@ -1,0 +1,247 @@
+## date: 2026-12-09T16:42:45Z
+## cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/transport/frontend
+## env: CARGO_TARGET_DIR=/srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r6-final-target RUSTFLAGS=
+## command: cargo test --offline --locked -p xen-vhost-frontend -p vhost-user-frontend -p xen-store
+   Compiling libc v0.2.186
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.45
+   Compiling unicode-ident v1.0.24
+   Compiling cfg-if v1.0.4
+   Compiling bitflags v1.3.2
+   Compiling autocfg v1.5.0
+   Compiling rustversion v1.0.22
+   Compiling thiserror v2.0.21
+   Compiling getrandom v0.4.2
+   Compiling rand_core v0.10.1
+   Compiling bitflags v2.11.1
+   Compiling cpufeatures v0.3.0
+   Compiling memoffset v0.6.5
+   Compiling chacha20 v0.10.0
+   Compiling log v0.4.29
+   Compiling utf8parse v0.2.2
+   Compiling memchr v2.8.0
+   Compiling anstyle-parse v1.0.0
+   Compiling arc-swap v1.9.1
+   Compiling anstyle v1.0.14
+   Compiling syn v3.0.10
+   Compiling syn v2.0.117
+   Compiling colorchoice v1.0.5
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling semver v1.0.28
+   Compiling virtio-bindings v0.2.7
+   Compiling aho-corasick v1.1.4
+   Compiling regex-syntax v0.8.10
+   Compiling anstyle-query v1.1.5
+   Compiling xen-bindings v0.1.0 (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/rust-vmm-xen/xen-bindings)
+   Compiling vmm-sys-util v0.15.0
+   Compiling rand v0.10.1
+   Compiling regex-automata v0.4.14
+   Compiling uuid v1.23.1
+   Compiling thiserror-impl v2.0.21
+   Compiling nix v0.24.3
+   Compiling epoll v4.4.0
+   Compiling seccompiler v0.2.0
+   Compiling anstream v1.0.0
+   Compiling rustc_version v0.4.1
+   Compiling memoffset v0.9.1
+   Compiling field-offset v0.3.6
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling vm-memory v0.18.0
+   Compiling strsim v0.11.1
+   Compiling thiserror v1.0.69
+   Compiling clap_derive v4.6.1
+   Compiling clap_builder v4.6.0
+   Compiling thiserror-impl v1.0.69
+   Compiling vhost v0.17.0
+   Compiling virtio-queue v0.18.0
+   Compiling regex v1.12.3
+   Compiling vhost-user-frontend v0.1.0 (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/vhost/crates/vhost-user-frontend)
+warning: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor
+  --> /srv/qubes-lab/runs/lending.QfgOPc8i/transport/vhost/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs:29:26
+   |
+29 | use virtio_queue::{desc::Descriptor, Queue, QueueT};
+   |                          ^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor
+   --> /srv/qubes-lab/runs/lending.QfgOPc8i/transport/vhost/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs:374:55
+    |
+374 |                     actual_size * std::mem::size_of::<Descriptor>(),
+    |                                                       ^^^^^^^^^^
+
+   Compiling env_filter v1.0.1
+   Compiling xen-store v0.1.0 (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/rust-vmm-xen/xen-store)
+   Compiling jiff v0.2.24
+   Compiling clap v4.6.1
+   Compiling xen-ioctls v0.1.0 (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/rust-vmm-xen/xen-ioctls)
+   Compiling lazy_static v1.5.0
+warning: unused variable: `level`
+   --> /srv/qubes-lab/runs/lending.QfgOPc8i/transport/rust-vmm-xen/xen-ioctls/src/xdm/xdm.rs:269:9
+    |
+269 |         level: u8,
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_level`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `xen-ioctls` (lib) generated 1 warning (run `cargo fix --lib -p xen-ioctls` to apply 1 suggestion)
+warning: `vhost-user-frontend` (lib) generated 2 warnings
+warning: `vhost-user-frontend` (lib test) generated 2 warnings (2 duplicates)
+   Compiling env_logger v0.11.10
+   Compiling xen-vhost-frontend v0.1.0 (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/frontend)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.18s
+     Running unittests src/lib.rs (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r6-final-target/debug/build/vhost-user-frontend/5b5fc6d9482e50c1/out/vhost_user_frontend-5b5fc6d9482e50c1)
+
+running 24 tests
+test generic::tests::a_device_that_was_never_activated_can_be_reset ... ok
+test generic::tests::configuration_that_cannot_be_read_reads_zero ... ok
+test generic::tests::shared_memory_requests_need_reply_ack ... ok
+test generic::tests::a_reset_waits_for_the_thread_of_the_activation ... ok
+test generic::tests::an_activation_that_fails_leaves_none_of_the_guests_memory_mapped ... ok
+test generic::tests::a_device_whose_backend_is_gone_connects_again_when_asked ... ok
+test vhost_user::tests::a_backend_that_breaks_or_ends_its_request_channel_loses_its_connection ... ok
+test generic::tests::an_active_device_is_not_activated_again ... ok
+test vhost_user::vu_common_ctrl::tests::a_closed_connection_is_seen ... ok
+test vhost_user::tests::a_wakeup_without_a_request_reads_nothing ... ok
+test vhost_user::tests::a_request_that_vhost_refuses_is_answered_and_the_channel_still_works ... ok
+test vhost_user::tests::a_request_the_handler_refuses_is_answered_with_its_error ... ok
+test vhost_user::tests::a_backend_that_goes_away_makes_the_device_need_a_reset_before_its_requests_are_undone ... ok
+test vhost_user::tests::malformed_requests_are_taken_off_whole_and_answered ... ok
+test vhost_user::tests::an_oversized_or_cut_request_ends_the_channel ... ok
+test vhost_user::vu_common_ctrl::tests::a_connection_is_owned_once ... ok
+test vhost_user::tests::a_hang_up_after_the_kill_event_is_not_a_lost_backend ... ok
+test vhost_user::tests::each_request_channel_starts_with_a_reset_and_new_sockets ... ok
+test generic::tests::dropping_an_active_device_ends_its_thread_and_unmaps_the_guests_memory ... ok
+test vhost_user::vu_common_ctrl::tests::a_reset_stops_the_rings_and_then_resets_the_device ... ok
+test vhost_user::vu_common_ctrl::tests::a_reconnected_backend_must_offer_what_was_acked ... ok
+test vhost_user::tests::shutting_a_connection_down_closes_no_descriptor ... ok
+test generic::tests::a_reset_ends_the_process_when_the_thread_of_the_activation_does_not_end ... ok
+test vhost_user::vu_common_ctrl::tests::a_backend_that_does_not_answer_in_time_loses_its_connection ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.00s
+
+     Running unittests src/lib.rs (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r6-final-target/debug/build/xen-store/4dd7723ca2d21d5d/out/xen_store-4dd7723ca2d21d5d)
+
+running 6 tests
+test xs::tests::callers_wake_up_when_the_connection_ends ... ok
+test xs::tests::shutdown_ends_the_connection_for_every_waiter ... ok
+test xs::tests::watches_are_removed_by_path_and_token ... ok
+test xs::tests::errors_name_the_errno_that_xen_store_replied ... ok
+test xs::tests::transactions_carry_their_id_and_report_conflicts ... ok
+test xs::tests::every_waiter_gets_an_error_once_the_connection_ended ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r6-final-target/debug/build/xen-vhost-frontend/34f74a9df1c7301d/out/xen_vhost_frontend-34f74a9df1c7301d)
+
+running 92 tests
+test device::tests::foreign_mappings_are_refused_for_devices_that_lend ... ok
+test device::tests::legacy_sockets_follow_discovery_order ... ok
+test guest::tests::an_access_that_fails_is_answered ... ok
+test device::tests::foreign_mappings_are_refused_in_single_domain_mode ... ok
+test files::tests::files_are_numbered_from_3_in_the_order_of_their_names ... ok
+test files::tests::the_files_of_another_process_are_not_taken ... ok
+test lend_uapi::tests::delete_names_only_the_slot ... ok
+test interrupt::tests::signals_before_start_are_one_notification ... ok
+test interrupt::tests::a_drained_call_eventfd_does_not_block ... ok
+test files::tests::the_frontend_uses_the_files_that_it_was_passed ... ok
+test files::tests::every_file_must_be_passed_once_and_be_what_it_is_named ... ok
+test files::tests::a_descriptor_that_is_not_open_makes_the_frontend_take_none ... ok
+test device::tests::per_domain_sockets_survive_re_adding ... ok
+test frontend::tests::removing_a_device_that_was_not_set_up_keeps_the_frontend_usable ... ok
+test device::tests::per_domain_sockets_ignore_concurrent_discovery_order ... ok
+test mmio::tests::a_device_that_lends_needs_a_backend_that_can_reset_its_device ... ok
+test interrupt::tests::drop_stops_forwarding_and_releases_notify ... ok
+test interrupt::tests::notifies_once_per_signal ... ok
+test mmio::tests::an_activation_that_cannot_map_each_ring_leaves_none_of_them_mapped ... ok
+test mmio::tests::a_device_is_set_up_and_lends_as_a_linux_driver_drives_it ... ok
+test mmio::tests::an_activation_whose_deadline_thread_cannot_start_leaves_none_of_the_guests_pages_mapped ... ok
+test mmio::tests::an_activation_whose_thread_cannot_start_leaves_nothing_of_it_set_up ... ok
+test mmio::tests::a_reset_takes_everything_back_and_the_device_works_again_on_the_same_connection ... ok
+test mmio::tests::configuration_that_cannot_be_read_reads_zero ... ok
+test mmio::tests::driver_features_above_bit_63_are_ignored ... ok
+test mmio::tests::driver_features_replace_the_selected_word ... ok
+test mmio::tests::a_backend_that_went_away_makes_the_device_need_a_reset ... ok
+test mmio::tests::a_backend_that_goes_away_makes_the_device_need_a_reset_before_what_was_lent_is_taken_back ... ok
+test mmio::tests::a_teardown_unmaps_the_guests_pages ... ok
+test mmio::tests::lending_needs_the_backend_to_acknowledge_each_request ... ok
+test mmio::tests::features_that_the_backend_refuses_leave_features_ok_clear ... ok
+test mmio::tests::a_teardown_ends_a_request_that_the_backend_left_half_sent ... ok
+test mmio::tests::clearing_features_ok_or_driver_ok_makes_the_device_need_a_reset_and_changes_nothing_else ... ok
+test mmio::tests::registers_of_a_missing_queue_read_zero_and_ignore_writes ... ok
+test mmio::tests::rings_that_share_pages_are_mapped_once_and_the_window_once ... ok
+test mmio::tests::shm_registers_describe_only_regions_that_exist ... ok
+test mmio::tests::queues_that_the_guest_sets_up_wrong_are_refused ... ok
+test mmio::tests::status_bits_are_only_added ... ok
+test mmio::tests::a_backend_that_goes_away_leaves_none_of_the_guests_pages_mapped ... ok
+test mmio::tests::driver_ok_shows_whether_the_device_starts_or_not ... ok
+test mmio::tests::queues_set_up_out_of_order_make_the_device_need_a_reset ... ok
+test mmio::tests::a_reset_ends_a_request_that_the_backend_left_half_sent ... ok
+test mmio::tests::queue_ready_belongs_to_the_selected_queue ... ok
+test mmio::tests::a_frontend_that_loses_xen_store_ends_the_activations_of_its_devices ... ok
+test mmio::tests::a_reset_unmaps_the_guests_pages_until_the_device_is_set_up_again ... ok
+test mmio::tests::taking_one_queue_down_leaves_the_others_as_they_are ... ok
+test mmio::tests::the_device_starts_when_the_driver_sets_driver_ok ... ok
+test mmio::tests::the_backend_gets_its_request_channel_before_any_ring_is_enabled ... ok
+test mmio::tests::dropping_an_active_device_ends_its_activation ... ok
+test mmio::tests::the_driver_acknowledges_an_interrupt_also_while_the_device_needs_a_reset ... ok
+test mmio::tests::userspace_queue_notify_kicks_only_the_named_queue ... ok
+test shmem::tests::dropping_the_handler_takes_every_slot_back ... ok
+test shmem::tests::open_lends_exactly_the_window ... ok
+test shmem::tests::layout_places_regions_on_2_mib_boundaries_and_refuses_misfits ... ok
+test shmem::tests::close_takes_every_slot_back_and_lends_nothing_more ... ok
+test shmem::tests::refused_requests_lend_and_map_nothing ... ok
+test shmem::tests::unmap_requests_must_match_a_lent_buffer ... ok
+test shmem::tests::reset_takes_every_slot_back ... ok
+test shmem::tests::a_refused_slot_leaves_nothing_mapped ... ok
+test shmem::tests::stop_takes_every_slot_back_and_lends_nothing_until_start ... ok
+test shmem::tests::a_slot_that_cannot_be_deleted_stays_mapped ... ok
+test shmem::tests::window_needs_both_keys_with_page_aligned_values ... ok
+test shmem::tests::without_lending_there_is_no_handler ... ok
+test tests::readiness_reaches_a_socket_path ... ok
+test tests::readiness_reaches_an_abstract_socket ... ok
+test shmem::tests::unmap_takes_the_slot_back_before_unmapping ... ok
+test mmio::tests::a_backend_that_breaks_or_ends_its_request_channel_is_connected_again_at_the_next_reset ... ok
+test xs::tests::a_state_change_that_conflicts_is_tried_again ... ok
+test xs::tests::a_user_that_comes_after_the_connection_ended_learns_it_at_once ... ok
+test shmem::tests::map_lends_one_slot_for_exactly_the_requested_pages ... ok
+test mmio::tests::an_activation_that_the_backend_refuses_leaves_none_of_the_guests_pages_mapped ... ok
+test shmem::tests::read_only_maps_lend_read_only_pages ... ok
+test xs::tests::a_watch_under_a_watched_path_shares_that_watch_while_it_is_used ... ok
+test tests::a_confined_frontend_uses_only_the_paths_of_its_domain ... ok
+test xs::tests::state_switches_never_overwrite_the_toolstack_or_recreate_a_directory ... ok
+test xs::tests::a_device_connects_once_the_guest_initialised_its_end ... ok
+test xs::tests::a_user_that_goes_away_does_not_wait_on_a_half_closed_connection ... ok
+test tests::removing_the_directory_of_the_domain_tears_everything_down_and_ends ... ok
+test xs::tests::watch_events_name_a_domain_a_device_or_its_state ... ok
+test tests::every_device_is_ready_on_the_host_side_while_the_guest_is_paused ... ok
+test xs::tests::waiting_for_the_guest_ends_when_the_device_is_removed_or_the_guest_closes ... ok
+test xs::tests::the_connection_ends_with_its_last_user ... ok
+test xs::tests::waiting_for_the_guest_ends_when_the_toolstack_closes_the_device ... ok
+test xs::tests::the_users_of_a_connection_open_their_transactions_in_turn ... ok
+test tests::closing_a_device_whose_guest_never_connected_closes_it ... ok
+test xs::tests::handles_that_share_the_connection_get_the_events_of_their_own_watches ... ok
+test tests::eight_devices_wait_for_their_guest_within_the_watch_limit_of_the_filter ... ok
+test xs::tests::a_refused_watch_leaves_no_path_behind ... ok
+test mmio::tests::a_backend_that_comes_back_gets_the_device_only_once_the_driver_reset_it ... ok
+test mmio::tests::a_thread_that_does_not_end_after_a_reset_ends_the_frontend ... ok
+test mmio::tests::a_backend_that_stops_answering_lets_the_device_be_torn_down ... ok
+test mmio::tests::a_backend_that_stops_in_the_middle_of_a_request_of_its_own_loses_its_connection ... ok
+
+test result: ok. 92 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.11s
+
+   Doc-tests vhost_user_frontend
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests xen_store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## exit status: 0
+

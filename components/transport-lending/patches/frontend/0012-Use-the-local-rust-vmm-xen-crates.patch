@@ -1,0 +1,60 @@
+From a5f6823b20c8446bb5ff1771b2a67f8db8a16953 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:20:40 +0000
+Subject: [PATCH 12/43] Use the local rust-vmm-xen crates
+
+The frontend needs Xen Store transactions and handles on device files
+that it did not open itself, which the rust-vmm-xen virtio-pvh branch
+does not have yet. Build xen-ioctls, xen-store and xen-bindings from a
+rust-vmm-xen tree next to the frontend, which carries them on top of
+virtio-pvh 008c3b6f42c5.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.lock | 3 ---
+ Cargo.toml | 6 +++---
+ 2 files changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 40c2b7f..395adf6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -896,12 +896,10 @@ dependencies = [
+ [[package]]
+ name = "xen-bindings"
+ version = "0.1.0"
+-source = "git+https://github.com/QubesOS/rust-vmm-xen?branch=virtio-pvh#008c3b6f42c5dd341bb44757dead0739f5f43b42"
+ 
+ [[package]]
+ name = "xen-ioctls"
+ version = "0.1.0"
+-source = "git+https://github.com/QubesOS/rust-vmm-xen?branch=virtio-pvh#008c3b6f42c5dd341bb44757dead0739f5f43b42"
+ dependencies = [
+  "cfg-if",
+  "libc",
+@@ -912,7 +910,6 @@ dependencies = [
+ [[package]]
+ name = "xen-store"
+ version = "0.1.0"
+-source = "git+https://github.com/QubesOS/rust-vmm-xen?branch=virtio-pvh#008c3b6f42c5dd341bb44757dead0739f5f43b42"
+ dependencies = [
+  "libc",
+  "nix",
+diff --git a/Cargo.toml b/Cargo.toml
+index 5a4eb7d..62de553 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -26,7 +26,7 @@ vmm-sys-util = "^0.15"
+ # xen-ioctls = { path = "../xen-sys/xen-ioctls" }
+ # xen-store = { path = "../xen-sys/xen-store" }
+ # xen-bindings = { path = "../xen-sys/xen-bindings" }
+-xen-ioctls = { git = "https://github.com/QubesOS/rust-vmm-xen", branch = "virtio-pvh" }
+-xen-store = { git = "https://github.com/QubesOS/rust-vmm-xen", branch = "virtio-pvh" }
+-xen-bindings = { git = "https://github.com/QubesOS/rust-vmm-xen", branch = "virtio-pvh" }
++xen-ioctls = { path = "../rust-vmm-xen/xen-ioctls" }
++xen-store = { path = "../rust-vmm-xen/xen-store" }
++xen-bindings = { path = "../rust-vmm-xen/xen-bindings" }
+ env_logger = "0.11.8"
+-- 
+2.47.3
+

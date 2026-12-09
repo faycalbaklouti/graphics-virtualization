@@ -1,0 +1,230 @@
+From 6643b4842ece870df9d9a45035ffc35758973154 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:04:43 +0000
+Subject: [PATCH 18/35] Refuse guest memory other than grants before mapping
+ any of it
+
+With the grant device that the service manager passes, the server let
+vhost-user-backend map every region of a memory table through the file
+that the frontend sent with it, and only then, in update_memory(),
+refused anything but Xen grants and mapped the grants again through its
+own grant device. By then the frontend's files had been mapped, and the
+queues could use them: a plain file or a foreign-mapping device as guest
+memory, or grants through the frontend's grant device.
+
+Choose the file in vhost-user-backend's new memory_region_file() hook,
+which runs before any region of a request is mapped: a Xen grant region
+is mapped through the server's grant device, and any other region
+refuses the whole request. update_memory() no longer maps anything
+again.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs | 139 +++++++++++++--------------------
+ 1 file changed, 54 insertions(+), 85 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 08c6ed6..29551a5 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -37,6 +37,8 @@ macro_rules! handle_adapter {
+     }};
+ }
+ 
++#[cfg(feature = "xen")]
++use std::fs::File;
+ use std::{
+     cell::RefCell,
+     io::{self, Result as IoResult},
+@@ -52,7 +54,7 @@ use std::{
+     time::Duration,
+ };
+ #[cfg(feature = "xen")]
+-use std::{fs::File, os::fd::OwnedFd};
++use vhost::vhost_user::message::VhostUserMemoryRegion;
+ 
+ use log::{debug, info, trace, warn};
+ use rutabaga_gfx::RutabagaFence;
+@@ -74,12 +76,9 @@ use virtio_bindings::{
+     virtio_gpu::{VIRTIO_GPU_F_CONTEXT_INIT, VIRTIO_GPU_F_RESOURCE_BLOB, VIRTIO_GPU_F_VIRGL},
+ };
+ use virtio_queue::{QueueOwnedT, Reader, Writer};
+-use vm_memory::{ByteValued, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap, Le32};
+ #[cfg(feature = "xen")]
+-use vm_memory::{
+-    FileOffset, GuestMemoryBackend as _, GuestMemoryRegion as _, GuestRegionMmap, MmapRange,
+-    MmapRegion, MmapXenFlags,
+-};
++use vm_memory::MmapXenFlags;
++use vm_memory::{ByteValued, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap, Le32};
+ use vmm_sys_util::{
+     epoll::EventSet,
+     event::{new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier},
+@@ -714,32 +713,6 @@ impl VhostUserGpuBackendInner {
+     }
+ }
+ 
+-/// The Xen grant region `region`, with its grants mapped through `grant_device` instead of the
+-/// file descriptor that came with it. Any other region is refused.
+-#[cfg(feature = "xen")]
+-fn on_grant_device(region: &GuestRegionMmap, grant_device: &OwnedFd) -> IoResult<GuestRegionMmap> {
+-    if region.xen_mmap_flags() & MmapXenFlags::GRANT.bits() == 0 {
+-        return Err(io::Error::new(
+-            io::ErrorKind::InvalidInput,
+-            "Only Xen grant regions are mapped through the grant device",
+-        ));
+-    }
+-    let start = region.file_offset().map_or(0, FileOffset::start);
+-    let range = MmapRange::new(
+-        usize::try_from(region.len()).map_err(io::Error::other)?,
+-        Some(FileOffset::new(
+-            File::from(grant_device.try_clone()?),
+-            start,
+-        )),
+-        region.start_addr(),
+-        region.xen_mmap_flags(),
+-        region.xen_mmap_data(),
+-    );
+-    let mapping = MmapRegion::from_range(range).map_err(io::Error::other)?;
+-    GuestRegionMmap::new(mapping, region.start_addr())
+-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid region"))
+-}
+-
+ /// `VhostUserBackend` trait methods
+ impl VhostUserBackend for VhostUserGpuBackend {
+     type Vring = VringRwLock;
+@@ -791,28 +764,26 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         debug!("Event idx set to: {enabled}");
+     }
+ 
++    /// With the grant device that the service manager passed, a Xen grant region is mapped through
++    /// that device, and any other region is refused, before anything is mapped. Without it, regions
++    /// are mapped through the frontend's files.
++    #[cfg(feature = "xen")]
++    fn memory_region_file(&self, region: &VhostUserMemoryRegion, file: File) -> IoResult<File> {
++        let Some(grant_device) = self.gpu_config.grant_device() else {
++            return Ok(file);
++        };
++        let flags = region.xen_mmap_flags & !MmapXenFlags::NO_ADVANCE_MAP.bits();
++        if flags != MmapXenFlags::GRANT.bits() {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "Only Xen grant regions are mapped through the grant device",
++            ));
++        }
++        Ok(File::from(grant_device.try_clone()?))
++    }
++
+     fn update_memory(&self, mem: GuestMemoryAtomic<GuestMemoryMmap>) -> IoResult<()> {
+         debug!("Update memory called");
+-        #[cfg(feature = "xen")]
+-        if let Some(grant_device) = self.gpu_config.grant_device() {
+-            // The queues use this memory already: on failure leave them none.
+-            let regions: IoResult<Vec<_>> = mem
+-                .memory()
+-                .iter()
+-                .map(|region| on_grant_device(region, grant_device))
+-                .collect();
+-            let regranted = regions.and_then(|regions| {
+-                GuestMemoryMmap::from_regions(regions).map_err(io::Error::other)
+-            });
+-            let failed = regranted
+-                .as_ref()
+-                .err()
+-                .map(|e| io::Error::new(e.kind(), e.to_string()));
+-            mem.lock().unwrap().replace(regranted.unwrap_or_default());
+-            if let Some(e) = failed {
+-                return Err(e);
+-            }
+-        }
+         self.inner.lock().unwrap().mem = Some(mem);
+         Ok(())
+     }
+@@ -969,53 +940,51 @@ mod tests {
+     fn grants_are_mapped_through_the_grant_device_from_the_service_manager() {
+         use std::os::unix::fs::MetadataExt as _;
+ 
+-        use vm_memory::GuestAddress;
+-
+         let dev = with_grant_device();
++        let grants = (MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP).bits();
++        let region =
++            VhostUserMemoryRegion::with_xen(0x1_0000_0000, 0x4000, 0x1_0000_0000, 0, grants, 7);
+         // TEST DOUBLE of the grant device that comes with the frontend's memory table.
+         let sent = File::open("/dev/zero").unwrap();
+-        let grants = MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP;
+-        let base = GuestAddress(0x1_0000_0000);
+-        let range = MmapRange::new(
+-            0x4000,
+-            Some(FileOffset::new(sent, 0)),
+-            base,
+-            grants.bits(),
+-            7,
+-        );
+-        let region = GuestRegionMmap::new(MmapRegion::from_range(range).unwrap(), base).unwrap();
+-        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::from_regions(vec![region]).unwrap());
+-        dev.update_memory(mem.clone()).unwrap();
+-
+-        let memory = mem.memory();
+-        let region = memory.iter().next().unwrap();
+-        let file = region.file_offset().unwrap().file();
++        let file = dev.memory_region_file(&region, sent).unwrap();
+         let passed = File::open("/dev/null").unwrap();
+         assert_eq!(
+             file.metadata().unwrap().rdev(),
+             passed.metadata().unwrap().rdev()
+         );
+-        assert_eq!(
+-            (
+-                region.start_addr(),
+-                region.len(),
+-                region.xen_mmap_flags(),
+-                region.xen_mmap_data()
+-            ),
+-            (base, 0x4000, grants.bits(), 7)
+-        );
+     }
+ 
+     #[test]
+     #[cfg(feature = "xen")]
+     fn with_the_grant_device_only_grants_are_mapped() {
+-        use vm_memory::GuestAddress;
+-
+         let dev = with_grant_device();
+-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+-        let mem = GuestMemoryAtomic::new(mem);
+-        assert!(dev.update_memory(mem.clone()).is_err());
+-        assert_eq!(mem.memory().num_regions(), 0);
++        for flags in [
++            MmapXenFlags::UNIX,
++            MmapXenFlags::FOREIGN,
++            MmapXenFlags::FOREIGN | MmapXenFlags::GRANT,
++        ] {
++            let region = VhostUserMemoryRegion::with_xen(0, 0x10000, 0, 0, flags.bits(), 7);
++            let sent = File::open("/dev/zero").unwrap();
++            assert!(dev.memory_region_file(&region, sent).is_err(), "{flags:?}");
++        }
++    }
++
++    #[test]
++    #[cfg(feature = "xen")]
++    fn without_the_grant_device_the_frontends_files_are_mapped() {
++        use std::os::unix::fs::MetadataExt as _;
++
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let dev = VhostUserGpuBackend::new(config).unwrap();
++        let region =
++            VhostUserMemoryRegion::with_xen(0, 0x10000, 0, 0, MmapXenFlags::UNIX.bits(), 0);
++        let sent = File::open("/dev/zero").unwrap();
++        let rdev = sent.metadata().unwrap().rdev();
++        let file = dev.memory_region_file(&region, sent).unwrap();
++        assert_eq!(file.metadata().unwrap().rdev(), rdev);
+     }
+ 
+     #[test]
+-- 
+2.47.3
+

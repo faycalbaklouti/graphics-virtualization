@@ -1,0 +1,197 @@
+From a66dbf4b8332f83a49fcb9bc07706d586a3bd1c2 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:21:49 +0000
+Subject: [PATCH 06/10] vhost-user-backend: Run only vrings that are enabled
+ and ready
+
+VringState::read_kick() failed when the kick eventfd had nothing to
+read. The frontend makes the eventfd non-blocking, and SET_VRING_KICK
+may replace it after epoll reported a kick and before the worker reads
+it: the read then fails with EAGAIN, the event loop returns the error,
+and the worker thread ends for good.
+
+read_kick() also reported only whether the vring is enabled.
+GET_VRING_BASE stops a vring without disabling it, so an event of the
+stopped vring that epoll had reported before the stop was still handled
+after GET_VRING_BASE had answered.
+
+Treat EAGAIN as no kick, and report whether the vring runs: enabled and
+ready. test_vring_set_fd now makes its vring ready first.
+
+Both are in vhost-user-backend v0.23.0 (4cc2d89c).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md      |  4 ++
+ vhost-user-backend/src/event_loop.rs | 77 +++++++++++++++++++++++++++-
+ vhost-user-backend/src/vring.rs      | 21 ++++++--
+ 3 files changed, 97 insertions(+), 5 deletions(-)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index a1b288a..3bc4b39 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -16,6 +16,10 @@
+ - SET_VRING_ENABLE (disabling a vring), GET_VRING_BASE and RESET_DEVICE are answered only once
+   the worker threads that handle the vrings have finished the event that they were handling, so
+   that nothing which started before a vring was stopped writes to it afterwards.
++- A kick that is gone when the worker thread reads it, as when SET_VRING_KICK replaced the
++  non-blocking eventfd of a kick that epoll reported, no longer ends the worker thread.
++  `VringT::read_kick()` reports whether the vring runs, enabled and ready: an event of a vring
++  that GET_VRING_BASE stopped is no longer handled.
+ 
+ ## v0.23.0
+ 
+diff --git a/vhost-user-backend/src/event_loop.rs b/vhost-user-backend/src/event_loop.rs
+index 56b92d1..d0456f2 100644
+--- a/vhost-user-backend/src/event_loop.rs
++++ b/vhost-user-backend/src/event_loop.rs
+@@ -263,7 +263,7 @@ where
+                 .read_kick()
+                 .map_err(VringEpollError::HandleEventReadKick)?;
+ 
+-            // If the vring is not enabled, it should not be processed.
++            // If the vring is not enabled and ready, it should not be processed.
+             if !enabled {
+                 return Ok(false);
+             }
+@@ -288,6 +288,9 @@ mod tests {
+     use super::super::backend::tests::MockVhostBackend;
+     use super::super::vring::VringRwLock;
+     use super::*;
++    use crate::VringT;
++    use std::fs::File;
++    use std::os::fd::{FromRawFd, IntoRawFd};
+     use std::sync::{Arc, Mutex};
+     use vm_memory::{GuestAddress, GuestMemoryAtomic, GuestMemoryMmap};
+     use vmm_sys_util::event::{new_event_consumer_and_notifier, EventFlag};
+@@ -329,4 +332,76 @@ mod tests {
+         // Check we retrieve the correct file descriptor
+         assert_eq!(handler.as_raw_fd(), handler.epoll.as_raw_fd());
+     }
++
++    /// A vring of 256 entries whose kick is a new eventfd, with `kicks` kicks pending.
++    fn kicked_vring(kicks: u64) -> VringRwLock {
++        let mem = GuestMemoryAtomic::new(
++            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x100000), 0x10000)]).unwrap(),
++        );
++        let vring = VringRwLock::new(mem, 256).unwrap();
++        let (kick, notifier) = new_event_consumer_and_notifier(EventFlag::NONBLOCK).unwrap();
++        for _ in 0..kicks {
++            notifier.notify().unwrap();
++        }
++        // SAFETY: the consumer gives up its descriptor, which the file owns from now on.
++        vring.set_kick(Some(unsafe { File::from_raw_fd(kick.into_raw_fd()) }));
++        vring
++    }
++
++    /// The kick of an event that epoll reported is gone when the worker reads it, for example
++    /// because SET_VRING_KICK replaced the eventfd, which the frontend makes non-blocking: no kick
++    /// is pending, which is no error. The vring runs, so the backend looks at its requests.
++    #[test]
++    fn test_a_kick_that_is_gone_is_no_error() {
++        let vring = kicked_vring(0);
++        vring.set_queue_ready(true);
++        vring.set_enabled(true);
++        let backend = Arc::new(Mutex::new(MockVhostBackend::new()));
++        let handler = VringEpollHandler::new(backend.clone(), vec![vring], 0).unwrap();
++        let handled = handler.handle_event(0, EventSet::IN);
++        assert!(handled.is_ok(), "{handled:?}");
++        let events = backend.lock().unwrap().events();
++        assert_eq!(events, 1);
++    }
++
++    /// A kick of a vring that is enabled but not ready, as after GET_VRING_BASE, is not handled.
++    #[test]
++    fn test_a_kick_of_a_vring_that_is_not_ready_is_not_handled() {
++        let vring = kicked_vring(1);
++        vring.set_enabled(true);
++        let backend = Arc::new(Mutex::new(MockVhostBackend::new()));
++        let handler = VringEpollHandler::new(backend.clone(), vec![vring], 0).unwrap();
++        assert!(!handler.handle_event(0, EventSet::IN).unwrap());
++        let events = backend.lock().unwrap().events();
++        assert_eq!(events, 0);
++    }
++
++    /// GET_VRING_BASE stops a vring while its worker thread holds an event of it that epoll
++    /// reported before: that event is not handled once GET_VRING_BASE has returned.
++    #[test]
++    fn test_an_event_of_a_vring_that_get_vring_base_stopped_is_not_handled() {
++        use crate::handler::VhostUserHandler;
++        use vhost::vhost_user::message::VhostUserVirtioFeatures;
++        use vhost::vhost_user::VhostUserBackendReqHandlerMut as _;
++
++        let mem = GuestMemoryAtomic::new(
++            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0x100000), 0x10000)]).unwrap(),
++        );
++        let backend = Arc::new(Mutex::new(MockVhostBackend::new()));
++        let mut handler = VhostUserHandler::new(backend.clone(), mem).unwrap();
++        handler
++            .set_features(VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits())
++            .unwrap();
++        let (kick, _notifier) = new_event_consumer_and_notifier(EventFlag::NONBLOCK).unwrap();
++        // SAFETY: the consumer gives up its descriptor, which the file owns from now on.
++        let kick = unsafe { File::from_raw_fd(kick.into_raw_fd()) };
++        handler.set_vring_kick(0, Some(kick)).unwrap();
++        handler.set_vring_enable(0, true).unwrap();
++        handler.get_vring_base(0).unwrap();
++        // The worker thread of vring 0 handles the event that epoll reported before the stop.
++        let workers = handler.get_epoll_handlers();
++        assert!(!workers[0].handle_event(0, EventSet::IN).unwrap());
++        let events = backend.lock().unwrap().events();
++        assert_eq!(events, 0);
++    }
+ }
+diff --git a/vhost-user-backend/src/vring.rs b/vhost-user-backend/src/vring.rs
+index 69baec2..1de4fbd 100644
+--- a/vhost-user-backend/src/vring.rs
++++ b/vhost-user-backend/src/vring.rs
+@@ -93,7 +93,8 @@ pub trait VringT<M: GuestAddressSpace>:
+     /// Set `EventFd` for kick.
+     fn set_kick(&self, file: Option<File>);
+ 
+-    /// Read event from the kick `EventFd`.
++    /// Read event from the kick `EventFd`, and return whether the vring runs: whether it is
++    /// both enabled and ready.
+     fn read_kick(&self) -> io::Result<bool>;
+ 
+     /// Set `EventFd` for call.
+@@ -245,13 +246,22 @@ impl<M: GuestAddressSpace> VringState<M> {
+         self.kick = file.map(|f| unsafe { EventConsumer::from_raw_fd(f.into_raw_fd()) });
+     }
+ 
+-    /// Read event from the kick `EventFd`.
++    /// Read event from the kick `EventFd`, and return whether the vring runs: whether it is
++    /// both enabled and ready. A stopped vring, GET_VRING_BASE's, is not handled even if it is
++    /// enabled.
++    ///
++    /// A kick that is not there is no error: the frontend makes the eventfd non-blocking, and
++    /// SET_VRING_KICK may replace it between the event and this read.
+     fn read_kick(&self) -> io::Result<bool> {
+         if let Some(kick) = &self.kick {
+-            kick.consume()?;
++            match kick.consume() {
++                Ok(_) => {}
++                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
++                Err(e) => return Err(e),
++            }
+         }
+ 
+-        Ok(self.enabled)
++        Ok(self.enabled && self.queue.ready())
+     }
+ 
+     /// Set `EventFd` for call.
+@@ -552,6 +562,9 @@ mod tests {
+ 
+         vring.set_enabled(true);
+         assert!(vring.get_ref().enabled);
++        // An enabled vring runs once it is ready too.
++        assert!(!vring.read_kick().unwrap());
++        vring.set_queue_ready(true);
+ 
+         let (consumer, notifier) = new_event_consumer_and_notifier(EventFlag::empty()).unwrap();
+         // SAFETY: Safe because we panic before if eventfd is not valid.
+-- 
+2.47.3
+

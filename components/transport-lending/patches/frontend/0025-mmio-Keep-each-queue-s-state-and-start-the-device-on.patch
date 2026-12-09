@@ -1,0 +1,503 @@
+From 15eaf3cb8aa7d575c721d85844765d97d56c242a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:07:24 +0000
+Subject: [PATCH 25/43] mmio: Keep each queue's state, and start the device on
+ DRIVER_OK
+
+The queues that the driver set up were kept in one list, which the last
+QUEUE_READY handed to the backend. A driver that wrote QUEUE_READY = 1
+twice for one queue started the device with that queue twice and
+without the other, and QUEUE_READY = 0 for one queue dropped every
+queue while the others still read as ready.
+
+Keep the rings of each queue with its registers, as virtio 1.2, 4.2.2
+lays them out: QueueReady sets up or takes down the selected queue
+only, and a ready queue keeps its registers. The device starts when the
+driver sets DRIVER_OK, with every queue ready and the features
+accepted. A driver that does anything else, sets a queue up before
+FEATURES_OK, or changes one while the backend runs it, gets
+DEVICE_NEEDS_RESET instead of a device started in part, and the device
+then takes nothing but a reset.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/main.rs |   2 +
+ src/mmio.rs | 288 +++++++++++++++++++++++++++++++++++++---------------
+ 2 files changed, 210 insertions(+), 80 deletions(-)
+
+diff --git a/src/main.rs b/src/main.rs
+index 544db9f..5f68b9c 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -94,6 +94,8 @@ pub enum Error {
+     EventFdWriteFailed(io::Error),
+     #[error("Failed to read eventfd: {0:?}")]
+     EventFdReadFailed(io::Error),
++    #[error("Failed to clone eventfd: {0:?}")]
++    EventFdCloneFailed(io::Error),
+     #[error("Invalid shared memory window: shm_base {0:?}, shm_size {1:?}")]
+     InvalidShmWindow(Option<String>, Option<String>),
+     #[error("Failed to open the shared memory window for lending: {0:?}")]
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 99d6ed8..4387233 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -12,7 +12,8 @@ use vhost_user_frontend::{
+ };
+ use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
+ use virtio_bindings::virtio_config::{
+-    VIRTIO_CONFIG_S_FEATURES_OK, VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1,
++    VIRTIO_CONFIG_S_DRIVER_OK, VIRTIO_CONFIG_S_FEATURES_OK, VIRTIO_CONFIG_S_NEEDS_RESET,
++    VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1,
+ };
+ use virtio_bindings::virtio_mmio::{
+     VIRTIO_MMIO_CONFIG_GENERATION, VIRTIO_MMIO_DEVICE_FEATURES, VIRTIO_MMIO_DEVICE_FEATURES_SEL,
+@@ -167,7 +168,8 @@ fn grant_regions(rings: &[(u64, u64)]) -> Vec<(u64, u64, bool)> {
+ }
+ 
+ struct VirtQueue {
+-    ready: u32,
++    /// The rings of the queue, while it is ready.
++    rings: Option<[(u64, u64); 3]>,
+     size: u32,
+     size_max: u32,
+     desc_lo: u32,
+@@ -181,6 +183,33 @@ struct VirtQueue {
+     kick: EventFd,
+ }
+ 
++impl VirtQueue {
++    /// The queue as the driver set it up.
++    fn queue(&self) -> Option<Queue> {
++        let mut queue = Queue::new(self.size as u16).ok()?;
++        queue.set_desc_table_address(Some(self.desc_lo), Some(self.desc_hi));
++        queue.set_avail_ring_address(Some(self.avail_lo), Some(self.avail_hi));
++        queue.set_used_ring_address(Some(self.used_lo), Some(self.used_hi));
++        queue.set_next_avail(0);
++        Some(queue)
++    }
++}
++
++/// Whether the driver sets up a queue with a write to the register at `offset`.
++fn is_queue_register(offset: u32) -> bool {
++    matches!(
++        offset,
++        VIRTIO_MMIO_QUEUE_NUM
++            | VIRTIO_MMIO_QUEUE_DESC_LOW
++            | VIRTIO_MMIO_QUEUE_DESC_HIGH
++            | VIRTIO_MMIO_QUEUE_AVAIL_LOW
++            | VIRTIO_MMIO_QUEUE_AVAIL_HIGH
++            | VIRTIO_MMIO_QUEUE_USED_LOW
++            | VIRTIO_MMIO_QUEUE_USED_HIGH
++            | VIRTIO_MMIO_QUEUE_READY
++    )
++}
++
+ // Used instead of ioeventfds with --userspace-queue-notify. The kernel matches only the queue
+ // index in the low 16 bits of the written value, and notifications that match no queue end up
+ // ignored here, so do the same.
+@@ -236,14 +265,15 @@ fn lending_features() -> VhostUserProtocolFeatures {
+ }
+ 
+ // size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi of the selected queue, or of
+-// the ignored array when there is no such queue.
++// the ignored array when there is no such queue or when it is ready: the driver changes a queue
++// only while it is not ready (virtio 1.2, 4.2.2.2).
+ fn queue_registers<'a>(
+     vq: &'a mut [VirtQueue],
+     sel: u32,
+     ignored: &'a mut [u32; 7],
+ ) -> [&'a mut u32; 7] {
+     match vq.get_mut(sel as usize) {
+-        Some(vq) => [
++        Some(vq) if vq.rings.is_none() => [
+             &mut vq.size,
+             &mut vq.desc_lo,
+             &mut vq.desc_hi,
+@@ -252,7 +282,7 @@ fn queue_registers<'a>(
+             &mut vq.avail_lo,
+             &mut vq.avail_hi,
+         ],
+-        None => {
++        _ => {
+             let [a, b, c, d, e, f, g] = ignored;
+             [a, b, c, d, e, f, g]
+         }
+@@ -270,18 +300,12 @@ pub struct XenMmio {
+     driver_features: u64,
+     driver_features_sel: u32,
+     interrupt_state: u32,
+-    queues_count: usize,
+-    queues: Vec<(usize, Queue, EventFd)>,
+-    /// The rings of the queues in `queues`.
+-    rings: Vec<(u64, u64)>,
+     vq: Vec<VirtQueue>,
+     regions: Vec<GuestRegionMmap>,
+     foreign_mapping: bool,
+     userspace_queue_notify: bool,
+     shmem: Option<Arc<ShmemHandler>>,
+     shm_sel: u32,
+-    /// The backend runs the queues; until the next reset, the device is not activated again.
+-    active: bool,
+ }
+ 
+ impl XenMmio {
+@@ -305,23 +329,19 @@ impl XenMmio {
+             driver_features: 0,
+             driver_features_sel: 0,
+             interrupt_state: 0,
+-            queues_count: sizes.len(),
+-            queues: Vec::with_capacity(sizes.len()),
+-            rings: Vec::new(),
+             vq: Vec::new(),
+             regions: Vec::new(),
+             foreign_mapping,
+             userspace_queue_notify,
+             shmem: None,
+             shm_sel: 0,
+-            active: false,
+         };
+ 
+         for size in sizes {
+             let kick = EventFd::new(EFD_NONBLOCK).unwrap();
+ 
+             mmio.vq.push(VirtQueue {
+-                ready: 0,
++                rings: None,
+                 size: 0,
+                 size_max: *size as u32,
+                 desc_lo: 0,
+@@ -385,7 +405,7 @@ impl XenMmio {
+                 features |= 1 << VIRTIO_F_IOMMU_PLATFORM;
+                 (features >> (32 * self.device_features_sel)) as u32
+             }
+-            VIRTIO_MMIO_QUEUE_READY => queue(|vq| vq.ready),
++            VIRTIO_MMIO_QUEUE_READY => queue(|vq| vq.rings.is_some() as u32),
+             VIRTIO_MMIO_QUEUE_DESC_LOW => queue(|vq| vq.desc_lo),
+             VIRTIO_MMIO_QUEUE_DESC_HIGH => queue(|vq| vq.desc_hi),
+             VIRTIO_MMIO_QUEUE_USED_LOW => queue(|vq| vq.used_lo),
+@@ -408,6 +428,18 @@ impl XenMmio {
+     }
+ 
+     fn io_write(&mut self, ioreq: &ioreq, dev: &dyn MmioDevice, offset: u64) -> Result<()> {
++        // A device that needs a reset takes nothing but the reset.
++        let reset = offset as u32 == VIRTIO_MMIO_STATUS && ioreq.data as u32 == 0;
++        if self.status & VIRTIO_CONFIG_S_NEEDS_RESET != 0 && !reset {
++            return Ok(());
++        }
++        // The queues are set up before DRIVER_OK (virtio 1.2, 3.1.1): changing one while the
++        // backend runs them is out of order.
++        if is_queue_register(offset as u32) && self.status & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
++            self.fail();
++            return Ok(());
++        }
++
+         let mut ignored = [0u32; 7];
+         let [size, desc_lo, desc_hi, used_lo, used_hi, avail_lo, avail_hi] =
+             queue_registers(&mut self.vq, self.queue_sel, &mut ignored);
+@@ -439,27 +471,7 @@ impl XenMmio {
+                     self.driver_features = features;
+                 }
+             }
+-            VIRTIO_MMIO_QUEUE_READY => {
+-                if self.vq.get(self.queue_sel as usize).is_none() {
+-                    // No such queue: nothing to set up or tear down.
+-                } else if ioreq.data == 1 {
+-                    // A queue that the guest set up wrong stays not ready, and the device is not
+-                    // activated.
+-                    self.init_vq()?;
+-
+-                    // Wait for all virtqueues to get initialized, with features that the backend
+-                    // accepted.
+-                    if self.queues.len() == self.queues_count
+-                        && !self.active
+-                        && self.status & VIRTIO_CONFIG_S_FEATURES_OK != 0
+-                    {
+-                        self.activate_device(dev)?;
+-                        self.active = true;
+-                    }
+-                } else {
+-                    self.destroy_vq();
+-                }
+-            }
++            VIRTIO_MMIO_QUEUE_READY => self.write_queue_ready(ioreq.data == 1)?,
+             VIRTIO_MMIO_QUEUE_NOTIFY => {
+                 // With ioeventfds, this is handled in the Linux kernel. Nothing to do here.
+                 if self.userspace_queue_notify {
+@@ -478,15 +490,73 @@ impl XenMmio {
+     /// FEATURES_OK, the features it wrote are negotiated with the backend; if that fails,
+     /// FEATURES_OK stays clear, which tells the driver that the device does not accept them.
+     fn write_status(&mut self, dev: &dyn MmioDevice, mut status: u32) {
+-        if status & !self.status & VIRTIO_CONFIG_S_FEATURES_OK != 0 {
++        let added = status & !self.status;
++        if added & VIRTIO_CONFIG_S_FEATURES_OK != 0 {
+             if let Err(e) = self.negotiate_features(dev) {
+                 println!("Refused the driver's features: {}", e);
+                 status &= !VIRTIO_CONFIG_S_FEATURES_OK;
+             }
+         }
++        if added & VIRTIO_CONFIG_S_DRIVER_OK != 0 {
++            // The backend runs the queues once the driver set every one of them up, with
++            // features that the backend accepted. Anything else is out of order.
++            status &= !VIRTIO_CONFIG_S_DRIVER_OK;
++            self.status = status;
++            let ready = self.vq.iter().all(|vq| vq.rings.is_some());
++            if status & VIRTIO_CONFIG_S_FEATURES_OK == 0 || !ready {
++                return self.fail();
++            }
++            if let Err(e) = self.activate_device(dev) {
++                println!("Failed to activate the device: {}", e);
++                return self.fail();
++            }
++            status |= VIRTIO_CONFIG_S_DRIVER_OK;
++        }
+         self.status = status;
+     }
+ 
++    /// Sets DEVICE_NEEDS_RESET (virtio 1.2, 2.1.1): until the driver resets the device, it takes
++    /// no other write.
++    fn fail(&mut self) {
++        self.status |= VIRTIO_CONFIG_S_NEEDS_RESET;
++    }
++
++    /// QueueReady of the selected queue (virtio 1.2, 4.2.2): `ready` sets the queue up with the
++    /// registers that the driver wrote, and its absence takes the queue down. Each queue has its
++    /// own: the others stay as they are.
++    fn write_queue_ready(&mut self, ready: bool) -> Result<()> {
++        let sel = self.queue_sel;
++        let grants = !self.foreign_mapping;
++        let features_ok = self.status & VIRTIO_CONFIG_S_FEATURES_OK != 0;
++        let Some(vq) = self.vq.get_mut(sel as usize) else {
++            // No such queue: nothing to set up or tear down.
++            return Ok(());
++        };
++        if !ready {
++            vq.rings = None;
++            return Ok(());
++        }
++        if vq.rings.is_some() {
++            return Ok(());
++        }
++        if !features_ok {
++            // Queues are set up after FEATURES_OK (virtio 1.2, 3.1.1).
++            self.fail();
++            return Ok(());
++        }
++
++        // A queue that the guest set up wrong stays not ready.
++        let addr = |lo: u32, hi: u32| (u64::from(hi) << 32) | u64::from(lo);
++        let addrs = [
++            addr(vq.desc_lo, vq.desc_hi),
++            addr(vq.avail_lo, vq.avail_hi),
++            addr(vq.used_lo, vq.used_hi),
++        ];
++        let rings = queue_rings(vq.size, vq.size_max, addrs, grants);
++        vq.rings = Some(rings.ok_or(Error::InvalidQueue(sel))?);
++        Ok(())
++    }
++
+     // With a shared memory window, also lays out the shared memory regions of the device in it,
+     // and serves the backend's requests to lend its buffers there, if the backend acked the
+     // features of lending_features(). The regions are laid out once. Each activation gives the
+@@ -543,35 +613,6 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    fn init_vq(&mut self) -> Result<()> {
+-        let sel = self.queue_sel;
+-        let vq = &mut self.vq[sel as usize];
+-        let addr = |lo: u32, hi: u32| (u64::from(hi) << 32) | u64::from(lo);
+-        let desc = addr(vq.desc_lo, vq.desc_hi);
+-        let avail = addr(vq.avail_lo, vq.avail_hi);
+-        let used = addr(vq.used_lo, vq.used_hi);
+-
+-        let rings = queue_rings(
+-            vq.size,
+-            vq.size_max,
+-            [desc, avail, used],
+-            !self.foreign_mapping,
+-        )
+-        .ok_or(Error::InvalidQueue(sel))?;
+-        let mut queue = Queue::new(vq.size as u16).map_err(|_| Error::InvalidQueue(sel))?;
+-        queue.set_desc_table_address(Some(desc as u32), Some((desc >> 32) as u32));
+-        queue.set_avail_ring_address(Some(avail as u32), Some((avail >> 32) as u32));
+-        queue.set_used_ring_address(Some(used as u32), Some((used >> 32) as u32));
+-        queue.set_next_avail(0);
+-
+-        vq.ready = 1;
+-        self.queues
+-            .push((sel as usize, queue, vq.kick.try_clone().unwrap()));
+-        self.rings.extend(rings);
+-
+-        Ok(())
+-    }
+-
+     /// Resets the device at the driver's request: takes back every buffer that the guest was
+     /// lent, then resets the backend, and forgets what the driver set up.
+     fn reset(&mut self, dev: &dyn MmioDevice) {
+@@ -581,7 +622,7 @@ impl XenMmio {
+         reset_backend(lending, &mut *dev.backend().lock().unwrap());
+ 
+         for vq in &mut self.vq {
+-            vq.ready = 0;
++            vq.rings = None;
+             vq.size = 0;
+             [vq.desc_lo, vq.desc_hi, vq.avail_lo, vq.avail_hi] = [0; 4];
+             [vq.used_lo, vq.used_hi] = [0; 2];
+@@ -593,15 +634,7 @@ impl XenMmio {
+         self.driver_features_sel = 0;
+         self.interrupt_state = 0;
+         self.shm_sel = 0;
+-        self.queues.clear();
+-        self.rings.clear();
+         self.regions.clear();
+-        self.active = false;
+-    }
+-
+-    fn destroy_vq(&mut self) {
+-        self.queues.drain(..);
+-        self.rings.clear();
+     }
+ 
+     fn mem(&mut self) -> Result<GuestMemoryAtomic<GuestMemoryMmap>> {
+@@ -610,9 +643,11 @@ impl XenMmio {
+             .map_err(|e| Error::GuestMemory(format!("{:?}", e)))
+     }
+ 
++    /// Hands the queues that are ready to the backend.
+     fn activate_device(&mut self, dev: &dyn MmioDevice) -> Result<()> {
++        let rings: Vec<(u64, u64)> = self.vq.iter().filter_map(|vq| vq.rings).flatten().collect();
+         if !self.foreign_mapping {
+-            for (addr, size, in_advance) in grant_regions(&self.rings) {
++            for (addr, size, in_advance) in grant_regions(&rings) {
+                 let flags = match in_advance {
+                     true => 0,
+                     false => MmapXenFlags::NO_ADVANCE_MAP.bits(),
+@@ -624,6 +659,15 @@ impl XenMmio {
+             }
+         }
+ 
++        let mut queues = Vec::new();
++        for (index, vq) in self.vq.iter().enumerate() {
++            if vq.rings.is_some() {
++                let queue = vq.queue().ok_or(Error::InvalidQueue(index as u32))?;
++                let kick = vq.kick.try_clone().map_err(Error::EventFdCloneFailed)?;
++                queues.push((index, queue, kick));
++            }
++        }
++
+         let interrupt = dev.interrupt().ok_or(Error::VhostFrontendActivateError(
+             ActivateError::BadActivate,
+         ))?;
+@@ -631,7 +675,7 @@ impl XenMmio {
+         dev.backend()
+             .lock()
+             .unwrap()
+-            .activate(mem, interrupt, self.queues.drain(..).collect())
++            .activate(mem, interrupt, queues)
+             .map_err(Error::VhostFrontendActivateError)
+     }
+ 
+@@ -674,7 +718,7 @@ mod tests {
+     fn queues(n: usize) -> Vec<VirtQueue> {
+         (0..n)
+             .map(|_| VirtQueue {
+-                ready: 0,
++                rings: None,
+                 size: 0,
+                 size_max: 0,
+                 desc_lo: 0,
+@@ -1059,6 +1103,90 @@ mod tests {
+         assert_eq!(count(&names, "SET_VRING_ENABLE 1"), 0, "{:?}", names);
+     }
+ 
++    fn status(mmio: &mut XenMmio, dev: &TestDevice) -> u32 {
++        read(mmio, dev, VIRTIO_MMIO_STATUS)
++    }
++
++    #[test]
++    fn queue_ready_belongs_to_the_selected_queue() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++
++        negotiate(&mut mmio, &dev);
++        set_up_queue(&mut mmio, &dev, 0);
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_SEL, 1);
++        assert_eq!(read(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY), 0);
++        // DRIVER_OK with queue 1 not set up is out of order: no part of the device starts.
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        assert_ne!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++        let names = gpu.names();
++        assert_eq!(count(&names, "SET_MEM_TABLE"), 0, "{:?}", names);
++    }
++
++    #[test]
++    fn taking_one_queue_down_leaves_the_others_as_they_are() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++
++        negotiate(&mut mmio, &dev);
++        set_up_queue(&mut mmio, &dev, 0);
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_SEL, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY, 0);
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_SEL, 0);
++        assert_eq!(read(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY), 1);
++        set_up_queue(&mut mmio, &dev, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        assert_eq!(status(&mut mmio, &dev), DRIVER_OK);
++        assert_eq!(count(&gpu.names(), "SET_VRING_ENABLE 1"), 2);
++    }
++
++    #[test]
++    fn the_device_starts_when_the_driver_sets_driver_ok() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++
++        negotiate(&mut mmio, &dev);
++        set_up_queue(&mut mmio, &dev, 0);
++        set_up_queue(&mut mmio, &dev, 1);
++        assert_eq!(count(&gpu.names(), "SET_MEM_TABLE"), 0);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        assert_eq!(count(&gpu.names(), "SET_MEM_TABLE"), 1);
++    }
++
++    #[test]
++    fn queues_set_up_out_of_order_make_the_device_need_a_reset() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++
++        // A queue before FEATURES_OK.
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, ACK_DRIVER);
++        set_up_queue(&mut mmio, &dev, 0);
++        assert_ne!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++        // Nothing but a reset is taken then.
++        write(
++            &mut mmio,
++            &dev,
++            VIRTIO_MMIO_STATUS,
++            ACK_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK,
++        );
++        assert_eq!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_FEATURES_OK, 0);
++
++        // A queue taken down while the backend runs it.
++        negotiate(&mut mmio, &dev);
++        set_up_queue(&mut mmio, &dev, 0);
++        set_up_queue(&mut mmio, &dev, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        assert_eq!(status(&mut mmio, &dev), DRIVER_OK);
++        write(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY, 0);
++        assert_ne!(status(&mut mmio, &dev) & VIRTIO_CONFIG_S_NEEDS_RESET, 0);
++    }
++
+     #[test]
+     fn the_backend_gets_its_request_channel_before_any_ring_is_enabled() {
+         let gpu = FakeGpu::start(Options::default());
+-- 
+2.47.3
+

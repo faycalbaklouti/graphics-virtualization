@@ -1,0 +1,68 @@
+From 41ea1b0cbc0278cbdc7e5596c871e254a4512c4e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:44:20 +0000
+Subject: [PATCH 47/49] Refuse guest memory entries of no bytes
+
+An entry of no bytes maps no page, so it counted nothing against the
+pages of its blob: a blob of one page could carry as many entries as a
+request names, 16384, each costing the server a pointer guard and the
+renderer an iovec, and the device's 16384 guest blobs could carry that
+many each. Refuse such entries: Linux sends none, and each entry then
+maps at least one of its blob's pages, which bounds the entries of all
+guest blobs by the device's total of guest pages.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/renderer.rs         | 8 +++++---
+ vhost-device-gpu/tests/memory_entries.rs | 9 +++++++++
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index ad2b559..796117a 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -177,6 +177,11 @@ fn sglist_to_rutabaga_iovecs(
+     let mut total: u64 = 0;
+     let mut pages: u64 = 0;
+     for &(addr, len) in vecs {
++        // An entry of no bytes maps nothing, but costs the server and the renderer an entry: with
++        // them, a blob of one page could have as many entries as a request names.
++        if len == 0 {
++            return Err(());
++        }
+         total = total.checked_add(len as u64).ok_or(())?;
+         pages = pages
+             .checked_add(pages_of(addr, len).ok_or(())?)
+@@ -207,9 +212,6 @@ fn sglist_to_rutabaga_iovecs(
+ 
+ /// The pages that the guest memory entry `(addr, len)` maps, if their number fits.
+ fn pages_of(addr: GuestAddress, len: usize) -> Option<u64> {
+-    if len == 0 {
+-        return Some(0);
+-    }
+     let start = addr.raw_value() % PAGE_SIZE;
+     Some(start.checked_add(len as u64)?.div_ceil(PAGE_SIZE))
+ }
+diff --git a/vhost-device-gpu/tests/memory_entries.rs b/vhost-device-gpu/tests/memory_entries.rs
+index bccc7e8..10baf00 100644
+--- a/vhost-device-gpu/tests/memory_entries.rs
++++ b/vhost-device-gpu/tests/memory_entries.rs
+@@ -176,6 +176,15 @@ fn each_guest_blob_counts_whole_pages() {
+     assert_matches!(refused, Err(GpuResponse::ErrOutOfMemory));
+ }
+ 
++/// An entry of no bytes maps nothing, but would still cost an entry: it is refused.
++#[test]
++fn entries_of_no_bytes_are_refused() {
++    let mut fixture = Fixture::new();
++    let refused = fixture.guest_blob(1, 0x1000, &[(0, 0x1000), (0x1000, 0)]);
++    assert_matches!(refused, Err(GpuResponse::ErrUnspec));
++    fixture.guest_blob(1, 0x1000, &[(0, 0x1000)]).unwrap();
++}
++
+ /// Entries may map no more pages than their blob has: two entries of a page each, both across a
+ /// page boundary, map four pages for a blob of two, and are refused. The same entries on page
+ /// boundaries are accepted.
+-- 
+2.47.3
+

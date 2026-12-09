@@ -1,0 +1,105 @@
+From e7ad94303aa022044ff9f0931876660cded192df Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:48:07 +0000
+Subject: [PATCH 49/49] Bound the contexts that a resource is attached to
+
+Each attachment of a resource to a context costs the server a record,
+and the renderer one of its own: with 65536 resources and 1024 contexts
+a guest could make 67 million attachments. Allow a resource to be
+attached to 16 contexts at once, the context of the guest process that
+created it and those of the processes that it shares it with, and
+refuse more with ERR_OUT_OF_MEMORY.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs   | 45 ++++++++++++++++++++++++++++++++
+ vhost-device-gpu/src/renderer.rs | 12 +++++++++
+ 2 files changed, 57 insertions(+)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 98831e7..a29e4de 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -2604,4 +2604,49 @@ mod tests {
+             .len();
+         assert_eq!(recorded, 0);
+     }
++
++    /// A resource may be attached to 16 contexts at once: the 17th is refused, and fits once one
++    /// of the others detaches it.
++    #[test]
++    fn a_resource_is_attached_to_at_most_16_contexts() {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++        use virtio_bindings::virtio_gpu::{
++            VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE, VIRTIO_GPU_BLOB_MEM_GUEST,
++        };
++        use vm_memory::GuestAddress;
++
++        use crate::protocol::GpuResponse;
++
++        let mut bench = Bench::new();
++        let guest = bench.mem.memory();
++        bench
++            .renderer
++            .resource_create_blob(
++                0,
++                1,
++                0,
++                0x1000,
++                VIRTIO_GPU_BLOB_MEM_GUEST,
++                VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++                vec![(GuestAddress(BIG), 0x1000)],
++                &guest,
++            )
++            .unwrap();
++        for ctx_id in 1..=17 {
++            bench
++                .renderer
++                .create_context(ctx_id, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++                .unwrap();
++        }
++        for ctx_id in 1..=16 {
++            bench.renderer.context_attach_resource(ctx_id, 1).unwrap();
++        }
++        let refused = bench.renderer.context_attach_resource(17, 1);
++        assert!(
++            matches!(refused, Err(GpuResponse::ErrOutOfMemory)),
++            "{refused:?}"
++        );
++        bench.renderer.context_detach_resource(1, 1).unwrap();
++        bench.renderer.context_attach_resource(17, 1).unwrap();
++    }
+ }
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index ae660bf..f7c96e3 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -66,6 +66,11 @@ pub const MAX_CONTEXTS: usize = 1024;
+ /// bookkeeping, which this bounds.
+ pub const MAX_RESOURCES: usize = 1 << 16;
+ 
++/// The most contexts that a resource may be attached to at once: the context of the guest process
++/// that created it and those of the processes that it shares it with, such as a compositor. Each
++/// attachment costs the server and the renderer a record, which this bounds with MAX_RESOURCES.
++pub const MAX_RESOURCE_CONTEXTS: usize = 16;
++
+ /// Why the renderer could not start.
+ #[derive(Debug, ThisError)]
+ pub enum RendererError {
+@@ -597,6 +602,13 @@ impl Renderer {
+     }
+ 
+     pub fn context_attach_resource(&mut self, ctx_id: u32, resource_id: u32) -> VirtioGpuResult {
++        let attached = self
++            .resources
++            .get(&resource_id)
++            .map_or(0, |resource| resource.contexts.len());
++        if attached >= MAX_RESOURCE_CONTEXTS {
++            return Err(ErrOutOfMemory);
++        }
+         self.rutabaga.context_attach_resource(ctx_id, resource_id)?;
+         if let Some(resource) = self.resources.get_mut(&resource_id) {
+             resource.contexts.insert(ctx_id);
+-- 
+2.47.3
+

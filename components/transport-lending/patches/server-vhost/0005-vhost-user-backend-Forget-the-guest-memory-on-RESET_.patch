@@ -1,0 +1,97 @@
+From ad0cb55fd219202d0ce19fbfe1e425b3d739ffc4 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:45:00 +0000
+Subject: [PATCH 05/10] vhost-user-backend: Forget the guest memory on
+ RESET_DEVICE
+
+RESET_DEVICE leaves the memory table of the device as it is, so the
+backend keeps every region of the guest's memory mapped until the
+frontend sends a new table or disconnects. With Xen grants that keeps
+the guest's pages granted to the backend: after a reset the guest
+driver revokes its grants and reuses the pages, which it cannot do
+while they are mapped.
+
+The frontend sends the memory table again when it sets the device up
+after a reset. Replace the memory with an empty table and forget the
+address mappings once the backend has reset the device, which unmaps
+every region that nothing else holds.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-backend/CHANGELOG.md   |  3 +++
+ vhost-user-backend/src/handler.rs | 38 +++++++++++++++++++++++++++++++
+ 2 files changed, 41 insertions(+)
+
+diff --git a/vhost-user-backend/CHANGELOG.md b/vhost-user-backend/CHANGELOG.md
+index d2cc3b0..a1b288a 100644
+--- a/vhost-user-backend/CHANGELOG.md
++++ b/vhost-user-backend/CHANGELOG.md
+@@ -8,6 +8,9 @@
+   ADD_MEM_REG request is mapped.
+ 
+ ### Changed
++- RESET_DEVICE forgets the guest memory table: the guest's memory stays unmapped until the
++  frontend sends SET_MEM_TABLE again.
++
+ ### Deprecated
+ ### Fixed
+ - SET_VRING_ENABLE (disabling a vring), GET_VRING_BASE and RESET_DEVICE are answered only once
+diff --git a/vhost-user-backend/src/handler.rs b/vhost-user-backend/src/handler.rs
+index a961912..06307c2 100644
+--- a/vhost-user-backend/src/handler.rs
++++ b/vhost-user-backend/src/handler.rs
+@@ -300,6 +300,13 @@ where
+         self.features_acked = false;
+         self.acked_features = 0;
+         self.backend.reset_device();
++        // The frontend sends the memory table again when it sets the device up. Until then the
++        // guest's memory, which the guest may reuse after the reset, is no longer mapped.
++        self.atomic_mem
++            .lock()
++            .unwrap()
++            .replace(GuestMemoryMmap::new());
++        self.mappings.clear();
+         Ok(())
+     }
+ 
+@@ -1009,6 +1016,37 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn test_a_reset_unmaps_the_guest_memory() {
++        // SAFETY: memfd_create() reads the NUL-terminated name and returns a new descriptor.
++        let fd =
++            unsafe { libc::memfd_create(c"vhost-user-reset-test".as_ptr(), libc::MFD_CLOEXEC) };
++        assert!(fd >= 0, "memfd_create: {}", io::Error::last_os_error());
++        // SAFETY: nothing else owns the new descriptor.
++        let file = unsafe { File::from_raw_fd(fd) };
++        file.set_len(0x10000).unwrap();
++        let mappings = || {
++            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
++            maps.lines()
++                .filter(|line| line.contains("/memfd:vhost-user-reset-test"))
++                .count()
++        };
++        let mem = GuestMemoryAtomic::new(GuestMemoryMmap::<()>::new());
++        let backend = Arc::new(Mutex::new(MockVhostBackend::new()));
++        let mut handler = VhostUserHandler::new(backend, mem.clone()).unwrap();
++        #[cfg(not(feature = "xen"))]
++        let region = VhostUserMemoryRegion::new(0x100000, 0x10000, 0x100000, 0);
++        #[cfg(feature = "xen")]
++        let region = VhostUserMemoryRegion::with_xen(0x100000, 0x10000, 0x100000, 0, 0, 0);
++
++        handler.set_mem_table(&[region], vec![file]).unwrap();
++        assert_eq!(mem.memory().num_regions(), 1);
++        assert_eq!(mappings(), 1);
++        handler.reset_device().unwrap();
++        assert_eq!(mem.memory().num_regions(), 0);
++        assert_eq!(mappings(), 0);
++    }
++
+     #[test]
+     fn test_backend_chooses_the_file_of_a_region() {
+         use std::io::Write;
+-- 
+2.47.3
+

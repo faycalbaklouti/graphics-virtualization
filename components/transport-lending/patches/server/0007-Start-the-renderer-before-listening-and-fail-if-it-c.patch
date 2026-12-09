@@ -1,0 +1,348 @@
+From ff652ffb4c153f48df817b3aa0d59d1dce41ac43 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:54:18 +0000
+Subject: [PATCH 07/35] Start the renderer before listening and fail if it
+ cannot render
+
+The renderer was built on the first guest request, so a server whose
+GPU could not be used still created its socket, accepted the frontend
+and advertised its capsets. When virglrenderer could not start,
+rutabaga even fell back to 2D and offered no capset at all.
+
+Start the renderer before the socket exists, on the worker thread that
+handles the queues, since virglrenderer stays on the thread that
+started it: an event makes the worker build the renderer, and
+start_backend() waits for the outcome. The renderer must offer exactly
+the configured capsets; otherwise, or when rutabaga fails, the server
+exits with an error instead of listening.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs    | 73 +++++++++++++++++++++++++++++--
+ vhost-device-gpu/src/lib.rs       |  6 +++
+ vhost-device-gpu/src/renderer.rs  | 58 +++++++++++++++++++++++-
+ vhost-device-gpu/tests/startup.rs | 35 +++++++++++++++
+ 4 files changed, 166 insertions(+), 6 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 122355f..91e223b 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -41,11 +41,15 @@ use std::{
+     cell::RefCell,
+     io::{self, Result as IoResult},
+     os::fd::AsRawFd,
+-    sync::{self, Arc, Mutex},
++    sync::{
++        self,
++        mpsc::{sync_channel, SyncSender},
++        Arc, Mutex,
++    },
+ };
+ 
+ use log::{debug, info, trace, warn};
+-use rutabaga_gfx::{RutabagaError, RutabagaFence};
++use rutabaga_gfx::RutabagaFence;
+ use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+     message::{VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserVirtioFeatures},
+@@ -75,12 +79,16 @@ use crate::{
+         VirtioGpuResult, CONTROL_QUEUE, CURSOR_QUEUE, NUM_QUEUES, POLL_EVENT, QUEUE_SIZE,
+         VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX,
+     },
+-    renderer::{Renderer, HOST_VISIBLE_SIZE},
++    renderer::{Renderer, RendererError, HOST_VISIBLE_SIZE},
+     GpuConfig,
+ };
+ 
+ type Result<T> = std::result::Result<T, Error>;
+ 
++/// The event that makes the worker thread start the renderer. virglrenderer stays on the thread
++/// that started it, which must be the one that handles the queues.
++const START_EVENT: u16 = POLL_EVENT + 1;
++
+ #[derive(Debug, ThisError)]
+ pub enum Error {
+     #[error("Failed to handle event, didn't match EPOLLIN")]
+@@ -116,7 +124,7 @@ pub enum Error {
+     #[error("Failed to create backend")]
+     BackendCreationFailed,
+     #[error("Failed to start the renderer: {0}")]
+-    RendererFailed(RutabagaError),
++    RendererFailed(RendererError),
+     #[error("Failed to change queue notifications: {0}")]
+     QueueNotification(virtio_queue::Error),
+     #[error("The frontend has not set the guest memory")]
+@@ -145,6 +153,8 @@ pub struct VhostUserGpuBackend {
+     // this uses sync::Weak to avoid a reference cycle
+     epoll_handler: Mutex<sync::Weak<VringEpollHandler<Arc<Self>>>>,
+     poll_event_fd: Mutex<Option<EventFd>>,
++    /// Where the worker thread reports whether the renderer started.
++    started: Mutex<Option<SyncSender<IoResult<()>>>>,
+ }
+ 
+ impl VhostUserGpuBackend {
+@@ -173,6 +183,7 @@ impl VhostUserGpuBackend {
+             inner: Mutex::new(inner),
+             epoll_handler: Mutex::new(sync::Weak::new()),
+             poll_event_fd: Mutex::new(None),
++            started: Mutex::new(None),
+         }))
+     }
+ 
+@@ -189,6 +200,33 @@ impl VhostUserGpuBackend {
+         let mut handler = self.epoll_handler.lock().unwrap();
+         *handler = Arc::downgrade(&epoll_handlers[0]);
+     }
++
++    /// Starts the renderer on the worker thread, and returns once it runs or failed to start.
++    /// The epoll handler must be set.
++    pub fn start_renderer(&self) -> IoResult<()> {
++        let epoll_handler = self
++            .epoll_handler
++            .lock()
++            .unwrap()
++            .upgrade()
++            .ok_or_else(|| Error::EpollHandler("Failed to upgrade epoll handler".to_string()))?;
++        let event = EventFd::new(libc::EFD_NONBLOCK).map_err(|_| Error::EventFdFailed)?;
++        let (started, outcome) = sync_channel(1);
++        *self.started.lock().unwrap() = Some(started);
++        let events = EventSet::IN | EventSet::EDGE_TRIGGERED;
++        epoll_handler
++            .register_listener(event.as_raw_fd(), events, u64::from(START_EVENT))
++            .map_err(Error::RegisterEpollListener)?;
++        event.write(1)?;
++        // The sender is gone if the worker thread ended without answering.
++        let result = outcome.recv().unwrap_or_else(|_| {
++            Err(io::Error::other(
++                "The worker thread ended before the renderer started",
++            ))
++        });
++        epoll_handler.unregister_listener(event.as_raw_fd(), events, u64::from(START_EVENT))?;
++        result
++    }
+ }
+ 
+ impl VhostUserGpuBackendInner {
+@@ -516,6 +554,8 @@ impl VhostUserGpuBackendInner {
+                 trace!("Handling POLL_EVENT");
+                 renderer.event_poll();
+             }
++            // The renderer was started to handle the event: nothing else to do.
++            START_EVENT => {}
+             _ => {
+                 warn!("unhandled device_event: {device_event}");
+                 return Err(Error::HandleEventUnknown.into());
+@@ -655,6 +695,31 @@ impl VhostUserBackend for VhostUserGpuBackend {
+         evset: EventSet,
+         vrings: &[Self::Vring],
+         thread_id: usize,
++    ) -> IoResult<()> {
++        let started = match device_event {
++            START_EVENT => self.started.lock().unwrap().take(),
++            _ => None,
++        };
++        let result = self.handle_device_event(device_event, evset, vrings, thread_id);
++        if let Some(started) = started {
++            // start_renderer() waits for this, so the receiver exists.
++            let outcome = match &result {
++                Ok(()) => Ok(()),
++                Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
++            };
++            started.send(outcome).ok();
++        }
++        result
++    }
++}
++
++impl VhostUserGpuBackend {
++    fn handle_device_event(
++        &self,
++        device_event: u16,
++        evset: EventSet,
++        vrings: &[VringRwLock],
++        thread_id: usize,
+     ) -> IoResult<()> {
+         let poll_event_fd = self.inner.lock().unwrap().lazy_init_and_handle_event(
+             device_event,
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index dab5bcc..28f8ba6 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -168,6 +168,8 @@ pub enum StartError {
+     CouldNotCreateBackend(device::Error),
+     #[error("Could not create daemon: {0}")]
+     CouldNotCreateDaemon(vhost_user_backend::Error),
++    #[error("Could not start the renderer: {0}")]
++    CouldNotStartRenderer(std::io::Error),
+     #[error("Fatal error: {0}")]
+     ServeFailed(vhost_user_backend::Error),
+ }
+@@ -184,6 +186,10 @@ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartE
+     .map_err(StartError::CouldNotCreateDaemon)?;
+ 
+     backend.set_epoll_handler(&daemon.get_epoll_handlers());
++    // Before the socket exists: a frontend must not find a server that cannot render.
++    backend
++        .start_renderer()
++        .map_err(StartError::CouldNotStartRenderer)?;
+ 
+     daemon.serve(socket_path).map_err(StartError::ServeFailed)?;
+     Ok(())
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index f7be776..d9a64a1 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -22,6 +22,7 @@ use rutabaga_gfx::{
+     RUTABAGA_MAP_ACCESS_MASK, RUTABAGA_MAP_ACCESS_READ, RUTABAGA_MAP_ACCESS_RW,
+     RUTABAGA_MAP_CACHE_MASK, RUTABAGA_PATH_TYPE_WAYLAND,
+ };
++use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+     message::{VhostUserMMap, VhostUserMMapFlags},
+     Backend, VhostUserFrontendReqHandler,
+@@ -46,6 +47,18 @@ pub const HOST_VISIBLE_SIZE: u64 = 1 << 33;
+ /// The frontend maps whole pages, so a blob starts on a page boundary of the host-visible region.
+ const PAGE_SIZE: u64 = 4096;
+ 
++/// Why the renderer could not start.
++#[derive(Debug, ThisError)]
++pub enum RendererError {
++    #[error("Failed to build Rutabaga: {0}")]
++    Build(RutabagaError),
++    #[error("The renderer offers the capsets {offered:?} instead of {configured}")]
++    Capsets {
++        configured: GpuCapset,
++        offered: Vec<u32>,
++    },
++}
++
+ /// The blob flags that the renderer implements. Guest handles are not among them.
+ const SUPPORTED_BLOB_FLAGS: u32 = VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE
+     | VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE
+@@ -171,6 +184,19 @@ pub struct Renderer {
+     capsets: GpuCapset,
+ }
+ 
++/// Whether rutabaga offers exactly the configured capsets, given their ids.
++fn check_capsets(configured: GpuCapset, offered: Vec<u32>) -> Result<(), RendererError> {
++    let offers = |capset: GpuCapset| offered.iter().any(|&id| capset.contains_id(id));
++    if offered.iter().all(|&id| configured.contains_id(id)) && configured.iter().all(offers) {
++        Ok(())
++    } else {
++        Err(RendererError::Capsets {
++            configured,
++            offered,
++        })
++    }
++}
++
+ /// The host sockets that cross-domain contexts may connect to. Native contexts use none, so
+ /// without the cross-domain capset rutabaga gets no path at all.
+ fn host_channels(capsets: GpuCapset) -> Option<Vec<RutabagaPath>> {
+@@ -196,7 +222,7 @@ fn host_channels(capsets: GpuCapset) -> Option<Vec<RutabagaPath>> {
+ }
+ 
+ impl Renderer {
+-    pub fn new(queue_ctl: &VringRwLock, gpu_config: &GpuConfig) -> Result<Self, RutabagaError> {
++    pub fn new(queue_ctl: &VringRwLock, gpu_config: &GpuConfig) -> Result<Self, RendererError> {
+         let capsets = gpu_config.capsets();
+         let fence_state = Arc::new(Mutex::new(FenceState::default()));
+         let fence = create_fence_handler(queue_ctl.clone(), fence_state.clone());
+@@ -212,7 +238,16 @@ impl Renderer {
+             .set_use_external_blob(true)
+             // Only works with Venus
+             .set_use_render_server(false)
+-            .build()?;
++            .build()
++            .map_err(RendererError::Build)?;
++
++        // When virglrenderer cannot start, rutabaga falls back to 2D and offers no capset: the
++        // guest would find a device that cannot render.
++        let offered = (0..rutabaga.get_num_capsets())
++            .map(|index| rutabaga.get_capset_info(index).map(|(id, ..)| id))
++            .collect::<Result<Vec<_>, _>>()
++            .map_err(RendererError::Build)?;
++        check_capsets(capsets, offered)?;
+ 
+         Ok(Self {
+             rutabaga,
+@@ -732,6 +767,25 @@ mod tests {
+         renderer
+     }
+ 
++    #[test]
++    fn the_renderer_offers_exactly_the_configured_capsets() {
++        let (drm, cross_domain) = (RUTABAGA_CAPSET_DRM, RUTABAGA_CAPSET_CROSS_DOMAIN);
++        for (configured, offered) in [
++            (GpuCapset::DRM, vec![]),
++            (GpuCapset::ALL_CAPSETS, vec![cross_domain]),
++            (GpuCapset::CROSS_DOMAIN, vec![cross_domain, drm]),
++            (GpuCapset::DRM, vec![RUTABAGA_CAPSET_VIRGL2]),
++        ] {
++            assert_matches!(
++                check_capsets(configured, offered.clone()),
++                Err(RendererError::Capsets { .. }),
++                "{configured} {offered:?}"
++            );
++        }
++        check_capsets(GpuCapset::DRM, vec![drm]).unwrap();
++        check_capsets(GpuCapset::ALL_CAPSETS, vec![drm, cross_domain]).unwrap();
++    }
++
+     #[test]
+     fn native_contexts_get_no_host_channel() {
+         assert!(host_channels(GpuCapset::DRM).is_none());
+diff --git a/vhost-device-gpu/tests/startup.rs b/vhost-device-gpu/tests/startup.rs
+index 89b7117..e05dcec 100644
+--- a/vhost-device-gpu/tests/startup.rs
++++ b/vhost-device-gpu/tests/startup.rs
+@@ -44,6 +44,25 @@ fn run(command: &mut Command) -> Run {
+     }
+ }
+ 
++/// Runs the server in new user and mount namespaces whose /dev/dri holds only `nodes`, each a
++/// TEST DOUBLE of a render node: a symbolic link to another character device.
++#[cfg(feature = "native-contexts")]
++fn with_render_nodes(nodes: &[(&str, &str)], socket: &Path, args: &[&str]) -> Run {
++    let mut script =
++        String::from("set -e; test -d /dev/dri || mkdir /dev/dri; mount -t tmpfs none /dev/dri;");
++    for (name, device) in nodes {
++        script.push_str(&format!(" ln -s {device} /dev/dri/{name};"));
++    }
++    script.push_str(" exec \"$@\"");
++    let mut command = Command::new("unshare");
++    command
++        .args(["--user", "--map-root-user", "--mount", "sh", "-c", &script])
++        .args(["sh", SERVER, "--socket-path"])
++        .arg(socket)
++        .args(args);
++    run(&mut command)
++}
++
+ fn server(socket: &Path) -> Command {
+     let mut command = Command::new(SERVER);
+     command.arg("--socket-path").arg(socket);
+@@ -58,3 +77,19 @@ fn refuses_to_start_without_a_capset() {
+     assert_eq!(run.code, Some(1), "{}", run.stderr);
+     assert!(!socket.exists());
+ }
++
++#[test]
++#[cfg(feature = "native-contexts")]
++#[ignore = "needs unprivileged user namespaces (unshare -Urm)"]
++fn refuses_to_start_when_native_contexts_cannot_start() {
++    let dir = tempfile::tempdir().unwrap();
++    let socket = dir.path().join("gpu.sock");
++    // The only render node is not a GPU.
++    let run = with_render_nodes(
++        &[("renderD128", "/dev/null")],
++        &socket,
++        &["--capset", "drm", "--gpu-device", "/dev/dri/renderD128"],
++    );
++    assert_eq!(run.code, Some(1), "{}", run.stderr);
++    assert!(!socket.exists());
++}
+-- 
+2.47.3
+

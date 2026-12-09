@@ -1,0 +1,313 @@
+From ccb05e022ae6cdf3f01dacd187cd3f8de0ab5501 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 18:25:05 +0000
+Subject: [PATCH 37/37] Bound guest memory entries by their resource before
+ mapping them
+
+Each virtio_gpu_mem_entry carries a length that the guest chose, and
+nothing checked it before sglist_to_rutabaga_iovecs() mapped the entry.
+With Xen grants that are mapped on use, as xen-vhost-frontend sends all
+guest memory but the queues, vm-memory allocates an array with an
+element per page and asks the grant device for every page: 8 MiB at once
+for one entry of 4 GiB. With memory mapped in advance, a one-page
+resource could take gigabytes of backing. RESOURCE_ATTACH_BACKING also
+mapped its entries before it looked up the resource.
+
+Refuse the request before anything is mapped unless its entries fit in
+the resource's size, one by one and together, with the sum checked for
+overflow. RESOURCE_CREATE_BLOB carries the size with its entries.
+RESOURCE_ATTACH_BACKING now looks up the resource, and with it the size,
+first.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/renderer.rs         |  18 +-
+ vhost-device-gpu/tests/memory_entries.rs | 222 +++++++++++++++++++++++
+ 2 files changed, 237 insertions(+), 3 deletions(-)
+ create mode 100644 vhost-device-gpu/tests/memory_entries.rs
+
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index fc8ed78..6a1d884 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -142,10 +142,22 @@ fn create_fence_handler(
+ /// Rutabaga keeps only the bare pointers. With Xen grant mappings a guard maps its pages
+ /// when it is created and unmaps them when it is dropped, so the caller must keep every
+ /// returned guard until rutabaga can no longer use the matching pointer.
++///
++/// The guest chose each length. Nothing is mapped unless the entries fit in `size`, the size of
++/// their resource, one by one and together: mapping an entry through Xen grants allocates in
++/// proportion to its length.
+ fn sglist_to_rutabaga_iovecs(
+     vecs: &[(GuestAddress, usize)],
+     mem: &GuestMemoryMmap,
++    size: u64,
+ ) -> std::result::Result<(Vec<RutabagaIovec>, Vec<PtrGuardMut>), ()> {
++    let mut total: u64 = 0;
++    for &(_, len) in vecs {
++        total = total.checked_add(len as u64).ok_or(())?;
++    }
++    if total > size {
++        return Err(());
++    }
+     let mut rutabaga_iovecs: Vec<RutabagaIovec> = Vec::new();
+     let mut guards = Vec::new();
+     for &(addr, len) in vecs {
+@@ -328,8 +340,6 @@ impl Renderer {
+         mem: &GuestMemoryMmap,
+         vecs: Vec<(GuestAddress, usize)>,
+     ) -> VirtioGpuResult {
+-        let (rutabaga_iovecs, guards) =
+-            sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?;
+         let resource = self
+             .resources
+             .get_mut(&resource_id)
+@@ -340,6 +350,8 @@ impl Renderer {
+         if !resource.backing.is_empty() && !resource.contexts.is_empty() {
+             return Err(ErrUnspec);
+         }
++        let (rutabaga_iovecs, guards) =
++            sglist_to_rutabaga_iovecs(&vecs[..], mem, resource.size).map_err(|_| ErrUnspec)?;
+         self.rutabaga.attach_backing(resource_id, rutabaga_iovecs)?;
+         resource.backing = guards;
+         resource.backing_attached = true;
+@@ -608,7 +620,7 @@ impl Renderer {
+         }
+         if blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D {
+             let (iovecs, guards) =
+-                sglist_to_rutabaga_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?;
++                sglist_to_rutabaga_iovecs(&vecs[..], mem, size).map_err(|_| ErrUnspec)?;
+             rutabaga_iovecs = Some(iovecs);
+             backing = guards;
+         }
+diff --git a/vhost-device-gpu/tests/memory_entries.rs b/vhost-device-gpu/tests/memory_entries.rs
+new file mode 100644
+index 0000000..7fcb9db
+--- /dev/null
++++ b/vhost-device-gpu/tests/memory_entries.rs
+@@ -0,0 +1,222 @@
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++//! The guest's memory entries of a resource each carry a length that the guest chose. They must
++//! fit in the resource, one by one and together, before the server maps anything for them. The
++//! renderer runs with rutabaga's cross-domain component, which needs no GPU. The guest's memory is
++//! the test's own: a TEST DOUBLE of the guest.
++
++use assert_matches::assert_matches;
++use qubes_virtgpu_host::{
++    protocol::{GpuResponse, VirtioGpuResult},
++    renderer::Renderer,
++    GpuCapset, GpuConfigBuilder,
++};
++use vhost_user_backend::{VringRwLock, VringT as _};
++use virtio_bindings::virtio_gpu::{VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE, VIRTIO_GPU_BLOB_MEM_GUEST};
++use vm_memory::{GuestAddress, GuestMemoryAtomic, GuestMemoryMmap};
++
++/// The longest page-aligned entry that a guest can declare: 4 GiB less a page.
++const LONG: usize = 0xffff_f000;
++
++struct Fixture {
++    mem: GuestMemoryMmap,
++    renderer: Renderer,
++}
++
++impl Fixture {
++    /// 4 GiB of guest memory from address 0, room for the longest entry, mapped without reserving
++    /// memory for it.
++    fn new() -> Self {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1_0000_0000)]).unwrap();
++        Self::with_memory(mem)
++    }
++
++    fn with_memory(mem: GuestMemoryMmap) -> Self {
++        // The control queue's memory, which these tests never use.
++        let queue = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(queue), 8).unwrap();
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let renderer = Renderer::new(&vring, &config).unwrap();
++        Self { mem, renderer }
++    }
++
++    /// Creates the guest blob `resource` of `size` bytes in `entries`, as the guest's driver
++    /// creates guest blobs: outside any context.
++    fn guest_blob(
++        &mut self,
++        resource: u32,
++        size: u64,
++        entries: &[(u64, usize)],
++    ) -> VirtioGpuResult {
++        self.renderer.resource_create_blob(
++            0,
++            resource,
++            0,
++            size,
++            VIRTIO_GPU_BLOB_MEM_GUEST,
++            VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++            guest_addresses(entries),
++            &self.mem,
++        )
++    }
++
++    fn attach(&mut self, resource: u32, entries: &[(u64, usize)]) -> VirtioGpuResult {
++        self.renderer
++            .attach_backing(resource, &self.mem, guest_addresses(entries))
++    }
++}
++
++fn guest_addresses(entries: &[(u64, usize)]) -> Vec<(GuestAddress, usize)> {
++    entries
++        .iter()
++        .map(|&(addr, len)| (GuestAddress(addr), len))
++        .collect()
++}
++
++#[test]
++fn a_blob_entry_longer_than_the_blob_is_refused() {
++    let mut fixture = Fixture::new();
++    let refused = fixture.guest_blob(1, 0x1000, &[(0, LONG)]);
++    assert_matches!(refused, Err(GpuResponse::ErrUnspec));
++    // Nothing was created: the resource id is still free.
++    assert_matches!(fixture.guest_blob(1, 0x1000, &[(0, 0x1000)]), Ok(_));
++}
++
++#[test]
++fn an_attached_entry_longer_than_the_resource_is_refused() {
++    let mut fixture = Fixture::new();
++    fixture.guest_blob(1, 0x1000, &[(0, 0x1000)]).unwrap();
++    fixture.renderer.detach_backing(1).unwrap();
++    assert_matches!(fixture.attach(1, &[(0, LONG)]), Err(GpuResponse::ErrUnspec));
++    assert_matches!(fixture.attach(1, &[(0x1000, 0x1000)]), Ok(_));
++}
++
++/// 4096 entries of one page each, for a blob of 256 pages.
++#[test]
++fn blob_entries_longer_together_than_the_blob_are_refused() {
++    let mut fixture = Fixture::new();
++    let entries: Vec<_> = (0..4096).map(|page| (page * 0x1000, 0x1000)).collect();
++    let refused = fixture.guest_blob(1, 256 * 0x1000, &entries);
++    assert_matches!(refused, Err(GpuResponse::ErrUnspec));
++}
++
++/// Lengths whose sum does not fit in 64 bits, for a blob that claims the largest size: the sum is
++/// checked and does not wrap. The renderer takes lengths of the host's word size; a guest's are
++/// 32-bit.
++#[test]
++fn entries_whose_lengths_overflow_together_are_refused() {
++    let mut fixture = Fixture::new();
++    let refused = fixture.guest_blob(1, u64::MAX, &[(0, 1 << 62); 5]);
++    assert_matches!(refused, Err(GpuResponse::ErrUnspec));
++}
++
++/// Entries that fill their resource to the byte are accepted, as the guest's driver sends them.
++/// One byte more is refused.
++#[test]
++fn entries_that_fill_the_resource_exactly_are_accepted() {
++    let mut fixture = Fixture::new();
++    fixture
++        .guest_blob(1, 0x3000, &[(0, 0x1000), (0x5000, 0x2000)])
++        .unwrap();
++    fixture.renderer.detach_backing(1).unwrap();
++    fixture.attach(1, &[(0x8000, 0x3000)]).unwrap();
++    let refused = fixture.guest_blob(2, 0x3000, &[(0, 0x1000), (0x5000, 0x2001)]);
++    assert_matches!(refused, Err(GpuResponse::ErrUnspec));
++}
++
++/// The guest's memory as Xen grants that are mapped when used, as xen-vhost-frontend sends all of
++/// it but the queues. Mapping an entry asks the grant device for each of its pages, in an array
++/// with an element per page (vm-memory's GntDevMapGrantRef::new()). An entry longer than its blob
++/// is refused before any of that is allocated. The grant device is /dev/null, a TEST DOUBLE through
++/// which nothing can be mapped. Nothing here involves Xen.
++#[cfg(feature = "xen")]
++#[test]
++fn a_long_entry_is_refused_before_anything_is_allocated_for_its_pages() {
++    use std::{fs::File, panic};
++
++    use vm_memory::{FileOffset, GuestRegionMmap, MmapRange, MmapRegion, MmapXenFlags};
++
++    let grants = (MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP).bits();
++    let device = FileOffset::new(File::open("/dev/null").unwrap(), 0);
++    let range = MmapRange::new(0x1_0000_0000, Some(device), GuestAddress(0), grants, 0);
++    let region = MmapRegion::from_range(range).unwrap();
++    let region = GuestRegionMmap::new(region, GuestAddress(0)).unwrap();
++    let mem = GuestMemoryMmap::from_regions(vec![region]).unwrap();
++    let mut fixture = Fixture::with_memory(mem);
++    // A mapping that fails panics in vm-memory, after its array is allocated: catch the panic to
++    // report the allocation.
++    let (result, largest) = largest_allocation::during(|| {
++        panic::catch_unwind(panic::AssertUnwindSafe(|| {
++            fixture.guest_blob(1, 0x1000, &[(0, LONG)])
++        }))
++    });
++    let pages = LONG / 0x1000;
++    assert!(
++        largest < pages,
++        "{largest} bytes allocated at once for an entry of {pages} pages"
++    );
++    assert_matches!(result, Ok(Err(GpuResponse::ErrUnspec)));
++}
++
++/// TEST instrumentation of the global allocator: the largest allocation that a thread makes while
++/// it counts.
++#[cfg(feature = "xen")]
++mod largest_allocation {
++    use std::{
++        alloc::{GlobalAlloc, Layout, System},
++        cell::Cell,
++    };
++
++    thread_local! {
++        static COUNTING: Cell<bool> = const { Cell::new(false) };
++        static LARGEST: Cell<usize> = const { Cell::new(0) };
++    }
++
++    /// Runs `f`, and returns what it returned and the size of the largest allocation it made.
++    pub fn during<T>(f: impl FnOnce() -> T) -> (T, usize) {
++        LARGEST.with(|largest| largest.set(0));
++        COUNTING.with(|counting| counting.set(true));
++        let result = f();
++        COUNTING.with(|counting| counting.set(false));
++        (result, LARGEST.with(Cell::get))
++    }
++
++    fn note(size: usize) {
++        if COUNTING.with(Cell::get) {
++            LARGEST.with(|largest| largest.set(largest.get().max(size)));
++        }
++    }
++
++    struct Largest;
++
++    // SAFETY: every call goes on to the system allocator unchanged.
++    unsafe impl GlobalAlloc for Largest {
++        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++            note(layout.size());
++            // SAFETY: the caller keeps GlobalAlloc's contract, which is the system allocator's.
++            unsafe { System.alloc(layout) }
++        }
++
++        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++            note(layout.size());
++            // SAFETY: as in alloc().
++            unsafe { System.alloc_zeroed(layout) }
++        }
++
++        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++            note(new_size);
++            // SAFETY: as in alloc(); `ptr` came from the system allocator.
++            unsafe { System.realloc(ptr, layout, new_size) }
++        }
++
++        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++            // SAFETY: as in realloc().
++            unsafe { System.dealloc(ptr, layout) }
++        }
++    }
++
++    #[global_allocator]
++    static ALLOCATOR: Largest = Largest;
++}
+-- 
+2.47.3
+

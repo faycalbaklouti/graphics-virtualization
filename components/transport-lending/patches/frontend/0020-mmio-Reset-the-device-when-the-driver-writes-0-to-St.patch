@@ -1,0 +1,233 @@
+From e5d2a3032cd7638649534526945544bbcd462f7b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:44:46 +0000
+Subject: [PATCH 20/43] mmio: Reset the device when the driver writes 0 to
+ Status
+
+A write of 0 to Status resets a virtio device (virtio 1.2, 4.2.2.1):
+the driver does it when it starts, and when it gives the device up. The
+frontend only stored the 0, and kept the backend running with the old
+queues and features, and the buffers lent to the guest still lent. When
+the driver set up its queues again, the backend was activated a second
+time while its first activation still ran.
+
+Now a write of 0 takes back every buffer lent to the guest, then resets
+the backend, and forgets the queues and features that the driver set.
+The device is activated once per reset. This needs a vhost-user-frontend
+whose reset works before the first activation.
+
+A write to DriverFeatures with a DriverFeaturesSel above 1 is ignored:
+there are no feature bits above 63, and the shift overflowed.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 130 +++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 124 insertions(+), 6 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 3a03c89..666d611 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
+ use std::sync::Arc;
+ 
+ use vhost::vhost_user::message::{VhostUserProtocolFeatures, VHOST_USER_CONFIG_OFFSET};
+-use vhost_user_frontend::{Generic, VirtioDevice};
++use vhost_user_frontend::{Generic, ResettableReqHandler, VirtioDevice};
+ use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
+ use virtio_bindings::virtio_config::{VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1};
+ use virtio_bindings::virtio_mmio::{
+@@ -176,6 +176,25 @@ fn shm_field(layout: Option<&ShmLayout>, sel: u32, field: fn(&ShmRegion) -> u64)
+         .map_or(!0, |region| field(&region))
+ }
+ 
++// What a write of `data` to DriverFeatures makes of the features that the driver acked so far:
++// DriverFeaturesSel `sel` selects 32 of them (virtio 1.2, 4.2.2). The device has no feature
++// above bit 63, so a write with any other selector is ignored.
++fn driver_features_write(features: u64, sel: u32, data: u32) -> Option<u64> {
++    match sel {
++        0 | 1 => Some(features | u64::from(data) << (32 * sel)),
++        _ => None,
++    }
++}
++
++// Resets the backend of a device once the guest can reach none of its buffers: `lending` first
++// takes back everything lent.
++fn reset_backend(lending: Option<&dyn ResettableReqHandler>, backend: &mut dyn VirtioDevice) {
++    if let Some(lending) = lending {
++        lending.reset();
++    }
++    backend.reset();
++}
++
+ // The protocol features that lending the backend's buffers needs: SHMEM for the regions,
+ // BACKEND_REQ for the requests, BACKEND_SEND_FD for the buffers, and REPLY_ACK, so that the
+ // backend waits until each request is done, and never frees a buffer that is still lent.
+@@ -232,6 +251,8 @@ pub struct XenMmio {
+     guest: Arc<XenGuest>,
+     shmem: Option<Arc<ShmemHandler>>,
+     shm_sel: u32,
++    /// The backend runs the queues; until the next reset, the device is not activated again.
++    active: bool,
+ }
+ 
+ impl XenMmio {
+@@ -265,6 +286,7 @@ impl XenMmio {
+             guest: guest.clone(),
+             shmem: None,
+             shm_sel: 0,
++            active: false,
+         };
+ 
+         let xfm = guest.xfm.lock().unwrap();
+@@ -374,7 +396,11 @@ impl XenMmio {
+             VIRTIO_MMIO_DEVICE_FEATURES_SEL => self.device_features_sel = ioreq.data as u32,
+             VIRTIO_MMIO_DRIVER_FEATURES_SEL => self.driver_features_sel = ioreq.data as u32,
+             VIRTIO_MMIO_QUEUE_SEL => self.queue_sel = ioreq.data as u32,
+-            VIRTIO_MMIO_STATUS => self.status = ioreq.data as u32,
++            VIRTIO_MMIO_STATUS => match ioreq.data as u32 {
++                // A write of 0 resets the device (virtio 1.2, 4.2.2.1).
++                0 => self.reset(dev),
++                status => self.status = status,
++            },
+             VIRTIO_MMIO_QUEUE_NUM => *size = ioreq.data as u32,
+             VIRTIO_MMIO_QUEUE_DESC_LOW => *desc_lo = ioreq.data as u32,
+             VIRTIO_MMIO_QUEUE_DESC_HIGH => *desc_hi = ioreq.data as u32,
+@@ -386,10 +412,13 @@ impl XenMmio {
+                 self.interrupt_state &= !(ioreq.data as u32);
+             }
+             VIRTIO_MMIO_DRIVER_FEATURES => {
+-                self.driver_features |=
+-                    ((ioreq.data as u32) as u64) << (32 * self.driver_features_sel);
++                let sel = self.driver_features_sel;
++                match driver_features_write(self.driver_features, sel, ioreq.data as u32) {
++                    Some(features) => self.driver_features = features,
++                    None => return Ok(()),
++                }
+ 
+-                if self.driver_features_sel == 1 {
++                if sel == 1 {
+                     if (self.driver_features & (1 << VIRTIO_F_VERSION_1)) == 0 {
+                         return Err(Error::MmioLegacyNotSupported);
+                     }
+@@ -408,8 +437,9 @@ impl XenMmio {
+                     self.init_vq()?;
+ 
+                     // Wait for all virtqueues to get initialized.
+-                    if self.queues.len() == self.queues_count {
++                    if self.queues.len() == self.queues_count && !self.active {
+                         self.activate_device(dev, dev.guest.fe_domid)?;
++                        self.active = true;
+                     }
+                 } else {
+                     self.destroy_vq();
+@@ -556,6 +586,34 @@ impl XenMmio {
+         Ok(())
+     }
+ 
++    /// Resets the device at the driver's request: takes back every buffer that the guest was
++    /// lent, then resets the backend, and forgets what the driver set up.
++    fn reset(&mut self, dev: &XenDevice) {
++        let lending = dev
++            .shmem
++            .as_deref()
++            .map(|shmem| shmem as &dyn ResettableReqHandler);
++        reset_backend(lending, &mut *dev.gdev.lock().unwrap());
++
++        for vq in &mut self.vq {
++            vq.ready = 0;
++            vq.size = 0;
++            [vq.desc_lo, vq.desc_hi, vq.avail_lo, vq.avail_hi] = [0; 4];
++            [vq.used_lo, vq.used_hi] = [0; 2];
++        }
++        self.status = 0;
++        self.queue_sel = 0;
++        self.device_features_sel = 0;
++        self.driver_features = 0;
++        self.driver_features_sel = 0;
++        self.interrupt_state = 0;
++        self.shm_sel = 0;
++        self.queues.clear();
++        self.rings.clear();
++        self.regions.clear();
++        self.active = false;
++    }
++
+     fn destroy_vq(&mut self) {
+         self.queues.drain(..);
+         self.rings.clear();
+@@ -635,6 +693,7 @@ impl Drop for XenMmio {
+ mod tests {
+     use super::*;
+     use crate::shmem::ShmWindow;
++    use std::sync::Mutex;
+ 
+     fn queues(n: usize) -> Vec<VirtQueue> {
+         (0..n)
+@@ -785,4 +844,63 @@ mod tests {
+         assert!(!without_ack.contains(lending_features()));
+         assert!((without_ack | VhostUserProtocolFeatures::REPLY_ACK).contains(lending_features()));
+     }
++
++    #[test]
++    fn driver_features_above_bit_63_are_ignored() {
++        assert_eq!(driver_features_write(0, 1, 1), Some(1 << 32));
++        assert_eq!(driver_features_write(1 << 32, 0, 3), Some(1 << 32 | 3));
++        for sel in [2, 3, 32, u32::MAX] {
++            assert_eq!(driver_features_write(1, sel, u32::MAX), None, "{}", sel);
++        }
++    }
++
++    /// TEST DOUBLES of the lending handler and of the backend, which record their resets.
++    struct Resets(Mutex<Vec<&'static str>>);
++    struct FakeLending(Arc<Resets>);
++    struct FakeBackend(Arc<Resets>);
++
++    impl vhost::vhost_user::VhostUserFrontendReqHandler for FakeLending {}
++
++    impl ResettableReqHandler for FakeLending {
++        fn reset(&self) {
++            self.0 .0.lock().unwrap().push("lending");
++        }
++    }
++
++    impl VirtioDevice for FakeBackend {
++        fn device_type(&self) -> u32 {
++            16
++        }
++
++        fn queue_max_sizes(&self) -> &[u16] {
++            &[]
++        }
++
++        fn activate(
++            &mut self,
++            _: GuestMemoryAtomic<GuestMemoryMmap>,
++            _: Arc<dyn vhost_user_frontend::VirtioInterrupt>,
++            _: Vec<(usize, Queue, EventFd)>,
++        ) -> vhost_user_frontend::ActivateResult {
++            Ok(())
++        }
++
++        fn reset(&mut self) -> Option<Arc<dyn vhost_user_frontend::VirtioInterrupt>> {
++            self.0 .0.lock().unwrap().push("backend");
++            None
++        }
++    }
++
++    #[test]
++    fn a_reset_takes_back_what_was_lent_before_it_resets_the_backend() {
++        let resets = Arc::new(Resets(Mutex::new(Vec::new())));
++        let lending = FakeLending(resets.clone());
++        let mut backend = FakeBackend(resets.clone());
++
++        reset_backend(Some(&lending), &mut backend);
++        assert_eq!(*resets.0.lock().unwrap(), ["lending", "backend"]);
++
++        reset_backend(None, &mut backend);
++        assert_eq!(*resets.0.lock().unwrap(), ["lending", "backend", "backend"]);
++    }
+ }
+-- 
+2.47.3
+

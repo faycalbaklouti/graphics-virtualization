@@ -1,0 +1,10 @@
+## binary: 05c0dc8ae66633f81917d3e8790fd59ffb3f6f97d12f40075a6886f745ee5ec7  /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/target-final/release/qubes-virtgpu-host
+## LD_LIBRARY_PATH=/srv/qubes-lab/runs/lending.QfgOPc8i/transport/sysroot/virgl-deb13/lib
+## case amdgpu-render-node: /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/target-final/release/qubes-virtgpu-host --socket-path /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/live.psu0/amdgpu-render-node.sock --capset drm --gpu-device /dev/dri/renderD128
+READY='READY=1' connected=True exit=0
+stderr: [2026-12-09T21:29:28Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_submit_fence:1173: [1|ring count]: Invalid ring_idx value: 10 (must be in [0, 9] range)
+RESULT amdgpu-render-node: as expected
+## case ast-display-controller: /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/target-final/release/qubes-virtgpu-host --socket-path /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/live.psu0/ast-display-controller.sock --capset drm --gpu-device /dev/dri/card0
+READY=None connected=False exit=1
+stderr: [2026-12-09T21:29:28Z ERROR qubes_virtgpu_host] The GPU device is driven by ast, and native contexts are supported only with amdgpu
+RESULT ast-display-controller: as expected

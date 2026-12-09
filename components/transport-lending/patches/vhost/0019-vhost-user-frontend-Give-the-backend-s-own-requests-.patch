@@ -1,0 +1,471 @@
+From 7b61e82b801a85bd47c65d4e909e06ab2c4415a0 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:55:31 +0000
+Subject: [PATCH 19/24] vhost-user-frontend: Give the backend's own requests a
+ deadline
+
+The thread of an activation serves the requests that the backend sends
+on its own channel with blocking reads and writes, without a deadline.
+A backend that sent part of a request and stopped, or that did not take
+the answer, kept the thread waiting for good: the device never learned
+that it needs a reset, and Generic::reset_device(), which joined the
+thread, never returned, so that neither a reset by the driver nor a
+teardown of the device ended.
+
+Give the backend's requests the deadline of the frontend's own: a
+request that the backend started must arrive whole, and be answered,
+within REPLY_DEADLINE, or the channel and the connection are shut down.
+The device then needs a reset, as when the backend goes away.
+
+Generic::reset_device() now tells the thread to end, then shuts the
+channel down through a copy of its end, so that the thread waits for no
+backend, and waits for the thread at most REPLY_DEADLINE. A request
+that fails because the transport ended the channel is no lost backend.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs     | 67 +++++++++++--
+ .../vhost-user-frontend/src/vhost_user/mod.rs | 55 ++++++++++-
+ .../src/vhost_user/vu_common_ctrl.rs          | 95 ++++++++++++-------
+ 3 files changed, 177 insertions(+), 40 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index f7dd875..8d2e68c 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -4,9 +4,12 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ use seccompiler::SeccompAction;
++use std::net::Shutdown;
+ use std::os::unix::io::AsRawFd;
+-use std::sync::{Arc, Barrier, Mutex};
++use std::os::unix::net::UnixStream;
++use std::sync::{mpsc, Arc, Barrier, Mutex};
+ use std::thread;
++use std::time::Duration;
+ use std::vec::Vec;
+ 
+ use vhost::vhost_user::message::{
+@@ -18,7 +21,7 @@ use virtio_queue::Queue;
+ use vm_memory::GuestMemoryAtomic;
+ use vmm_sys_util::eventfd::EventFd;
+ 
+-use crate::vhost_user::unmap_guest_memory;
++use crate::vhost_user::{unmap_guest_memory, vu_common_ctrl::REPLY_DEADLINE};
+ use crate::{
+     spawn_virtio_thread, ActivateError, ActivateResult, Error, GuestMemoryMmap, GuestRegionMmap,
+     ResettableReqHandler, Result, Thread, VhostUserCommon, VhostUserConfig, VhostUserHandle,
+@@ -100,6 +103,9 @@ pub struct Generic {
+     num_queues: u32,
+     name: String,
+     backend_req_handler: Option<Arc<dyn ResettableReqHandler>>,
++    /// A copy of the frontend's end of the backend's request channel of the activation, which a
++    /// reset ends.
++    backend_req_end: Option<UnixStream>,
+ }
+ 
+ impl Generic {
+@@ -142,6 +148,7 @@ impl Generic {
+             num_queues: 0,
+             name: String::from(device_type),
+             backend_req_handler: None,
++            backend_req_end: None,
+         })
+     }
+ 
+@@ -258,7 +265,8 @@ impl Generic {
+ 
+     /// Resets the device on the same connection: stops its rings and resets the backend's device
+     /// (see VhostUserHandle::reset_vhost_user()), while the thread of the activation still answers
+-    /// the backend's requests, then stops that thread, even when the backend could not be reset.
++    /// the backend's requests, then stops that thread, even when the backend could not be reset,
++    /// and waits at most REPLY_DEADLINE for it.
+     /// A backend that went away, or that does not answer any more, is not reset: what it set up
+     /// went with it. Nothing of the guest stays mapped. A new negotiation and activation set the
+     /// device up again, and map the rings again.
+@@ -272,11 +280,15 @@ impl Generic {
+             // Ignore the result because there is nothing we can do about it.
+             let _ = kill_evt.write(1);
+         }
+-        // The thread must be gone before the next activation starts another.
++        // The thread may wait for the rest of a request of the backend: end the channel, now
++        // that the thread was told to end, which tells it that nothing was lost.
++        if let Some(channel) = self.backend_req_end.take() {
++            let _ = channel.shutdown(Shutdown::Both);
++        }
++        // The thread must be gone before the next activation starts another, but a reset waits
++        // for it only so long.
+         if let Some(thread) = self.epoll_thread.take() {
+-            if thread.join().is_err() {
+-                error!("vhost-user {} thread panicked", self.name);
+-            }
++            join_within(&self.name, thread, REPLY_DEADLINE);
+         }
+         // Nothing of the guest stays mapped, whoever still holds the memory table.
+         if let Some(mem) = &self.guest_memory {
+@@ -329,6 +341,24 @@ impl Generic {
+     }
+ }
+ 
++/// Waits for `handle`, the thread of an activation of device `name`, to end, for at most `bound`:
++/// a thread that does not end is left to itself.
++fn join_within(name: &str, handle: thread::JoinHandle<()>, bound: Duration) {
++    let (joined, join) = mpsc::channel();
++    let joiner = thread::Builder::new().spawn(move || {
++        let _ = joined.send(handle.join().is_ok());
++    });
++    if let Err(e) = joiner {
++        error!("Failed to wait for the vhost-user {} thread: {:?}", name, e);
++        return;
++    }
++    match join.recv_timeout(bound) {
++        Ok(true) => (),
++        Ok(false) => error!("vhost-user {} thread panicked", name),
++        Err(_) => error!("vhost-user {} thread did not end within {:?}", name, bound),
++    }
++}
++
+ impl Drop for Generic {
+     fn drop(&mut self) {
+         if let Some(kill_evt) = self.common.kill_evt.take() {
+@@ -416,6 +446,7 @@ impl VirtioDevice for Generic {
+             kill_evt,
+             pause_evt,
+         )?;
++        self.backend_req_end = handler.backend_req_end.take();
+ 
+         let paused = self.common.paused.clone();
+         let paused_sync = self.common.paused_sync.clone();
+@@ -463,6 +494,7 @@ impl VirtioDevice for Generic {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::vhost_user::vu_common_ctrl::REPLY_DEADLINE;
+     use std::sync::mpsc;
+     use virtio_queue::QueueT;
+     use vmm_sys_util::eventfd::EFD_NONBLOCK;
+@@ -499,6 +531,7 @@ mod tests {
+             num_queues: 1,
+             name: "gpu".to_string(),
+             backend_req_handler: None,
++            backend_req_end: None,
+         }
+     }
+ 
+@@ -535,6 +568,26 @@ mod tests {
+         assert_eq!(exit.try_recv(), Ok(()));
+     }
+ 
++    #[test]
++    fn a_reset_waits_for_the_thread_of_the_activation_only_so_long() {
++        let mut generic = unconnected();
++        generic.common.kill_evt = Some(EventFd::new(EFD_NONBLOCK).unwrap());
++        // A thread that does not end when it is told to, as one that waits for a backend.
++        let (release, stuck) = mpsc::channel::<()>();
++        generic.epoll_thread = Some(thread::spawn(move || {
++            let _ = stuck.recv();
++        }));
++
++        let (done, reset) = mpsc::channel();
++        thread::spawn(move || {
++            generic.reset();
++            let _ = done.send(generic.epoll_thread.is_none());
++        });
++        let bound = REPLY_DEADLINE + std::time::Duration::from_secs(5);
++        assert_eq!(reset.recv_timeout(bound), Ok(true));
++        drop(release);
++    }
++
+     #[test]
+     fn an_active_device_is_not_activated_again() {
+         let mut generic = unconnected();
+diff --git a/crates/vhost-user-frontend/src/vhost_user/mod.rs b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+index f644a32..ab5a655 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -12,7 +12,9 @@ use std::fmt::Debug;
+ use std::io;
+ use std::mem::size_of;
+ use std::ops::Deref;
++use std::os::fd::BorrowedFd;
+ use std::os::unix::io::{AsRawFd, RawFd};
++use std::os::unix::net::UnixStream;
+ use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex, PoisonError};
+ use vhost::vhost_user::message::{
+     BackendReq, VhostUserHeaderFlag, VhostUserInflight, VhostUserMMap, VhostUserMsgValidator,
+@@ -27,6 +29,7 @@ use vm_memory::{
+ };
+ use vmm_sys_util::eventfd::EventFd;
+ pub(crate) use vu_common_ctrl::VhostUserHandle;
++use vu_common_ctrl::Watchdog;
+ 
+ pub mod vu_common_ctrl;
+ pub use self::vu_common_ctrl::VhostUserConfig;
+@@ -170,6 +173,11 @@ pub struct VhostUserEpollHandler<S: ResettableReqHandler> {
+     pub backend_req_handler: Option<FrontendReqHandler<S>>,
+     /// Handles the requests on the channel, when the backend sends requests.
+     pub backend_req: Option<Arc<S>>,
++    /// The deadline of the backend's requests on the channel (see Deadline in vu_common_ctrl).
++    pub backend_req_deadline: Option<Watchdog>,
++    /// A copy of the frontend's end of the channel, for the transport, which ends the channel
++    /// with it when it resets the device (see Generic::reset_device()).
++    pub backend_req_end: Option<UnixStream>,
+     /// The memory of the guest that the activation maps, such as the rings of its queues.
+     pub mem: GuestMemoryAtomic<GuestMemoryMmap>,
+ }
+@@ -214,6 +222,18 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+             backend_req.reset();
+         }
+     }
++
++    /// Whether the transport told the thread to end: its kill event is set. The transport then
++    /// ends the backend's request channel too (see Generic::reset_device()).
++    fn killed(&self) -> bool {
++        let mut fds = [libc::pollfd {
++            fd: self.kill_evt.as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        }];
++        // SAFETY: poll() reads and writes the one pollfd of fds, which outlives the call.
++        unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) > 0 }
++    }
+ }
+ 
+ impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+@@ -228,8 +248,15 @@ impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+                 let reply_ack =
+                     self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
+                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
++                    // The backend started a request: it must send all of it, and take the
++                    // answer, in time.
++                    let _armed = self.backend_req_deadline.as_ref().map(Watchdog::arm);
+                     if !serve_backend_request(backend_req_handler, reply_ack) {
+-                        self.lost();
++                        // Unless the transport ended the channel, after it told the thread to
++                        // end: nothing was lost then.
++                        if !self.killed() {
++                            self.lost();
++                        }
+                         return true;
+                     }
+                 }
+@@ -274,6 +301,15 @@ fn new_backend_req_channel<S: ResettableReqHandler>(
+     Ok(channel)
+ }
+ 
++/// A copy of the frontend's end of the backend's request channel `channel`, which can end it.
++fn channel_end<S: VhostUserFrontendReqHandler>(
++    channel: &FrontendReqHandler<S>,
++) -> io::Result<UnixStream> {
++    // SAFETY: the channel owns the socket, which stays open while the channel is borrowed.
++    let socket = unsafe { BorrowedFd::borrow_raw(channel.as_raw_fd()) };
++    socket.try_clone_to_owned().map(UnixStream::from)
++}
++
+ /// Serves one request that the backend sent on its own channel. Returns false when the channel
+ /// cannot be used any more.
+ fn serve_backend_request<S: VhostUserFrontendReqHandler>(
+@@ -528,6 +564,19 @@ impl VhostUserCommon {
+             return Err(ActivateError::BadActivate);
+         }
+         let vu = self.vu.as_ref().unwrap();
++        // The backend's requests on its channel have a deadline, which ends the connection, and
++        // the transport keeps a copy of the channel's end, to end it at a reset.
++        let (backend_req_deadline, backend_req_end) = backend_req_handler
++            .as_ref()
++            .map(|channel| -> Result<(Watchdog, UnixStream)> {
++                let watched = channel_end(channel).map_err(Error::ConnectionDeadline)?;
++                let deadline = vu.lock().unwrap().channel_deadline(watched)?;
++                let end = channel_end(channel).map_err(Error::ConnectionDeadline)?;
++                Ok((deadline, end))
++            })
++            .transpose()
++            .map_err(ActivateError::VhostUserBlkSetup)?
++            .unzip();
+         vu.lock()
+             .unwrap()
+             .setup_vhost_user(
+@@ -552,6 +601,8 @@ impl VhostUserCommon {
+             acked_protocol_features: self.acked_protocol_features,
+             backend_req_handler,
+             backend_req,
++            backend_req_deadline,
++            backend_req_end,
+             mem,
+         })
+     }
+@@ -980,6 +1031,8 @@ mod tests {
+                 acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
+                 backend_req_handler: Some(channel),
+                 backend_req: Some(undone),
++                backend_req_deadline: None,
++                backend_req_end: None,
+                 mem: GuestMemoryAtomic::new(GuestMemoryMmap::default()),
+             };
+ 
+diff --git a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index cf4f29b..7ebb6cd 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -52,13 +52,14 @@ struct VringInfo {
+ pub const REPLY_DEADLINE: Duration = Duration::from_secs(5);
+ 
+ /// Ends a connection whose backend takes longer than REPLY_DEADLINE to take a request or to
+-/// answer it: it shuts the socket down, so that the request fails, the thread of an activation
+-/// sees the hang-up, and every later request fails at once. vhost retries a send or a receive
+-/// that a timeout of the socket (SO_SNDTIMEO, SO_RCVTIMEO) ends, so such a timeout would not end
+-/// the request.
++/// answer it, or to send a request of its own on its channel and take the answer: it shuts the
++/// sockets down, so that the request fails, the thread of an activation sees the hang-up, and
++/// every later request fails at once. vhost retries a send or a receive that a timeout of the
++/// socket (SO_SNDTIMEO, SO_RCVTIMEO) ends, so such a timeout would not end the request.
+ struct Deadline {
+-    /// A copy of the socket of the connection.
+-    socket: UnixStream,
++    /// Copies of the sockets that end: the connection's, and the channel's for the backend's own
++    /// requests.
++    sockets: Vec<UnixStream>,
+     due: Mutex<Due>,
+     changed: Condvar,
+ }
+@@ -79,10 +80,12 @@ impl Deadline {
+             due = match due.at {
+                 Some(at) if at <= Instant::now() => {
+                     error!(
+-                        "The vhost-user backend did not answer within {:?}: ending the connection",
++                        "The vhost-user backend took longer than {:?}: ending the connection",
+                         REPLY_DEADLINE
+                     );
+-                    let _ = self.socket.shutdown(Shutdown::Both);
++                    for socket in &self.sockets {
++                        let _ = socket.shutdown(Shutdown::Both);
++                    }
+                     due.at = None;
+                     due
+                 }
+@@ -96,8 +99,32 @@ impl Deadline {
+     }
+ }
+ 
+-/// The deadline of a connection, held by its users: its thread ends with the last of them.
+-struct Watchdog(Arc<Deadline>);
++/// The deadline of a connection, or of the backend's requests on its channel, held by its users:
++/// its thread ends with the last of them.
++pub struct Watchdog(Arc<Deadline>);
++
++impl Watchdog {
++    /// Watches the requests that end `sockets` when they are overdue (see Deadline).
++    fn start(sockets: Vec<UnixStream>, name: &str) -> std::io::Result<Self> {
++        let deadline = Arc::new(Deadline {
++            sockets,
++            due: Mutex::default(),
++            changed: Condvar::new(),
++        });
++        let watched = deadline.clone();
++        std::thread::Builder::new()
++            .name(name.to_string())
++            .spawn(move || watched.watch())?;
++        Ok(Watchdog(deadline))
++    }
++
++    /// Starts the deadline of a request, which ends when the returned Armed is dropped.
++    pub fn arm(&self) -> Armed {
++        self.0.due.lock().unwrap().at = Some(Instant::now() + REPLY_DEADLINE);
++        self.0.changed.notify_all();
++        Armed(self.0.clone())
++    }
++}
+ 
+ impl Drop for Watchdog {
+     fn drop(&mut self) {
+@@ -106,11 +133,20 @@ impl Drop for Watchdog {
+     }
+ }
+ 
++/// A request on its way, which must be done within REPLY_DEADLINE (see Deadline).
++pub struct Armed(Arc<Deadline>);
++
++impl Drop for Armed {
++    fn drop(&mut self) {
++        self.0.due.lock().unwrap().at = None;
++    }
++}
++
+ /// The Frontend of a connection, for one request, which the backend must take and answer
+ /// within REPLY_DEADLINE.
+ pub struct Request {
+     vu: Frontend,
+-    deadline: Arc<Deadline>,
++    _armed: Armed,
+ }
+ 
+ impl Deref for Request {
+@@ -127,12 +163,6 @@ impl DerefMut for Request {
+     }
+ }
+ 
+-impl Drop for Request {
+-    fn drop(&mut self) {
+-        self.deadline.due.lock().unwrap().at = None;
+-    }
+-}
+-
+ #[derive(Clone)]
+ pub struct VhostUserHandle {
+     vu: Frontend,
+@@ -152,19 +182,12 @@ pub struct VhostUserHandle {
+ impl VhostUserHandle {
+     /// A connection to the backend on `stream`, whose requests have a deadline (see Deadline).
+     pub fn from_stream(stream: UnixStream, num_queues: u64) -> Result<Self> {
+-        let deadline = Arc::new(Deadline {
+-            socket: stream.try_clone().map_err(Error::ConnectionDeadline)?,
+-            due: Mutex::default(),
+-            changed: Condvar::new(),
+-        });
+-        let watched = deadline.clone();
+-        std::thread::Builder::new()
+-            .name("vu deadline".to_string())
+-            .spawn(move || watched.watch())
+-            .map_err(Error::ConnectionDeadline)?;
++        let socket = stream.try_clone().map_err(Error::ConnectionDeadline)?;
++        let deadline =
++            Watchdog::start(vec![socket], "vu deadline").map_err(Error::ConnectionDeadline)?;
+         Ok(VhostUserHandle {
+             vu: Frontend::from_stream(stream, num_queues),
+-            deadline: Arc::new(Watchdog(deadline)),
++            deadline: Arc::new(deadline),
+             owned: false,
+             ready: false,
+             supports_migration: false,
+@@ -178,15 +201,23 @@ impl VhostUserHandle {
+ 
+     /// The Frontend, for one request: see Deadline.
+     pub fn request(&self) -> Request {
+-        let deadline = &self.deadline.0;
+-        deadline.due.lock().unwrap().at = Some(Instant::now() + REPLY_DEADLINE);
+-        deadline.changed.notify_all();
+         Request {
+             vu: self.vu.clone(),
+-            deadline: deadline.clone(),
++            _armed: self.deadline.arm(),
+         }
+     }
+ 
++    /// The deadline of the backend's own requests on its channel, of which `channel` is a copy of
++    /// the frontend's end: a request that the backend started must arrive whole, and be answered,
++    /// within REPLY_DEADLINE, or both the channel and this connection end.
++    pub fn channel_deadline(&self, channel: UnixStream) -> Result<Watchdog> {
++        // The deadline of the connection ends the connection's socket only.
++        let connection = self.deadline.0.sockets[0].try_clone();
++        let connection = connection.map_err(Error::ConnectionDeadline)?;
++        Watchdog::start(vec![channel, connection], "vu req deadline")
++            .map_err(Error::ConnectionDeadline)
++    }
++
+     pub fn update_mem_table(&mut self, mem: &GuestMemoryMmap) -> Result<()> {
+         let mut regions = Vec::new();
+         for region in mem.iter() {
+-- 
+2.47.3
+

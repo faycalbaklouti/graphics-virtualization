@@ -1,0 +1,625 @@
+From 074f52a74f397b4251c6e49e39b4a50f988c2815 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:49:48 +0000
+Subject: [PATCH 16/24] vhost-user-frontend: End the connection when the
+ backend does not answer in time
+
+A request on the connection waits for the backend without end: a
+backend that stops answering, without closing the connection, keeps the
+caller waiting for good. For the Xen frontend, that caller is the thread
+that serves the guest's accesses, so the vCPU whose access sent the
+request waits too, and so does the toolstack, for the device to close.
+
+Give each request a deadline of 5 seconds, as long as the GPU server
+waits for the frontend's answers on its own channel. A thread of each
+connection shuts the socket down when a request takes longer: the
+request fails, the thread of an activation sees the hang-up, and every
+later request fails at once. A timeout of the socket would not do: vhost
+retries a send or a receive that SO_SNDTIMEO or SO_RCVTIMEO ends.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs     |  10 +-
+ .../vhost-user-frontend/src/vhost_user/mod.rs |   8 +-
+ .../src/vhost_user/vu_common_ctrl.rs          | 241 ++++++++++++++----
+ 3 files changed, 204 insertions(+), 55 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index 70bd5ef..e280dac 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -184,7 +184,7 @@ impl Generic {
+ 
+         let backend_num_queues =
+             if acked_protocol_features & VhostUserProtocolFeatures::MQ.bits() != 0 {
+-                vu.socket_handle()
++                vu.request()
+                     .get_queue_num()
+                     .map_err(Error::VhostUserGetQueueMaxNum)? as usize
+             } else {
+@@ -207,8 +207,8 @@ impl Generic {
+     /// Asks the backend for the sizes of the device's shared memory regions, indexed by region
+     /// id. Needs VhostUserProtocolFeatures::SHMEM to have been negotiated.
+     pub fn get_shmem_config(&mut self) -> Result<VhostUserShMemConfig> {
+-        let mut vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
+-        vu.socket_handle()
++        let vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
++        vu.request()
+             .get_shmem_config()
+             .map_err(Error::VhostUserGetShmemConfig)
+     }
+@@ -228,7 +228,7 @@ impl Generic {
+         let (_, config) = vu
+             .lock()
+             .unwrap()
+-            .socket_handle()
++            .request()
+             .get_config(
+                 offset as u32,
+                 data.len() as u32,
+@@ -246,7 +246,7 @@ impl Generic {
+         let vu = self.vu_common.vu.as_ref().ok_or(Error::VhostUserConnect)?;
+         vu.lock()
+             .unwrap()
+-            .socket_handle()
++            .request()
+             .set_config(offset as u32, VhostUserConfigFlags::WRITABLE, data)
+             .map_err(Error::VhostUserSetConfig)
+     }
+diff --git a/crates/vhost-user-frontend/src/vhost_user/mod.rs b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+index 84143b5..29bffcd 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -59,6 +59,8 @@ pub enum Error {
+     VhostUserOpen(VhostError),
+     /// Connection to socket failed.
+     VhostUserConnect,
++    /// Watching the deadline of the requests on a connection failed.
++    ConnectionDeadline(io::Error),
+     /// Get features failed.
+     VhostUserGetFeatures(VhostError),
+     /// Get queue max number failed.
+@@ -186,7 +188,7 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+     ) -> std::result::Result<(), EpollHelperError> {
+         let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
+         helper.add_event_custom(
+-            self.vu.lock().unwrap().socket_handle().as_raw_fd(),
++            self.vu.lock().unwrap().as_raw_fd(),
+             HUP_CONNECTION_EVENT,
+             epoll::Events::EPOLLHUP,
+         )?;
+@@ -231,7 +233,7 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+ 
+     fn reconnect(&mut self, helper: &mut EpollHelper) -> std::result::Result<(), EpollHelperError> {
+         helper.del_event_custom(
+-            self.vu.lock().unwrap().socket_handle().as_raw_fd(),
++            self.vu.lock().unwrap().as_raw_fd(),
+             HUP_CONNECTION_EVENT,
+             epoll::Events::EPOLLHUP,
+         )?;
+@@ -275,7 +277,7 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+             })?;
+ 
+         helper.add_event_custom(
+-            vhost_user.socket_handle().as_raw_fd(),
++            vhost_user.as_raw_fd(),
+             HUP_CONNECTION_EVENT,
+             epoll::Events::EPOLLHUP,
+         )?;
+diff --git a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index d346408..fe36201 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -11,10 +11,12 @@ use crate::{
+ use std::convert::TryInto;
+ use std::ffi;
+ use std::fs::File;
++use std::net::Shutdown;
++use std::ops::{Deref, DerefMut};
+ use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+-use std::os::unix::net::UnixListener;
++use std::os::unix::net::{UnixListener, UnixStream};
+ use std::sync::atomic::Ordering;
+-use std::sync::Arc;
++use std::sync::{Arc, Condvar, Mutex};
+ use std::thread::sleep;
+ use std::time::{Duration, Instant};
+ use std::vec::Vec;
+@@ -65,9 +67,97 @@ struct VringInfo {
+     used_guest_addr: u64,
+ }
+ 
++/// How long the backend may take to take a request and to answer it: as long as
++/// qubes-virtgpu-host waits for the frontend's answer on its own channel.
++pub const REPLY_DEADLINE: Duration = Duration::from_secs(5);
++
++/// Ends a connection whose backend takes longer than REPLY_DEADLINE to take a request or to
++/// answer it: it shuts the socket down, so that the request fails, the thread of an activation
++/// sees the hang-up, and every later request fails at once. vhost retries a send or a receive
++/// that a timeout of the socket (SO_SNDTIMEO, SO_RCVTIMEO) ends, so such a timeout would not end
++/// the request.
++struct Deadline {
++    /// A copy of the socket of the connection.
++    socket: UnixStream,
++    due: Mutex<Due>,
++    changed: Condvar,
++}
++
++#[derive(Default)]
++struct Due {
++    /// When the request on its way must be answered.
++    at: Option<Instant>,
++    /// The connection has no user any more.
++    closed: bool,
++}
++
++impl Deadline {
++    /// Watches the requests on the connection until it has no user any more.
++    fn watch(&self) {
++        let mut due = self.due.lock().unwrap();
++        while !due.closed {
++            due = match due.at {
++                Some(at) if at <= Instant::now() => {
++                    error!(
++                        "The vhost-user backend did not answer within {:?}: ending the connection",
++                        REPLY_DEADLINE
++                    );
++                    let _ = self.socket.shutdown(Shutdown::Both);
++                    due.at = None;
++                    due
++                }
++                Some(at) => {
++                    let left = at.saturating_duration_since(Instant::now());
++                    self.changed.wait_timeout(due, left).unwrap().0
++                }
++                None => self.changed.wait(due).unwrap(),
++            };
++        }
++    }
++}
++
++/// The deadline of a connection, held by its users: its thread ends with the last of them.
++struct Watchdog(Arc<Deadline>);
++
++impl Drop for Watchdog {
++    fn drop(&mut self) {
++        self.0.due.lock().unwrap().closed = true;
++        self.0.changed.notify_all();
++    }
++}
++
++/// The Frontend of a connection, for one request, which the backend must take and answer
++/// within REPLY_DEADLINE.
++pub struct Request {
++    vu: Frontend,
++    deadline: Arc<Deadline>,
++}
++
++impl Deref for Request {
++    type Target = Frontend;
++
++    fn deref(&self) -> &Frontend {
++        &self.vu
++    }
++}
++
++impl DerefMut for Request {
++    fn deref_mut(&mut self) -> &mut Frontend {
++        &mut self.vu
++    }
++}
++
++impl Drop for Request {
++    fn drop(&mut self) {
++        self.deadline.due.lock().unwrap().at = None;
++    }
++}
++
+ #[derive(Clone)]
+ pub struct VhostUserHandle {
+     vu: Frontend,
++    /// Ends the connection when the backend does not answer a request in time.
++    deadline: Arc<Watchdog>,
+     /// SET_OWNER was sent: the backend refuses a second one on the same connection.
+     owned: bool,
+     ready: bool,
+@@ -80,9 +170,21 @@ pub struct VhostUserHandle {
+ }
+ 
+ impl VhostUserHandle {
+-    fn from_frontend(vu: Frontend) -> Self {
+-        VhostUserHandle {
+-            vu,
++    /// A connection to the backend on `stream`, whose requests have a deadline (see Deadline).
++    pub fn from_stream(stream: UnixStream, num_queues: u64) -> Result<Self> {
++        let deadline = Arc::new(Deadline {
++            socket: stream.try_clone().map_err(Error::ConnectionDeadline)?,
++            due: Mutex::default(),
++            changed: Condvar::new(),
++        });
++        let watched = deadline.clone();
++        std::thread::Builder::new()
++            .name("vu deadline".to_string())
++            .spawn(move || watched.watch())
++            .map_err(Error::ConnectionDeadline)?;
++        Ok(VhostUserHandle {
++            vu: Frontend::from_stream(stream, num_queues),
++            deadline: Arc::new(Watchdog(deadline)),
+             owned: false,
+             ready: false,
+             supports_migration: false,
+@@ -91,6 +193,17 @@ impl VhostUserHandle {
+             acked_protocol_features: 0,
+             vrings_info: None,
+             queue_indexes: Vec::new(),
++        })
++    }
++
++    /// The Frontend, for one request: see Deadline.
++    pub fn request(&self) -> Request {
++        let deadline = &self.deadline.0;
++        deadline.due.lock().unwrap().at = Some(Instant::now() + REPLY_DEADLINE);
++        deadline.changed.notify_all();
++        Request {
++            vu: self.vu.clone(),
++            deadline: deadline.clone(),
+         }
+     }
+ 
+@@ -102,7 +215,7 @@ impl VhostUserHandle {
+             regions.push(region);
+         }
+ 
+-        self.vu
++        self.request()
+             .set_mem_table(regions.as_slice())
+             .map_err(Error::VhostUserSetMemTable)?;
+ 
+@@ -113,7 +226,7 @@ impl VhostUserHandle {
+         let region = VhostUserMemoryRegionInfo::from_guest_region(region)
+             .map_err(|_| Error::MissingRegionFd)?;
+ 
+-        self.vu
++        self.request()
+             .add_mem_region(&region)
+             .map_err(Error::VhostUserAddMemReg)
+     }
+@@ -126,14 +239,16 @@ impl VhostUserHandle {
+         // Set vhost-user owner, once per connection: the driver negotiates again after each
+         // reset of the device.
+         if !self.owned {
+-            self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
++            self.request()
++                .set_owner()
++                .map_err(Error::VhostUserSetOwner)?;
+             self.owned = true;
+         }
+ 
+         // Get features from backend, do negotiation to get a feature collection which
+         // both VMM and backend support.
+         let backend_features = self
+-            .vu
++            .request()
+             .get_features()
+             .map_err(Error::VhostUserGetFeatures)?;
+         let acked_features = avail_features & backend_features;
+@@ -141,13 +256,13 @@ impl VhostUserHandle {
+         let acked_protocol_features =
+             if acked_features & VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() != 0 {
+                 let backend_protocol_features = self
+-                    .vu
++                    .request()
+                     .get_protocol_features()
+                     .map_err(Error::VhostUserGetProtocolFeatures)?;
+ 
+                 let acked_protocol_features = avail_protocol_features & backend_protocol_features;
+ 
+-                self.vu
++                self.request()
+                     .set_protocol_features(acked_protocol_features)
+                     .map_err(Error::VhostUserSetProtocolFeatures)?;
+ 
+@@ -169,7 +284,9 @@ impl VhostUserHandle {
+     }
+ 
+     pub fn device_features(&self) -> Result<u64> {
+-        self.vu.get_features().map_err(Error::VhostUserGetFeatures)
++        self.request()
++            .get_features()
++            .map_err(Error::VhostUserGetFeatures)
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+@@ -183,7 +300,7 @@ impl VhostUserHandle {
+         backend_req_handler: &Option<FrontendReqHandler<S>>,
+         inflight: Option<&mut Inflight>,
+     ) -> Result<()> {
+-        self.vu
++        self.request()
+             .set_features(acked_features)
+             .map_err(Error::VhostUserSetFeatures)?;
+ 
+@@ -199,7 +316,7 @@ impl VhostUserHandle {
+         // how many virt queues to be handled, which backend required to know
+         // at early stage.
+         for (queue_index, queue, _) in queues.iter() {
+-            self.vu
++            self.request()
+                 .set_vring_num(*queue_index, queue.size())
+                 .map_err(Error::VhostUserSetVringNum)?;
+         }
+@@ -214,14 +331,14 @@ impl VhostUserHandle {
+                     queue_size: queues[0].1.size(),
+                 };
+                 let (info, fd) = self
+-                    .vu
++                    .request()
+                     .get_inflight_fd(&inflight_req_info)
+                     .map_err(Error::VhostUserGetInflight)?;
+                 inflight.info = info;
+                 inflight.fd = Some(fd);
+             }
+             // Unwrapping the inflight fd is safe here since we know it can't be None.
+-            self.vu
++            self.request()
+                 .set_inflight_fd(&inflight.info, inflight.fd.as_ref().unwrap().as_raw_fd())
+                 .map_err(Error::VhostUserSetInflight)?;
+         }
+@@ -264,10 +381,10 @@ impl VhostUserHandle {
+                 used_guest_addr: queue.used_ring(),
+             });
+ 
+-            self.vu
++            self.request()
+                 .set_vring_addr(*queue_index, &config_data)
+                 .map_err(Error::VhostUserSetVringAddr)?;
+-            self.vu
++            self.request()
+                 .set_vring_base(
+                     *queue_index,
+                     queue
+@@ -280,12 +397,12 @@ impl VhostUserHandle {
+             if let Some(eventfd) =
+                 virtio_interrupt.notifier(VirtioInterruptType::Queue(*queue_index as u16))
+             {
+-                self.vu
++                self.request()
+                     .set_vring_call(*queue_index, &eventfd)
+                     .map_err(Error::VhostUserSetVringCall)?;
+             }
+ 
+-            self.vu
++            self.request()
+                 .set_vring_kick(*queue_index, queue_evt)
+                 .map_err(Error::VhostUserSetVringKick)?;
+ 
+@@ -295,7 +412,7 @@ impl VhostUserHandle {
+         // The backend gets its request channel before any ring runs: processing a queue may need
+         // it, for example to map a buffer for the guest.
+         if let Some(backend_req_handler) = backend_req_handler {
+-            self.vu
++            self.request()
+                 .set_backend_request_fd(&backend_req_handler.get_tx_raw_fd())
+                 .map_err(Error::VhostUserSetBackendRequestFd)?;
+         }
+@@ -310,7 +427,7 @@ impl VhostUserHandle {
+ 
+     fn enable_vhost_user_vrings(&mut self, queue_indexes: Vec<usize>, enable: bool) -> Result<()> {
+         for queue_index in queue_indexes {
+-            self.vu
++            self.request()
+                 .set_vring_enable(queue_index, enable)
+                 .map_err(Error::VhostUserSetVringEnable)?;
+         }
+@@ -323,19 +440,19 @@ impl VhostUserHandle {
+     /// offers it. The connection keeps its owner and protocol features, and a new negotiation
+     /// sets the device up again.
+     pub fn reset_vhost_user(&mut self) -> Result<()> {
+-        for queue_index in self.queue_indexes.drain(..) {
+-            self.vu
++        for queue_index in std::mem::take(&mut self.queue_indexes) {
++            self.request()
+                 .set_vring_enable(queue_index, false)
+                 .map_err(Error::VhostUserSetVringEnable)?;
+ 
+             let _ = self
+-                .vu
++                .request()
+                 .get_vring_base(queue_index)
+                 .map_err(Error::VhostUserGetVringBase)?;
+         }
+ 
+         if self.acked_protocol_features & VhostUserProtocolFeatures::RESET_DEVICE.bits() != 0 {
+-            self.vu
++            self.request()
+                 .reset_device()
+                 .map_err(Error::VhostUserResetDevice)?;
+         }
+@@ -348,13 +465,15 @@ impl VhostUserHandle {
+         acked_features: u64,
+         acked_protocol_features: u64,
+     ) -> Result<()> {
+-        self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
++        self.request()
++            .set_owner()
++            .map_err(Error::VhostUserSetOwner)?;
+         self.owned = true;
+         self.acked_protocol_features = acked_protocol_features;
+         // The backend may be another one than the one that the features were acked with: it
+         // must still offer all of them.
+         let features = self
+-            .vu
++            .request()
+             .get_features()
+             .map_err(Error::VhostUserGetFeatures)?;
+         if features & acked_features != acked_features {
+@@ -367,7 +486,7 @@ impl VhostUserHandle {
+                 VhostUserProtocolFeatures::from_bits(acked_protocol_features)
+             {
+                 let offered = self
+-                    .vu
++                    .request()
+                     .get_protocol_features()
+                     .map_err(Error::VhostUserGetProtocolFeatures)?;
+                 if !offered.contains(acked_protocol_features) {
+@@ -377,7 +496,7 @@ impl VhostUserHandle {
+                     );
+                     return Err(Error::InvalidFeatures);
+                 }
+-                self.vu
++                self.request()
+                     .set_protocol_features(acked_protocol_features)
+                     .map_err(Error::VhostUserSetProtocolFeatures)?;
+ 
+@@ -435,16 +554,14 @@ impl VhostUserHandle {
+             info!("Waiting for incoming vhost-user connection...");
+             let (stream, _) = listener.accept().map_err(Error::AcceptConnection)?;
+ 
+-            Ok(VhostUserHandle::from_frontend(Frontend::from_stream(
+-                stream, num_queues,
+-            )))
++            VhostUserHandle::from_stream(stream, num_queues)
+         } else {
+             let now = Instant::now();
+ 
+             // Retry connecting for a full minute, unless stopped first.
+             let err = loop {
+-                let err = match Frontend::connect(socket_path, num_queues) {
+-                    Ok(m) => return Ok(VhostUserHandle::from_frontend(m)),
++                let err = match UnixStream::connect(socket_path) {
++                    Ok(stream) => return VhostUserHandle::from_stream(stream, num_queues),
+                     Err(e) => e,
+                 };
+                 if signalled(stop, Duration::from_millis(100)) || now.elapsed().as_secs() >= 60 {
+@@ -457,10 +574,6 @@ impl VhostUserHandle {
+         }
+     }
+ 
+-    pub fn socket_handle(&mut self) -> &mut Frontend {
+-        &mut self.vu
+-    }
+-
+     /// Whether the backend still holds its end of the connection.
+     pub fn connected(&self) -> bool {
+         let mut fds = [libc::pollfd {
+@@ -554,7 +667,7 @@ impl VhostUserHandle {
+             mmap_offset: 0,
+             mmap_handle,
+         };
+-        self.vu
++        self.request()
+             .set_log_base(0, Some(log))
+             .map_err(Error::VhostUserSetLogBase)?;
+ 
+@@ -578,7 +691,7 @@ impl VhostUserHandle {
+                     None
+                 };
+ 
+-                self.vu
++                self.request()
+                     .set_vring_addr(i, &config_data)
+                     .map_err(Error::VhostUserSetVringAddr)?;
+             }
+@@ -597,7 +710,7 @@ impl VhostUserHandle {
+ 
+         // Enable VHOST_F_LOG_ALL feature
+         let features = self.acked_features | (1 << VHOST_F_LOG_ALL);
+-        self.vu
++        self.request()
+             .set_features(features)
+             .map_err(Error::VhostUserSetFeatures)?;
+ 
+@@ -614,7 +727,7 @@ impl VhostUserHandle {
+         self.set_vring_logging(false)?;
+ 
+         // Disable VHOST_F_LOG_ALL feature
+-        self.vu
++        self.request()
+             .set_features(self.acked_features)
+             .map_err(Error::VhostUserSetFeatures)?;
+ 
+@@ -626,6 +739,12 @@ impl VhostUserHandle {
+     }
+ }
+ 
++impl AsRawFd for VhostUserHandle {
++    fn as_raw_fd(&self) -> RawFd {
++        self.vu.as_raw_fd()
++    }
++}
++
+ #[cfg(not(feature = "xen"))]
+ fn memfd_create(name: &ffi::CStr, flags: u32) -> std::result::Result<RawFd, std::io::Error> {
+     let res = unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), flags) };
+@@ -708,7 +827,7 @@ mod tests {
+         let protocol = VhostUserProtocolFeatures::REPLY_ACK;
+         let (frontend_end, backend_end) = UnixStream::pair().unwrap();
+         let backend = backend(backend_end, features, protocol.bits());
+-        let mut vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
++        let mut vu = VhostUserHandle::from_stream(frontend_end, 1).unwrap();
+ 
+         // The driver negotiates again after each reset of the device, on the same connection.
+         for _ in 0..3 {
+@@ -724,7 +843,7 @@ mod tests {
+     #[test]
+     fn a_closed_connection_is_seen() {
+         let (frontend_end, backend_end) = UnixStream::pair().unwrap();
+-        let vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
++        let vu = VhostUserHandle::from_stream(frontend_end, 1).unwrap();
+         assert!(vu.connected());
+         drop(backend_end);
+         // A process that another test starts holds a copy of every descriptor until it runs its
+@@ -746,7 +865,7 @@ mod tests {
+             VhostUserProtocolFeatures::REPLY_ACK | VhostUserProtocolFeatures::RESET_DEVICE;
+         let (frontend_end, backend_end) = UnixStream::pair().unwrap();
+         let backend = backend(backend_end, features, protocol.bits());
+-        let mut vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 2));
++        let mut vu = VhostUserHandle::from_stream(frontend_end, 2).unwrap();
+ 
+         // At probe, before any negotiation, there is nothing to reset.
+         vu.reset_vhost_user().unwrap();
+@@ -786,7 +905,7 @@ mod tests {
+         ] {
+             let (frontend_end, backend_end) = UnixStream::pair().unwrap();
+             let backend = backend(backend_end, features, protocol_features);
+-            let mut vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
++            let mut vu = VhostUserHandle::from_stream(frontend_end, 1).unwrap();
+ 
+             let set = vu.set_protocol_features_vhost_user(acked, acked_protocol.bits());
+             assert_eq!(
+@@ -806,4 +925,32 @@ mod tests {
+             );
+         }
+     }
++
++    #[test]
++    fn a_backend_that_does_not_answer_in_time_loses_its_connection() {
++        let (frontend_end, mut backend_end) = UnixStream::pair().unwrap();
++        let vu = VhostUserHandle::from_stream(frontend_end, 1).unwrap();
++        let (done, ended) = std::sync::mpsc::channel();
++        thread::spawn(move || {
++            let failed = vu.device_features().is_err();
++            let _ = done.send((failed, vu.connected()));
++        });
++
++        // The backend takes the request and never answers it.
++        let mut header = [0u8; 12];
++        backend_end.read_exact(&mut header).unwrap();
++        let taken = Instant::now();
++        let ended = ended.recv_timeout(REPLY_DEADLINE + Duration::from_secs(10));
++        assert_eq!(
++            ended,
++            Ok((true, false)),
++            "the request did not end with the connection"
++        );
++        assert!(taken.elapsed() >= REPLY_DEADLINE - Duration::from_secs(1));
++        // The backend sees the connection end.
++        backend_end
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        assert_eq!(backend_end.read(&mut [0u8; 1]).unwrap(), 0);
++    }
+ }
+-- 
+2.47.3
+

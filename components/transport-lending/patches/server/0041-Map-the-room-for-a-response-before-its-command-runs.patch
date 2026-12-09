@@ -1,0 +1,671 @@
+From a47a7826f4b9990def50db9801b2696f99cdfe93 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:13:22 +0000
+Subject: [PATCH 41/49] Map the room for a response before its command runs
+
+A command ran before the server knew whether its response fitted: a
+RESOURCE_MAP_BLOB with room for a 24-byte error but not for its 32-byte
+answer mapped the blob into the guest, then answered with an error. And
+the response was written through Writer::write(), which maps the whole
+writable descriptor, so a response room in Xen grants that cannot be
+mapped panicked after the command ran.
+
+Map the room first, as long as the longest answer that the command may
+give (MAX_RESPONSE_SIZE bounds it), and refuse a command whose room is
+shorter than its answer, or cannot be mapped, before it runs. The
+response is written into the mapped room, whole or not at all.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/device.rs       | 306 ++++++++++++++++++---------
+ vhost-device-gpu/src/protocol.rs     | 127 ++++++++---
+ vhost-device-gpu/src/renderer.rs     |   8 +
+ vhost-device-gpu/tests/vhost_user.rs |  19 ++
+ 4 files changed, 337 insertions(+), 123 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index a1b3bd5..fb4cfa8 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -88,10 +88,13 @@ use vmm_sys_util::{
+ use crate::{
+     gpu_types::{FenceState, VirtioGpuRing},
+     protocol::{
+-        virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_resource_create_blob, GpuCommand,
+-        GpuCommandDecodeError, GpuResponse::ErrUnspec, RequestReader, VirtioGpuConfig,
+-        VirtioGpuResult, CONTROL_QUEUE, CURSOR_QUEUE, NUM_QUEUES, POLL_EVENT, QUEUE_SIZE,
+-        VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX,
++        virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_resource_create_blob,
++        virtio_gpu_resp_capset_info, virtio_gpu_resp_map_info, virtio_gpu_resp_resource_plane_info,
++        GpuCommand, GpuCommandDecodeError,
++        GpuResponse::{self, ErrUnspec},
++        RequestReader, ResponseRoom, VirtioGpuConfig, VirtioGpuResult, CONTROL_QUEUE, CURSOR_QUEUE,
++        MAX_RESPONSE_SIZE, NUM_QUEUES, POLL_EVENT, QUEUE_SIZE, VIRTIO_GPU_FLAG_FENCE,
++        VIRTIO_GPU_FLAG_INFO_RING_IDX,
+     },
+     renderer::{Renderer, RendererError},
+     GpuConfig,
+@@ -605,6 +608,71 @@ impl VhostUserGpuBackendInner {
+     /// Only the commands of the control queue wait for fences: the fence handler returns their
+     /// descriptors to the control queue. The commands of `queue` CURSOR_QUEUE, whose descriptor
+     /// indices are the cursor queue's own, return when handled; their fence flags are ignored.
++    /// The room that the response of `cmd` needs: the length of its answer when it succeeds,
++    /// and the longest answer that it may give. RESOURCE_CREATE_BLOB adds a plane layout to its
++    /// answer when the room holds one. A new command must be added here.
++    fn response_room(renderer: &Renderer, cmd: &GpuCommand) -> (usize, usize) {
++        let header = size_of::<virtio_gpu_ctrl_hdr>();
++        let len = match cmd {
++            GpuCommand::GetCapsetInfo(_) => size_of::<virtio_gpu_resp_capset_info>(),
++            GpuCommand::GetCapset(req) => renderer
++                .capset_size(req.capset_id.into())
++                .map_or(header, |size| header + size)
++                .min(MAX_RESPONSE_SIZE),
++            GpuCommand::ResourceMapBlob(_) => size_of::<virtio_gpu_resp_map_info>(),
++            GpuCommand::ResourceCreateBlob(..) => {
++                return (header, size_of::<virtio_gpu_resp_resource_plane_info>())
++            }
++            GpuCommand::GetDisplayInfo
++            | GpuCommand::GetEdid(..)
++            | GpuCommand::ResourceCreate2d(..)
++            | GpuCommand::ResourceUnref(..)
++            | GpuCommand::SetScanout(..)
++            | GpuCommand::SetScanoutBlob(..)
++            | GpuCommand::ResourceFlush(..)
++            | GpuCommand::TransferToHost2d(..)
++            | GpuCommand::ResourceAttachBacking(..)
++            | GpuCommand::ResourceDetachBacking(..)
++            | GpuCommand::CtxCreate(..)
++            | GpuCommand::CtxDestroy(..)
++            | GpuCommand::CtxAttachResource(..)
++            | GpuCommand::CtxDetachResource(..)
++            | GpuCommand::ResourceCreate3d(..)
++            | GpuCommand::TransferToHost3d(..)
++            | GpuCommand::TransferFromHost3d(..)
++            | GpuCommand::CmdSubmit3d { .. }
++            | GpuCommand::ResourceUnmapBlob(..)
++            | GpuCommand::UpdateCursor(..)
++            | GpuCommand::MoveCursor(..)
++            | GpuCommand::ResourceAssignUuid(..) => header,
++        };
++        (len, len)
++    }
++
++    /// Checks what the command `cmd` of the request `hdr` on `queue` needs before it runs, with
++    /// `room` bytes for its response. A command that fails a check runs nothing, and the check's
++    /// error is its response.
++    fn check(
++        queue: u16,
++        hdr: &virtio_gpu_ctrl_hdr,
++        cmd: &GpuCommand,
++        (room, needs): (usize, usize),
++    ) -> std::result::Result<(), GpuResponse> {
++        let flags = <Le32 as Into<u32>>::into(hdr.flags);
++        if room < needs {
++            return Err(ErrUnspec);
++        }
++        if queue == CONTROL_QUEUE && flags & VIRTIO_GPU_FLAG_FENCE != 0 {
++            // A fence of the global ring completes when it is created (create_fence()): the
++            // native-only virglrenderer has no timeline for it. After work that may still run,
++            // it would complete too early.
++            if flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0 && !Self::work_done_on_return(cmd) {
++                return Err(ErrUnspec);
++            }
++        }
++        Ok(())
++    }
++
+     fn process_queue_chain(
+         &self,
+         renderer: &mut Renderer,
+@@ -623,127 +691,102 @@ impl VhostUserGpuBackendInner {
+             warn!("Descriptor {head_index} was made available again while its command waits");
+             return Ok(());
+         }
+-        let mut writer = match desc_chain.clone().writer(mem) {
+-            Ok(writer) => writer,
++        let mut reader = RequestReader::new(mem, desc_chain.clone().readable());
++        let request = GpuCommand::decode(&mut reader)
++            .map_err(|e| warn!("Failed to decode GpuCommand: {e}"))
++            .ok();
++        // The room for the response is mapped before the command runs, as long as the longest
++        // answer that the command may give: a command whose room cannot be mapped does not run.
++        let header = size_of::<virtio_gpu_ctrl_hdr>();
++        let (needs, wants) = request.as_ref().map_or((header, header), |(_, cmd)| {
++            Self::response_room(renderer, cmd)
++        });
++        let mut room = match ResponseRoom::new(mem, desc_chain.clone().writable(), wants) {
++            Ok(room) => room,
+             Err(e) => {
+-                warn!("Failed to find the room for a response: {e}");
++                warn!("Failed to map the room for a response: {e}");
+                 vring.add_used(head_index, 0)?;
+                 *signal_used_queue = true;
+                 return Ok(());
+             }
+         };
+         let mut response = ErrUnspec;
+-        let mut reader = RequestReader::new(mem, desc_chain.clone().readable());
+-        let request = GpuCommand::decode(&mut reader)
+-            .map_err(|e| format!("Failed to decode GpuCommand: {e}"));
+-        let ctrl_hdr = match request {
+-            Ok((ctrl_hdr, gpu_cmd)) => {
+-                let cmd_name = gpu_cmd.command_name();
+-                let flags = <Le32 as Into<u32>>::into(ctrl_hdr.flags);
+-                // A fence of the global ring completes when it is created (create_fence()): the
+-                // native-only virglrenderer has no timeline for it. After work that may still run,
+-                // it would complete too early, so such a request is refused before any of its work
+-                // reaches the renderer.
+-                let refused = fences
+-                    && flags & VIRTIO_GPU_FLAG_FENCE != 0
+-                    && flags & VIRTIO_GPU_FLAG_INFO_RING_IDX == 0
+-                    && !Self::work_done_on_return(&gpu_cmd);
+-                if refused {
+-                    warn!("GpuCommand {cmd_name} with a fence of the global ring is refused");
+-                } else {
+-                    let response_result = Self::process_gpu_command(
+-                        renderer,
+-                        self.backend
+-                            .as_ref()
+-                            .map(|channel| channel as &dyn VhostUserFrontendReqHandler),
+-                        mem,
+-                        ctrl_hdr,
+-                        gpu_cmd,
+-                        self.acked_features,
+-                    );
+-                    // Unwrap the response from inside Result and log information
+-                    response = match response_result {
+-                        Ok(response) => response,
+-                        Err(response) => {
+-                            debug!("GpuCommand {cmd_name} failed: {response:?}");
+-                            response
+-                        }
+-                    };
+-                }
+-                Some((ctrl_hdr, refused))
+-            }
+-            Err(e) => {
+-                warn!("{e}");
+-                None
+-            }
+-        };
+-
+-        if writer.available_bytes() == 0 {
+-            debug!("Command does not have descriptors for a response");
+-            vring.add_used(head_index, 0)?;
+-            *signal_used_queue = true;
+-            return Ok(());
+-        }
+-
+         let mut fence_id = 0;
+         let mut ctx_id = 0;
+         let mut flags = 0;
+         let mut ring_idx = 0;
+         // Whether the response waits for a fence that the renderer created.
+         let mut fenced = false;
+-
+-        if let Some((ctrl_hdr, refused)) = ctrl_hdr {
+-            if fences && <Le32 as Into<u32>>::into(ctrl_hdr.flags) & VIRTIO_GPU_FLAG_FENCE != 0 {
++        if let Some((ctrl_hdr, gpu_cmd)) = request {
++            let cmd_name = gpu_cmd.command_name();
++            let fence =
++                fences && <Le32 as Into<u32>>::into(ctrl_hdr.flags) & VIRTIO_GPU_FLAG_FENCE != 0;
++            if fence {
+                 flags = ctrl_hdr.flags.into();
+                 fence_id = ctrl_hdr.fence_id.into();
+                 ctx_id = ctrl_hdr.ctx_id.into();
+                 ring_idx = ctrl_hdr.ring_idx;
+-
+-                // A refused request creates no fence. Like one whose fence the renderer refused,
+-                // it returns at once, with the error and the fence.
+-                if !refused {
+-                    let fence = RutabagaFence {
+-                        flags,
+-                        fence_id,
+-                        ctx_id,
+-                        ring_idx,
+-                    };
+-                    match renderer.create_fence(fence) {
+-                        Ok(_) => fenced = true,
+-                        // A fence that the renderer refused never completes: the request returns
+-                        // at once, with the error.
+-                        Err(fence_response) => {
+-                            warn!(
+-                                "Failed to create fence: fence_id: {fence_id} fence_response: \
+-                                 {fence_response}"
+-                            );
+-                            response = fence_response;
++            }
++            match Self::check(queue, &ctrl_hdr, &gpu_cmd, (room.len(), needs)) {
++                // A refused command runs nothing and creates no fence: it returns at once, with
++                // the error and the fence.
++                Err(error) => {
++                    warn!("GpuCommand {cmd_name} is refused: {error}");
++                    response = error;
++                }
++                Ok(()) => {
++                    response = Self::process_gpu_command(
++                        renderer,
++                        self.backend
++                            .as_ref()
++                            .map(|channel| channel as &dyn VhostUserFrontendReqHandler),
++                        mem,
++                        ctrl_hdr,
++                        gpu_cmd,
++                        self.acked_features,
++                    )
++                    .unwrap_or_else(|response| {
++                        debug!("GpuCommand {cmd_name} failed: {response:?}");
++                        response
++                    });
++                    if fence {
++                        let fence = RutabagaFence {
++                            flags,
++                            fence_id,
++                            ctx_id,
++                            ring_idx,
++                        };
++                        match renderer.create_fence(fence) {
++                            Ok(_) => fenced = true,
++                            // A fence that the renderer refused never completes: the request
++                            // returns at once, with the error.
++                            Err(fence_response) => {
++                                warn!(
++                                    "Failed to create fence: fence_id: {fence_id} fence_response: \
++                                     {fence_response}"
++                                );
++                                response = fence_response;
++                            }
+                         }
+                     }
+                 }
+             }
+         }
+-
+         // Prepare the response now, even if it is going to wait until
+         // fence is complete.
+-        let response_len = match response.encode(flags, fence_id, ctx_id, ring_idx, &mut writer) {
+-            Ok(len) => Some(len),
+-            Err(e) => {
++        let response_len = response
++            .encode(flags, fence_id, ctx_id, ring_idx, &mut room)
++            .or_else(|e| {
+                 warn!("The response does not fit in the room for it: {e}");
+-                desc_chain.clone().writer(mem).ok().and_then(|mut writer| {
+-                    ErrUnspec
+-                        .encode(flags, fence_id, ctx_id, ring_idx, &mut writer)
+-                        .ok()
+-                })
+-            }
+-        };
+-        let Some(response_len) = response_len else {
++                ErrUnspec.encode(flags, fence_id, ctx_id, ring_idx, &mut room)
++            });
++        drop(room);
++        let Ok(response_len) = response_len else {
+             // Not even an error fits: the guest gets its buffers back without a response.
+             vring.add_used(head_index, 0)?;
+             *signal_used_queue = true;
+             return Ok(());
+         };
+-
+         let add_to_queue = if fenced {
+             let ring = match flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
+                 0 => VirtioGpuRing::Global,
+@@ -754,7 +797,6 @@ impl VhostUserGpuBackendInner {
+         } else {
+             true
+         };
+-
+         if add_to_queue {
+             vring.add_used(head_index, response_len)?;
+             trace!("add_used {response_len} bytes");
+@@ -2278,4 +2320,76 @@ mod tests {
+         let (type_, _) = bench.response();
+         assert_eq!(type_, virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_CAPSET_INFO);
+     }
++
++    /// CTX_CREATE of the cross-domain context `ctx_id`, with the fence `fence`.
++    fn ctx_create(ctx_id: u32, fence: (u32, u64)) -> Vec<u8> {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++        use virtio_bindings::virtio_gpu::virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_CREATE;
++
++        let create = virtio_gpu_ctx_create {
++            context_init: RUTABAGA_CAPSET_CROSS_DOMAIN.into(),
++            ..Default::default()
++        };
++        let type_ = virtio_gpu_ctrl_type_VIRTIO_GPU_CMD_CTX_CREATE;
++        request(type_, fence, (ctx_id, 0), create.as_slice())
++    }
++
++    /// A command whose room for the response lies in grants that cannot be mapped does not run:
++    /// CTX_CREATE there leaves its context id free, and the chain returns with nothing written.
++    #[cfg(feature = "xen")]
++    #[test]
++    fn a_command_whose_room_cannot_be_mapped_does_not_run() {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++
++        let mut bench = Bench::new();
++        let create = ctx_create(1, (0, 0));
++        let used = bench.send_request(CONTROL_QUEUE, &create, (GRANTS + 0x1_0000, 24));
++        assert_eq!(used, Some(0));
++        bench
++            .renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .expect("the context was created");
++    }
++
++    /// A command that would change state, with less room than its response needs, does not run:
++    /// CTX_CREATE and RESOURCE_CREATE_BLOB with 16 bytes of room leave their ids free, and their
++    /// chains return with nothing written.
++    #[test]
++    fn a_command_without_room_for_its_response_does_not_run() {
++        use rutabaga_gfx::RUTABAGA_CAPSET_CROSS_DOMAIN;
++        use virtio_bindings::virtio_gpu::{
++            VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE, VIRTIO_GPU_BLOB_MEM_GUEST,
++        };
++        use vm_memory::GuestAddress;
++
++        let mut bench = Bench::new();
++        let requests = [
++            ctx_create(1, (0, 0)),
++            guest_blob(1, 0x1000, &[(BIG, 0x1000)]),
++        ];
++        for bytes in requests {
++            assert_eq!(
++                bench.send_request(CONTROL_QUEUE, &bytes, (ROOM, 16)),
++                Some(0)
++            );
++        }
++        bench
++            .renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .expect("the context was created");
++        let guest = bench.mem.memory();
++        bench
++            .renderer
++            .resource_create_blob(
++                0,
++                1,
++                0,
++                0x1000,
++                VIRTIO_GPU_BLOB_MEM_GUEST,
++                VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++                vec![(GuestAddress(BIG), 0x1000)],
++                &guest,
++            )
++            .expect("the resource was created");
++    }
+ }
+diff --git a/vhost-device-gpu/src/protocol.rs b/vhost-device-gpu/src/protocol.rs
+index 24e7bd7..2a940e9 100644
+--- a/vhost-device-gpu/src/protocol.rs
++++ b/vhost-device-gpu/src/protocol.rs
+@@ -11,7 +11,7 @@ use std::{
+     convert::From,
+     ffi::CStr,
+     fmt::{self, Display},
+-    io::{self, Write},
++    io,
+     marker::PhantomData,
+     mem::{size_of, size_of_val},
+ };
+@@ -60,8 +60,11 @@ pub use virtio_bindings::virtio_gpu::{
+     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_NODATA as VIRTIO_GPU_RESP_OK_NODATA,
+     virtio_gpu_ctrl_type_VIRTIO_GPU_RESP_OK_RESOURCE_UUID as VIRTIO_GPU_RESP_OK_RESOURCE_UUID,
+ };
+-use virtio_queue::{desc::split::Descriptor, Writer};
+-use vm_memory::{Address as _, ByteValued, Bytes as _, GuestAddress, GuestMemoryMmap, Le32, Le64};
++use virtio_queue::desc::split::Descriptor;
++use vm_memory::{
++    volatile_memory::PtrGuardMut, Address as _, ByteValued, Bytes as _, GuestAddress,
++    GuestMemoryBackend as _, GuestMemoryMmap, Le32, Le64,
++};
+ 
+ use crate::device::{self, Error};
+ 
+@@ -1117,19 +1120,88 @@ impl From<io::Error> for GpuResponseEncodeError {
+ 
+ pub type VirtioGpuResult = std::result::Result<GpuResponse, GpuResponse>;
+ 
+-/// Writes `parts` one after the other, or nothing when they do not all fit: the guest never gets
+-/// part of a response that the caller then replaces with an error. Returns the bytes written.
+-fn write_whole(writer: &mut Writer, parts: &[&[u8]]) -> Result<usize, GpuResponseEncodeError> {
+-    let len = parts.iter().map(|part| part.len()).sum();
+-    if writer.available_bytes() < len {
+-        return Err(Error::DescriptorWriteFailed.into());
++/// The longest response that the server writes: GET_CAPSET's, the header and a capset (the drm
++/// capset and the cross-domain one are far shorter). A response is mapped and written in one page
++/// at most, or two if it crosses a page boundary.
++pub const MAX_RESPONSE_SIZE: usize = 4096;
++
++/// The room for a response: the first bytes of a chain's writable descriptors, mapped before its
++/// command runs. A response is then written whole or not at all, and a command whose room cannot
++/// be mapped, as for pages that the guest did not grant, does not run.
++pub struct ResponseRoom {
++    /// The mapped pieces of the room, in order.
++    pieces: Vec<PtrGuardMut>,
++    len: usize,
++}
++
++impl ResponseRoom {
++    /// Maps the first `len` bytes of the room in the writable descriptors `descriptors`, or all
++    /// of it if it is shorter.
++    pub fn new(
++        mem: &GuestMemoryMmap,
++        descriptors: impl Iterator<Item = Descriptor>,
++        len: usize,
++    ) -> Result<Self, GpuResponseEncodeError> {
++        let mut pieces = Vec::new();
++        let mut mapped = 0;
++        for descriptor in descriptors {
++            let count = (descriptor.len() as usize).min(len - mapped);
++            for slice in mem.get_slices(descriptor.addr(), count) {
++                let slice = slice.map_err(|_| Error::DescriptorWriteFailed)?;
++                let guard = slice
++                    .try_ptr_guard_mut()
++                    .map_err(|_| Error::DescriptorWriteFailed)?;
++                pieces.push(guard);
++            }
++            mapped += count;
++            if mapped == len {
++                break;
++            }
++        }
++        Ok(Self {
++            pieces,
++            len: mapped,
++        })
+     }
+-    for part in parts {
+-        writer
+-            .write_all(part)
+-            .map_err(|_| Error::DescriptorWriteFailed)?;
++
++    /// The length of the room.
++    pub(crate) fn len(&self) -> usize {
++        self.len
++    }
++
++    /// Writes `parts` one after the other from the start of the room, or nothing when they do not
++    /// all fit: the guest never gets part of a response that the caller then replaces with an
++    /// error. Returns the bytes written.
++    fn write_whole(&mut self, parts: &[&[u8]]) -> Result<usize, GpuResponseEncodeError> {
++        let len = parts.iter().map(|part| part.len()).sum();
++        if self.len < len {
++            return Err(Error::DescriptorWriteFailed.into());
++        }
++        let mut parts = parts.iter().copied();
++        let mut part: &[u8] = &[];
++        for piece in &self.pieces {
++            let mut at = 0;
++            while at < piece.len() {
++                if part.is_empty() {
++                    match parts.next() {
++                        Some(next) => part = next,
++                        None => return Ok(len),
++                    }
++                    continue;
++                }
++                let count = part.len().min(piece.len() - at);
++                // SAFETY: the guard keeps `piece.len()` bytes of the guest's memory mapped for
++                // writing from `as_ptr()`, and `at + count` is at most that. `part` is the
++                // server's memory, which no guest memory overlaps.
++                unsafe {
++                    std::ptr::copy_nonoverlapping(part.as_ptr(), piece.as_ptr().add(at), count);
++                }
++                at += count;
++                part = &part[count..];
++            }
++        }
++        Ok(len)
+     }
+-    Ok(len)
+ }
+ 
+ impl GpuResponse {
+@@ -1141,7 +1213,7 @@ impl GpuResponse {
+         fence_id: u64,
+         ctx_id: u32,
+         ring_idx: u8,
+-        writer: &mut Writer,
++        room: &mut ResponseRoom,
+     ) -> Result<u32, GpuResponseEncodeError> {
+         let hdr = virtio_gpu_ctrl_hdr {
+             type_: self.get_type().into(),
+@@ -1166,7 +1238,7 @@ impl GpuResponse {
+                     disp_mode.r.height = height.into();
+                     disp_mode.enabled = u32::from(enabled).into();
+                 }
+-                write_whole(writer, &[disp_info.as_slice()])?
++                room.write_whole(&[disp_info.as_slice()])?
+             }
+             Self::OkEdid { ref blob } => {
+                 let Ok(size) = u32::try_from(blob.len()) else {
+@@ -1179,7 +1251,7 @@ impl GpuResponse {
+                     padding: Le32::default(),
+                 };
+                 edid_info.edid[..blob.len()].copy_from_slice(blob);
+-                write_whole(writer, &[edid_info.as_slice()])?
++                room.write_whole(&[edid_info.as_slice()])?
+             }
+             Self::OkCapsetInfo {
+                 capset_id,
+@@ -1193,9 +1265,9 @@ impl GpuResponse {
+                     capset_max_size: size.into(),
+                     padding: 0u32.into(),
+                 };
+-                write_whole(writer, &[capset_info.as_slice()])?
++                room.write_whole(&[capset_info.as_slice()])?
+             }
+-            Self::OkCapset(ref data) => write_whole(writer, &[hdr.as_slice(), data])?,
++            Self::OkCapset(ref data) => room.write_whole(&[hdr.as_slice(), data])?,
+             Self::OkResourcePlaneInfo {
+                 format_modifier,
+                 ref plane_info,
+@@ -1220,8 +1292,8 @@ impl GpuResponse {
+                     strides,
+                     offsets,
+                 };
+-                if writer.available_bytes() >= size_of_val(&plane_info) {
+-                    write_whole(writer, &[plane_info.as_slice()])?
++                if room.len() >= size_of_val(&plane_info) {
++                    room.write_whole(&[plane_info.as_slice()])?
+                 } else {
+                     // In case there is too little room in the response slice to store the
+                     // entire virtio_gpu_resp_resource_plane_info, convert response to a regular
+@@ -1230,13 +1302,13 @@ impl GpuResponse {
+                         type_: Le32::from(VIRTIO_GPU_RESP_OK_NODATA),
+                         ..hdr
+                     };
+-                    write_whole(writer, &[hdr.as_slice()])?
++                    room.write_whole(&[hdr.as_slice()])?
+                 }
+             }
+             Self::OkResourceUuid { uuid } => {
+                 let resp_info = virtio_gpu_resp_resource_uuid { hdr, uuid };
+ 
+-                write_whole(writer, &[resp_info.as_slice()])?
++                room.write_whole(&[resp_info.as_slice()])?
+             }
+             Self::OkMapInfo { map_info } => {
+                 let resp_info = virtio_gpu_resp_map_info {
+@@ -1245,9 +1317,9 @@ impl GpuResponse {
+                     padding: Le32::default(),
+                 };
+ 
+-                write_whole(writer, &[resp_info.as_slice()])?
++                room.write_whole(&[resp_info.as_slice()])?
+             }
+-            _ => write_whole(writer, &[hdr.as_slice()])?,
++            _ => room.write_whole(&[hdr.as_slice()])?,
+         };
+         let len = u32::try_from(len).map_err(|_| GpuResponseEncodeError::SizeOverflow)?;
+ 
+@@ -1477,7 +1549,7 @@ mod tests {
+             ))])
+             .unwrap();
+ 
+-        let mut writer = desc_chain.clone().writer(&mem).unwrap();
++        let mut writer = ResponseRoom::new(&mem, desc_chain.clone().writable(), 8192).unwrap();
+ 
+         let resp = GpuResponse::OkNoData;
+         let resp_ok_nodata = GpuResponse::encode(&resp, 0, 0, 0, 0, &mut writer).unwrap();
+@@ -1733,7 +1805,8 @@ mod tests {
+             .unwrap();
+         mem.write_slice(&vec![UNWRITTEN; room as usize], GuestAddress(0x2000))
+             .unwrap();
+-        let result = response.encode(0, 0, 0, 0, &mut desc_chain.writer(&mem).unwrap());
++        let mut space = ResponseRoom::new(&mem, desc_chain.writable(), room as usize).unwrap();
++        let result = response.encode(0, 0, 0, 0, &mut space);
+         let mut bytes = vec![0; room as usize];
+         mem.read_slice(&mut bytes, GuestAddress(0x2000)).unwrap();
+         (result, bytes)
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 338f59f..255a1cc 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -382,6 +382,14 @@ impl Renderer {
+         })
+     }
+ 
++    /// The size of the capset `capset_id`, if the renderer offers it.
++    pub fn capset_size(&self, capset_id: u32) -> Option<usize> {
++        (0..self.rutabaga.get_num_capsets()).find_map(|index| {
++            let (id, _, size) = self.rutabaga.get_capset_info(index).ok()?;
++            (id == capset_id).then_some(size as usize)
++        })
++    }
++
+     pub fn get_capset(&self, capset_id: u32, version: u32) -> VirtioGpuResult {
+         let capset = self.rutabaga.get_capset(capset_id, version)?;
+         Ok(OkCapset(capset))
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index cd8f4c3..b861683 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -1717,3 +1717,22 @@ fn a_capset_that_does_not_fit_leaves_the_rest_of_the_room_as_it_was() {
+     }
+     assert!(frontend.running(), "{}", frontend.log());
+ }
++
++/// RESOURCE_MAP_BLOB with room for an error but not for its answer does not run: the server sends
++/// the frontend no SHMEM_MAP, and returns ERR_UNSPEC. With room for its answer, the blob then
++/// maps.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn map_blob_without_room_for_its_answer_maps_nothing_on_the_gpu() {
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    frontend.native_context(1, 1);
++    frontend.send(&map_blob(1, 0), HDR_LEN);
++    let mapped = frontend.channel.has_request(BOUND);
++    if mapped {
++        frontend.channel.answer();
++    }
++    assert!(!mapped, "the server sent SHMEM_MAP\n{}", frontend.log());
++    assert_eq!(frontend.response().0, ERR_UNSPEC, "{}", frontend.log());
++    frontend.map_shmem(1);
++}
+-- 
+2.47.3
+

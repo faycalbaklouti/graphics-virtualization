@@ -1,0 +1,168 @@
+From bc4b82a671a9825bcdc315f12e25e6f111ad8fb8 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:04:19 +0000
+Subject: [PATCH 24/43] mmio: Set FEATURES_OK only when the backend accepts the
+ features
+
+The device negotiated the features with the backend when the driver
+wrote the lower half of them, logged a failure, and then echoed
+FEATURES_OK when the driver set it. A driver whose features the backend
+refused, for example because the backend's shared memory region does
+not fit the device's window, went on and activated a device that had
+no regions and no channel for the backend's requests.
+
+Negotiate when the driver sets FEATURES_OK, after it wrote all of its
+features, as virtio 1.2, 3.1.1 orders. When that fails, FEATURES_OK
+stays clear, which tells the driver that the device does not accept
+its features, and the device is not activated.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 93 ++++++++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 74 insertions(+), 19 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 41c15e0..99d6ed8 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -11,7 +11,9 @@ use vhost_user_frontend::{
+     ActivateError, Generic, ResettableReqHandler, VirtioDevice, VirtioInterrupt,
+ };
+ use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
+-use virtio_bindings::virtio_config::{VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1};
++use virtio_bindings::virtio_config::{
++    VIRTIO_CONFIG_S_FEATURES_OK, VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1,
++};
+ use virtio_bindings::virtio_mmio::{
+     VIRTIO_MMIO_CONFIG_GENERATION, VIRTIO_MMIO_DEVICE_FEATURES, VIRTIO_MMIO_DEVICE_FEATURES_SEL,
+     VIRTIO_MMIO_DEVICE_ID, VIRTIO_MMIO_DRIVER_FEATURES, VIRTIO_MMIO_DRIVER_FEATURES_SEL,
+@@ -417,7 +419,7 @@ impl XenMmio {
+             VIRTIO_MMIO_STATUS => match ioreq.data as u32 {
+                 // A write of 0 resets the device (virtio 1.2, 4.2.2.1).
+                 0 => self.reset(dev),
+-                status => self.status = status,
++                status => self.write_status(dev, status),
+             },
+             VIRTIO_MMIO_QUEUE_NUM => *size = ioreq.data as u32,
+             VIRTIO_MMIO_QUEUE_DESC_LOW => *desc_lo = ioreq.data as u32,
+@@ -431,19 +433,10 @@ impl XenMmio {
+             }
+             VIRTIO_MMIO_DRIVER_FEATURES => {
+                 let sel = self.driver_features_sel;
+-                match driver_features_write(self.driver_features, sel, ioreq.data as u32) {
+-                    Some(features) => self.driver_features = features,
+-                    None => return Ok(()),
+-                }
+-
+-                if sel == 1 {
+-                    if (self.driver_features & (1 << VIRTIO_F_VERSION_1)) == 0 {
+-                        return Err(Error::MmioLegacyNotSupported);
+-                    }
+-                } else {
+-                    // Guest sends feature sel 1 first, followed by 0. Once that is done, lets
+-                    // negotiate features.
+-                    self.negotiate_features(dev)?;
++                if let Some(features) =
++                    driver_features_write(self.driver_features, sel, ioreq.data as u32)
++                {
++                    self.driver_features = features;
+                 }
+             }
+             VIRTIO_MMIO_QUEUE_READY => {
+@@ -454,8 +447,12 @@ impl XenMmio {
+                     // activated.
+                     self.init_vq()?;
+ 
+-                    // Wait for all virtqueues to get initialized.
+-                    if self.queues.len() == self.queues_count && !self.active {
++                    // Wait for all virtqueues to get initialized, with features that the backend
++                    // accepted.
++                    if self.queues.len() == self.queues_count
++                        && !self.active
++                        && self.status & VIRTIO_CONFIG_S_FEATURES_OK != 0
++                    {
+                         self.activate_device(dev)?;
+                         self.active = true;
+                     }
+@@ -477,11 +474,27 @@ impl XenMmio {
+         Ok(())
+     }
+ 
++    /// Takes the bits that the driver sets in Status (virtio 1.2, 3.1.1). When the driver sets
++    /// FEATURES_OK, the features it wrote are negotiated with the backend; if that fails,
++    /// FEATURES_OK stays clear, which tells the driver that the device does not accept them.
++    fn write_status(&mut self, dev: &dyn MmioDevice, mut status: u32) {
++        if status & !self.status & VIRTIO_CONFIG_S_FEATURES_OK != 0 {
++            if let Err(e) = self.negotiate_features(dev) {
++                println!("Refused the driver's features: {}", e);
++                status &= !VIRTIO_CONFIG_S_FEATURES_OK;
++            }
++        }
++        self.status = status;
++    }
++
+     // With a shared memory window, also lays out the shared memory regions of the device in it,
+     // and serves the backend's requests to lend its buffers there, if the backend acked the
+-    // features of lending_features(). The regions are laid out once. Each activation gives the backend a new request channel, which
+-    // first takes back what was lent on the previous one.
++    // features of lending_features(). The regions are laid out once. Each activation gives the
++    // backend a new request channel, which first takes back what was lent on the previous one.
+     fn negotiate_features(&mut self, dev: &dyn MmioDevice) -> Result<()> {
++        if self.driver_features & (1 << VIRTIO_F_VERSION_1) == 0 {
++            return Err(Error::MmioLegacyNotSupported);
++        }
+         let shm_features = lending_features();
+         let features = match dev.lending() {
+             Some(_) => VhostUserProtocolFeatures::XEN_MMAP | shm_features,
+@@ -1025,6 +1038,48 @@ mod tests {
+         names.iter().filter(|&&n| n == name).count()
+     }
+ 
++    #[test]
++    fn features_that_the_backend_refuses_leave_features_ok_clear() {
++        // The backend's shared memory region is larger than the device's window.
++        let gpu = FakeGpu::start(Options {
++            shmem_sizes: vec![0, 0x80_0000],
++            ..Default::default()
++        });
++        let lending = FakeLendIoctls::default();
++        let dev = TestDevice::new(&gpu, Some(&lending));
++        let mut mmio = dev.mmio();
++
++        assert_eq!(negotiate(&mut mmio, &dev) & VIRTIO_CONFIG_S_FEATURES_OK, 0);
++        set_up_queue(&mut mmio, &dev, 0);
++        set_up_queue(&mut mmio, &dev, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        // The device was never activated: the backend got no memory and no ring.
++        let names = gpu.names();
++        assert_eq!(count(&names, "SET_MEM_TABLE"), 0, "{:?}", names);
++        assert_eq!(count(&names, "SET_VRING_ENABLE 1"), 0, "{:?}", names);
++    }
++
++    #[test]
++    fn the_backend_gets_its_request_channel_before_any_ring_is_enabled() {
++        let gpu = FakeGpu::start(Options::default());
++        let lending = FakeLendIoctls::default();
++        let dev = TestDevice::new(&gpu, Some(&lending));
++        let mut mmio = dev.mmio();
++
++        negotiate(&mut mmio, &dev);
++        set_up_queue(&mut mmio, &dev, 0);
++        set_up_queue(&mut mmio, &dev, 1);
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        let names = gpu.names();
++        let channel = names.iter().position(|&name| name == "SET_BACKEND_REQ_FD");
++        let ring = names.iter().position(|&name| name == "SET_VRING_ENABLE 1");
++        assert!(
++            channel.is_some() && ring.is_some() && channel < ring,
++            "{:?}",
++            names
++        );
++    }
++
+     #[test]
+     fn a_device_is_set_up_and_lends_as_a_linux_driver_drives_it() {
+         let lending = FakeLendIoctls::default();
+-- 
+2.47.3
+

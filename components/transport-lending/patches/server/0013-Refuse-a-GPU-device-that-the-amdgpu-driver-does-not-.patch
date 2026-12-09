@@ -1,0 +1,310 @@
+From 61952dd88663073cfc739d9112bbbac242fee141 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:46:35 +0000
+Subject: [PATCH 13/35] Refuse a GPU device that the amdgpu driver does not
+ drive
+
+Native contexts are supported only with amdgpu, but the server accepted
+any render node that was the only one it could open. The shipped
+virglrenderer has native contexts for i915 as well, so on such a node
+the server started and offered native contexts on an unsupported GPU.
+
+After opening the GPU device, read its driver's name with
+DRM_IOCTL_VERSION and refuse anything but amdgpu.
+
+The opt-in test whose only render node was /dev/null now stops at this
+check, before the renderer starts. It keeps testing a renderer that
+cannot start by giving the AMD GPU's node the name renderD200, which
+libdrm never opens, next to a control that names it renderD128. The
+test of the render-node scan moves next to the scan and calls it
+directly, since a test double of a GPU no longer passes the driver
+check.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/lib.rs         |  42 +++++------
+ vhost-device-gpu/src/render_node.rs | 111 ++++++++++++++++++++++++++++
+ vhost-device-gpu/tests/startup.rs   |  45 ++++++-----
+ 3 files changed, 155 insertions(+), 43 deletions(-)
+
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 4d44231..6af2c69 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -207,6 +207,7 @@ impl GpuConfigBuilder {
+             (true, Some(gpu_device)) => {
+                 let file = render_node::open(&gpu_device)
+                     .map_err(|e| GpuConfigError::InvalidGpuDevice(gpu_device, e))?;
++                render_node::check_driver(&file)?;
+                 render_node::check_only_render_node(&self.drm_dir, &file)?;
+                 Some(file.into())
+             }
+@@ -261,6 +262,10 @@ pub enum GpuConfigError {
+     InvalidGpuDevice(PathBuf, std::io::Error),
+     #[error("Native contexts need the GPU device that they render on")]
+     NoGpuDevice,
++    #[error("Failed to read the driver of the GPU device: {0}")]
++    DriverVersion(io::Error),
++    #[error("The GPU device is driven by {0}, and native contexts are supported only with amdgpu")]
++    WrongDriver(String),
+     #[error("A GPU device is used only for native contexts (the drm capset)")]
+     GpuDeviceWithoutDrm,
+     #[error("Failed to read the render nodes in {0}: {1}")]
+@@ -422,33 +427,20 @@ mod tests {
+ 
+     #[test]
+     #[cfg(feature = "native-contexts")]
+-    fn the_gpu_device_must_be_the_only_render_node_that_opens() {
++    fn a_gpu_device_that_amdgpu_does_not_drive_is_refused() {
+         let dir = tempfile::tempdir().unwrap();
+-        let node = |name: &str, device: &str| {
+-            std::os::unix::fs::symlink(device, dir.path().join(name)).unwrap();
+-        };
+-        let build = |gpu_device: &str| {
+-            GpuConfigBuilder {
+-                drm_dir: dir.path().to_owned(),
+-                ..GpuConfigBuilder::default()
+-            }
+-            .set_capset(GpuCapset::DRM)
+-            .set_gpu_device(dir.path().join(gpu_device))
+-            .build()
+-        };
+-        // TEST DOUBLES of render nodes: links to other character devices.
+-        node("card0", "/dev/zero");
+-        node("renderD130", "/nonexistent");
+-        node("other", "/dev/full");
+-        assert_matches!(build("other"), Err(GpuConfigError::NotARenderNode(_)));
+-        node("renderD128", "/dev/null");
+-        build("renderD128").unwrap();
+-
+-        // A second render node that opens: virglrenderer might render on it.
+-        node("renderD129", "/dev/zero");
++        // TEST DOUBLE of a GPU device, the only render node: /dev/null has no DRM driver.
++        std::os::unix::fs::symlink("/dev/null", dir.path().join("renderD128")).unwrap();
++        let config = GpuConfigBuilder {
++            drm_dir: dir.path().to_owned(),
++            ..GpuConfigBuilder::default()
++        }
++        .set_capset(GpuCapset::DRM)
++        .set_gpu_device(dir.path().join("renderD128"))
++        .build();
+         assert_matches!(
+-            build("renderD128"),
+-            Err(GpuConfigError::AnotherRenderNode(path)) if path.ends_with("renderD129")
++            config,
++            Err(GpuConfigError::DriverVersion(e)) if e.raw_os_error() == Some(libc::ENOTTY)
+         );
+     }
+ 
+diff --git a/vhost-device-gpu/src/render_node.rs b/vhost-device-gpu/src/render_node.rs
+index e894fd6..3dc63d1 100644
+--- a/vhost-device-gpu/src/render_node.rs
++++ b/vhost-device-gpu/src/render_node.rs
+@@ -9,18 +9,80 @@
+ 
+ use std::{
+     fs::{self, File, OpenOptions},
++    io,
+     os::unix::{
+         ffi::OsStrExt as _,
+         fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _},
+     },
+     path::Path,
++    ptr,
+ };
+ 
++use vmm_sys_util::{ioctl::ioctl_with_mut_ref, ioctl_iowr_nr};
++
+ use crate::GpuConfigError;
+ 
+ /// Where libdrm opens render nodes.
+ pub const DRM_DIR: &str = "/dev/dri";
+ 
++/// The kernel driver of the GPUs that native contexts render on.
++pub const DRIVER: &[u8] = b"amdgpu";
++
++/// struct drm_version from Linux's include/uapi/drm/drm.h.
++#[repr(C)]
++struct DrmVersion {
++    version_major: libc::c_int,
++    version_minor: libc::c_int,
++    version_patchlevel: libc::c_int,
++    name_len: libc::size_t,
++    name: *mut libc::c_char,
++    date_len: libc::size_t,
++    date: *mut libc::c_char,
++    desc_len: libc::size_t,
++    desc: *mut libc::c_char,
++}
++
++ioctl_iowr_nr!(DRM_IOCTL_VERSION, u32::from(b'd'), 0x00, DrmVersion);
++
++/// The name of the kernel driver of the DRM device `device`.
++pub fn driver_name(device: &File) -> io::Result<Vec<u8>> {
++    // Longer than the name of any driver in Linux.
++    let mut name = [0u8; 64];
++    let mut version = DrmVersion {
++        version_major: 0,
++        version_minor: 0,
++        version_patchlevel: 0,
++        name_len: name.len(),
++        name: name.as_mut_ptr().cast(),
++        date_len: 0,
++        date: ptr::null_mut(),
++        desc_len: 0,
++        desc: ptr::null_mut(),
++    };
++    // SAFETY: the kernel writes the version numbers and lengths into `version` and at most
++    // `name_len` bytes to `name`, which outlives the call. It writes nothing through the null
++    // date and description pointers, whose lengths are 0.
++    if unsafe { ioctl_with_mut_ref(device, DRM_IOCTL_VERSION(), &mut version) } < 0 {
++        return Err(io::Error::last_os_error());
++    }
++    // The kernel reports the length of the whole name, which might not have fit.
++    name.get(..version.name_len)
++        .map(<[u8]>::to_vec)
++        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The driver's name is too long"))
++}
++
++/// Checks that amdgpu drives `device`: virglrenderer may have native contexts for other drivers,
++/// but only amdgpu's are supported.
++pub fn check_driver(device: &File) -> Result<(), GpuConfigError> {
++    let name = driver_name(device).map_err(GpuConfigError::DriverVersion)?;
++    if name != DRIVER {
++        return Err(GpuConfigError::WrongDriver(
++            String::from_utf8_lossy(&name).into_owned(),
++        ));
++    }
++    Ok(())
++}
++
+ /// Opens a render node as libdrm does.
+ pub fn open(path: &Path) -> std::io::Result<File> {
+     OpenOptions::new()
+@@ -59,3 +121,52 @@ pub fn check_only_render_node(dir: &Path, device: &File) -> Result<(), GpuConfig
+         Err(GpuConfigError::NotARenderNode(dir.to_owned()))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::os::unix::fs::symlink;
++
++    use assert_matches::assert_matches;
++
++    use super::*;
++
++    #[test]
++    fn the_gpu_device_must_be_the_only_render_node_that_opens() {
++        let dir = tempfile::tempdir().unwrap();
++        let node = |name: &str, device: &str| symlink(device, dir.path().join(name)).unwrap();
++        let check = |gpu_device: &str| {
++            check_only_render_node(dir.path(), &open(&dir.path().join(gpu_device)).unwrap())
++        };
++        // TEST DOUBLES of render nodes: links to other character devices.
++        node("card0", "/dev/zero");
++        node("renderD130", "/nonexistent");
++        node("other", "/dev/full");
++        assert_matches!(check("other"), Err(GpuConfigError::NotARenderNode(_)));
++        node("renderD128", "/dev/null");
++        check("renderD128").unwrap();
++        // A second render node that opens: virglrenderer might render on it.
++        node("renderD129", "/dev/zero");
++        assert_matches!(
++            check("renderD128"),
++            Err(GpuConfigError::AnotherRenderNode(path)) if path.ends_with("renderD129")
++        );
++    }
++
++    #[test]
++    fn a_device_without_a_drm_driver_has_no_driver_name() {
++        // TEST DOUBLE of a GPU device.
++        let error = driver_name(&File::open("/dev/null").unwrap()).unwrap_err();
++        assert_eq!(error.raw_os_error(), Some(libc::ENOTTY));
++    }
++
++    #[test]
++    #[ignore = "needs the build host's DRM devices: renderD128 (amdgpu) and card0 (ast)"]
++    fn native_contexts_render_only_on_amdgpu() {
++        check_driver(&open(Path::new("/dev/dri/renderD128")).unwrap()).unwrap();
++        // The display controller of the board's management controller.
++        assert_matches!(
++            check_driver(&open(Path::new("/dev/dri/card0")).unwrap()),
++            Err(GpuConfigError::WrongDriver(name)) if name == "ast"
++        );
++    }
++}
+diff --git a/vhost-device-gpu/tests/startup.rs b/vhost-device-gpu/tests/startup.rs
+index 965ec07..b20d994 100644
+--- a/vhost-device-gpu/tests/startup.rs
++++ b/vhost-device-gpu/tests/startup.rs
+@@ -49,22 +49,29 @@ fn run(command: &mut Command) -> Run {
+     }
+ }
+ 
+-/// Runs the server in new user and mount namespaces whose /dev/dri holds only `nodes`, each a
+-/// TEST DOUBLE of a render node: a symbolic link to another character device.
++/// The render node of the build host's AMD GPU.
+ #[cfg(feature = "native-contexts")]
+-fn with_render_nodes(nodes: &[(&str, &str)], socket: &Path, args: &[&str]) -> Run {
+-    let mut script =
+-        String::from("set -e; test -d /dev/dri || mkdir /dev/dri; mount -t tmpfs none /dev/dri;");
+-    for (name, device) in nodes {
+-        script.push_str(&format!(" ln -s {device} /dev/dri/{name};"));
+-    }
+-    script.push_str(" exec \"$@\"");
++const GPU: &str = "/dev/dri/renderD128";
++
++/// Runs the server for native contexts in new user and mount namespaces whose /dev/dri holds only
++/// the GPU's render node, as /dev/dri/`name`. `dir` keeps the GPU's node reachable while /dev/dri
++/// is replaced.
++#[cfg(feature = "native-contexts")]
++fn with_the_gpu_as(name: &str, dir: &Path, socket: &Path) -> Run {
++    let gpu = dir.join("gpu");
++    std::fs::File::create(&gpu).unwrap();
++    let script = format!(
++        "set -e; mount --bind {GPU} \"$0\"; mount -t tmpfs none /dev/dri; \
++         touch /dev/dri/{name}; mount --bind \"$0\" /dev/dri/{name}; exec \"$@\""
++    );
+     let mut command = Command::new("unshare");
+     command
+         .args(["--user", "--map-root-user", "--mount", "sh", "-c", &script])
+-        .args(["sh", SERVER, "--socket-path"])
++        .arg(gpu)
++        .args([SERVER, "--socket-path"])
+         .arg(socket)
+-        .args(args);
++        .args(["--capset", "drm", "--gpu-device"])
++        .arg(format!("/dev/dri/{name}"));
+     run(&mut command)
+ }
+ 
+@@ -85,16 +92,18 @@ fn refuses_to_start_without_a_capset() {
+ 
+ #[test]
+ #[cfg(feature = "native-contexts")]
+-#[ignore = "needs unprivileged user namespaces (unshare -Urm)"]
++#[ignore = "needs unprivileged user namespaces (unshare -Urm) and the AMD GPU's render node"]
+ fn refuses_to_start_when_native_contexts_cannot_start() {
+     let dir = tempfile::tempdir().unwrap();
++    // Control: as renderD128, the GPU is found and the server starts.
++    let socket = dir.path().join("control.sock");
++    let run = with_the_gpu_as("renderD128", dir.path(), &socket);
++    assert_eq!(run.code, None, "{}", run.stderr);
++    assert!(socket.exists());
++    // libdrm opens render nodes from renderD128 to renderD191 only. The server's own checks pass
++    // on renderD200, but virglrenderer finds no GPU.
+     let socket = dir.path().join("gpu.sock");
+-    // The only render node is not a GPU.
+-    let run = with_render_nodes(
+-        &[("renderD128", "/dev/null")],
+-        &socket,
+-        &["--capset", "drm", "--gpu-device", "/dev/dri/renderD128"],
+-    );
++    let run = with_the_gpu_as("renderD200", dir.path(), &socket);
+     assert_eq!(run.code, Some(1), "{}", run.stderr);
+     assert!(!socket.exists());
+ }
+-- 
+2.47.3
+

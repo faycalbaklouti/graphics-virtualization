@@ -1,0 +1,124 @@
+From 7e419378db9f4054f54813f5c56901380e1f3a47 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:53:07 +0000
+Subject: [PATCH 35/43] mmio: Test that a device that stops leaves none of the
+ guest's pages mapped
+
+The test double of the device maps a memfd of its own where Xen maps
+the guest's grants, and counts its mappings in /proc/self/maps. After
+the driver resets the device, after the backend goes away and after a
+teardown, none is left, and the next setup maps the rings again.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 68 ++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 67 insertions(+), 1 deletion(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 533740f..9613ca1 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -1071,8 +1071,12 @@ mod tests {
+         gdev: Mutex<Generic>,
+         lending: Option<Arc<ShmemHandler>>,
+         interrupt: Arc<TestInterrupt>,
++        /// The name of the memfds that stand for the guest's grants: one name for each device.
++        grants: String,
+     }
+ 
++    static DEVICES: AtomicUsize = AtomicUsize::new(0);
++
+     impl TestDevice {
+         /// A device with the backend `gpu`, which lends through `lending`, if any, into a 4 MiB
+         /// window.
+@@ -1099,9 +1103,18 @@ mod tests {
+                     lending: fake_lending,
+                     slots_at_config: Mutex::default(),
+                 }),
++                grants: format!("grants-{}", DEVICES.fetch_add(1, Ordering::Relaxed)),
+             }
+         }
+ 
++        /// How many mappings of the guest's grants the frontend holds: the mappings of this
++        /// device's memfds in this process.
++        fn mapped_grants(&self) -> usize {
++            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
++            let name = format!("/memfd:{} (deleted)", self.grants);
++            maps.lines().filter(|line| line.ends_with(&name)).count()
++        }
++
+         fn mmio(&self) -> XenMmio {
+             let sizes = self.gdev.lock().unwrap().queue_max_sizes().to_vec();
+             XenMmio::new(&sizes, DOMID, ADDR, false, true).unwrap()
+@@ -1123,7 +1136,7 @@ mod tests {
+ 
+         fn map_grants(&self, addr: u64, size: usize, _: u32) -> Result<GuestRegionMmap> {
+             // An empty memfd: its pages take no memory until they are touched.
+-            let file = memfd("grants", 0);
++            let file = memfd(&self.grants, 0);
+             file.set_len(size as u64).unwrap();
+             let range =
+                 MmapRange::new_unix(size, Some(FileOffset::new(file, 0)), GuestAddress(addr));
+@@ -1645,6 +1658,59 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_reset_unmaps_the_guests_pages_until_the_device_is_set_up_again() {
++        answered(|| {
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, None);
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            let mapped = dev.mapped_grants();
++            assert_ne!(mapped, 0);
++
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++            assert_eq!(dev.mapped_grants(), 0);
++            // The next setup maps them again.
++            set_up(&mut mmio, &dev);
++            assert_eq!(dev.mapped_grants(), mapped);
++        });
++    }
++
++    #[test]
++    fn a_backend_that_goes_away_leaves_none_of_the_guests_pages_mapped() {
++        answered(|| {
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            assert_ne!(dev.mapped_grants(), 0);
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++
++            // The backend exits while the guest does not access the device. Taking back what
++            // was lent comes last: then nothing of the guest is mapped any more.
++            gpu.disconnect();
++            assert!(lending.wait_for_slots(0, TIMEOUT));
++            assert_eq!(dev.mapped_grants(), 0);
++        });
++    }
++
++    #[test]
++    fn a_teardown_unmaps_the_guests_pages() {
++        answered(|| {
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, None);
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            assert_ne!(dev.mapped_grants(), 0);
++
++            // As XenDevice::exit() does it, while the device still exists.
++            dev.gdev.lock().unwrap().reset();
++            dev.gdev.lock().unwrap().shutdown();
++            assert_eq!(dev.mapped_grants(), 0);
++        });
++    }
++
+     #[test]
+     fn a_device_is_set_up_and_lends_as_a_linux_driver_drives_it() {
+         let lending = FakeLendIoctls::default();
+-- 
+2.47.3
+

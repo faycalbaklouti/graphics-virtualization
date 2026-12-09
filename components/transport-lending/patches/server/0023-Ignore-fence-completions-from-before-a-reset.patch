@@ -1,0 +1,268 @@
+From 7975e2693b0dc5838273e8e92a074378497e5b07 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:05:00 +0000
+Subject: [PATCH 23/35] Ignore fence completions from before a reset
+
+The reset cleared the fence state without handling the completions
+that virglrenderer had signalled and not yet reported. Reported after
+the reset, a completion from the old driver set the ring's last
+completed fence, and the next driver, which numbers its fences from 1
+again, had its commands up to that fence returned before their fences
+completed. A fence that was still running at the reset could do the
+same whenever it completed.
+
+Tag the id of every fence that rutabaga sees with the generation of the
+device, which each reset advances, and ignore completions of another
+generation: a completion from before a reset can no longer retire a
+fence created after it. Fences that a command waits for are tagged the
+same way. A guest fence id that leaves no room for the tag (2^48 and
+above) is refused, and its command returns at once. Before the reset
+clears the fence state, it polls virglrenderer, so that the completions
+already signalled are handled while the rings are stopped.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/gpu_types.rs |  22 +++++
+ vhost-device-gpu/src/renderer.rs  | 144 +++++++++++++++++++++++++++++-
+ 2 files changed, 162 insertions(+), 4 deletions(-)
+
+diff --git a/vhost-device-gpu/src/gpu_types.rs b/vhost-device-gpu/src/gpu_types.rs
+index 70c5379..ff0449c 100644
+--- a/vhost-device-gpu/src/gpu_types.rs
++++ b/vhost-device-gpu/src/gpu_types.rs
+@@ -10,8 +10,13 @@ pub enum VirtioGpuRing {
+     ContextSpecific { ctx_id: u32, ring_idx: u8 },
+ }
+ 
++/// The low bits of a fence id that rutabaga sees, which hold the guest's fence id. The bits above
++/// them hold the generation of the device, the number of resets, modulo 2^16.
++pub const FENCE_ID_BITS: u32 = 48;
++
+ pub struct FenceDescriptor {
+     pub ring: VirtioGpuRing,
++    /// The fence id as rutabaga sees it.
+     pub fence_id: u64,
+     pub desc_index: u16,
+     pub len: u32,
+@@ -20,7 +25,24 @@ pub struct FenceDescriptor {
+ #[derive(Default)]
+ pub struct FenceState {
+     pub descs: Vec<FenceDescriptor>,
++    /// The last completed fence of each ring, as rutabaga sees its id.
+     pub completed_fences: BTreeMap<VirtioGpuRing, u64>,
++    /// The generation of the device, which tags the id of each fence that rutabaga sees, so that a
++    /// completion from before a reset cannot retire a fence created after it.
++    pub generation: u16,
++}
++
++impl FenceState {
++    /// The id that rutabaga sees for the guest's fence `fence_id`, if the guest's id fits.
++    pub fn tag(&self, fence_id: u64) -> Option<u64> {
++        (fence_id >> FENCE_ID_BITS == 0)
++            .then(|| (u64::from(self.generation) << FENCE_ID_BITS) | fence_id)
++    }
++
++    /// Whether the fence that rutabaga reports as `fence_id` was created since the last reset.
++    pub fn is_current(&self, fence_id: u64) -> bool {
++        fence_id >> FENCE_ID_BITS == u64::from(self.generation)
++    }
+ }
+ 
+ #[derive(Debug, Clone, Copy)]
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index eba9606..9196747 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -81,6 +81,13 @@ fn create_fence_handler(
+         );
+ 
+         let mut fence_state = fence_state.lock().unwrap();
++        // A fence of an earlier generation belongs to a driver from before a reset. Global fences
++        // reach virglrenderer with 32-bit ids, which lose the generation; the shipped
++        // virglrenderer has no vrend and creates none.
++        if !fence_state.is_current(completed_fence.fence_id) {
++            debug!("A fence from before a reset completed");
++            return;
++        }
+         let mut i = 0;
+ 
+         let ring = match completed_fence.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX {
+@@ -400,7 +407,14 @@ impl Renderer {
+             // Its guest pages are unmapped only once rutabaga no longer points into them.
+             drop(resource);
+         }
+-        *self.fence_state.lock().unwrap() = FenceState::default();
++        // The completions that virglrenderer has signalled are handled now. Any that come later
++        // belong to the old generation, so none retires a fence that the next driver creates.
++        self.rutabaga.event_poll();
++        let mut fence_state = self.fence_state.lock().unwrap();
++        *fence_state = FenceState {
++            generation: fence_state.generation.wrapping_add(1),
++            ..FenceState::default()
++        };
+     }
+ 
+     pub fn context_attach_resource(&mut self, ctx_id: u32, resource_id: u32) -> VirtioGpuResult {
+@@ -426,12 +440,30 @@ impl Renderer {
+         commands: &mut [u8],
+         fence_ids: &[u64],
+     ) -> VirtioGpuResult {
+-        self.rutabaga.submit_command(ctx_id, commands, fence_ids)?;
++        // The fences to wait for, as rutabaga knows them.
++        let fence_ids = {
++            let fence_state = self.fence_state.lock().unwrap();
++            fence_ids
++                .iter()
++                .map(|&fence_id| fence_state.tag(fence_id))
++                .collect::<Option<Vec<_>>>()
++                .ok_or(ErrInvalidParameter)?
++        };
++        self.rutabaga.submit_command(ctx_id, commands, &fence_ids)?;
+         Ok(OkNoData)
+     }
+ 
+     pub fn create_fence(&mut self, rutabaga_fence: RutabagaFence) -> VirtioGpuResult {
+-        self.rutabaga.create_fence(rutabaga_fence)?;
++        let tag = self
++            .fence_state
++            .lock()
++            .unwrap()
++            .tag(rutabaga_fence.fence_id);
++        let fence_id = tag.ok_or(ErrInvalidParameter)?;
++        self.rutabaga.create_fence(RutabagaFence {
++            fence_id,
++            ..rutabaga_fence
++        })?;
+         Ok(OkNoData)
+     }
+ 
+@@ -445,6 +477,10 @@ impl Renderer {
+         // In case the fence is signaled immediately after creation, don't add a return
+         // FenceDescriptor.
+         let mut fence_state = self.fence_state.lock().unwrap();
++        // A fence whose id does not fit was not created: the command returns at once.
++        let Some(fence_id) = fence_state.tag(fence_id) else {
++            return true;
++        };
+         if fence_id > *fence_state.completed_fences.get(&ring).unwrap_or(&0) {
+             fence_state.descs.push(FenceDescriptor {
+                 ring,
+@@ -662,7 +698,7 @@ mod tests {
+     use assert_matches::assert_matches;
+     use rutabaga_gfx::{
+         RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM, RUTABAGA_CAPSET_VIRGL2,
+-        RUTABAGA_FLAG_FENCE, RUTABAGA_MAP_ACCESS_WRITE,
++        RUTABAGA_FLAG_FENCE, RUTABAGA_FLAG_INFO_RING_IDX, RUTABAGA_MAP_ACCESS_WRITE,
+     };
+     use vhost::vhost_user::{Backend, FrontendReqHandler, HandlerResult};
+     use virtio_bindings::virtio_gpu::{
+@@ -1002,6 +1038,106 @@ mod tests {
+         assert_eq!(used, 0, "the stopped ring got the command back");
+     }
+ 
++    #[test]
++    fn a_fence_from_before_a_reset_retires_no_fence_after_it() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(mem.clone()), 8).unwrap();
++        vring.set_queue_info(0x1000, 0x2000, 0x3000).unwrap();
++        vring.set_queue_ready(true);
++        vring.set_enabled(true);
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let mut renderer = Renderer::new(&vring, &config).unwrap();
++        // Fence 5 of a context's channel ring, which a cross-domain context without a channel
++        // never completes: it is outstanding when the device is reset.
++        let ring = VirtioGpuRing::ContextSpecific {
++            ctx_id: 1,
++            ring_idx: 1,
++        };
++        let fence = RutabagaFence {
++            flags: RUTABAGA_FLAG_FENCE | RUTABAGA_FLAG_INFO_RING_IDX,
++            fence_id: 5,
++            ctx_id: 1,
++            ring_idx: 1,
++        };
++        renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .unwrap();
++        renderer.create_fence(fence).unwrap();
++        assert!(!renderer.process_fence(ring.clone(), 5, 3, 24));
++        // The id under which rutabaga reports the fence.
++        let stale = renderer.fence_state.lock().unwrap().descs[0].fence_id;
++        renderer.reset();
++        // The next driver numbers its fences from 1 again, and its fence 5 waits for itself.
++        renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .unwrap();
++        renderer.create_fence(fence).unwrap();
++        assert!(!renderer.process_fence(ring, 5, 4, 24));
++        let handler = create_fence_handler(vring.clone(), renderer.fence_state.clone());
++        handler.call(RutabagaFence {
++            fence_id: stale,
++            ..fence
++        });
++        let used = mem.read_obj::<u16>(GuestAddress(0x3002)).unwrap();
++        assert_eq!(used, 0, "a fence from before the reset returned a command");
++        let current = renderer.fence_state.lock().unwrap().descs[0].fence_id;
++        handler.call(RutabagaFence {
++            fence_id: current,
++            ..fence
++        });
++        assert_eq!(mem.read_obj::<u16>(GuestAddress(0x3002)).unwrap(), 1);
++        assert_eq!(mem.read_obj::<u32>(GuestAddress(0x3004)).unwrap(), 4);
++    }
++
++    #[test]
++    fn a_fence_from_before_a_reset_retires_nothing_when_the_generation_wraps() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(mem.clone()), 8).unwrap();
++        vring.set_queue_info(0x1000, 0x2000, 0x3000).unwrap();
++        vring.set_queue_ready(true);
++        vring.set_enabled(true);
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let mut renderer = Renderer::new(&vring, &config).unwrap();
++        // The last generation before the count wraps: its fences have the largest ids.
++        renderer.fence_state.lock().unwrap().generation = u16::MAX;
++        let ring = VirtioGpuRing::ContextSpecific {
++            ctx_id: 1,
++            ring_idx: 1,
++        };
++        let fence = RutabagaFence {
++            flags: RUTABAGA_FLAG_FENCE | RUTABAGA_FLAG_INFO_RING_IDX,
++            fence_id: 5,
++            ctx_id: 1,
++            ring_idx: 1,
++        };
++        renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .unwrap();
++        renderer.create_fence(fence).unwrap();
++        assert!(!renderer.process_fence(ring.clone(), 5, 3, 24));
++        let stale = renderer.fence_state.lock().unwrap().descs[0].fence_id;
++        renderer.reset();
++        assert_eq!(renderer.fence_state.lock().unwrap().generation, 0);
++        renderer
++            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
++            .unwrap();
++        renderer.create_fence(fence).unwrap();
++        assert!(!renderer.process_fence(ring, 5, 4, 24));
++        let handler = create_fence_handler(vring.clone(), renderer.fence_state.clone());
++        handler.call(RutabagaFence {
++            fence_id: stale,
++            ..fence
++        });
++        let used = mem.read_obj::<u16>(GuestAddress(0x3002)).unwrap();
++        assert_eq!(used, 0, "a fence from before the reset returned a command");
++    }
++
+     #[test]
+     fn a_reset_forgets_every_context_resource_and_fence() {
+         let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_RW);
+-- 
+2.47.3
+

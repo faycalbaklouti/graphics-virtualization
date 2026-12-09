@@ -1,0 +1,40 @@
+id	numstat	killed_by_expected	expected_killer	rc	failed
+00-control-before				[0, 0]	0
+M01-V-release-removed	1	1	src/mmap/xen.rs	True	mmap::xen::tests::test_grant_map_released_when_mmap_fails	[101, 101]	2
+M02-V-mapping-unwrapped	1	1	src/volatile_memory.rs	True	mmap::xen::tests::test_grant_map_failure_is_an_error	[101, 101]	6
+M03-V-copy-from-maps-whole-slice	1	1	src/volatile_memory.rs	True	mmap::xen::tests::test_grant_map_of_a_copy_covers_only_its_bytes	[101, 0]	1
+M04-V-copy-to-maps-whole-slice	1	1	src/volatile_memory.rs	True	mmap::xen::tests::test_grant_map_of_a_copy_covers_only_its_bytes	[101, 0]	1
+S01-entry-guard-unwrapped	1	1	vhost-device-gpu/src/renderer.rs	True	an_entry_whose_pages_cannot_be_mapped_is_refused	[101]	1
+S02-entries-unbounded	1	1	vhost-device-gpu/src/protocol.rs	True	device::tests::requests_that_carry_more_than_their_maximum_are_refused	[101]	1
+S03-submit-size-unbounded	1	1	vhost-device-gpu/src/protocol.rs	True	device::tests::requests_that_carry_more_than_their_maximum_are_refused	[101]	1
+S04-in-fences-unbounded	1	1	vhost-device-gpu/src/protocol.rs	True	device::tests::requests_that_carry_more_than_their_maximum_are_refused	[101]	1
+S05-allocate-what-is-declared	1	1	vhost-device-gpu/src/protocol.rs	True	device::tests::what_a_request_declares_beyond_what_it_carries_allocates_nothing	[101]	1
+S06-room-unchecked	1	1	vhost-device-gpu/src/device.rs	True	device::tests::a_command_without_room_for_its_response_does_not_run	[101]	2
+S07-room-not-mapped	1	1	vhost-device-gpu/src/protocol.rs	True	device::tests::a_command_whose_room_cannot_be_mapped_does_not_run	[101]	35
+S08-partial-response	1	1	vhost-device-gpu/src/protocol.rs	True	protocol::tests::a_response_that_does_not_fit_writes_nothing	[101]	4
+S09-fence-id-unchecked	1	1	vhost-device-gpu/src/device.rs	True	device::tests::a_command_whose_fence_id_is_out_of_range_does_not_run	[101]	1
+S10-ring-unchecked	1	1	vhost-device-gpu/src/device.rs	True	device::tests::a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run	[101]	1
+S11-destroy-own-fence-context	1	1	vhost-device-gpu/src/device.rs	True	device::tests::a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run	[101]	1
+S12-fence-context-unchecked	1	1	vhost-device-gpu/src/device.rs	True	device::tests::a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run	[101]	1
+S13-rings-not-counted	1	1	vhost-device-gpu/src/renderer.rs	True	device::tests::a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run	[101]	1
+S14-rings-not-per-context	1	1	vhost-device-gpu/src/renderer.rs	True	device::tests::a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run	[101]	1
+S15-cursor-queue-open	1	1	vhost-device-gpu/src/device.rs	True	device::tests::only_cursor_commands_run_on_the_cursor_queue	[101]	1
+S16-unknown-flags-pass	1	1	vhost-device-gpu/src/device.rs	True	device::tests::a_request_with_flags_the_server_does_not_know_does_not_run	[101]	1
+S17-guest-blob-unbounded	1	1	vhost-device-gpu/src/renderer.rs	True	a_guest_blob_larger_than_its_maximum_is_refused	[101]	2
+S18-device-total-unbounded	1	1	vhost-device-gpu/src/renderer.rs	True	guest_blobs_beyond_the_devices_total_are_refused	[101]	2
+S19-partial-pages	1	1	vhost-device-gpu/src/renderer.rs	True	each_guest_blob_counts_whole_pages	[101]	1
+S20-entry-pages-unbounded	1	1	vhost-device-gpu/src/renderer.rs	True	entries_that_map_more_pages_than_their_blob_are_refused	[101]	1
+S21-host-blob-takes-entries	1	1	vhost-device-gpu/src/renderer.rs	True	a_host_blob_takes_no_guest_memory_on_the_gpu	[101]	1
+S22-host-blob-attach	1	1	vhost-device-gpu/src/renderer.rs	True	a_host_blob_takes_no_guest_memory_on_the_gpu	[101]	1
+S23-host-blob-size-unchecked	1	1	vhost-device-gpu/src/renderer.rs	True	a_host_blob_must_declare_its_objects_size_on_the_gpu	[101]	1
+S24-export-not-kept	1	1	vhost-device-gpu/src/renderer.rs	True	map_blob_without_room_for_its_answer_maps_nothing_on_the_gpu	[101]	7
+S25-id-in-use-mapped	1	1	vhost-device-gpu/src/renderer.rs	True	a_blob_id_in_use_is_refused_before_its_entries_are_mapped	[101]	1
+S26-unref-keeps-pages	1	1	vhost-device-gpu/src/renderer.rs	True	guest_blobs_beyond_the_devices_total_are_refused	[101]	1
+S27-reset-keeps-pages	1	1	vhost-device-gpu/src/renderer.rs	True	guest_blobs_beyond_the_devices_total_are_refused	[101]	1
+S28-contexts-unbounded	1	1	vhost-device-gpu/src/renderer.rs	True	device::tests::a_guest_has_at_most_1024_contexts	[101]	1
+S29-resources-unbounded	1	1	vhost-device-gpu/src/renderer.rs	True	a_guest_has_at_most_65536_resources_on_the_gpu	[101]	1
+S30-entries-of-no-bytes	1	1	vhost-device-gpu/src/renderer.rs	True	entries_of_no_bytes_are_refused	[101]	1
+S31-destroyed-fences-kept	1	1	vhost-device-gpu/src/renderer.rs	True	device::tests::a_guest_that_recreates_contexts_does_not_grow_the_completed_fences	[101]	1
+S32-resource-contexts-unbounded	1	1	vhost-device-gpu/src/renderer.rs	True	device::tests::a_resource_is_attached_to_at_most_16_contexts	[101]	1
+S33-failed-reset-kept-over-worker-end	1	1	vhost-device-gpu/src/device.rs	True	device::tests::the_session_ends_because_the_worker_ended_whichever_end_comes_first	[101]	1
+99-control-after				[0, 0]	0

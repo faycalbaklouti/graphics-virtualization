@@ -1,0 +1,154 @@
+From 9edbcad99fa3dedafe833e790e219d51d43b73cc Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:38:39 +0000
+Subject: [PATCH 40/43] mmio: Test that a thread that cannot be stopped ends
+ the frontend
+
+A thread of an activation that does not end within the bound of a reset
+could take back what the next activation lent, or make the device need
+a reset beside it. The vhost-user frontend crate ends the process then.
+
+Test it in a child process: the backend goes away, the thread gets stuck
+while it tells the driver, and the driver resets the device. The child
+ends with status 1 within REPLY_DEADLINE + 5 s, before the reset
+returns: no other activation starts, and nothing that it lends is taken
+back.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 93 ++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 92 insertions(+), 1 deletion(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index a1eda12..6fc2348 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -1051,7 +1051,7 @@ mod tests {
+ 
+     /// TEST DOUBLE of the interrupt of a device, which counts configuration change notifications,
+     /// and notes how many buffers were lent, and how many of the guest's grants were mapped, at
+-    /// each.
++    /// each. A test can make the notifications wait (see stall_configs()).
+     struct TestInterrupt {
+         call: EventFd,
+         configs: AtomicUsize,
+@@ -1060,6 +1060,39 @@ mod tests {
+         /// The name of the memfds that stand for the device's grants (see TestDevice).
+         grants: String,
+         grants_at_config: Mutex<Vec<usize>>,
++        stall: Mutex<Stall>,
++        stall_changed: std::sync::Condvar,
++    }
++
++    #[derive(Default)]
++    struct Stall {
++        /// Each configuration change notification waits until this is off again.
++        on: bool,
++        /// A notification waits.
++        waiting: bool,
++    }
++
++    impl TestInterrupt {
++        /// Makes each configuration change notification wait until release_configs(), as one
++        /// that is stuck in the frontend's own work.
++        fn stall_configs(&self) {
++            self.stall.lock().unwrap().on = true;
++        }
++
++        /// Waits until a notification waits, for at most `timeout`, and returns whether one does.
++        fn wait_for_stalled_config(&self, timeout: std::time::Duration) -> bool {
++            let stall = self.stall.lock().unwrap();
++            let (stall, _) = self
++                .stall_changed
++                .wait_timeout_while(stall, timeout, |stall| !stall.waiting)
++                .unwrap();
++            stall.waiting
++        }
++
++        fn release_configs(&self) {
++            self.stall.lock().unwrap().on = false;
++            self.stall_changed.notify_all();
++        }
+     }
+ 
+     impl VirtioInterrupt for TestInterrupt {
+@@ -1072,6 +1105,12 @@ mod tests {
+                 }
+                 let mapped = mapped_memfds(&self.grants);
+                 self.grants_at_config.lock().unwrap().push(mapped);
++                let mut stall = self.stall.lock().unwrap();
++                while stall.on {
++                    stall.waiting = true;
++                    self.stall_changed.notify_all();
++                    stall = self.stall_changed.wait(stall).unwrap();
++                }
+             }
+             Ok(())
+         }
+@@ -1131,6 +1170,8 @@ mod tests {
+                     slots_at_config: Mutex::default(),
+                     grants: grants.clone(),
+                     grants_at_config: Mutex::default(),
++                    stall: Mutex::default(),
++                    stall_changed: std::sync::Condvar::new(),
+                 }),
+                 grants,
+                 grants_left: AtomicUsize::new(usize::MAX),
+@@ -2071,4 +2112,54 @@ mod tests {
+             assert_eq!(count(&gpu.names(), "SET_MEM_TABLE"), 0);
+         });
+     }
++
++    #[test]
++    fn a_thread_that_does_not_end_after_a_reset_ends_the_frontend() {
++        let name = "mmio::tests::a_thread_that_does_not_end_after_a_reset_ends_the_frontend";
++        if is_child(name) {
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let path = std::path::PathBuf::from(gpu.socket());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            // The backend goes away, and the thread of the activation gets stuck in the
++            // frontend's own work: telling the driver does not return.
++            dev.interrupt.stall_configs();
++            drop(gpu);
++            assert!(dev.interrupt.wait_for_stalled_config(TIMEOUT));
++            // A backend for another activation.
++            let gpu = FakeGpu::start_at(&path, Options::default());
++            println!("THE DRIVER RESETS");
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++            println!("THE RESET RETURNED");
++            set_up(&mut mmio, &dev);
++            if status(&mut mmio, &dev) == DRIVER_OK {
++                println!("ANOTHER ACTIVATION STARTED");
++            }
++            let lent = gpu.map(1, 0, 0x1000, &memfd("lent-again", 1)).is_ok();
++            // The stuck thread goes on.
++            dev.interrupt.release_configs();
++            if lent && lending.wait_for_slots(0, TIMEOUT) {
++                println!("A BUFFER OF THE OTHER ACTIVATION WAS TAKEN BACK");
++            }
++            return;
++        }
++        // The frontend ends within this bound, before the reset returns.
++        let bound = REPLY_DEADLINE + std::time::Duration::from_secs(5);
++        let started = Instant::now();
++        let (status, printed) = in_child(name, bound + TIMEOUT);
++        let took = started.elapsed();
++        assert_eq!(status.and_then(|s| s.code()), Some(1), "{}", printed);
++        assert!(took < bound, "the frontend ended after {:?}", took);
++        assert!(printed.contains("THE DRIVER RESETS"), "{}", printed);
++        for line in [
++            "THE RESET RETURNED",
++            "ANOTHER ACTIVATION STARTED",
++            "A BUFFER OF THE OTHER ACTIVATION WAS TAKEN BACK",
++        ] {
++            assert!(!printed.contains(line), "{}", printed);
++        }
++    }
+ }
+-- 
+2.47.3
+

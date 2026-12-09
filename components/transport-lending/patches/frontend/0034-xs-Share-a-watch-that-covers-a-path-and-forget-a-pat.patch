@@ -1,0 +1,359 @@
+From f1f1087c5d7f6c59bd078e9be3f2f8357da61990 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:03:33 +0000
+Subject: [PATCH 34/43] xs: Share a watch that covers a path, and forget a path
+ whose watch failed
+
+Each device being set up watched its backend's directory and the
+guest's end, next to the watch of the domain's directory: 1 + 2N
+watches. The filter of a confined frontend allows 16 per connection, so
+with the 8 devices that it allows, the 17th watch got ENOSPC, and the
+device that asked for it was not set up.
+
+The backend's directory of a device lies in the domain's directory,
+which the frontend watches already. A handle that watches a path under a
+watch of the connection now uses that watch, which stays as long as a
+handle uses it: one watch per device that waits for its guest, so 2 for
+the single GPU of a qube and 9 for 8 devices. Xen Store reports the
+removal of a directory to the watches of the directory and of the nodes
+in it, each with its own path, so a handle also gets the events at a
+path above the one that it watches.
+
+A watch that Xen Store refused left its path in the handle, which then
+got the events under a path that nobody watched for it. Forget the path
+when the watch fails.
+
+The store double refuses as the filter does: EINVAL for a token longer
+than 64 bytes, and EACCES for a watch inside a transaction.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/fake_xs.rs |  24 +++++---
+ src/main.rs    |  25 ++++++++
+ src/xs.rs      | 153 +++++++++++++++++++++++++++++++++++++++++++------
+ 3 files changed, 179 insertions(+), 23 deletions(-)
+
+diff --git a/src/fake_xs.rs b/src/fake_xs.rs
+index dbb4872..86bf46b 100644
+--- a/src/fake_xs.rs
++++ b/src/fake_xs.rs
+@@ -147,14 +147,15 @@ impl State {
+     }
+ 
+     /// The limits that the filter of a confined frontend sets on each connection: payloads of at
+-    /// most 4080 bytes, written values of at most 256 bytes, at most 16 watches with tokens of at
+-    /// most 64 bytes, and one open transaction (ENOSPC for a second one).
++    /// most 4080 bytes, written values of at most 256 bytes, at most 16 watches (ENOSPC for a 17th)
++    /// with tokens of at most 64 bytes (EINVAL for a longer one), and one open transaction (ENOSPC
++    /// for a second one).
+     fn over_limits(&self, id: usize, op: u32, payload: &[u8], rest: &str) -> Option<&'static str> {
+         let token = rest.trim_end_matches('\0');
+         match op {
+             _ if payload.len() > 4080 => Some("E2BIG"),
+             XS_WRITE if rest.len() > 256 => Some("E2BIG"),
+-            XS_WATCH if token.len() > 64 => Some("E2BIG"),
++            XS_WATCH if token.len() > 64 => Some("EINVAL"),
+             XS_WATCH if self.conns[id].watches.len() >= 16 => Some("ENOSPC"),
+             XS_TRANSACTION_START if self.transactions.values().any(|tx| tx.conn == id) => {
+                 Some("ENOSPC")
+@@ -204,6 +205,12 @@ impl State {
+             self.refused.push((op, path));
+             return (Err("EACCES"), Vec::new());
+         }
++        // The filter refuses a watch or an unwatch inside a transaction.
++        let in_transaction = matches!(op, XS_WATCH | XS_UNWATCH) && tx_id != 0;
++        if self.filter.is_some() && in_transaction {
++            self.refused.push((op, path));
++            return (Err("EACCES"), Vec::new());
++        }
+         if let Some(errno) = self
+             .filter
+             .as_ref()
+@@ -413,19 +420,22 @@ impl FakeStore {
+         }
+     }
+ 
+-    /// Waits until the paths of the watches of the open connections are `paths`, for at most
+-    /// `timeout`. Returns whether they were.
++    /// Waits until the paths of the watches of the open connections are `paths`, in any order,
++    /// for at most `timeout`. Returns whether they were.
+     pub fn wait_for_watches(&self, paths: &[String], timeout: Duration) -> bool {
+         let deadline = Instant::now() + timeout;
++        let mut expected: Vec<&String> = paths.iter().collect();
++        expected.sort();
+         let mut state = self.inner.state.lock().unwrap();
+         loop {
+-            let watches: Vec<&String> = state
++            let mut watches: Vec<&String> = state
+                 .conns
+                 .iter()
+                 .filter(|conn| conn.open)
+                 .flat_map(|conn| conn.watches.iter().map(|(path, _)| path))
+                 .collect();
+-            if watches.into_iter().eq(paths.iter()) {
++            watches.sort();
++            if watches == expected {
+                 return true;
+             }
+             let left = deadline.saturating_duration_since(Instant::now());
+diff --git a/src/main.rs b/src/main.rs
+index f9e1274..70edc24 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -434,6 +434,31 @@ mod tests {
+         assert_eq!(store.read(&domain_dir(5)), None);
+     }
+ 
++    #[test]
++    fn eight_devices_wait_for_their_guest_within_the_watch_limit_of_the_filter() {
++        let store = FakeStore::filtered(domain_filter(5));
++        let devices: Vec<u32> = (0..8).collect();
++        domain(&store, &devices);
++        let (readiness, result) = serve(&store);
++        readiness.recv_timeout(TIMEOUT).unwrap();
++
++        // The directory of the domain, and the guest's end of each device: the backend's end of
++        // each is in the directory of the domain.
++        let mut watched = vec![domain_dir(5)];
++        for dev_id in &devices {
++            watched.push(format!("/local/domain/5/device/virtio-mmio/{}", dev_id));
++        }
++        assert!(
++            store.wait_for_watches(&watched, TIMEOUT),
++            "{:?}",
++            store.watches()
++        );
++        assert!(store.refused().is_empty(), "{:?}", store.refused());
++
++        store.rm(&domain_dir(5));
++        assert!(result.recv_timeout(TIMEOUT).unwrap().is_ok());
++    }
++
+     #[test]
+     fn a_confined_frontend_uses_only_the_paths_of_its_domain() {
+         let store = FakeStore::filtered(domain_filter(5));
+diff --git a/src/xs.rs b/src/xs.rs
+index 810f4b9..1dd854f 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -41,6 +41,17 @@ pub struct XsConnection {
+     /// Held from the start to the end of each transaction: the filter of a confined frontend
+     /// allows one open transaction per connection, so its users take turns.
+     transaction: Mutex<()>,
++    /// The watches set on Xen Store. A handle that watches a path under one of them uses it
++    /// instead of a watch of its own: the filter of a confined frontend allows 16 watches per
++    /// connection.
++    store_watches: Mutex<Vec<StoreWatch>>,
++}
++
++/// A watch set on Xen Store, and how many handles use it.
++struct StoreWatch {
++    path: String,
++    token: String,
++    users: usize,
+ }
+ 
+ /// The handles that watch paths on the connection, and whether the connection ended.
+@@ -81,6 +92,7 @@ impl XsConnection {
+             watchers: Mutex::default(),
+             tokens: AtomicU64::new(0),
+             transaction: Mutex::new(()),
++            store_watches: Mutex::default(),
+         });
+         let store = conn.store.clone();
+         let router = Arc::downgrade(&conn);
+@@ -107,13 +119,53 @@ impl XsConnection {
+     }
+ }
+ 
++impl XsConnection {
++    /// Uses a watch of `path` for one more handle: a watch that covers `path` already, or else a
++    /// new one. Returns the path of the watch.
++    fn use_watch(&self, path: &str) -> Result<String> {
++        let mut watches = self.store_watches.lock().unwrap();
++        if let Some(watch) = watches.iter_mut().find(|watch| under(path, &watch.path)) {
++            watch.users += 1;
++            return Ok(watch.path.clone());
++        }
++        let token = format!("{}:{}", self.tokens.fetch_add(1, Ordering::Relaxed), path);
++        self.store
++            .create_watch(path, &token)
++            .map_err(Error::XenIoctlError)?;
++        watches.push(StoreWatch {
++            path: path.to_string(),
++            token,
++            users: 1,
++        });
++        Ok(path.to_string())
++    }
++
++    /// Stops using the watch of `path` for one handle, and removes it from Xen Store once no
++    /// handle uses it.
++    fn release_watch(&self, path: &str) {
++        let mut watches = self.store_watches.lock().unwrap();
++        let Some(index) = watches.iter().position(|watch| watch.path == path) else {
++            return;
++        };
++        watches[index].users -= 1;
++        if watches[index].users == 0 {
++            let watch = watches.remove(index);
++            let _ = self.store.remove_watch(&watch.path, &watch.token);
++        }
++    }
++}
++
+ impl Watcher {
++    /// Whether the event at `path` concerns this handle: it is at or under a path that the handle
++    /// watches, or above it. Xen Store reports the removal of a directory to the watches of the
++    /// directory and of the nodes in it, each with its own path, so a handle that shares the
++    /// watch of the directory (see XsConnection::use_watch()) gets only the directory's.
+     fn watches(&self, path: &str) -> bool {
+         self.paths
+             .lock()
+             .unwrap()
+             .iter()
+-            .any(|watched| under(path, watched))
++            .any(|watched| under(path, watched) || under(watched, path))
+     }
+ 
+     fn push(&self, path: &str) {
+@@ -125,6 +177,14 @@ impl Watcher {
+         self.arrived.notify_one();
+     }
+ 
++    /// Stops handing out the events under `path`, which watch() could not watch.
++    fn forget(&self, path: &str) {
++        let mut paths = self.paths.lock().unwrap();
++        if let Some(index) = paths.iter().rposition(|watched| watched == path) {
++            paths.remove(index);
++        }
++    }
++
+     fn end(&self) {
+         self.events.lock().unwrap().ended = true;
+         self.arrived.notify_all();
+@@ -193,7 +253,8 @@ pub fn is_missing(err: &Error) -> bool {
+ pub struct XsHandle {
+     conn: Arc<XsConnection>,
+     watcher: Arc<Watcher>,
+-    watches: Vec<(String, String)>,
++    /// The paths of the watches of the connection that this handle uses.
++    watches: Vec<String>,
+ }
+ 
+ impl XsHandle {
+@@ -265,21 +326,21 @@ impl XsHandle {
+         }
+     }
+ 
+-    /// Watches `path` and what is under it: read_path() returns their events.
++    /// Watches `path` and what is under it: read_path() returns their events. A watch of the
++    /// connection that covers `path` serves this handle too.
+     pub fn watch(&mut self, path: &str) -> Result<()> {
+-        let token = format!(
+-            "{}:{}",
+-            self.conn.tokens.fetch_add(1, Ordering::Relaxed),
+-            path
+-        );
+         // Before the watch is set, so that its first event finds this handle.
+         self.watcher.paths.lock().unwrap().push(path.to_string());
+-        self.conn
+-            .store
+-            .create_watch(path, &token)
+-            .map_err(Error::XenIoctlError)?;
+-        self.watches.push((path.to_string(), token));
+-        Ok(())
++        match self.conn.use_watch(path) {
++            Ok(watched) => {
++                self.watches.push(watched);
++                Ok(())
++            }
++            Err(e) => {
++                self.watcher.forget(path);
++                Err(e)
++            }
++        }
+     }
+ 
+     /// Waits for the next event under a path that this handle watches, and returns its path.
+@@ -399,8 +460,8 @@ impl XsHandle {
+ 
+ impl Drop for XsHandle {
+     fn drop(&mut self) {
+-        for (path, token) in &self.watches {
+-            let _ = self.conn.store.remove_watch(path, token);
++        for path in &self.watches {
++            self.conn.release_watch(path);
+         }
+     }
+ }
+@@ -627,6 +688,66 @@ mod tests {
+         assert!(a.read_path().is_err());
+     }
+ 
++    /// The next event of `handle`, waited for in a thread of its own for at most TIMEOUT: an event
++    /// that never comes must not hang the test.
++    fn next_event(handle: XsHandle) -> (String, XsHandle) {
++        let (done, event) = mpsc::channel();
++        thread::spawn(move || {
++            let path = handle.read_path();
++            let _ = done.send((path, handle));
++        });
++        let (path, handle) = event.recv_timeout(TIMEOUT).expect("no event came");
++        (path.unwrap(), handle)
++    }
++
++    #[test]
++    fn a_watch_under_a_watched_path_shares_that_watch_while_it_is_used() {
++        let store = FakeStore::new();
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let mut domain = XsHandle::new(&conn);
++        domain.watch(&domain_dir(5)).unwrap();
++        // The first event of the watch, which Xen Store sends when it is set, is handed out.
++        let (path, domain) = next_event(domain);
++        assert_eq!(path, domain_dir(5));
++        let mut device = XsHandle::new(&conn);
++        device.watch(&backend_dir(5, 0)).unwrap();
++        assert_eq!(store.watches(), vec![domain_dir(5)]);
++
++        // The handle of the device gets the events under its path.
++        let state = format!("{}/state", backend_dir(5, 0));
++        store.write(&state, "5");
++        let (path, device) = next_event(device);
++        assert_eq!(path, state);
++        // And the removal of the directory above it.
++        store.rm(&domain_dir(5));
++        let (path, device) = next_event(device);
++        assert_eq!(path, domain_dir(5));
++        // The watch stays as long as a handle uses it.
++        drop(domain);
++        assert_eq!(store.watches(), vec![domain_dir(5)]);
++        drop(device);
++        assert!(store.watches().is_empty());
++    }
++
++    #[test]
++    fn a_refused_watch_leaves_no_path_behind() {
++        let store = FakeStore::filtered(domain_filter(5));
++        let conn = XsConnection::from_stream(store.connect()).unwrap();
++        let mut xsh = XsHandle::new(&conn);
++
++        // A path outside those of the domain.
++        assert!(xsh.watch("/local/domain/6/device/virtio-mmio/0").is_err());
++        assert!(xsh.watcher.paths.lock().unwrap().is_empty());
++        // A 17th watch on the connection.
++        for dev_id in 0..16 {
++            let path = format!("/local/domain/5/device/virtio-mmio/{}", dev_id);
++            xsh.watch(&path).unwrap();
++        }
++        assert!(xsh.watch(&domain_dir(5)).is_err());
++        assert_eq!(xsh.watcher.paths.lock().unwrap().len(), 16);
++        assert_eq!(store.refused().len(), 2, "{:?}", store.refused());
++    }
++
+     #[test]
+     fn a_user_that_comes_after_the_connection_ended_learns_it_at_once() {
+         let store = FakeStore::new();
+-- 
+2.47.3
+

@@ -1,0 +1,150 @@
+From cc72276558d87e4c8cdc560b82bb5b2a2af6afa9 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:58:57 +0000
+Subject: [PATCH 33/43] mmio: Take only the Status bits that the driver adds
+
+A write to Status set Status to the value written. A guest that cleared
+DRIVER_OK or FEATURES_OK with a write other than 0 left the backend
+running, its buffers lent and its rings set up, while the registers
+treated the device as stopped: the queues could be changed under the
+backend, and setting the bits again negotiated and activated the running
+device a second time.
+
+Follow virtio 1.2, 2.1: the driver only sets bits, and clears them only
+by writing 0, which resets the device. A write that would clear
+FEATURES_OK or DRIVER_OK makes the device need a reset and changes
+nothing else; a write that leaves out another bit keeps it.
+
+A write to DriverFeatures ORed into the features acked so far, so a
+driver that retried with fewer features after the device refused them
+could not drop any. Replace the 32 bits that DriverFeaturesSel selects
+instead (virtio 1.2, 4.2.2).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/mmio.rs | 93 ++++++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 85 insertions(+), 8 deletions(-)
+
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 11706e4..533740f 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -263,11 +263,14 @@ fn shm_field(layout: Option<&ShmLayout>, sel: u32, field: fn(&ShmRegion) -> u64)
+ }
+ 
+ // What a write of `data` to DriverFeatures makes of the features that the driver acked so far:
+-// DriverFeaturesSel `sel` selects 32 of them (virtio 1.2, 4.2.2). The device has no feature
+-// above bit 63, so a write with any other selector is ignored.
++// DriverFeaturesSel `sel` selects 32 of them (virtio 1.2, 4.2.2), which `data` replaces. The device
++// has no feature above bit 63, so a write with any other selector is ignored.
+ fn driver_features_write(features: u64, sel: u32, data: u32) -> Option<u64> {
+     match sel {
+-        0 | 1 => Some(features | u64::from(data) << (32 * sel)),
++        0 | 1 => {
++            let shift = 32 * sel;
++            Some((features & !(u64::from(u32::MAX) << shift)) | (u64::from(data) << shift))
++        }
+         _ => None,
+     }
+ }
+@@ -584,11 +587,18 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    /// Takes the bits that the driver sets in Status (virtio 1.2, 3.1.1). When the driver sets
+-    /// FEATURES_OK, the features it wrote are negotiated with the backend; if that fails,
+-    /// FEATURES_OK stays clear, which tells the driver that the device does not accept them, and
+-    /// when the backend is gone, the device needs a reset.
+-    fn write_status(&mut self, dev: &dyn MmioDevice, mut status: u32) {
++    /// Takes the bits that the driver adds to Status (virtio 1.2, 2.1 and 3.1.1): the driver only
++    /// sets bits, and clears them only by writing 0, which resets the device. A write that would
++    /// clear FEATURES_OK or DRIVER_OK makes the device need a reset, and changes nothing else.
++    /// When the driver sets FEATURES_OK, the features it wrote are negotiated with the backend; if
++    /// that fails, FEATURES_OK stays clear, which tells the driver that the device does not accept
++    /// them, and when the backend is gone, the device needs a reset.
++    fn write_status(&mut self, dev: &dyn MmioDevice, status: u32) {
++        let cleared = self.status & !status;
++        if cleared & (VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK) != 0 {
++            return self.fail(dev);
++        }
++        let mut status = self.status | status;
+         let added = status & !self.status;
+         if added & VIRTIO_CONFIG_S_FEATURES_OK != 0 {
+             if let Err(e) = self.negotiate_features(dev) {
+@@ -1483,6 +1493,73 @@ mod tests {
+         });
+     }
+ 
++    #[test]
++    fn driver_features_replace_the_selected_word() {
++        assert_eq!(
++            driver_features_write(u64::MAX, 0, 1),
++            Some(0xffff_ffff_0000_0001)
++        );
++        assert_eq!(
++            driver_features_write(u64::MAX, 1, 2),
++            Some(0x0000_0002_ffff_ffff)
++        );
++    }
++
++    #[test]
++    fn status_bits_are_only_added() {
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, None);
++        let mut mmio = dev.mmio();
++
++        write(
++            &mut mmio,
++            &dev,
++            VIRTIO_MMIO_STATUS,
++            VIRTIO_CONFIG_S_ACKNOWLEDGE,
++        );
++        // A write without ACKNOWLEDGE leaves it set.
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_DRIVER);
++        assert_eq!(status(&mut mmio, &dev), ACK_DRIVER);
++    }
++
++    #[test]
++    fn clearing_features_ok_or_driver_ok_makes_the_device_need_a_reset_and_changes_nothing_else() {
++        let lending = FakeLendIoctls::default();
++        let gpu = FakeGpu::start(Options::default());
++        let dev = TestDevice::new(&gpu, Some(&lending));
++        let mut mmio = dev.mmio();
++
++        // FEATURES_OK cleared before DRIVER_OK: nothing to tell the driver yet.
++        let features_ok = ACK_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK;
++        assert_eq!(negotiate(&mut mmio, &dev), features_ok);
++        let names = gpu.names();
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, ACK_DRIVER);
++        let needs_reset = features_ok | VIRTIO_CONFIG_S_NEEDS_RESET;
++        assert_eq!(status(&mut mmio, &dev), needs_reset);
++        assert_eq!(dev.interrupt.configs.load(Ordering::SeqCst), 0);
++        // Setting FEATURES_OK again negotiates nothing.
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, features_ok);
++        assert_eq!(status(&mut mmio, &dev), needs_reset);
++        assert_eq!(gpu.names(), names);
++
++        // DRIVER_OK and FEATURES_OK cleared while the device runs, and the backend lends a buffer.
++        set_up(&mut mmio, &dev);
++        gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++        let names = gpu.names();
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, ACK_DRIVER);
++        assert_eq!(
++            status(&mut mmio, &dev),
++            DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET
++        );
++        assert_eq!(dev.interrupt.configs.load(Ordering::SeqCst), 1);
++        // The device sets nothing up again and takes nothing down until the driver resets it: the
++        // backend got no request, the queues are ready, and the buffer is still lent.
++        write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, DRIVER_OK);
++        assert_eq!(read(&mut mmio, &dev, VIRTIO_MMIO_QUEUE_READY), 1);
++        assert_eq!(gpu.names(), names);
++        assert_eq!(lending.live_slots().len(), 1);
++    }
++
+     #[test]
+     fn a_reset_takes_everything_back_and_the_device_works_again_on_the_same_connection() {
+         answered(|| {
+-- 
+2.47.3
+

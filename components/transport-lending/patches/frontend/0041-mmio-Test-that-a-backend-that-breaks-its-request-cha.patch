@@ -1,0 +1,111 @@
+From 6afcd7ec34f3e7cd4ab86fa3520251c791585fcb Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:38:51 +0000
+Subject: [PATCH 41/43] mmio: Test that a backend that breaks its request
+ channel is connected again
+
+A backend whose request channel breaks, by a request that breaks the
+protocol or by the end of the channel, is lost. Test that its connection
+ends with it, and that the next reset connects again.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/fake_vu.rs | 24 ++++++++++++++++++++++--
+ src/mmio.rs    | 34 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/src/fake_vu.rs b/src/fake_vu.rs
+index 25f56e9..c6bf810 100644
+--- a/src/fake_vu.rs
++++ b/src/fake_vu.rs
+@@ -29,7 +29,7 @@ use vhost::vhost_user::message::{
+     VhostUserConfigFlags, VhostUserHeaderFlag, VhostUserInflight, VhostUserLog, VhostUserMMap,
+     VhostUserMMapFlags, VhostUserMemoryRegion, VhostUserProtocolFeatures, VhostUserShMemConfig,
+     VhostUserSharedMsg, VhostUserSingleMemoryRegion, VhostUserVirtioFeatures,
+-    VhostUserVringAddrFlags, VhostUserVringState,
++    VhostUserVringAddrFlags, VhostUserVringState, MAX_MSG_SIZE,
+ };
+ use vhost::vhost_user::{
+     Backend, BackendReqHandler, Error, GpuBackend, Result, VhostUserBackendReqHandlerMut,
+@@ -434,6 +434,26 @@ impl FakeGpu {
+     /// Sends the header of a SHMEM_MAP request on the backend's request channel, and nothing of
+     /// its body, as a backend that stops in the middle of a request of its own.
+     pub fn send_half_request(&self) -> io::Result<()> {
++        self.send_map_header(size_of::<VhostUserMMap>())
++    }
++
++    /// Sends the header of a SHMEM_MAP request whose body would be larger than any request, as a
++    /// backend that breaks the protocol on its request channel.
++    pub fn send_oversized_request(&self) -> io::Result<()> {
++        self.send_map_header(MAX_MSG_SIZE + 1)
++    }
++
++    /// Ends the backend's request channel, and nothing else, as a backend that shuts its end down.
++    pub fn end_channel(&self) {
++        if let Some(channel) = self.shared.raw_channel.lock().unwrap().as_ref() {
++            // SAFETY: shutdown() closes no descriptor.
++            unsafe { libc::shutdown(channel.as_raw_fd(), libc::SHUT_RDWR) };
++        }
++    }
++
++    /// Sends the header of a SHMEM_MAP request with a body of `size` bytes on the backend's request
++    /// channel, and nothing else.
++    fn send_map_header(&self, size: usize) -> io::Result<()> {
+         let channel = self.shared.raw_channel.lock().unwrap();
+         let channel = channel
+             .as_ref()
+@@ -442,7 +462,7 @@ impl FakeGpu {
+         let header = [
+             u32::from(BackendReq::SHMEM_MAP).to_ne_bytes(),
+             flags.to_ne_bytes(),
+-            (size_of::<VhostUserMMap>() as u32).to_ne_bytes(),
++            (size as u32).to_ne_bytes(),
+         ]
+         .concat();
+         // SAFETY: send() reads header.len() bytes of header, which outlives the call.
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 6fc2348..d063fc6 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -2162,4 +2162,38 @@ mod tests {
+             assert!(!printed.contains(line), "{}", printed);
+         }
+     }
++
++    #[test]
++    fn a_backend_that_breaks_or_ends_its_request_channel_is_connected_again_at_the_next_reset() {
++        answered(|| {
++            // A request that breaks the protocol, or the end of the channel.
++            for broken in [true, false] {
++                let lending = FakeLendIoctls::default();
++                let gpu = FakeGpu::start(Options::default());
++                let path = std::path::PathBuf::from(gpu.socket());
++                let dev = TestDevice::new(&gpu, Some(&lending));
++                let mut mmio = dev.mmio();
++                set_up(&mut mmio, &dev);
++                gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++                match broken {
++                    true => gpu.send_oversized_request().unwrap(),
++                    false => gpu.end_channel(),
++                }
++                // The backend is lost: the driver is told, then what was lent is taken back.
++                assert!(lending.wait_for_slots(0, TIMEOUT));
++                assert_eq!(*dev.interrupt.slots_at_config.lock().unwrap(), [1]);
++                // Its connection ended too.
++                let connected = dev.gdev.lock().unwrap().connected();
++                assert!(!connected, "broken: {}", broken);
++                // The reset connects again, to the backend that listens now.
++                drop(gpu);
++                let gpu = FakeGpu::start_at(&path, Options::default());
++                write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++                assert!(gpu.wait_for_connection(TIMEOUT));
++                set_up(&mut mmio, &dev);
++                assert_eq!(status(&mut mmio, &dev), DRIVER_OK);
++                assert_eq!(count(&gpu.names(), "SET_OWNER"), 1);
++            }
++        });
++    }
+ }
+-- 
+2.47.3
+

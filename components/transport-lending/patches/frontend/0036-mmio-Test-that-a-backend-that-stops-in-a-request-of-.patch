@@ -1,0 +1,283 @@
+From 5d265142e1f0e7303febfd8abf95e822cd49aa50 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:55:31 +0000
+Subject: [PATCH 36/43] mmio: Test that a backend that stops in a request of
+ its own lets the device go
+
+The test double of the backend keeps a copy of its request channel,
+which it takes off SET_BACKEND_REQ_FD, so that it can send the header of
+a request and stop there. A reset by the driver and a teardown then end
+at once, the driver is not told of a lost backend, and the device works
+again on the same connection. Without a reset, the device needs one
+within the deadline of a request, and the connection ends.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/fake_vu.rs | 105 +++++++++++++++++++++++++++++++++++++++++++++----
+ src/mmio.rs    |  75 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 173 insertions(+), 7 deletions(-)
+
+diff --git a/src/fake_vu.rs b/src/fake_vu.rs
+index f69d63f..23124cc 100644
+--- a/src/fake_vu.rs
++++ b/src/fake_vu.rs
+@@ -3,7 +3,7 @@
+ // TEST DOUBLE of a vhost-user GPU backend, in place of qubes-virtgpu-host, for the frontend's
+ // tests. It serves the vhost-user protocol with the vhost crate's own backend side, records each
+ // request in order, offers the protocol features and shared memory regions that a test chooses,
+-// and sends the SHMEM_MAP requests that a test asks for. Like a backend built on
++// and sends the SHMEM_MAP requests that a test asks for, or half of one. Like a backend built on
+ // vhost-user-backend, it refuses a second SET_OWNER on a connection, and like the GPU server, it
+ // ends the connection at the first request that it fails. It renders nothing and maps none of the
+ // guest's memory: nothing that it shows is a result of the GPU server.
+@@ -11,7 +11,9 @@
+ use std::{
+     fs::File,
+     io,
++    mem::size_of,
+     net::Shutdown,
++    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+     os::unix::net::{UnixListener, UnixStream},
+     path::{Path, PathBuf},
+     sync::{
+@@ -23,11 +25,11 @@ use std::{
+ };
+ 
+ use vhost::vhost_user::message::{
+-    VhostTransferStateDirection, VhostTransferStatePhase, VhostUserConfigFlags, VhostUserInflight,
+-    VhostUserLog, VhostUserMMap, VhostUserMMapFlags, VhostUserMemoryRegion,
+-    VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserSharedMsg,
+-    VhostUserSingleMemoryRegion, VhostUserVirtioFeatures, VhostUserVringAddrFlags,
+-    VhostUserVringState,
++    BackendReq, FrontendReq, VhostTransferStateDirection, VhostTransferStatePhase,
++    VhostUserConfigFlags, VhostUserHeaderFlag, VhostUserInflight, VhostUserLog, VhostUserMMap,
++    VhostUserMMapFlags, VhostUserMemoryRegion, VhostUserProtocolFeatures, VhostUserShMemConfig,
++    VhostUserSharedMsg, VhostUserSingleMemoryRegion, VhostUserVirtioFeatures,
++    VhostUserVringAddrFlags, VhostUserVringState,
+ };
+ use vhost::vhost_user::{
+     Backend, BackendReqHandler, Error, GpuBackend, Result, VhostUserBackendReqHandlerMut,
+@@ -88,6 +90,8 @@ struct Shared {
+     requests: Mutex<Vec<Request>>,
+     /// The channel for the backend's own requests, once the frontend sent one.
+     channel: Mutex<Option<Backend>>,
++    /// The double's own copy of that channel, which can send what Backend cannot: half a request.
++    raw_channel: Mutex<Option<OwnedFd>>,
+     connection: Mutex<Option<UnixStream>>,
+     /// Signals the connection, once the double accepted it.
+     accepted: Condvar,
+@@ -353,6 +357,7 @@ impl FakeGpu {
+         let shared = Arc::new(Shared {
+             requests: Mutex::new(Vec::new()),
+             channel: Mutex::new(None),
++            raw_channel: Mutex::new(None),
+             connection: Mutex::new(None),
+             accepted: Condvar::new(),
+             stall: Mutex::default(),
+@@ -372,9 +377,12 @@ impl FakeGpu {
+             };
+             *served.connection.lock().unwrap() = stream.try_clone().ok();
+             served.accepted.notify_all();
++            let next = stream.try_clone().unwrap();
+             let handler = Arc::new(Mutex::new(handler));
+             let mut requests = BackendReqHandler::from_stream(stream, handler);
+-            while requests.handle_request().is_ok() {}
++            while look_at_next_request(&next, &served.raw_channel)
++                && requests.handle_request().is_ok()
++            {}
+             if let Some(connection) = served.connection.lock().unwrap().take() {
+                 let _ = connection.shutdown(Shutdown::Both);
+             }
+@@ -410,6 +418,36 @@ impl FakeGpu {
+         channel.shmem_map(&map_request(shmid, shm_offset, len), file)
+     }
+ 
++    /// Sends the header of a SHMEM_MAP request on the backend's request channel, and nothing of
++    /// its body, as a backend that stops in the middle of a request of its own.
++    pub fn send_half_request(&self) -> io::Result<()> {
++        let channel = self.shared.raw_channel.lock().unwrap();
++        let channel = channel
++            .as_ref()
++            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
++        let flags = 0x1 | VhostUserHeaderFlag::NEED_REPLY.bits();
++        let header = [
++            u32::from(BackendReq::SHMEM_MAP).to_ne_bytes(),
++            flags.to_ne_bytes(),
++            (size_of::<VhostUserMMap>() as u32).to_ne_bytes(),
++        ]
++        .concat();
++        // SAFETY: send() reads header.len() bytes of header, which outlives the call.
++        let sent = unsafe {
++            libc::send(
++                channel.as_raw_fd(),
++                header.as_ptr().cast(),
++                header.len(),
++                libc::MSG_NOSIGNAL,
++            )
++        };
++        match sent {
++            n if n < 0 => Err(io::Error::last_os_error()),
++            n if n as usize == header.len() => Ok(()),
++            _ => Err(io::Error::from(io::ErrorKind::WriteZero)),
++        }
++    }
++
+     /// Waits until the frontend connected, for at most `timeout`, and returns whether it did.
+     pub fn wait_for_connection(&self, timeout: Duration) -> bool {
+         let connection = self.shared.connection.lock().unwrap();
+@@ -445,6 +483,59 @@ impl FakeGpu {
+     }
+ }
+ 
++/// Waits for the next request on `connection` and looks at it without taking it off, before the
++/// vhost crate takes it: when it is SET_BACKEND_REQ_FD, keeps a copy of the channel that it
++/// carries in `channel`. The copies of the files of other requests are closed. Returns false when
++/// the connection ended.
++fn look_at_next_request(connection: &UnixStream, channel: &Mutex<Option<OwnedFd>>) -> bool {
++    let mut header = [0u8; 12];
++    let mut iov = libc::iovec {
++        iov_base: header.as_mut_ptr().cast(),
++        iov_len: header.len(),
++    };
++    // Room for many more files than a request carries; aligned for the control messages.
++    let mut control = [0u64; 64];
++    // SAFETY: msghdr is a plain C structure, for which all zeroes is a valid value.
++    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
++    msg.msg_iov = &mut iov;
++    msg.msg_iovlen = 1;
++    msg.msg_control = control.as_mut_ptr().cast();
++    msg.msg_controllen = size_of::<[u64; 64]>();
++    let flags = libc::MSG_PEEK | libc::MSG_CMSG_CLOEXEC;
++    let n = loop {
++        // SAFETY: msg points to iov, header and control, which outlive the call. A peek with room
++        // for files installs copies of them, which are owned below.
++        let n = unsafe { libc::recvmsg(connection.as_raw_fd(), &mut msg, flags) };
++        if n >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
++            break n;
++        }
++    };
++    if n <= 0 {
++        return false;
++    }
++    let mut files = Vec::new();
++    // SAFETY: the CMSG macros walk the control messages that recvmsg() wrote to control, and each
++    // file descriptor of SCM_RIGHTS is a new one that nothing else owns.
++    unsafe {
++        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
++        while !cmsg.is_null() {
++            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
++                let data = libc::CMSG_DATA(cmsg).cast::<RawFd>();
++                let len = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
++                for i in 0..len / size_of::<RawFd>() {
++                    files.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
++                }
++            }
++            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
++        }
++    }
++    let code = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
++    if n >= 4 && code == u32::from(FrontendReq::SET_BACKEND_REQ_FD) {
++        *channel.lock().unwrap() = files.into_iter().next();
++    }
++    true
++}
++
+ impl Drop for FakeGpu {
+     fn drop(&mut self) {
+         self.shared.stall.lock().unwrap().on = false;
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 9613ca1..73d879d 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -866,6 +866,8 @@ mod tests {
+     use crate::shmem::ShmWindow;
+     use seccompiler::SeccompAction;
+     use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::time::Instant;
++    use vhost_user_frontend::vu_common_ctrl::REPLY_DEADLINE;
+     use vhost_user_frontend::{VhostUserConfig, VirtioDeviceType, VirtioInterruptType};
+     use virtio_bindings::virtio_config::{
+         VIRTIO_CONFIG_S_ACKNOWLEDGE, VIRTIO_CONFIG_S_DRIVER, VIRTIO_CONFIG_S_DRIVER_OK,
+@@ -1711,6 +1713,79 @@ mod tests {
+         });
+     }
+ 
++    #[test]
++    fn a_reset_ends_a_request_that_the_backend_left_half_sent() {
++        answered(|| {
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            // The thread of the activation serves the backend's requests: it answered this one.
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            // The backend stops in the middle of a request of its own, and still answers on
++            // the connection.
++            gpu.send_half_request().unwrap();
++
++            // The driver resets the device: the reset does not wait for that request.
++            let started = Instant::now();
++            write(&mut mmio, &dev, VIRTIO_MMIO_STATUS, 0);
++            let took = started.elapsed();
++            assert!(took < REPLY_DEADLINE / 2, "the reset took {:?}", took);
++            assert_eq!(status(&mut mmio, &dev), 0);
++            // The reset ended the request: the driver is not told that the backend was lost.
++            assert_eq!(dev.interrupt.configs.load(Ordering::SeqCst), 0);
++            // The device works again on the same connection.
++            set_up(&mut mmio, &dev);
++            assert_eq!(status(&mut mmio, &dev), DRIVER_OK);
++            assert_eq!(count(&gpu.names(), "SET_OWNER"), 1);
++        });
++    }
++
++    #[test]
++    fn a_teardown_ends_a_request_that_the_backend_left_half_sent() {
++        answered(|| {
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            gpu.send_half_request().unwrap();
++
++            // The device is torn down, as XenDevice::exit() does it, without waiting for that
++            // request.
++            let started = Instant::now();
++            dev.gdev.lock().unwrap().reset();
++            dev.gdev.lock().unwrap().shutdown();
++            let took = started.elapsed();
++            assert!(took < REPLY_DEADLINE / 2, "the teardown took {:?}", took);
++        });
++    }
++
++    #[test]
++    fn a_backend_that_stops_in_the_middle_of_a_request_of_its_own_loses_its_connection() {
++        answered(|| {
++            let lending = FakeLendIoctls::default();
++            let gpu = FakeGpu::start(Options::default());
++            let dev = TestDevice::new(&gpu, Some(&lending));
++            let mut mmio = dev.mmio();
++            set_up(&mut mmio, &dev);
++            gpu.map(1, 0, 0x1000, &memfd("lent", 1)).unwrap();
++            gpu.send_half_request().unwrap();
++
++            // The request is not done within the deadline: the driver is told that the device
++            // needs a reset, before what was lent is taken back, and the connection ends.
++            assert!(lending.wait_for_slots(0, REPLY_DEADLINE + TIMEOUT));
++            assert_eq!(*dev.interrupt.slots_at_config.lock().unwrap(), [1]);
++            assert!(!dev.gdev.lock().unwrap().connected());
++            let needs_reset = DRIVER_OK | VIRTIO_CONFIG_S_NEEDS_RESET;
++            assert_eq!(status(&mut mmio, &dev), needs_reset);
++            let interrupt = read(&mut mmio, &dev, VIRTIO_MMIO_INTERRUPT_STATUS);
++            assert_ne!(interrupt & VIRTIO_MMIO_INT_CONFIG, 0);
++        });
++    }
++
+     #[test]
+     fn a_device_is_set_up_and_lends_as_a_linux_driver_drives_it() {
+         let lending = FakeLendIoctls::default();
+-- 
+2.47.3
+

@@ -1,0 +1,121 @@
+From 4a91fe449901c495e5952b819738f03c443414dd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:03:16 +0000
+Subject: [PATCH 3/3] volatile_memory: Map only the bytes that a copy reaches
+
+A copy between a byte slice and a volatile slice took a pointer guard of
+the whole volatile slice. For Xen memory that is mapped when used, that
+maps every page of the slice, and Bytes::read() and Bytes::write() pass
+the slice from the address to the end of the region: reading 16 bytes
+at the start of a 4 GiB grant region asked the grant device for
+1,048,576 grants, after allocating 8 bytes for each.
+
+Take the guard of the copied bytes only, and map nothing for a copy of
+no bytes.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ CHANGELOG.md           |  2 ++
+ src/mmap/xen.rs        | 27 +++++++++++++++++++++++++++
+ src/volatile_memory.rs | 13 +++++++++++--
+ 3 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 997913d..17c6350 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -12,6 +12,8 @@
+ - A failed mapping of Xen memory that is mapped when used is an error of the fallible accessors
+   (`Bytes`, `ReadVolatile` and `WriteVolatile` on volatile slices and guest memory) instead of a
+   panic. The infallible accessors still panic, with a message.
++- A copy from or to Xen memory that is mapped when used maps only the bytes that it copies,
++  not the rest of the slice, which could be the rest of the region.
+ - A Xen grant mapping whose mmap() fails no longer stays in the grant device until it is
+   closed: the map is released.
+ 
+diff --git a/src/mmap/xen.rs b/src/mmap/xen.rs
+index ab57ac1..1cec616 100644
+--- a/src/mmap/xen.rs
++++ b/src/mmap/xen.rs
+@@ -1053,6 +1053,8 @@ mod tests {
+         /// The grant map and unmap requests that this thread made to the test double of ioctl().
+         static GRANT_MAPS: Cell<usize> = const { Cell::new(0) };
+         static GRANT_UNMAPS: Cell<usize> = const { Cell::new(0) };
++        /// The largest number of grants that a map request named.
++        static LARGEST_GRANT_MAP: Cell<u32> = const { Cell::new(0) };
+     }
+ 
+     /// A test double of `ioctl()` that grants every request, and counts the grant map and unmap
+@@ -1061,6 +1063,9 @@ mod tests {
+     pub unsafe fn ioctl_with_ref<F: AsRawFd, T>(fd: &F, req: c_ulong, arg: &T) -> c_int {
+         if req == ioctl_gntdev_map_grant_ref() {
+             GRANT_MAPS.set(GRANT_MAPS.get() + 1);
++            // SAFETY: a map request passes an ioctl_gntdev_map_grant_ref, whose count comes first.
++            let count = unsafe { *(arg as *const T).cast::<u32>() };
++            LARGEST_GRANT_MAP.set(LARGEST_GRANT_MAP.get().max(count));
+         } else if req == ioctl_gntdev_unmap_grant_ref() {
+             GRANT_UNMAPS.set(GRANT_UNMAPS.get() + 1);
+         }
+@@ -1260,6 +1265,28 @@ mod tests {
+         src.read_volatile(&mut slice.clone()).unwrap_err();
+     }
+ 
++    #[test]
++    fn test_grant_map_of_a_copy_covers_only_its_bytes() {
++        // A read of 16 bytes from 4 GiB of grants mapped when used asks the grant device for one
++        // page, not for every page from there to the end of the slice. The grant device is a file
++        // of one page, which the test double of ioctl() lets map.
++        let file = TempFile::new().unwrap();
++        file.as_file().set_len(0x1000).unwrap();
++        let mut range = MmapRange::initialized(true);
++        range.file_offset = Some(FileOffset::new(file.into_file(), 0));
++        range.size = 1 << 32;
++        range.mmap_flags = (MmapXenFlags::GRANT | MmapXenFlags::NO_ADVANCE_MAP).bits();
++        let region = MmapRegion::<()>::from_range(range).unwrap();
++        let slice = region.as_volatile_slice();
++
++        LARGEST_GRANT_MAP.set(0);
++        let mut buf = [0u8; 16];
++        slice.read_slice(&mut buf, 0).unwrap();
++        assert_eq!(LARGEST_GRANT_MAP.get(), 1);
++        slice.write_slice(&buf, 0x10).unwrap();
++        assert_eq!(LARGEST_GRANT_MAP.get(), 1);
++    }
++
+     #[test]
+     fn test_grant_ref_alloc() {
+         let wrapper = GntDevMapGrantRef::new(0, 0x1000, 0x100).unwrap();
+diff --git a/src/volatile_memory.rs b/src/volatile_memory.rs
+index 08c246b..e11e790 100644
+--- a/src/volatile_memory.rs
++++ b/src/volatile_memory.rs
+@@ -1474,7 +1474,12 @@ pub(crate) mod copy_slice_impl {
+         slice: &VolatileSlice<'_, B>,
+         total: usize,
+     ) -> Result<usize> {
+-        let guard = slice.try_ptr_guard()?;
++        if total == 0 {
++            return Ok(0);
++        }
++        // Map only the bytes to copy: Xen memory that is mapped when used asks for every page
++        // of what it maps.
++        let guard = slice.subslice(0, total)?.try_ptr_guard()?;
+ 
+         // SAFETY: guaranteed by function invariants.
+         Ok(copy_slice(dst, guard.as_ptr(), total))
+@@ -1489,7 +1494,11 @@ pub(crate) mod copy_slice_impl {
+         src: *const u8,
+         total: usize,
+     ) -> Result<usize> {
+-        let guard = slice.try_ptr_guard_mut()?;
++        if total == 0 {
++            return Ok(0);
++        }
++        // As in copy_from_volatile_slice().
++        let guard = slice.subslice(0, total)?.try_ptr_guard_mut()?;
+ 
+         // SAFETY: guaranteed by function invariants.
+         let count = copy_slice(guard.as_ptr(), src, total);
+-- 
+2.47.3
+

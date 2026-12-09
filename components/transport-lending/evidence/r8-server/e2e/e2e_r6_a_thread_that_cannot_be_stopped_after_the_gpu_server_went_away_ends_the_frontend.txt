@@ -1,0 +1,64 @@
+## date: 2026-12-09T21:30:55Z
+## cwd: /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/e2e/frontend
+## env: CARGO_TARGET_DIR=/srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/e2e/target RUSTFLAGS=
+## command: timeout 900 cargo test --offline --locked -p xen-vhost-frontend -- --ignored --exact --nocapture mmio::tests::e2e_r6_a_thread_that_cannot_be_stopped_after_the_gpu_server_went_away_ends_the_frontend
+warning: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor
+  --> /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/e2e/vhost/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs:29:26
+   |
+29 | use virtio_queue::{desc::Descriptor, Queue, QueueT};
+   |                          ^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor
+   --> /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/e2e/vhost/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs:374:55
+    |
+374 |                     actual_size * std::mem::size_of::<Descriptor>(),
+    |                                                       ^^^^^^^^^^
+
+warning: `vhost-user-frontend` (lib) generated 2 warnings
+warning: unused variable: `level`
+   --> /srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/e2e/rust-vmm-xen/xen-ioctls/src/xdm/xdm.rs:269:9
+    |
+269 |         level: u8,
+    |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_level`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `xen-ioctls` (lib) generated 1 warning (run `cargo fix --lib -p xen-ioctls` to apply 1 suggestion)
+warning: panic message contains an unused formatting placeholder
+    --> src/mmio.rs:2652:75
+     |
+2652 |         assert!(took < std::time::Duration::from_secs(5), "the reset took {took:?}");
+     |                                                                           ^^^^^^^^
+     |
+     = note: this message is not used as a format string when given without arguments, but will be in Rust 2021
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2021/panic-macro-consistency.html>
+     = note: `#[warn(non_fmt_panics)]` (part of `#[warn(rust_2021_compatibility)]`) on by default
+help: add the missing argument
+     |
+2652 |         assert!(took < std::time::Duration::from_secs(5), "the reset took {took:?}", ...);
+     |                                                                                    +++++
+help: or add a "{}" format string to use the message literally
+     |
+2652 |         assert!(took < std::time::Duration::from_secs(5), "{}", "the reset took {took:?}");
+     |                                                           +++++
+
+warning: `xen-vhost-frontend` (bin "xen-vhost-frontend" test) generated 1 warning (run `cargo fix --bin "xen-vhost-frontend" -p xen-vhost-frontend --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s
+     Running unittests src/main.rs (/srv/qubes-lab/runs/lending.QfgOPc8i/transport/build/r8-server/e2e/target/debug/build/xen-vhost-frontend/9febedae5c1645fc/out/xen_vhost_frontend-9febedae5c1645fc)
+
+running 1 test
+
+running 1 test
+test mmio::tests::e2e_r6_a_thread_that_cannot_be_stopped_after_the_gpu_server_went_away_ends_the_frontend ... server pid 789116
+status after the first probe: 0xf
+THE DRIVER RESETS
+
+the child ended with Some(ExitStatus(unix_wait_status(256))) after 5.11621845s
+test mmio::tests::e2e_r6_a_thread_that_cannot_be_stopped_after_the_gpu_server_went_away_ends_the_frontend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 97 filtered out; finished in 5.12s
+
+## exit status: 0
+

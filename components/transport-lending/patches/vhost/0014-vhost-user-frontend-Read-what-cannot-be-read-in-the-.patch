@@ -1,0 +1,173 @@
+From a5d89df16d1b24da7499ce9cb481cdb38d11083f Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:54:20 +0000
+Subject: [PATCH 14/24] vhost-user-frontend: Read what cannot be read in the
+ configuration as 0
+
+read_config() and write_config() unwrapped the result of GET_CONFIG and
+SET_CONFIG. The driver of a guest reaches them with any access to the
+configuration space, so a read before the features are negotiated, past
+the end of the device's configuration, or after the backend went away
+panicked the thread that serves the guest.
+
+Read such configuration as 0 and drop such writes. Generic::get_config()
+and set_config() return the error for callers that need it, and
+connected() tells whether the backend still holds its end of the
+connection, so that a caller can tell a backend that refused a request
+from one that is gone.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs     | 79 ++++++++++++++-----
+ .../src/vhost_user/vu_common_ctrl.rs          | 21 +++++
+ 2 files changed, 82 insertions(+), 18 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index 7e44dd5..70bd5ef 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -222,6 +222,44 @@ impl Generic {
+         self.backend_req_handler = Some(handler);
+     }
+ 
++    /// Reads `data.len()` bytes of the device's configuration space at `offset` from the backend.
++    pub fn get_config(&self, offset: u64, data: &mut [u8]) -> Result<()> {
++        let vu = self.vu_common.vu.as_ref().ok_or(Error::VhostUserConnect)?;
++        let (_, config) = vu
++            .lock()
++            .unwrap()
++            .socket_handle()
++            .get_config(
++                offset as u32,
++                data.len() as u32,
++                VhostUserConfigFlags::WRITABLE,
++                &vec![0u8; data.len()],
++            )
++            .map_err(Error::VhostUserGetConfig)?;
++        // vhost returns exactly the bytes asked for, or an error.
++        data.copy_from_slice(&config);
++        Ok(())
++    }
++
++    /// Writes `data` to the device's configuration space at `offset` in the backend.
++    pub fn set_config(&self, offset: u64, data: &[u8]) -> Result<()> {
++        let vu = self.vu_common.vu.as_ref().ok_or(Error::VhostUserConnect)?;
++        vu.lock()
++            .unwrap()
++            .socket_handle()
++            .set_config(offset as u32, VhostUserConfigFlags::WRITABLE, data)
++            .map_err(Error::VhostUserSetConfig)
++    }
++
++    /// Whether the backend still holds its end of the connection: false once it closed it, for
++    /// example because it exited.
++    pub fn connected(&self) -> bool {
++        self.vu_common
++            .vu
++            .as_ref()
++            .is_some_and(|vu| vu.lock().unwrap().connected())
++    }
++
+     /// Resets the device on the same connection: stops its rings and resets the backend's device
+     /// (see VhostUserHandle::reset_vhost_user()), while the thread of the activation still answers
+     /// the backend's requests, then stops that thread, even when the backend could not be reset.
+@@ -300,27 +338,21 @@ impl VirtioDevice for Generic {
+     }
+ 
+     fn read_config(&self, offset: u64, data: &mut [u8]) {
+-        let mut vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
+-        let len = data.len();
+-        let config_space: Vec<u8> = vec![0u8; len];
+-        let (_, config_space) = vu
+-            .socket_handle()
+-            .get_config(
+-                offset as u32,
+-                len as u32,
+-                VhostUserConfigFlags::WRITABLE,
+-                config_space.as_slice(),
+-            )
+-            .unwrap();
+-
+-        data.copy_from_slice(config_space.as_slice());
++        // What cannot be read, such as the configuration before the features are negotiated,
++        // past its end, or after the backend went away, reads 0.
++        if let Err(e) = self.get_config(offset, data) {
++            error!("Failed to read the configuration at {:#x}: {:?}", offset, e);
++            data.fill(0);
++        }
+     }
+ 
+     fn write_config(&mut self, offset: u64, data: &[u8]) {
+-        let mut vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
+-        vu.socket_handle()
+-            .set_config(offset as u32, VhostUserConfigFlags::WRITABLE, data)
+-            .unwrap();
++        if let Err(e) = self.set_config(offset, data) {
++            error!(
++                "Failed to write the configuration at {:#x}: {:?}",
++                offset, e
++            );
++        }
+     }
+ 
+     fn activate(
+@@ -451,6 +483,17 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn configuration_that_cannot_be_read_reads_zero() {
++        let mut generic = unconnected();
++        let mut data = [0xffu8; 4];
++        generic.read_config(0x10, &mut data);
++        assert_eq!(data, [0; 4]);
++        // A write that cannot be made is dropped.
++        generic.write_config(0x10, &[1, 2, 3, 4]);
++        assert!(!generic.connected());
++    }
++
+     #[test]
+     fn a_device_that_was_never_activated_can_be_reset() {
+         assert!(unconnected().reset().is_none());
+diff --git a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 3ca565d..163c75d 100644
+--- a/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -461,6 +461,18 @@ impl VhostUserHandle {
+         &mut self.vu
+     }
+ 
++    /// Whether the backend still holds its end of the connection.
++    pub fn connected(&self) -> bool {
++        let mut fds = [libc::pollfd {
++            fd: self.vu.as_raw_fd(),
++            events: libc::POLLRDHUP,
++            revents: 0,
++        }];
++        // SAFETY: poll() reads and writes the one pollfd of fds, which outlives the call.
++        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) };
++        ready <= 0 || fds[0].revents & (libc::POLLHUP | libc::POLLRDHUP | libc::POLLERR) == 0
++    }
++
+     pub fn pause_vhost_user(&mut self) -> Result<()> {
+         if self.ready {
+             self.enable_vhost_user_vrings(self.queue_indexes.clone(), false)?;
+@@ -700,6 +712,15 @@ mod tests {
+         assert_eq!(owners, 1, "{:?}", codes);
+     }
+ 
++    #[test]
++    fn a_closed_connection_is_seen() {
++        let (frontend_end, backend_end) = UnixStream::pair().unwrap();
++        let vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
++        assert!(vu.connected());
++        drop(backend_end);
++        assert!(!vu.connected());
++    }
++
+     #[test]
+     fn a_reset_stops_the_rings_and_then_resets_the_device() {
+         let features = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() | 1 << VIRTIO_F_VERSION_1;
+-- 
+2.47.3
+

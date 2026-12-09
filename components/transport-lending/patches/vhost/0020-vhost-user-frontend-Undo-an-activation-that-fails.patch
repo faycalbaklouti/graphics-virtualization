@@ -1,0 +1,143 @@
+From f37719f5f0d7daaed473b853c78ca47493be9932 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:18:38 +0000
+Subject: [PATCH 20/24] vhost-user-frontend: Undo an activation that fails
+
+Generic::activate() keeps the guest's memory table before it sets up the
+backend and starts the thread of the activation. When either of those
+fails, the table stays: the frontend keeps its mappings of the guest's
+pages, such as the grant mappings of the rings, while the device needs a
+reset, which Linux's virtio drivers do not act on. A backend that got
+the rings before the step that failed keeps them as well.
+
+Undo such an activation as a reset does: a backend that is still
+connected resets the rings it got and its device, the request channel
+ends, and the guest's memory is unmapped.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ crates/vhost-user-frontend/src/generic.rs | 64 +++++++++++++++++++++--
+ 1 file changed, 61 insertions(+), 3 deletions(-)
+
+diff --git a/crates/vhost-user-frontend/src/generic.rs b/crates/vhost-user-frontend/src/generic.rs
+index 8d2e68c..c4602a3 100644
+--- a/crates/vhost-user-frontend/src/generic.rs
++++ b/crates/vhost-user-frontend/src/generic.rs
+@@ -297,6 +297,16 @@ impl Generic {
+         reset
+     }
+ 
++    /// Undoes an activation that failed with `e` after it took the guest's memory, as a reset does
++    /// (see reset_device()): nothing of the guest stays mapped, the request channel ends, and a
++    /// backend that is still connected resets the rings that it got and its device. Returns `e`.
++    fn undo_activation(&mut self, e: ActivateError) -> ActivateError {
++        if let Err(e) = self.reset_device() {
++            error!("Failed to reset vhost-user daemon: {:?}", e);
++        }
++        e
++    }
++
+     /// Connects to the backend again, once, when its connection is gone: the backend went away,
+     /// or it did not answer in time (see REPLY_DEADLINE). Only for a device that the driver
+     /// reset: a backend that comes back knows nothing of what the driver set up before, and must
+@@ -437,7 +447,7 @@ impl VirtioDevice for Generic {
+         // the backend.
+         let (kill_evt, pause_evt) = self.common.dup_eventfds();
+ 
+-        let mut handler = self.vu_common.activate(
++        let handler = self.vu_common.activate(
+             mem,
+             queues,
+             interrupt,
+@@ -445,7 +455,8 @@ impl VirtioDevice for Generic {
+             backend_req,
+             kill_evt,
+             pause_evt,
+-        )?;
++        );
++        let mut handler = handler.map_err(|e| self.undo_activation(e))?;
+         self.backend_req_end = handler.backend_req_end.take();
+ 
+         let paused = self.common.paused.clone();
+@@ -464,7 +475,8 @@ impl VirtioDevice for Generic {
+                     error!("Error running worker: {:?}", e);
+                 }
+             },
+-        )?;
++        )
++        .map_err(|e| self.undo_activation(e))?;
+         self.epoll_thread = Some(epoll_threads.remove(0));
+ 
+         Ok(())
+@@ -495,8 +507,10 @@ impl VirtioDevice for Generic {
+ mod tests {
+     use super::*;
+     use crate::vhost_user::vu_common_ctrl::REPLY_DEADLINE;
++    use std::os::unix::io::FromRawFd;
+     use std::sync::mpsc;
+     use virtio_queue::QueueT;
++    use vm_memory::{FileOffset, GuestAddress};
+     use vmm_sys_util::eventfd::EFD_NONBLOCK;
+ 
+     /// TEST DOUBLE of the interrupt of a device, which does nothing.
+@@ -535,6 +549,31 @@ mod tests {
+         }
+     }
+ 
++    /// TEST DOUBLE of the guest's memory: one memfd named `name`, which this process maps where the
++    /// frontend maps the guest's grants.
++    fn memory(name: &str) -> GuestMemoryAtomic<GuestMemoryMmap> {
++        let name = std::ffi::CString::new(name).unwrap();
++        // SAFETY: memfd_create() reads the name, and returns a new descriptor or -1.
++        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
++        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
++        // SAFETY: fd is a new descriptor that nothing else owns.
++        let file = unsafe { std::fs::File::from_raw_fd(fd) };
++        file.set_len(0x2000).unwrap();
++        let region = (
++            GuestAddress(0x1_0000),
++            0x2000,
++            Some(FileOffset::new(file, 0)),
++        );
++        GuestMemoryAtomic::new(GuestMemoryMmap::from_ranges_with_files([region]).unwrap())
++    }
++
++    /// How many mappings of the memfds named `name` this process holds.
++    fn mapped(name: &str) -> usize {
++        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
++        let name = format!("/memfd:{} (deleted)", name);
++        maps.lines().filter(|line| line.ends_with(&name)).count()
++    }
++
+     #[test]
+     fn configuration_that_cannot_be_read_reads_zero() {
+         let mut generic = unconnected();
+@@ -611,6 +650,25 @@ mod tests {
+         assert_eq!(kill_evt.map(|evt| evt.as_raw_fd()), Some(kill_fd));
+     }
+ 
++    #[test]
++    fn an_activation_that_fails_leaves_none_of_the_guests_memory_mapped() {
++        // A device without a connection to a backend fails to activate, after it took the guest's
++        // memory.
++        let mut generic = unconnected();
++        let queues = vec![(
++            0,
++            Queue::new(256).unwrap(),
++            EventFd::new(EFD_NONBLOCK).unwrap(),
++        )];
++        let mem = memory("activation-fails");
++        assert_eq!(mapped("activation-fails"), 1);
++        assert!(matches!(
++            generic.activate(mem, Arc::new(NoInterrupt), queues),
++            Err(ActivateError::BadActivate)
++        ));
++        assert_eq!(mapped("activation-fails"), 0);
++    }
++
+     /// TEST DOUBLE of the handler of backend requests, which counts the requests it gets.
+     #[derive(Default)]
+     struct Requests(std::sync::atomic::AtomicUsize);
+-- 
+2.47.3
+

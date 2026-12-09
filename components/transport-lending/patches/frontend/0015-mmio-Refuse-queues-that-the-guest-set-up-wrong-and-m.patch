@@ -1,0 +1,577 @@
+From 96edd90231805d61fc4c0fd6339da23b5cad6a3b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:38:16 +0000
+Subject: [PATCH 15/43] mmio: Refuse queues that the guest set up wrong, and
+ map grants by page
+
+The guest chooses the size and the addresses of its virtqueues. A size
+of 0, one that is not a power of two or that is too large, or a ring at
+address 0 made the frontend panic, which stopped the thread that serves
+every device of the guest. The rings of a queue with fewer than 256
+entries share a page: their grant mappings overlapped, and computing
+the rest of the window underflowed. That window had the size of the
+guest's memory, which grant references have nothing to do with, and
+which underflowed for a guest with fewer than 4 pages.
+
+Now a queue is refused when its size or the placement of its rings
+breaks the virtio specification, or when a ring is not in the window
+that grant references address: the error is logged, and the queue stays
+not ready. The pages of all the rings are mapped in advance, once each,
+and the rest of a window of 2^20 grant references, many more than a
+grant table holds by default, is mapped when the backend uses it. The
+size of the guest's memory is read only for foreign mappings, and a
+mapping that fails returns an error instead of panicking.
+
+An access of the guest that fails is answered anyway: the vCPU that
+made it used to wait forever.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/guest.rs |  68 ++++++++----
+ src/main.rs  |   4 +
+ src/mmio.rs  | 300 +++++++++++++++++++++++++++++++++------------------
+ 3 files changed, 246 insertions(+), 126 deletions(-)
+
+diff --git a/src/guest.rs b/src/guest.rs
+index 838a87f..eae52c3 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -20,6 +20,34 @@ use super::{
+     xfm::XenForeignMemory, Result,
+ };
+ 
++/// Handles an ioreq that a vCPU of the guest waits for, with `handle` for an access to device
++/// memory, and answers it even when `handle` fails: the vCPU waits until it is answered.
++fn serve(ioreq: &mut ioreq, handle: impl FnOnce(&mut ioreq) -> Result<()>) {
++    // Memory barrier
++    fence(Ordering::SeqCst);
++
++    ioreq.set_state(STATE_IOREQ_INPROCESS as u8);
++
++    match ioreq.type_ as u32 {
++        IOREQ_TYPE_COPY => {
++            if let Err(e) = handle(ioreq) {
++                println!("Failed to handle an access at {:#x}: {}", ioreq.addr, e);
++            }
++        }
++
++        IOREQ_TYPE_INVALIDATE => println!("Invalidate Ioreq type is Not implemented"),
++        t => println!("Ioreq type unknown: {}", t),
++    }
++
++    // Memory barrier
++    fence(Ordering::SeqCst);
++
++    ioreq.set_state(STATE_IORESP_READY as u8);
++
++    // Memory barrier
++    fence(Ordering::SeqCst);
++}
++
+ #[derive(Default)]
+ struct GuestDevices(Vec<Arc<XenDevice>>);
+ 
+@@ -110,28 +138,7 @@ impl XenGuest {
+             return Ok(());
+         }
+ 
+-        // Memory barrier
+-        fence(Ordering::SeqCst);
+-
+-        ioreq.set_state(STATE_IOREQ_INPROCESS as u8);
+-
+-        match ioreq.type_ as u32 {
+-            IOREQ_TYPE_COPY => {
+-                self.devices.lock().unwrap().io_event(ioreq)?;
+-            }
+-
+-            IOREQ_TYPE_INVALIDATE => println!("Invalidate Ioreq type is Not implemented"),
+-            t => println!("Ioreq type unknown: {}", t),
+-        }
+-
+-        // Memory barrier
+-        fence(Ordering::SeqCst);
+-
+-        ioreq.set_state(STATE_IORESP_READY as u8);
+-
+-        // Memory barrier
+-        fence(Ordering::SeqCst);
+-
++        serve(ioreq, |ioreq| self.devices.lock().unwrap().io_event(ioreq));
+         xec.notify(port)?;
+ 
+         Ok(())
+@@ -169,3 +176,20 @@ impl XenGuest {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::Error;
++
++    #[test]
++    fn an_access_that_fails_is_answered() {
++        // SAFETY: ioreq is a plain C structure, for which all zeroes is a valid value.
++        let mut req: ioreq = unsafe { std::mem::zeroed() };
++        req.type_ = IOREQ_TYPE_COPY as u8;
++        req.set_state(STATE_IOREQ_READY as u8);
++
++        serve(&mut req, |_| Err(Error::InvalidQueue(0)));
++        assert_eq!(req.state(), STATE_IORESP_READY as u8);
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index 50be218..ac9ee84 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -104,6 +104,10 @@ pub enum Error {
+     DeviceClosed(u16, u32),
+     #[error("Xen Store kept changing {0} meanwhile")]
+     XenStoreBusy(String),
++    #[error("The guest set up queue {0} wrong")]
++    InvalidQueue(u32),
++    #[error("Failed to map guest memory: {0}")]
++    GuestMemory(String),
+ }
+ 
+ fn main() -> Result<()> {
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 00ba7bc..01b0b2c 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -22,13 +22,10 @@ use virtio_bindings::virtio_mmio::{
+     VIRTIO_MMIO_SHM_LEN_LOW, VIRTIO_MMIO_SHM_SEL, VIRTIO_MMIO_STATUS, VIRTIO_MMIO_VENDOR_ID,
+     VIRTIO_MMIO_VERSION,
+ };
+-use virtio_bindings::virtio_ring::{__virtio16, vring_avail, vring_used, vring_used_elem};
+-use virtio_queue::desc::RawDescriptor;
+-use virtio_queue::{desc::Descriptor, Queue, QueueT};
++use virtio_queue::{Queue, QueueT};
+ use vm_memory::ByteValued;
+ use vm_memory::{
+-    guest_memory::FileOffset, GuestAddress, GuestMemoryAtomic, GuestMemoryRegion, MmapRange,
+-    MmapRegion, MmapXenFlags,
++    guest_memory::FileOffset, GuestAddress, GuestMemoryAtomic, MmapRange, MmapRegion, MmapXenFlags,
+ };
+ 
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+@@ -44,6 +41,11 @@ use xen_ioctls::xc_domain_info;
+ 
+ const GUEST_RAM0_BASE: u64 = 0x40000000; // 3GB of low RAM @ 1GB
+ const XEN_GRANT_ADDR_OFF: u64 = 1 << 63;
++// The guest addresses a granted page by its grant reference above XEN_GRANT_ADDR_OFF. Its grant
++// table holds far fewer references than a u32 can name: Xen limits it to 64 frames of 512 unless
++// configured otherwise. The window covers 2^20 references, as the region that maps it on demand
++// keeps a dirty bit for each of its pages.
++const XEN_GRANT_WINDOW: u64 = 1 << (20 + XC_PAGE_SHIFT);
+ 
+ fn get_dom_size(domid: u16) -> Result<usize> {
+     let info = xc_domain_info(domid, 1);
+@@ -57,10 +59,83 @@ fn get_dom_size(domid: u16) -> Result<usize> {
+             info[0].domid as usize,
+         ))
+     } else {
+-        Ok((info[0].nr_pages as usize - 4) << XC_PAGE_SHIFT)
++        let pages = (info[0].nr_pages as usize)
++            .checked_sub(4)
++            .ok_or(Error::InvalidDomainInfo(info.len(), domid, 0))?;
++        Ok(pages << XC_PAGE_SHIFT)
+     }
+ }
+ 
++/// The guest-physical ranges [start, end) of the descriptor table, the available ring and the
++/// used ring of a split virtqueue of `size` entries, which the guest placed at `addrs`. With
++/// grants, the rings must lie in the grant window. None for a queue that the virtio specification
++/// does not allow or that cannot be mapped.
++fn queue_rings(size: u32, size_max: u32, addrs: [u64; 3], grants: bool) -> Option<[(u64, u64); 3]> {
++    // A split virtqueue has at most 32768 entries (virtio 1.2, 2.7).
++    if !size.is_power_of_two() || size > size_max.min(1 << 15) {
++        return None;
++    }
++    let n = u64::from(size);
++    // Length and alignment of each ring (virtio 1.2, 2.7); the available and used rings end with
++    // used_event and avail_event.
++    let layout = [(16 * n, 16), (6 + 2 * n, 2), (6 + 8 * n, 4)];
++    let (low, high) = match grants {
++        true => (XEN_GRANT_ADDR_OFF, XEN_GRANT_ADDR_OFF + XEN_GRANT_WINDOW),
++        false => (1, u64::MAX),
++    };
++
++    let mut rings = [(0, 0); 3];
++    for (ring, (&addr, (len, align))) in rings.iter_mut().zip(addrs.iter().zip(layout)) {
++        let end = addr.checked_add(len)?;
++        if addr % align != 0 || addr < low || end > high {
++            return None;
++        }
++        *ring = (addr, end);
++    }
++    Some(rings)
++}
++
++/// The regions of the grant window to map for queues whose rings are at `rings`: (address,
++/// length, mapped in advance). The pages of the rings, which the backend uses from the start, are
++/// mapped in advance, once each even where rings share them. The rest of the window is mapped
++/// when the backend uses it.
++fn grant_regions(rings: &[(u64, u64)]) -> Vec<(u64, u64, bool)> {
++    let page_size = XC_PAGE_SIZE as u64;
++    let mut pages: Vec<(u64, u64)> = rings
++        .iter()
++        .map(|&(start, end)| {
++            (
++                start & !(page_size - 1),
++                (end + page_size - 1) & !(page_size - 1),
++            )
++        })
++        .collect();
++    pages.sort_unstable();
++
++    let mut runs: Vec<(u64, u64)> = Vec::new();
++    for (start, end) in pages {
++        match runs.last_mut() {
++            Some(run) if start <= run.1 => run.1 = run.1.max(end),
++            _ => runs.push((start, end)),
++        }
++    }
++
++    let mut regions = Vec::new();
++    let mut next = XEN_GRANT_ADDR_OFF;
++    for (start, end) in runs {
++        if start > next {
++            regions.push((next, start - next, false));
++        }
++        regions.push((start, end - start, true));
++        next = end;
++    }
++    let end = XEN_GRANT_ADDR_OFF + XEN_GRANT_WINDOW;
++    if next < end {
++        regions.push((next, end - next, false));
++    }
++    regions
++}
++
+ struct VirtQueue {
+     ready: u32,
+     size: u32,
+@@ -138,11 +213,12 @@ pub struct XenMmio {
+     interrupt_state: u32,
+     queues_count: usize,
+     queues: Vec<(usize, Queue, EventFd)>,
++    /// The rings of the queues in `queues`.
++    rings: Vec<(u64, u64)>,
+     vq: Vec<VirtQueue>,
+     regions: Vec<GuestRegionMmap>,
+     foreign_mapping: bool,
+     userspace_queue_notify: bool,
+-    guest_size: usize,
+     guest: Arc<XenGuest>,
+     shmem: Option<Arc<ShmemHandler>>,
+     shm_sel: u32,
+@@ -157,7 +233,6 @@ impl XenMmio {
+         userspace_queue_notify: bool,
+     ) -> Result<Self> {
+         let sizes = gdev.queue_max_sizes();
+-        let guest_size = get_dom_size(guest.fe_domid)?;
+ 
+         let mut mmio = Self {
+             addr,
+@@ -172,11 +247,11 @@ impl XenMmio {
+             interrupt_state: 0,
+             queues_count: sizes.len(),
+             queues: Vec::with_capacity(sizes.len()),
++            rings: Vec::new(),
+             vq: Vec::new(),
+             regions: Vec::new(),
+             foreign_mapping,
+             userspace_queue_notify,
+-            guest_size,
+             guest: guest.clone(),
+             shmem: None,
+             shm_sel: 0,
+@@ -215,7 +290,7 @@ impl XenMmio {
+         // Foreign memory must be mapped in advance as it takes considerable amount of time to do
+         // it, and doing it later times out the guest kernel.
+         if foreign_mapping {
+-            mmio.map_foreign_region(guest.fe_domid)?;
++            mmio.map_foreign_region(guest.fe_domid, get_dom_size(guest.fe_domid)?)?;
+         }
+ 
+         Ok(mmio)
+@@ -318,7 +393,9 @@ impl XenMmio {
+                 if self.vq.get(self.queue_sel as usize).is_none() {
+                     // No such queue: nothing to set up or tear down.
+                 } else if ioreq.data == 1 {
+-                    self.init_vq(dev.guest.fe_domid)?;
++                    // A queue that the guest set up wrong stays not ready, and the device is not
++                    // activated.
++                    self.init_vq()?;
+ 
+                     // Wait for all virtqueues to get initialized.
+                     if self.queues.len() == self.queues_count {
+@@ -382,11 +459,6 @@ impl XenMmio {
+         Ok(())
+     }
+ 
+-    fn sort_regions(&mut self) {
+-        self.regions
+-            .sort_by(|a, b| a.start_addr().partial_cmp(&b.start_addr()).unwrap());
+-    }
+-
+     fn map_region(
+         &mut self,
+         addr: GuestAddress,
+@@ -399,27 +471,30 @@ impl XenMmio {
+             .read(true)
+             .write(true)
+             .open(path)
+-            .unwrap();
++            .map_err(Error::XenIoctlError)?;
+ 
+         let range = MmapRange::new(size, Some(FileOffset::new(file, 0)), addr, flags, data);
+-        let region = GuestRegionMmap::new(MmapRegion::from_range(range).unwrap(), addr).unwrap();
++        let mapping =
++            MmapRegion::from_range(range).map_err(|e| Error::GuestMemory(format!("{:?}", e)))?;
++        let region = GuestRegionMmap::new(mapping, addr)
++            .ok_or_else(|| Error::GuestMemory(format!("region at {:#x}", addr.0)))?;
+ 
+         self.regions.push(region);
+ 
+         Ok(())
+     }
+ 
+-    fn map_foreign_region(&mut self, domid: u16) -> Result<()> {
++    fn map_foreign_region(&mut self, domid: u16, size: usize) -> Result<()> {
+         self.map_region(
+             GuestAddress(GUEST_RAM0_BASE),
+-            self.guest_size,
++            size,
+             "/dev/xen/privcmd",
+             MmapXenFlags::FOREIGN.bits(),
+             domid as u32,
+         )
+     }
+ 
+-    // Maps entire guest address space in one region.
++    // Maps a region of the grant window.
+     //
+     // The address received here is special as the kernel ORs the address with 0x8000000000000000
+     // to mark it for grant mapping. If the memory mapping fails for a device here and address
+@@ -441,109 +516,62 @@ impl XenMmio {
+         )
+     }
+ 
+-    // Maps virtqueues in advance.
+-    fn map_grant_queue_regions(&mut self, queue: &Queue, vq_size: usize, domid: u16) -> Result<()> {
+-        let mut size = vq_size * std::mem::size_of::<RawDescriptor>();
+-        self.map_grant_region(queue.desc_table(), size, domid, 0)?;
+-
+-        size = vq_size * std::mem::size_of::<__virtio16>();
+-        size += std::mem::size_of::<vring_avail>();
+-        // Extra 2 bytes for vring_used_elem at the end of avail ring
+-        size += std::mem::size_of::<__virtio16>();
+-        self.map_grant_region(queue.avail_ring(), size, domid, 0)?;
+-
+-        size = vq_size * std::mem::size_of::<vring_used_elem>();
+-        size += std::mem::size_of::<vring_used>();
+-        // Extra 2 bytes for vring_used_elem at the end of used ring
+-        size += std::mem::size_of::<__virtio16>();
+-        self.map_grant_region(queue.used_ring(), size, domid, 0)?;
+-
+-        Ok(())
+-    }
+-
+-    // Maps non-virtqueues memory with no advance map flag.
+-    fn map_grant_remaining_regions(&mut self, domid: u16) -> Result<()> {
+-        // Sort the already added regions by start address.
+-        self.sort_regions();
+-
+-        let mut regions: Vec<GuestRegionMmap> = self.regions.drain(..).collect();
+-        let mut offset = XEN_GRANT_ADDR_OFF;
+-
+-        for region in &regions {
+-            let size = (region.start_addr().0 - offset) as usize;
+-            self.map_grant_region(offset, size, domid, MmapXenFlags::NO_ADVANCE_MAP.bits())?;
+-            offset = region.start_addr().0 + region.len() + XC_PAGE_SIZE as u64 - 1;
+-            offset = (offset >> XC_PAGE_SHIFT) << XC_PAGE_SHIFT;
+-        }
+-
+-        // Regions are mapped from address 0 until end of all virtqueues, lets map the rest now.
+-        self.map_grant_region(
+-            offset,
+-            self.guest_size - (offset - XEN_GRANT_ADDR_OFF) as usize,
+-            domid,
+-            MmapXenFlags::NO_ADVANCE_MAP.bits(),
+-        )?;
+-        self.regions.append(&mut regions);
+-
+-        // Sort the already added regions by start address.
+-        self.sort_regions();
+-
+-        Ok(())
+-    }
+-
+-    fn init_vq(&mut self, domid: u16) -> Result<()> {
+-        let vq = &mut self.vq[self.queue_sel as usize];
+-        let kick = vq.kick.try_clone().unwrap();
+-        let vq_size = vq.size;
+-
+-        let desc = ((vq.desc_hi as u64) << 32) | vq.desc_lo as u64;
+-        let avail = ((vq.avail_hi as u64) << 32) | vq.avail_lo as u64;
+-        let used = ((vq.used_hi as u64) << 32) | vq.used_lo as u64;
+-
+-        if desc == 0 || avail == 0 || used == 0 {
+-            panic!();
+-        }
+-
+-        let mut queue = Queue::new(vq_size as u16).unwrap();
+-        queue.set_desc_table_address(Some((desc & 0xFFFFFFFF) as u32), Some((desc >> 32) as u32));
+-        queue.set_avail_ring_address(
+-            Some((avail & 0xFFFFFFFF) as u32),
+-            Some((avail >> 32) as u32),
+-        );
+-        queue.set_used_ring_address(Some((used & 0xFFFFFFFF) as u32), Some((used >> 32) as u32));
++    fn init_vq(&mut self) -> Result<()> {
++        let sel = self.queue_sel;
++        let vq = &mut self.vq[sel as usize];
++        let addr = |lo: u32, hi: u32| (u64::from(hi) << 32) | u64::from(lo);
++        let desc = addr(vq.desc_lo, vq.desc_hi);
++        let avail = addr(vq.avail_lo, vq.avail_hi);
++        let used = addr(vq.used_lo, vq.used_hi);
++
++        let rings = queue_rings(
++            vq.size,
++            vq.size_max,
++            [desc, avail, used],
++            !self.foreign_mapping,
++        )
++        .ok_or(Error::InvalidQueue(sel))?;
++        let mut queue = Queue::new(vq.size as u16).map_err(|_| Error::InvalidQueue(sel))?;
++        queue.set_desc_table_address(Some(desc as u32), Some((desc >> 32) as u32));
++        queue.set_avail_ring_address(Some(avail as u32), Some((avail >> 32) as u32));
++        queue.set_used_ring_address(Some(used as u32), Some((used >> 32) as u32));
+         queue.set_next_avail(0);
+ 
+         vq.ready = 1;
+-
+-        if !self.foreign_mapping {
+-            self.map_grant_queue_regions(&queue, vq_size as usize, domid)?;
+-        }
+-
+-        self.queues.push((self.queue_sel as usize, queue, kick));
++        self.queues
++            .push((sel as usize, queue, vq.kick.try_clone().unwrap()));
++        self.rings.extend(rings);
+ 
+         Ok(())
+     }
+ 
+     fn destroy_vq(&mut self) {
+         self.queues.drain(..);
++        self.rings.clear();
+     }
+ 
+-    fn mem(&mut self) -> GuestMemoryAtomic<GuestMemoryMmap> {
+-        GuestMemoryAtomic::new(
+-            GuestMemoryMmap::from_regions(self.regions.drain(..).collect()).unwrap(),
+-        )
++    fn mem(&mut self) -> Result<GuestMemoryAtomic<GuestMemoryMmap>> {
++        GuestMemoryMmap::from_regions(self.regions.drain(..).collect())
++            .map(GuestMemoryAtomic::new)
++            .map_err(|e| Error::GuestMemory(format!("{:?}", e)))
+     }
+ 
+     fn activate_device(&mut self, dev: &XenDevice, domid: u16) -> Result<()> {
+-        // Map rest of the memory, now that all the queues are mapped.
+         if !self.foreign_mapping {
+-            self.map_grant_remaining_regions(domid)?;
++            for (addr, size, in_advance) in grant_regions(&self.rings) {
++                let flags = match in_advance {
++                    true => 0,
++                    false => MmapXenFlags::NO_ADVANCE_MAP.bits(),
++                };
++                self.map_grant_region(addr, size as usize, domid, flags)?;
++            }
+         }
+ 
++        let mem = self.mem()?;
+         dev.gdev
+             .lock()
+             .unwrap()
+-            .activate(self.mem(), dev.interrupt(), self.queues.drain(..).collect())
++            .activate(mem, dev.interrupt(), self.queues.drain(..).collect())
+             .map_err(Error::VhostFrontendActivateError)
+     }
+ 
+@@ -673,4 +701,68 @@ mod tests {
+         kick_queue(&vq, 2).unwrap();
+         assert!(vq.iter().all(|q| q.kick.read().is_err()));
+     }
++
++    const G: u64 = XEN_GRANT_ADDR_OFF;
++    const WINDOW_END: u64 = XEN_GRANT_ADDR_OFF + XEN_GRANT_WINDOW;
++
++    #[test]
++    fn queues_that_the_guest_sets_up_wrong_are_refused() {
++        let rings = [G, G + 0x400, G + 0x1000];
++        assert_eq!(
++            queue_rings(64, 1024, rings, true),
++            Some([
++                (G, G + 0x400),
++                (G + 0x400, G + 0x486),
++                (G + 0x1000, G + 0x1206)
++            ])
++        );
++
++        for (size, size_max) in [(0, 1024), (48, 1024), (2048, 1024), (1 << 31, u32::MAX)] {
++            assert_eq!(queue_rings(size, size_max, rings, true), None, "{}", size);
++        }
++        for addrs in [
++            [0x1000, G + 0x400, G + 0x1000],
++            [G + 8, G + 0x400, G + 0x1000],
++            [G, G + 0x401, G + 0x1000],
++            [G, G + 0x400, G + 0x1002],
++            [G, G + 0x400, WINDOW_END - 0x100],
++            [G, G + 0x400, u64::MAX - 3],
++        ] {
++            assert_eq!(queue_rings(64, 1024, addrs, true), None, "{:x?}", addrs);
++        }
++        // Without grants, rings are in guest memory, anywhere but at 0.
++        assert!(queue_rings(64, 1024, [0x1000, 0x1400, 0x2000], false).is_some());
++        assert_eq!(queue_rings(64, 1024, [0, 0x1400, 0x2000], false), None);
++    }
++
++    #[test]
++    fn rings_that_share_pages_are_mapped_once_and_the_window_once() {
++        // Two queues of 64 entries: each has its descriptors and available ring in one page.
++        let mut rings = Vec::new();
++        rings.extend(queue_rings(64, 1024, [G, G + 0x400, G + 0x1000], true).unwrap());
++        rings.extend(queue_rings(64, 1024, [G + 0x5000, G + 0x5400, G + 0x6000], true).unwrap());
++
++        let regions = grant_regions(&rings);
++        assert_eq!(
++            regions,
++            [
++                (G, 0x2000, true),
++                (G + 0x2000, 0x3000, false),
++                (G + 0x5000, 0x2000, true),
++                (G + 0x7000, WINDOW_END - (G + 0x7000), false),
++            ]
++        );
++
++        // Rings of different queues in one page, and in any order.
++        rings.extend(queue_rings(16, 1024, [G + 0x1100, G + 0x1300, G + 0x1400], true).unwrap());
++        rings.reverse();
++        let regions = grant_regions(&rings);
++        let mut next = G;
++        for &(addr, len, _) in &regions {
++            assert_eq!(addr, next, "{:x?}", regions);
++            next = addr + len;
++        }
++        assert_eq!(next, WINDOW_END);
++        assert_eq!(regions[0], (G, 0x2000, true));
++    }
+ }
+-- 
+2.47.3
+
