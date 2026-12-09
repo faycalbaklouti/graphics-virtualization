@@ -30,3 +30,40 @@ This stage does not compile Linux or change the build host's kernel. It verifies
 In the recorded run, `e2fsck -fn` accepted `modules.img`; its 5,124 modules and depmod indexes matched the input module tree byte-for-byte. The test also checked the initramfs `/init` against Qubes' own script and resolved its boot drivers. The [manifest](../../evidence/private-guest-bundle.sha256) identifies the exact five-file bundle used for the boot below, not a promise that a fresh filesystem image will have an identical hash.
 
 **Live boot, without an attached GPU:** a [networkless Qubes PVH disposable](../../evidence/private-built-kernel-control.txt) booted this release with Qubes' generated `initramfs` and `modules.img`. The fixture set and then removed that guest's own graphics feature before boot. `uname -r` matched the new release, sysfs reported zero virtio GPUs, the qube was removed, and the lab's default guest kernel remained `6.18.51-1.fc41`. This validates a bootable guest and the negative control; it is not the positive device test.
+
+## Kernel options
+
+The bundle's `default-kernelopts-common.txt` is Qubes' stock VM kernel line plus `virtio_gpu.modeset=1`:
+
+```
+root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1
+```
+
+It keeps Qubes' `xen_privcmd.unrestricted` on purpose. The memory-lending plan decided this on 2026-12-09 (amendment A23), after the guest review asked for the option to go:
+
+- Qubes adds the option to every VM kernel: qubes-linux-kernel `ca0fa03aa2b5bb0f2c0cf3e9e1fe33701b416bc1` (2026-03-25), "Enable xen_privcmd.unrestricted for inter-vm communication to work", written after XSA-482 restricted `/dev/xen/privcmd`. The same change is on the stable branches and in the pin `3510738e` this bundle was built from.
+- Without it, privcmd in a qube with no Xen target blocks every hypercall. Qubes vchan then cannot call `xc_evtchn_status()` (qubes-core-vchan-xen `vchan/io.c:267`), every vchan looks disconnected, and qrexec and the GUI agent stop. Linux's `/dev/xen/evtchn` has no status call yet.
+- The rule for an opted-in qube: its privcmd-related kernel options equal those of a stock qube on Qubes' VM kernel. The GPU opt-in relaxes nothing.
+- A follow-up outside this work: once Linux has an event-channel status interface that vchan can use without privcmd, Qubes can drop the option for every qube.
+
+[The source reading and the commit message](../../evidence/guest-kernel-unrestricted-provenance.txt) back the first two points. Nothing was booted with or without the option, so the breakage without it was not observed live.
+
+## A rebuild for the memory-lending work
+
+On 2026-12-09 this recipe built the same release again on the AMD build host. It was unchanged: its files equal this directory's at `d5ebc231022834d7284e49d01b135507cbc72780` ([blob IDs](../../evidence/guest-kernel-lending-recipe-provenance.txt)). The options file is byte-identical to the [first bundle's](../../evidence/private-guest-bundle.sha256); the other files differ, because every build signs its modules with a new key.
+
+| File | SHA-256 |
+|---|---|
+| `vmlinuz` (vmlinux GNU build ID `5477fb7bfdb2b56dc4077dd55f90e231ea2ce733`) | `29118d16db22fb8fa17e64e83fbbc8269ee88a2b6de28d64baf12a7022b64105` |
+| `initramfs` | `3506c52ea14eda3db14fe6639f3c0d086fa9b02d8d1e1971035ab25f418e94ad` |
+| `modules.img` (5,124 modules) | `108e29af814137e16fc3e734c98c51a3cd301f16d695a542f8ab14c54db13f4e` |
+| `default-kernelopts-common.txt` | `5762d3a06b5ef7775d2dbe7e8ace9c2785c52004f275ff4a4f725e4762b20b51` |
+| `memory-hotplug-supported` (empty) | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+
+| Check | Result | Evidence |
+|---|---|---|
+| `./bundle.sh verify` | `VERIFIED 7.4.0-rc4-next-20261127-virtgpu-guest` | [`guest-kernel-lending-bundle-verify.txt`](../../evidence/guest-kernel-lending-bundle-verify.txt) |
+| The delivered files equal the verified bundle | 5 of 5 `OK`; manifest [`guest-kernel-lending-bundle.sha256`](../../evidence/guest-kernel-lending-bundle.sha256) | [`guest-kernel-lending-delivered.txt`](../../evidence/guest-kernel-lending-delivered.txt) |
+| The guest's kernel requirements in the built configuration | `KERNEL_GUEST_REQUIREMENTS_PASS` | [`guest-kernel-lending-requirements.txt`](../../evidence/guest-kernel-lending-requirements.txt) |
+
+This rebuild has not booted in a qube. The kernel and bundle files are not published here.

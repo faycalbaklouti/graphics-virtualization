@@ -1,0 +1,21 @@
+COMMAND: podman run --rm --network=none -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/iso-extract:/x:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/evidence:/evidence:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/template-default.sh:/t.sh:ro localhost/lending-guest-mesabuild:f44 bash /t.sh (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T06:10:48Z)
+049e8861fb84c492df3b4fa8bacc6412765f416f0ee9d1b450732602dd3e3f92  qubes-anaconda-addon-4.3.4-1.fc41.noarch.rpm
+qubes-anaconda-addon-4.3.4-1.fc41.noarch
+== service/qubes.py: the default template when no kickstart default_template is given
+        # prefer Fedora as default
+        if self._templates_to_install:
+            self._default_template = sorted(
+                self._templates_to_install,
+                key=(lambda name: ("0000-" + name) if "fedora" in name else name),
+            )[0]
+        else:
+            self._default_template = None
+== qubes-template-* RPMs on the ISO (template-release.txt)
+Packages/qubes-template-debian-13-xfce-4.3.0-202609140233.noarch.rpm
+Packages/qubes-template-fedora-44-xfce-4.3.0-202609140233.noarch.rpm
+Packages/qubes-template-whonix-gateway-18-4.3.0-202607021547.noarch.rpm
+Packages/qubes-template-whonix-workstation-18-4.3.0-202607021744.noarch.rpm
+== the same sort applied to those templates
+default template: fedora-44-xfce
+Fedora release of the default template: 44
+EXIT=0 2026-12-09T06:10:48Z

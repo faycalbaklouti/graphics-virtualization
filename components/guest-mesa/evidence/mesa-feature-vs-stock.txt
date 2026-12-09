@@ -1,0 +1,41 @@
+COMMAND: podman run --rm --name lending-guest-r2-mesa-feature --cpus 2 --memory 4g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/mesa:/mesa:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/mesa/verify:/verify:ro registry.fedoraproject.org/fedora@sha256:fda4ca1ebd3e2a3eee136d17aa711198bb38c33283c23cdba0c5ec55a39a38c1 bash /verify/feature-vs-stock.sh (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:43:34Z)
+Package                     Arch   Version         Repository      Size
+Installing:
+ binutils                   x86_64 0:2.46.1-1.fc44 updates     28.2 MiB
+ cpio                       x86_64 0:2.15-9.fc44   fedora       1.1 MiB
+Installing dependencies:
+ elfutils-debuginfod-client x86_64 0:0.197-1.fc44  updates     83.9 KiB
+ jansson                    x86_64 0:2.14-4.fc44   fedora      88.9 KiB
+
+Transaction Summary:
+ Installing:         4 packages
+
+[1/6] Verify package files              100% | 250.0   B/s |   4.0   B |  00m00s
+[2/6] Prepare transaction               100% | 400.0   B/s |   4.0   B |  00m00s
+[3/6] Installing elfutils-debuginfod-cl 100% |   8.4 MiB/s |  86.2 KiB |  00m00s
+[4/6] Installing jansson-0:2.14-4.fc44. 100% |  88.2 MiB/s |  90.3 KiB |  00m00s
+[5/6] Installing binutils-0:2.46.1-1.fc 100% | 601.2 MiB/s |  28.3 MiB |  00m00s
+[6/6] Installing cpio-0:2.15-9.fc44.x86 100% |  36.8 MiB/s |   1.1 MiB |  00m00s
+== Fedora 44's own packages (negative control)
+/tmp/stock/mesa-dri-drivers-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+/tmp/stock/mesa-vulkan-drivers-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+mesa-dri-drivers-26.2.8-1.fc44.x86_64 buildhw-x86-10.rdu3.fedoraproject.org
+mesa-vulkan-drivers-26.2.8-1.fc44.x86_64 buildhw-x86-10.rdu3.fedoraproject.org
+== rebuilt packages
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64 38f81f6d6a18
+mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64 38f81f6d6a18
+tree   library                      marker                       occurrences
+stock  libvulkan_radeon.so          MULTIPLE_AMDGPU_CTX          0
+stock  libvulkan_radeon.so          Unhandled chunk_id           0
+stock  libvulkan_radeon.so          vdrm_device_connect failed   0
+ours   libvulkan_radeon.so          MULTIPLE_AMDGPU_CTX          1
+ours   libvulkan_radeon.so          Unhandled chunk_id           1
+ours   libvulkan_radeon.so          vdrm_device_connect failed   1
+stock  libgallium-26.2.8.so         MULTIPLE_AMDGPU_CTX          0
+stock  libgallium-26.2.8.so         Unhandled chunk_id           0
+stock  libgallium-26.2.8.so         vdrm_device_connect failed   0
+ours   libgallium-26.2.8.so         MULTIPLE_AMDGPU_CTX          1
+ours   libgallium-26.2.8.so         Unhandled chunk_id           1
+ours   libgallium-26.2.8.so         vdrm_device_connect failed   1
+MESA_FEATURE_VS_STOCK_PASS
+EXIT=0 2026-12-09T08:44:23Z

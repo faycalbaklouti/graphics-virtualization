@@ -1,0 +1,16 @@
+COMMAND: podman run --rm --name lending-guest-r2-release-r2 --network=none --cpus 2 --memory 4g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/mesa/rpmbuild:/rpmbuild:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/mesa/verify:/verify:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/mesa/recipe:/edit:ro localhost/lending-guest-mesabuild:f44 bash /verify/release-order.sh /edit/edit-spec.py (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:44:46Z)
+edit-spec.py under test: 8ebfe2abc4f9f68b577e5352b736ed1487217357619c6d88763d89427d6aca97
+Fedora's spec: ec522ec492b7d092b532a129fd0ed6c7ae9544877f3b5576c789163094547b7c, 5:    release_number = 1;
+Release:        %{autorelease}.amdvirtio1
+revision 1: 26.2.8-1.fc44.amdvirtio1 > 26.2.8-1.fc44 (rpmdev-vercmp exit 11)
+revision 1: first changelog entry: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com> - 26.2.8-1.fc44.amdvirtio1
+ok: the rebuild of revision 1 sorts above stock 26.2.8-1.fc44
+Release:        %{autorelease}.amdvirtio1
+revision 2: 26.2.8-2.fc44.amdvirtio1 > 26.2.8-2.fc44 (rpmdev-vercmp exit 11)
+revision 2: first changelog entry: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com> - 26.2.8-2.fc44.amdvirtio1
+ok: the rebuild of revision 2 sorts above stock 26.2.8-2.fc44
+for reference, not checked:
+  a rebuild of revision 1 against a stock revision 2: 26.2.8-1.fc44.amdvirtio1 < 26.2.8-2.fc44 (exit 12); a newer Fedora build replaces it
+  %autorelease -e amdvirtio1 would give: 26.2.8-1.amdvirtio1.fc44 < 26.2.8-1.fc44 (exit 12), below stock, so it is not used
+RELEASE_ORDER_PASS
+EXIT=0 2026-12-09T08:44:46Z

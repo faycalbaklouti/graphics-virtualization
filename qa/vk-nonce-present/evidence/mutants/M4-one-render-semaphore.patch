@@ -1,0 +1,18 @@
+--- r2/src/vk-nonce-present.c
++++ mutant/src/vk-nonce-present.c
+@@ -830,13 +830,13 @@
+         .commandBufferCount = 1,
+         .pCommandBuffers = &a->cmd,
+         .signalSemaphoreCount = 1,
+-        .pSignalSemaphores = &a->rendered[index],
++        .pSignalSemaphores = &a->rendered[0],
+     };
+     VK_CHECK(vkQueueSubmit(a->queue, 1, &si, a->done));
+     VkPresentInfoKHR pi = {
+         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+         .waitSemaphoreCount = 1,
+-        .pWaitSemaphores = &a->rendered[index],
++        .pWaitSemaphores = &a->rendered[0],
+         .swapchainCount = 1,
+         .pSwapchains = &a->swapchain,
+         .pImageIndices = &index,

@@ -1,0 +1,27 @@
+COMMAND: podman run --rm --name lending-guest-r2-checks-r2-gpu --network=none --cpus 4 --memory 8g --device /dev/dri/renderD128 --group-add keep-groups -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/trees/r2/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/r2:/build:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/doubles:/doubles:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src/tests:/tests:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/out/r2-gpu:/out localhost/lending-guest-clienttest:f44-validation bash /tests/r2-checks.sh gpu f4-validation-layer (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:44:44Z)
+== environment
+Fedora release 44 (Forty Four)
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64
+vulkan-loader-1.4.341.0-1.fc44.x86_64
+vulkan-validation-layers-1.4.341.0-2.fc44.x86_64
+xorg-x11-server-Xvfb-21.1.26-1.fc44.x86_64
+07d7ad82da210619dfd1d218f117fd3c021eb987ffeb08b191288ec58c33487f  /build/release/vk-nonce-present
+bde63e45b612e26b976149ff2b033b53ac52344abb9d687f204412b266b65361  /doubles/radv-identity-shim.so
+9445d84d55de6884d4f4012e4f7becb58c35bdaed22a4532f48df961df190781  /doubles/stale-window-shim.so
+711ace2470fe93dce0b66169e627cd8e37c01976a8a68084d70a866e60cf771f  /doubles/withhold-map
+04e8d9c967798f743f21caa33f99121380e4b36df3675a32039c1e0b20063edb  /src/present_capture.py
+d5f01bae613286fdef575a059a05c4eedb6cad86c940e36c497108909f8eb9e7  /src/nonce_oracle.py
+Xvfb ready on :0
+== TEST f4-validation-layer
+vulkan-validation-layers-1.4.341.0-2.fc44.x86_64
+exit status 0
+      1 [Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_KHRONOS_validation" (/usr/lib64/libVkLayer_khronos_validation.so)
+      1 client exit status 0; 10 of 10 frames matched; PASS
+      1 vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+validation errors: 0
+ok: the loader inserted the validation layer
+ok: no validation error
+ok: 10 of 10 frames matched
+TEST f4-validation-layer PASS
+R2_CHECKS_PASS gpu f4-validation-layer
+EXIT=0 2026-12-09T08:44:45Z

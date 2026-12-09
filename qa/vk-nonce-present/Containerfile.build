@@ -1,0 +1,6 @@
+# Fedora 44 (the R4.3.2 default template's release) with what vk-nonce-present needs to build.
+ARG BASE
+FROM ${BASE}
+RUN dnf -y install --setopt=install_weak_deps=False gcc make pkgconf-pkg-config glslang \
+      vulkan-headers vulkan-loader-devel libxcb-devel libasan libubsan \
+ && dnf clean all

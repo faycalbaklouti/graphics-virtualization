@@ -1,0 +1,140 @@
+COMMAND: podman run --rm --name lending-guest-r2-checks-r2-lavapipe --network=none --cpus 4 --memory 8g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/trees/r2/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/r2:/build:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/doubles:/doubles:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src/tests:/tests:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/out/r2-lavapipe:/out localhost/lending-guest-clienttest:f44-validation bash /tests/r2-checks.sh lavapipe f1-refuse-adjacent f1-stale-window f2-repeat-nonce f2-presented-before-window f4-validation-layer f5-expose-wait-burst f5-expose-wait-stream (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:43:40Z)
+== environment
+Fedora release 44 (Forty Four)
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64
+vulkan-loader-1.4.341.0-1.fc44.x86_64
+vulkan-validation-layers-1.4.341.0-2.fc44.x86_64
+xorg-x11-server-Xvfb-21.1.26-1.fc44.x86_64
+07d7ad82da210619dfd1d218f117fd3c021eb987ffeb08b191288ec58c33487f  /build/release/vk-nonce-present
+bde63e45b612e26b976149ff2b033b53ac52344abb9d687f204412b266b65361  /doubles/radv-identity-shim.so
+9445d84d55de6884d4f4012e4f7becb58c35bdaed22a4532f48df961df190781  /doubles/stale-window-shim.so
+711ace2470fe93dce0b66169e627cd8e37c01976a8a68084d70a866e60cf771f  /doubles/withhold-map
+04e8d9c967798f743f21caa33f99121380e4b36df3675a32039c1e0b20063edb  /src/present_capture.py
+d5f01bae613286fdef575a059a05c4eedb6cad86c940e36c497108909f8eb9e7  /src/nonce_oracle.py
+Xvfb ready on :0
+== TEST f1-refuse-adjacent
+$ vk-nonce-present 5 5: exit status 2
+--- /out/f1-refuse-adjacent/out
+--- /out/f1-refuse-adjacent/err
+vk-nonce-present: nonce 5 follows itself at position 2; adjacent nonces must differ
+ok: '5 5' refused with exit status 2
+ok: '5 5' printed nothing on stdout
+$ vk-nonce-present 5 6 6: exit status 2
+--- /out/f1-refuse-adjacent/out
+--- /out/f1-refuse-adjacent/err
+vk-nonce-present: nonce 6 follows itself at position 3; adjacent nonces must differ
+ok: '5 6 6' refused with exit status 2
+ok: '5 6 6' printed nothing on stdout
+$ vk-nonce-present 5 6 5: exit status 3
+--- /out/f1-refuse-adjacent/out
+--- /out/f1-refuse-adjacent/err
+vk-nonce-present: device 0: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV and a name without "llvmpipe" or "lavapipe"; refusing every other driver
+ok: '5 6 5' passes the argument check (exit status 3)
+TEST f1-refuse-adjacent PASS
+== TEST f1-stale-window
+exit status 9
+--- /out/f1-stale-window/out
+DEVICE name="TEST DOUBLE renamed software device" vendorID=0x10005 deviceID=0x0000 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="llvmpipe" info="Mesa 26.2.8 (LLVM 22.1.8)" conformance=1.3.1.1
+WINDOW id=0x00200000 width=256 height=128
+--- /out/f1-stale-window/err
+vk-nonce-present: device 0: "TEST DOUBLE renamed software device" driverID 3 "llvmpipe": selected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+stale-window-shim: painted /out/f1-stale-window/expect-7.ppm into window 0x00200000
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+stale-window-shim: dropped the present of swapchain image 0
+vk-nonce-present: the window did not show the image of nonce 7 within 10 s: 32768 of 32768 pixels differ
+ok: the double painted the expected image into the window first
+ok: the double dropped the present
+ok: exit status 9: the window did not show the frame
+ok: no PRESENTED line
+TEST f1-stale-window PASS
+== TEST f2-repeat-nonce
+exit status 1
+--- /out/f2-repeat-nonce/log
+vk-nonce-present: device 0: "TEST DOUBLE renamed software device" driverID 3 "llvmpipe": selected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+client: DEVICE name="TEST DOUBLE renamed software device" vendorID=0x10005 deviceID=0x0000 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="llvmpipe" info="Mesa 26.2.8 (LLVM 22.1.8)" conformance=1.3.1.1
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1, 5.3 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 0: expected nonce 1, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 0 of 32768 pixels differ from the oracle of nonce 1; 32768 differ from the oracle of the wrong nonce 2
+vk-nonce-present: the window shows the image of nonce 2, 5.3 ms after the GPU finished
+client: PRESENTED nonce=2
+capture 1: expected nonce 2, client printed 2, sha256=dc022d7583efb079d3ad6225bef811c1775dddc2b6b5f288d9e523a968fdbb22: 0 of 32768 pixels differ from the oracle of nonce 2; 32768 differ from the oracle of the wrong nonce 3
+vk-nonce-present: the window shows the image of nonce 1, 5.3 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 2: expected nonce 3, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 32768 of 32768 pixels differ from the oracle of nonce 3; 32768 differ from the oracle of the wrong nonce 4
+client exit status 0; 2 of 3 frames matched; FAIL
+ok: the double presented three frames
+ok: harness exit status 1
+ok: harness verdict FAIL
+TEST f2-repeat-nonce PASS
+== TEST f2-presented-before-window
+exit status 1
+--- /out/f2-presented-before-window/log
+client: PRESENTED nonce=1
+capture 0: PRESENTED before any WINDOW line; FAIL
+client exit status 0; 0 of 1 frames matched; FAIL
+ok: harness exit status 1
+ok: harness verdict FAIL
+ok: no Python traceback
+TEST f2-presented-before-window PASS
+== TEST f4-validation-layer
+vulkan-validation-layers-1.4.341.0-2.fc44.x86_64
+exit status 0
+      1 [Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_KHRONOS_validation" (/usr/lib64/libVkLayer_khronos_validation.so)
+      1 client exit status 0; 10 of 10 frames matched; PASS
+      1 vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+validation errors: 0
+ok: the loader inserted the validation layer
+ok: no validation error
+ok: 10 of 10 frames matched
+TEST f4-validation-layer PASS
+== TEST f5-expose-wait-burst
+ok: the double holds the substructure redirect
+exit status 7
+--- /out/f5-expose-wait-burst/out
+DEVICE name="TEST DOUBLE renamed software device" vendorID=0x10005 deviceID=0x0000 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="llvmpipe" info="Mesa 26.2.8 (LLVM 22.1.8)" conformance=1.3.1.1
+--- /out/f5-expose-wait-burst/err
+vk-nonce-present: device 0: "TEST DOUBLE renamed software device" driverID 3 "llvmpipe": selected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+vk-nonce-present: the window was not exposed within 10 s of mapping it
+--- /out/f5-expose-wait-burst/wm.out
+MAPREQUEST window=0x00400000
+SENT 300
+WINDOW_GONE after 10.033 s
+--- /out/f5-expose-wait-burst/wm.err
+ok: the double withheld the map and saw the window go
+ok: the double sent at least 300 events
+ok: exit status 7: not exposed
+ok: no WINDOW line
+ok: gave up 9.5 to 15 s after the MapRequest (10.033 s)
+TEST f5-expose-wait-burst PASS
+== TEST f5-expose-wait-stream
+ok: the double holds the substructure redirect
+exit status 7
+--- /out/f5-expose-wait-stream/out
+DEVICE name="TEST DOUBLE renamed software device" vendorID=0x10005 deviceID=0x0000 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="llvmpipe" info="Mesa 26.2.8 (LLVM 22.1.8)" conformance=1.3.1.1
+--- /out/f5-expose-wait-stream/err
+vk-nonce-present: device 0: "TEST DOUBLE renamed software device" driverID 3 "llvmpipe": selected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+vk-nonce-present: the window was not exposed within 10 s of mapping it
+--- /out/f5-expose-wait-stream/wm.out
+MAPREQUEST window=0x00400000
+SENT 501
+WINDOW_GONE after 10.002 s
+--- /out/f5-expose-wait-stream/wm.err
+ok: the double withheld the map and saw the window go
+ok: the double sent at least 400 events
+ok: exit status 7: not exposed
+ok: no WINDOW line
+ok: gave up 9.5 to 15 s after the MapRequest (10.002 s)
+TEST f5-expose-wait-stream PASS
+R2_CHECKS_PASS lavapipe f1-refuse-adjacent f1-stale-window f2-repeat-nonce f2-presented-before-window f4-validation-layer f5-expose-wait-burst f5-expose-wait-stream
+EXIT=0 2026-12-09T08:44:11Z

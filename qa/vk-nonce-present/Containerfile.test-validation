@@ -1,0 +1,8 @@
+# The client test image (Containerfile.test) plus the Khronos validation layer, for the swapchain
+# semaphore check of src/tests/r2-checks.sh. Since Vulkan SDK 1.4.313 the layer reports a present
+# wait semaphore that is signalled again too early as VUID-vkQueueSubmit-pSignalSemaphores-00067.
+#   podman build --build-arg BASE=localhost/lending-guest-clienttest:f44 -f Containerfile.test-validation .
+ARG BASE
+FROM ${BASE}
+RUN dnf -y install --setopt=install_weak_deps=False vulkan-validation-layers \
+ && dnf clean all

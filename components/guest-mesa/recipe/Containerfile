@@ -1,0 +1,22 @@
+# Fedora 44, the release of the Qubes R4.3.2 ISO's default Fedora template (qubes-template-fedora-44-xfce),
+# with Fedora's own mesa source package and its build dependencies. rpmbuild.sh then rebuilds that
+# source package with -Damdgpu-virtio=true added and every other option kept.
+ARG BASE
+FROM ${BASE}
+RUN dnf -y upgrade --refresh \
+ && dnf -y install --setopt=install_weak_deps=False rpm-build rpmdevtools dnf5-plugins python3 \
+ && dnf clean all
+WORKDIR /srpm
+RUN rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary \
+ && dnf -y download --source --enablerepo=fedora-source --enablerepo=updates-source mesa \
+ && rpmkeys --checksig -v mesa-*.src.rpm \
+ && rpm -qp --qf '%{NEVR}\n' mesa-*.src.rpm \
+ && sha256sum mesa-*.src.rpm
+RUN dnf -y builddep --setopt=install_weak_deps=False ./mesa-*.src.rpm \
+ && dnf clean all
+# The SRPM header lists the BuildRequires of the architecture it was made on; the spec evaluated
+# here on x86_64 also needs teflon's flatbuffers-devel and xtensor-devel.
+RUN rpm -i --define "_topdir /tmp/spec" ./mesa-*.src.rpm \
+ && dnf -y builddep --setopt=install_weak_deps=False /tmp/spec/SPECS/mesa.spec \
+ && rm -rf /tmp/spec \
+ && dnf clean all

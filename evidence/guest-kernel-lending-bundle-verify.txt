@@ -1,0 +1,84 @@
+COMMAND: ./bundle.sh verify (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest/recipe/guest-kernel, start 2026-12-09T08:41:26Z)
+cgroup caps: cpu.max=200000 100000 memory.max=3221225472
+tools: qubes-kernel-vm-support-4.3.19-1.fc41.x86_64 dracut-103-4.fc41.x86_64 busybox-1.36.1-8.fc41.x86_64 e2fsprogs-1.47.1-6.fc41.x86_64 kmod-33-1.fc41.x86_64 
+ok: same files and modes as kernel-latest-qubes-vm-7.2.6-1.qubes.fc41.x86_64.rpm plus modules.img; SHA256SUMS match; vmlinuz is build.sh's
+ok: default-kernelopts-common.txt is the stock line plus virtio_gpu.modeset=1:
+root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 
+ok: empty memory-hotplug-supported, kernel has MEMORY_HOTPLUG and XEN_BALLOON_MEMORY_HOTPLUG
+ok: initramfs (zstd, CONFIG_RD_ZSTD=y) has 90qubes-vm-simple's /init, dracut modules busybox dm kernel-modules qubes-vm-simple as in the stock image, all commands /init needs, 43 modules; what /init loads:
+builtin dm_snapshot
+builtin ext4
+insmod kernel/drivers/block/xen-blkfront.ko 
+insmod kernel/fs/overlayfs/overlay.ko 
+dracut arguments:  --nomdadmconf --nolvmconf --force --no-hostonly --no-early-microcode --modules 'kernel-modules qubes-vm-simple busybox' --omit 'nss-softokn extra-modules qubes-pciback qubes-udev' --conf '/dev/null' --confdir '/var/empty' -d 'xenblk xen-blkfront cdrom ext4 jbd2 crc16 dm_snapshot'
+paths outside usr/lib/modules that differ from the stock initramfs (< stock, > bundle):
+5a6
+> ./etc/ld.so.cache
+10a12
+> ./etc/virc
+24d25
+< ./usr/bin/ar
+29d29
+< ./usr/bin/bc
+43d42
+< ./usr/bin/clear
+50d48
+< ./usr/bin/dc
+59d56
+< ./usr/bin/ed
+116d112
+< ./usr/bin/patch
+128d123
+< ./usr/bin/reset
+154d148
+< ./usr/bin/strings
+179d172
+< ./usr/bin/unzip
+180a174
+> ./usr/bin/vi
+184d177
+< ./usr/bin/which
+204a198,201
+> ./usr/lib64/libacl.so.1
+> ./usr/lib64/libacl.so.1.1.2302
+> ./usr/lib64/libattr.so.1
+> ./usr/lib64/libattr.so.1.1.2502
+207d203
+< ./usr/lib64/libc.so
+211d206
+< ./usr/lib64/libcrypto.so
+221d215
+< ./usr/lib64/libm.so
+234d227
+< ./usr/lib64/libuuid.so
+237d229
+< ./usr/lib64/libz.so
+240d231
+< ./usr/lib64/libzstd.so
+242a234,235
+> ./usr/libexec
+> ./usr/libexec/vi
+305a299
+> ./var/lib/dracut/hooks/pre-udev/30-dm-pre-udev.sh
+e2fsck 1.47.1 (20-May-2024)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/bundle/7.4.0-rc4-next-20261127-virtgpu-guest/modules.img: 6275/48288 files (0.1% non-contiguous), 169390/169390 blocks
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype sparse_super large_file
+Filesystem state:         clean
+Inode count:              48288
+Block count:              169390
+Block size:               4096
+ok: modules.img passes e2fsck, its files are immutable, and its 5124 modules and depmod indexes equal modules.tar.zst
+ok: signed virtio/DRM chain in modules.img, aliases xen:virtio-mmio and virtio:d00000010v*:
+insmod kernel/drivers/gpu/drm/virtio/virtio-gpu.ko 
+insmod kernel/drivers/virtio/virtio_dma_buf.ko 
+insmod kernel/drivers/virtio/virtio_mmio_xenbus.ko 
+926077271fe9d34dfa22d6019029980905c03b4475e7d23bc71101ad7f0210fc  kernel/drivers/virtio/virtio_mmio.ko
+a012c526706d7912f1bf5a41266be811511af36c0f971762390f243fe136961c  kernel/drivers/virtio/virtio_mmio_xenbus.ko
+9e9d2811eae78e701cdd5454a709c373e59d0918cc24bfd6d9a2e8a0a10eccef  kernel/drivers/gpu/drm/virtio/virtio-gpu.ko
+VERIFIED 7.4.0-rc4-next-20261127-virtgpu-guest
+EXIT=0 2026-12-09T08:41:30Z

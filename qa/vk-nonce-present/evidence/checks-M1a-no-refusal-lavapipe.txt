@@ -1,0 +1,38 @@
+COMMAND: podman run --rm --name lending-guest-r2-checks-M1a-no-refusal-lavapipe --network=none --cpus 4 --memory 8g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/trees/M1a-no-refusal/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/M1a-no-refusal:/build:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/doubles:/doubles:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src/tests:/tests:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/out/M1a-no-refusal-lavapipe:/out localhost/lending-guest-clienttest:f44-validation bash /tests/r2-checks.sh lavapipe f1-refuse-adjacent (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:44:11Z)
+== environment
+Fedora release 44 (Forty Four)
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64
+vulkan-loader-1.4.341.0-1.fc44.x86_64
+vulkan-validation-layers-1.4.341.0-2.fc44.x86_64
+xorg-x11-server-Xvfb-21.1.26-1.fc44.x86_64
+99e2a2ec1e4bb6de513c9a7e233ec1eaa3829343ab2b758a703cb049cee3a65e  /build/release/vk-nonce-present
+bde63e45b612e26b976149ff2b033b53ac52344abb9d687f204412b266b65361  /doubles/radv-identity-shim.so
+9445d84d55de6884d4f4012e4f7becb58c35bdaed22a4532f48df961df190781  /doubles/stale-window-shim.so
+711ace2470fe93dce0b66169e627cd8e37c01976a8a68084d70a866e60cf771f  /doubles/withhold-map
+04e8d9c967798f743f21caa33f99121380e4b36df3675a32039c1e0b20063edb  /src/present_capture.py
+d5f01bae613286fdef575a059a05c4eedb6cad86c940e36c497108909f8eb9e7  /src/nonce_oracle.py
+Xvfb ready on :0
+== TEST f1-refuse-adjacent
+$ vk-nonce-present 5 5: exit status 3
+--- /out/f1-refuse-adjacent/out
+--- /out/f1-refuse-adjacent/err
+vk-nonce-present: device 0: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV and a name without "llvmpipe" or "lavapipe"; refusing every other driver
+NOT OK: '5 5' refused with exit status 2
+ok: '5 5' printed nothing on stdout
+$ vk-nonce-present 5 6 6: exit status 3
+--- /out/f1-refuse-adjacent/out
+--- /out/f1-refuse-adjacent/err
+vk-nonce-present: device 0: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV and a name without "llvmpipe" or "lavapipe"; refusing every other driver
+NOT OK: '5 6 6' refused with exit status 2
+ok: '5 6 6' printed nothing on stdout
+$ vk-nonce-present 5 6 5: exit status 3
+--- /out/f1-refuse-adjacent/out
+--- /out/f1-refuse-adjacent/err
+vk-nonce-present: device 0: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV and a name without "llvmpipe" or "lavapipe"; refusing every other driver
+ok: '5 6 5' passes the argument check (exit status 3)
+TEST f1-refuse-adjacent FAIL
+R2_CHECKS_FAIL lavapipe f1-refuse-adjacent
+EXIT=1 2026-12-09T08:44:12Z

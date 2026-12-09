@@ -1,0 +1,35 @@
+COMMAND: podman run --rm --name lending-guest-r2-checks-M1b-no-sentinel-lavapipe --network=none --cpus 4 --memory 8g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/trees/M1b-no-sentinel/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/M1b-no-sentinel:/build:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/doubles:/doubles:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src/tests:/tests:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/out/M1b-no-sentinel-lavapipe:/out localhost/lending-guest-clienttest:f44-validation bash /tests/r2-checks.sh lavapipe f1-stale-window (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:44:12Z)
+== environment
+Fedora release 44 (Forty Four)
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64
+vulkan-loader-1.4.341.0-1.fc44.x86_64
+vulkan-validation-layers-1.4.341.0-2.fc44.x86_64
+xorg-x11-server-Xvfb-21.1.26-1.fc44.x86_64
+91ea96a4cbfe8f4768755e28a1a28f8cf441fea1608ed2235d98fd883ff02ac6  /build/release/vk-nonce-present
+bde63e45b612e26b976149ff2b033b53ac52344abb9d687f204412b266b65361  /doubles/radv-identity-shim.so
+9445d84d55de6884d4f4012e4f7becb58c35bdaed22a4532f48df961df190781  /doubles/stale-window-shim.so
+711ace2470fe93dce0b66169e627cd8e37c01976a8a68084d70a866e60cf771f  /doubles/withhold-map
+04e8d9c967798f743f21caa33f99121380e4b36df3675a32039c1e0b20063edb  /src/present_capture.py
+d5f01bae613286fdef575a059a05c4eedb6cad86c940e36c497108909f8eb9e7  /src/nonce_oracle.py
+Xvfb ready on :0
+== TEST f1-stale-window
+exit status 137
+--- /out/f1-stale-window/out
+DEVICE name="TEST DOUBLE renamed software device" vendorID=0x10005 deviceID=0x0000 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="llvmpipe" info="Mesa 26.2.8 (LLVM 22.1.8)" conformance=1.3.1.1
+WINDOW id=0x00200000 width=256 height=128
+PRESENTED nonce=7
+--- /out/f1-stale-window/err
+vk-nonce-present: device 0: "TEST DOUBLE renamed software device" driverID 3 "llvmpipe": selected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+stale-window-shim: painted /out/f1-stale-window/expect-7.ppm into window 0x00200000
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+stale-window-shim: dropped the present of swapchain image 0
+vk-nonce-present: the window shows the image of nonce 7, 0.2 ms after the GPU finished
+ok: the double painted the expected image into the window first
+ok: the double dropped the present
+NOT OK: exit status 9: the window did not show the frame
+NOT OK: no PRESENTED line
+TEST f1-stale-window FAIL
+R2_CHECKS_FAIL lavapipe f1-stale-window
+EXIT=1 2026-12-09T08:44:12Z

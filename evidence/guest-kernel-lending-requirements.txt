@@ -1,0 +1,52 @@
+COMMAND: podman run --rm --name lending-guest-r2-kernel-reqs --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/kbuild/out:/out:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/kbundle/out:/bundle:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/kbuild/build/linux:/tree:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/kernel/verify:/verify:ro localhost/guest-kernel-toolchain:893f7eeffce8 bash /verify/kernel-requirements.sh (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:41:30Z)
+kernel release: 7.4.0-rc4-next-20261127-virtgpu-guest
+== built config
+CONFIG_XEN_PVH=y
+CONFIG_DRM_VIRTIO_GPU=m
+CONFIG_DRM_VIRTIO_GPU_KMS=y
+CONFIG_VIRTIO_MMIO=m
+CONFIG_VIRTIO_MMIO_XENBUS=m
+CONFIG_XEN_GRANT_DMA_OPS=y
+CONFIG_XEN_VIRTIO=y
+CONFIG_XEN_VIRTIO_FORCE_GRANT=y
+== host-visible shared memory in the source of this build
+222:	if (virtio_get_shm_region(vgdev->vdev, &vgdev->host_visible_region,
+223-				  VIRTIO_GPU_SHM_ID_HOST_VISIBLE)) {
+509:static bool vm_get_shm_region(struct virtio_device *vdev,
+516:	writel(id, vm_dev->base + VIRTIO_MMIO_SHM_SEL);
+551:	.get_shm_region = vm_get_shm_region,
+7: * This module manages a virtio-mmio platform device via xenbus, allowing
+12:#include <linux/platform_device.h>
+25: * below in virtio_mmio_xen_initwait, is the *only* way to get interrupts.
+27:#define VIRTIO_MMIO_XEN_ID "virtio-mmio"
+29:struct virtio_mmio_xen_info {
+31:	struct platform_device *pdev;
+35:static int virtio_mmio_xen_probe(struct xenbus_device *dev,
+38:	struct virtio_mmio_xen_info *info;
+53:static int virtio_mmio_xen_initwait(struct xenbus_device *dev)
+55:	struct virtio_mmio_xen_info *info = dev_get_drvdata(&dev->dev);
+122:static int virtio_mmio_xen_connect(struct xenbus_device *dev)
+124:	struct virtio_mmio_xen_info *info = dev_get_drvdata(&dev->dev);
+== the same code in the shipped modules (modules.tar.zst of this build)
+0000000000000150 t vm_get_shm_region
+virtio-gpu.ko: 'Host memory window' occurs on 1 line(s)
+00000000000062f0 T virtio_gpu_cmd_map
+0000000000001dd0 T virtio_gpu_vram_create
+0000000000002040 t virtio_gpu_vram_mmap
+virtio_mmio_xenbus depends: 
+virtio-gpu parm: virglhack: (int)
+virtio-gpu parm: modeset:Disable/Enable modesetting (int)
+== modeset=1 overrides nomodeset for virtio_gpu (source of this build)
+77-	int ret;
+78-
+79:	if (drm_firmware_drivers_only() && virtio_gpu_modeset == -1)
+80-		return -EINVAL;
+81-
+82-	if (virtio_gpu_modeset == 0)
+== bundle command line
+root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 
+
+== vmlinux build ID
+    Build ID: 5477fb7bfdb2b56dc4077dd55f90e231ea2ce733
+KERNEL_GUEST_REQUIREMENTS_PASS
+EXIT=0 2026-12-09T08:41:31Z

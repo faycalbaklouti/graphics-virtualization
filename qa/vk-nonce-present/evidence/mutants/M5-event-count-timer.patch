@@ -1,0 +1,18 @@
+--- r2/src/vk-nonce-present.c
++++ mutant/src/vk-nonce-present.c
+@@ -431,13 +431,12 @@
+ 
+     /* Present only into a mapped and exposed window. The 10 s are measured on the monotonic clock
+      * after every event, so neither a burst nor a steady stream of other events moves them. */
+-    const uint64_t start = monotonic_ns();
+-    for (;;) {
++    for (int waited_ms = 0;; waited_ms += 100) {
+         xcb_generic_event_t *ev = next_event(a, 100);
+ 
+         if (ev && handle_event(a, ev))
+             break;
+-        if (monotonic_ns() - start > TIMEOUT_NS)
++        if (!ev && waited_ms >= 10000)
+             die(RC_WINDOW, "the window was not exposed within 10 s of mapping it");
+     }
+ }

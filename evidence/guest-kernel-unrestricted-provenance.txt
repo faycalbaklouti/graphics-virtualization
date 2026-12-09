@@ -1,0 +1,218 @@
+COMMAND: bash work/r2/f3-provenance.sh (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:11:48Z)
+== qubes-linux-kernel HEAD, and every commit on any branch that adds or removes the string
+HEAD 44b9a3c532aadc492b245012dcd0446eb99e7677 2026-12-06 16:34:38 +0100
+f2bdbfc2bb439795418c7af526f5dc4543b2e8be 2026-03-25 13:47:56 +0100 Marek Marczykowski-Górecki
+    Enable xen_privcmd.unrestricted for inter-vm communication to work
+    refs containing it: see below
+d99a40149ead2b7b5550bc80d34110432afebf0c 2026-03-25 13:47:56 +0100 Marek Marczykowski-Górecki
+    Enable xen_privcmd.unrestricted for inter-vm communication to work
+    refs containing it: see below
+99b0049e50cbfd4e5cfb6a56b47a0f6d0f8149a6 2026-03-25 13:47:56 +0100 Marek Marczykowski-Górecki
+    Enable xen_privcmd.unrestricted for inter-vm communication to work
+    refs containing it: see below
+4fc7cf0c11c2778c32bc7b030bc42177a7972ea4 2026-03-25 13:47:56 +0100 Marek Marczykowski-Górecki
+    Enable xen_privcmd.unrestricted for inter-vm communication to work
+    refs containing it: see below
+97e801bd06ad168a45a7522af296890d3f5423c3 2026-03-25 13:47:56 +0100 Marek Marczykowski-Górecki
+    Enable xen_privcmd.unrestricted for inter-vm communication to work
+    refs containing it: see below
+ca0fa03aa2b5bb0f2c0cf3e9e1fe33701b416bc1 2026-03-25 13:47:56 +0100 Marek Marczykowski-Górecki
+    Enable xen_privcmd.unrestricted for inter-vm communication to work
+    refs containing it: see below
+f2bdbfc2bb439795418c7af526f5dc4543b2e8be on:  remotes/origin/stable-5.15 
+d99a40149ead2b7b5550bc80d34110432afebf0c on:  remotes/origin/stable-6.1 
+99b0049e50cbfd4e5cfb6a56b47a0f6d0f8149a6 on:  remotes/origin/stable-6.6 
+4fc7cf0c11c2778c32bc7b030bc42177a7972ea4 on:  remotes/origin/stable-6.12 
+97e801bd06ad168a45a7522af296890d3f5423c3 on:  remotes/origin/stable-6.18 
+ca0fa03aa2b5bb0f2c0cf3e9e1fe33701b416bc1 on: * main remotes/origin/HEAD -> origin/main remotes/origin/main remotes/origin/master 
+== the commit on main, in full
+commit ca0fa03aa2b5bb0f2c0cf3e9e1fe33701b416bc1
+Author: Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>
+Date:   2026-03-25 13:47:56 +0100
+
+Enable xen_privcmd.unrestricted for inter-vm communication to work
+
+XSA-482 patch modified behavior of /dev/xen/privcmd, to disallow most
+operations. This breaks vchan which uses xc_evtchn_status() (not
+available via /dev/xen/evtchn yet).
+Until proper abstraction via /dev/xen/evtchn is available, lift the
+limitation via kernel parameter.
+Note this does weaken in-VM isolation a bit (or rather: revert recent
+improvement), especially against processes with access to
+/dev/xen/privcmd. But it does not affect cross-VM isolation.
+
+
+diff --git a/kernel.spec.in b/kernel.spec.in
+index b9e7a87..2e8c7f4 100644
+--- a/kernel.spec.in
++++ b/kernel.spec.in
+@@ -526,6 +526,8 @@ def_kernelopts="$def_kernelopts rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.ena
+ %if 0%{?fedora} >= 37
+ def_kernelopts="$def_kernelopts clocksource=tsc"
+ %endif
++# (currently) required for vchan
++def_kernelopts="$def_kernelopts xen_privcmd.unrestricted"
+ if [ -e /usr/lib/dracut/modules.d/90qubes-vm-simple/xen-scrub-pages-supported ]; then
+     # set xen_scrub_pages=0 _only_ when included initramfs does support
+     # re-enabling it
+== it is in HEAD and in the pin that the bundle was built from (3510738e4f4bc461c07c8a6dc194664f575939ab)
+ancestor of HEAD: yes
+ancestor of 3510738e4f4bc461c07c8a6dc194664f575939ab: yes
+== kernel.spec.in at HEAD and at 3510738e4f4bc461c07c8a6dc194664f575939ab (the only mention in the packaging)
+HEAD:kernel.spec.in-472-# (currently) required for vchan
+HEAD:kernel.spec.in:473:def_kernelopts="$def_kernelopts xen_privcmd.unrestricted"
+3510738e4f4bc461c07c8a6dc194664f575939ab:kernel.spec.in-472-# (currently) required for vchan
+3510738e4f4bc461c07c8a6dc194664f575939ab:kernel.spec.in:473:def_kernelopts="$def_kernelopts xen_privcmd.unrestricted"
+mentions outside kernel.spec.in at HEAD: 0
+== the domU restriction in the guest kernel's privcmd.c (d447dae5dbb4ef57367fc843dbd6a6ac09d78db6)
+76:static bool unrestricted;
+77-module_param(unrestricted, bool, 0);
+78-MODULE_PARM_DESC(unrestricted,
+79-	"Don't restrict hypercalls to target domain if running in a domU");
+95:static long privcmd_ioctl_hypercall(struct file *file, void __user *udata)
+96-{
+97-	struct privcmd_data *data = file->private_data;
+98-	struct privcmd_hypercall hypercall;
+99-	long ret;
+100-
+101-	/* Disallow arbitrary hypercalls if restricted */
+102-	if (data->domid != DOMID_INVALID)
+103-		return -EPERM;
+104-
+1613:static int privcmd_open(struct inode *ino, struct file *file)
+1614-{
+1615-	struct privcmd_data *data;
+1616-
+1617-	if (wait_event_interruptible(restrict_wait_wq, !restrict_wait) < 0)
+1618-		return -EINTR;
+1619-
+1620-	data = kzalloc_obj(*data);
+1621-	if (!data)
+1622-		return -ENOMEM;
+1623-
+1624-	data->domid = target_domain;
+1625-
+1723:static int init_restrict(struct notifier_block *notifier,
+1724-			 unsigned long event,
+1725-			 void *data)
+1726-{
+1727-	char *target;
+1728-	unsigned int domid;
+1729-
+1730-	/* Default to an guaranteed unused domain-id. */
+1731-	target_domain = DOMID_IDLE;
+1732-
+1733-	target = xenbus_read(XBT_NIL, "target", "", NULL);
+1734-	if (IS_ERR(target) || kstrtouint(target, 10, &domid)) {
+1735-		pr_err("No target domain found, blocking all hypercalls\n");
+1736-		goto out;
+1737-	}
+1738-
+1739-	target_domain = domid;
+1740-
+1741- out:
+1742-	if (!IS_ERR(target))
+1743-		kfree(target);
+1744-
+1745-	restrict_wait = false;
+1755:static void __init restrict_driver(void)
+1756-{
+1757-	if (unrestricted) {
+1758-		if (security_locked_down(LOCKDOWN_XEN_USER_ACTIONS))
+1759-			pr_warn("Kernel is locked down, parameter \"unrestricted\" ignored\n");
+1760-		else
+1761-			return;
+1762-	}
+1763-
+1764-	restrict_wait = true;
+1765-
+1766-	register_xenstore_notifier(&xenstore_notifier);
+1767-}
+== Linux master: the same driver, and /dev/xen/evtchn has no status ioctl
+linux-master b83b037f934ea2bca81cc159e11e6814bb435ac7 2026-12-08 10:18:20 -0800
+HEAD:drivers/xen/privcmd.c:101:	/* Disallow arbitrary hypercalls if restricted */
+HEAD:drivers/xen/privcmd.c-102-	if (data->domid != DOMID_INVALID)
+HEAD:drivers/xen/privcmd.c-103-		return -EPERM;
+HEAD:drivers/xen/privcmd.c-104-
+HEAD:include/uapi/xen/evtchn.h:41:#define IOCTL_EVTCHN_BIND_VIRQ				\
+HEAD:include/uapi/xen/evtchn.h:51:#define IOCTL_EVTCHN_BIND_INTERDOMAIN			\
+HEAD:include/uapi/xen/evtchn.h:61:#define IOCTL_EVTCHN_BIND_UNBOUND_PORT			\
+HEAD:include/uapi/xen/evtchn.h:70:#define IOCTL_EVTCHN_UNBIND				\
+HEAD:include/uapi/xen/evtchn.h:79:#define IOCTL_EVTCHN_NOTIFY				\
+HEAD:include/uapi/xen/evtchn.h:86:#define IOCTL_EVTCHN_RESET				\
+HEAD:include/uapi/xen/evtchn.h:98:#define IOCTL_EVTCHN_RESTRICT_DOMID			\
+HEAD:include/uapi/xen/evtchn.h:107:#define IOCTL_EVTCHN_BIND_STATIC			\
+== Qubes vchan (QubesOS/qubes-core-vchan-xen, default branch main) at the commit GitHub names
+main = 6a629c8bd9117281cfc1d2852f27bf42fa6a2e71
+-- vchan/init.c: every server and client opens a libxenctrl handle (privcmd)
+    if (asprintf(&ctrl->xs_path, "data/vchan/%d/%d", domain, port) < 0)
+        goto err_asprintf;
+    ctrl->xenvchan = libxenvchan_server_init(NULL, domain, ctrl->xs_path, read_min, write_min);
+    if (!ctrl->xenvchan)
+        goto err_server_init;
+    ctrl->xenvchan->blocking = 1;
+    ctrl->remote_domain = domain;
+    if (!(ctrl->xc_handle = xc_interface_open(NULL, NULL, 0)))
+        goto err_xc_open;
+    return ctrl;
+        fprintf(stderr, "Invalid port %d\n", port);
+        return NULL;
+    }
+
+    xc_handle = xc_interface_open(NULL, NULL, 0);
+    if (!xc_handle) {
+        /* error already logged by xc_interface_open */
+        goto err;
+    }
+61:    if (!(ctrl->xc_handle = xc_interface_open(NULL, NULL, 0)))
+88:    xc_handle = xc_interface_open(NULL, NULL, 0);
+90:        /* error already logged by xc_interface_open */
+-- vchan/io.c: libvchan_is_open() asks Xen for the event channel status through privcmd
+56:    /* otherwise fallback to xc_evtchn_status method */
+59:    /* xc_evtchn_status will return different error depending on
+67:    ret = xc_evtchn_status(xc_handle, &evst);
+249:int libvchan_is_open(libvchan_t *ctrl) {
+259:            return VCHAN_DISCONNECTED;
+263:        return VCHAN_DISCONNECTED;
+267:    if (xc_evtchn_status(ctrl->xc_handle, &evst)) {
+268:        perror("xc_evtchn_status");
+269:        return VCHAN_DISCONNECTED;
+274:        return VCHAN_DISCONNECTED;
+int libvchan_is_open(libvchan_t *ctrl) {
+    int ret;
+    struct evtchn_status evst;
+
+    if (!ctrl->xenvchan)
+        return VCHAN_WAITING;
+
+    ret = libxenvchan_is_open(ctrl->xenvchan);
+    if (ret == 2) {
+        if (!libvchan__check_domain_alive(ctrl->xc_handle, ctrl->remote_domain))
+            return VCHAN_DISCONNECTED;
+        return VCHAN_WAITING;
+    }
+    if (!ret)
+        return VCHAN_DISCONNECTED;
+    /* slow check in case of domain destroy */
+    evst.port = ctrl->xenvchan->event_port;
+    evst.dom = DOMID_SELF;
+    if (xc_evtchn_status(ctrl->xc_handle, &evst)) {
+        perror("xc_evtchn_status");
+        return VCHAN_DISCONNECTED;
+    }
+    if (evst.status != EVTCHNSTAT_interdomain) {
+        if (!ctrl->xenvchan->is_server)
+            ctrl->xenvchan->ring->srv_live = 0;
+        return VCHAN_DISCONNECTED;
+    }
+    return VCHAN_CONNECTED;
+}
+== the bundle's options file, unchanged in round 2
+root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 
+7.4.0-rc4-next-20261127-virtgpu-guest/default-kernelopts-common.txt: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/initramfs: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/memory-hotplug-supported: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/modules.img: OK
+7.4.0-rc4-next-20261127-virtgpu-guest/vmlinuz: OK
+F3_PROVENANCE_DONE
+EXIT=0 2026-12-09T08:11:50Z

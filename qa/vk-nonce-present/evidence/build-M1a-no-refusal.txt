@@ -1,0 +1,13 @@
+COMMAND: podman run --rm --name lending-guest-r2-build-M1a-no-refusal --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/trees/M1a-no-refusal/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src/tests:/tests:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/M1a-no-refusal:/build localhost/lending-guest-clientbuild:f44 bash /tests/r2-build.sh client (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:43:07Z)
+make: Entering directory '/build/release'
+glslangValidator -V --target-env vulkan1.2 --vn nonce_vert_spv -o nonce.vert.h nonce.vert
+nonce.vert
+glslangValidator -V --target-env vulkan1.2 --vn nonce_frag_spv -o nonce.frag.h nonce.frag
+nonce.frag
+cc -std=c11 -Wall -Wextra -Werror -O2 -g  -o vk-nonce-present vk-nonce-present.c \
+	 -lvulkan -lxcb
+make: Leaving directory '/build/release'
+99e2a2ec1e4bb6de513c9a7e233ec1eaa3829343ab2b758a703cb049cee3a65e  /build/release/vk-nonce-present
+readelf: Warning: Gap in build notes detected from 0x402ea7 to 0x402eb4
+    Build ID: 5fbc80e1061c886c5a1d3dc11b37991a3a487741
+EXIT=0 2026-12-09T08:43:07Z

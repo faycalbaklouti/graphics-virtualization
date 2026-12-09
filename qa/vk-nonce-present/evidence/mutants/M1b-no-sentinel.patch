@@ -1,0 +1,11 @@
+--- r2/src/vk-nonce-present.c
++++ mutant/src/vk-nonce-present.c
+@@ -938,7 +938,7 @@
+ static void present(struct app *a, uint32_t nonce)
+ {
+     for (int attempt = 1;; attempt++) {
+-        show_sentinel(a);
++        (void)show_sentinel;
+         render_and_queue(a, nonce);
+         if (await_frame(a, nonce))
+             break;

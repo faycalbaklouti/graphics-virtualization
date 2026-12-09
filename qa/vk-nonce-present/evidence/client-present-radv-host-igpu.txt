@@ -1,0 +1,210 @@
+COMMAND: podman run --rm --name lending-guest-r2-present-gpu --network=none --cpus 4 --memory 8g --device /dev/dri/renderD128 --group-add keep-groups -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/client-final:/build:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/client-prefix:/prefix:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/client-tests-final/gpu:/out localhost/lending-guest-clienttest:f44 bash /src/tests/present-checks.sh gpu (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:41:05Z)
+== environment
+Fedora release 44 (Forty Four)
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio1.x86_64
+mesa-dri-drivers-26.2.8-1.fc44.amdvirtio1.x86_64
+vulkan-loader-1.4.341.0-1.fc44.x86_64
+libdrm-2.4.134-1.fc44.x86_64
+xorg-x11-server-Xvfb-21.1.26-1.fc44.x86_64
+total 0
+crw-rw---- 1 nobody nobody 226, 128 Dec  9 04:54 renderD128
+07d7ad82da210619dfd1d218f117fd3c021eb987ffeb08b191288ec58c33487f  /build/release/vk-nonce-present
+39440243b22abc86f32e21c92ca4281f6af6056b1436325093e001fbeeb865b4  /build/asan/vk-nonce-present
+bde63e45b612e26b976149ff2b033b53ac52344abb9d687f204412b266b65361  /build/shim/radv-identity-shim.so
+a8c7fdecc11feef9154239c7a75dd8295dcfbd99cdaf8c01298d2bf8fbb86d3e  /prefix/vk-nonce-present
+Devices:
+========
+GPU0:
+	apiVersion         = 1.4.354
+	driverVersion      = 26.2.8
+	vendorID           = 0x1002
+	deviceID           = 0x13c0
+	deviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	deviceName         = AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)
+	driverID           = DRIVER_ID_MESA_RADV
+	driverName         = radv
+	driverInfo         = Mesa 26.2.8
+	conformanceVersion = 1.4.5.3
+	deviceUUID         = 00000000-0800-0000-0000-000000000000
+	driverUUID         = 414d442d-4d45-5341-2d44-525600000000
+GPU1:
+	apiVersion         = 1.4.354
+	driverVersion      = 26.2.8
+	vendorID           = 0x10005
+	deviceID           = 0x0000
+	deviceType         = PHYSICAL_DEVICE_TYPE_CPU
+	deviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+	driverID           = DRIVER_ID_MESA_LLVMPIPE
+	driverName         = llvmpipe
+	driverInfo         = Mesa 26.2.8 (LLVM 22.1.8)
+	conformanceVersion = 1.3.1.1
+	deviceUUID         = 6d657361-3236-2e32-2e38-000000000000
+	driverUUID         = 6c6c766d-7069-7065-5555-494400000000
+per-device extensions that decide the WSI path:
+GPU0:
+	deviceName        = AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)
+	VK_EXT_external_memory_host                   : extension revision 1
+	VK_KHR_present_id                             : extension revision 1
+	VK_KHR_present_wait                           : extension revision 1
+GPU1:
+	deviceName        = llvmpipe (LLVM 22.1.8, 256 bits)
+	VK_EXT_external_memory_host                        : extension revision 1
+Xvfb ready on :0
+number of extensions:    23
+    BIG-REQUESTS
+    Composite
+    DAMAGE
+    DOUBLE-BUFFER
+    GLX
+    Generic Event Extension
+    MIT-SCREEN-SAVER
+    MIT-SHM
+    Present
+    RANDR
+    RECORD
+    RENDER
+    SECURITY
+    SHAPE
+    SYNC
+    X-Resource
+    XC-MISC
+    XFIXES
+    XINERAMA
+    XInputExtension
+    XKEYBOARD
+    XTEST
+    XVideo
+default screen number:    0
+== radv-no-sw
+$ /build/release/vk-nonce-present 1
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: MESA_VK_WSI_DEBUG=(unset)
+MESA: info: vulkan: No DRI3 support detected - required for presentation
+Note: you can probably enable DRI3 in your Xorg config
+vk-nonce-present: no graphics queue of "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" can present to this X11 window; on an X server without DRI3, Mesa presents only with MESA_VK_WSI_DEBUG=sw
+exit status 5 (expected 5)
+ok: radv-no-sw has /DRIVER id=3 name="radv"/
+ok: radv-no-sw has /no graphics queue of .* can present to this X11 window/
+ok: radv-no-sw lacks /^PRESENTED/
+== radv-sw
+$ env MESA_VK_WSI_DEBUG=sw timeout 120 python3 /src/present_capture.py /out/radv-sw /build/release/vk-nonce-present 1 3141592653
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1, 5.3 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 0: expected nonce 1, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 0 of 32768 pixels differ from the oracle of nonce 1; 32768 differ from the oracle of the wrong nonce 2
+vk-nonce-present: the window shows the image of nonce 3141592653, 5.5 ms after the GPU finished
+client: PRESENTED nonce=3141592653
+capture 1: expected nonce 3141592653, client printed 3141592653, sha256=c6a2c8f5728b8c107f5fd510d82ac4bdfa8930c0f6f54513b68658568cd8ace0: 0 of 32768 pixels differ from the oracle of nonce 3141592653; 32768 differ from the oracle of the wrong nonce 3141592654
+client exit status 0; 2 of 2 frames matched; PASS
+exit status 0 (expected 0)
+ok: radv-sw has /DRIVER id=3 name="radv"/
+ok: radv-sw has /2 of 2 frames matched; PASS/
+== radv-sw-noshm
+$ env MESA_VK_WSI_DEBUG=sw,noshm timeout 120 python3 /src/present_capture.py /out/radv-sw-noshm /build/release/vk-nonce-present 1 3141592653
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw,noshm
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1, 5.3 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 0: expected nonce 1, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 0 of 32768 pixels differ from the oracle of nonce 1; 32768 differ from the oracle of the wrong nonce 2
+vk-nonce-present: the window shows the image of nonce 3141592653, 5.5 ms after the GPU finished
+client: PRESENTED nonce=3141592653
+capture 1: expected nonce 3141592653, client printed 3141592653, sha256=c6a2c8f5728b8c107f5fd510d82ac4bdfa8930c0f6f54513b68658568cd8ace0: 0 of 32768 pixels differ from the oracle of nonce 3141592653; 32768 differ from the oracle of the wrong nonce 3141592654
+client exit status 0; 2 of 2 frames matched; PASS
+exit status 0 (expected 0)
+ok: radv-sw-noshm has /2 of 2 frames matched; PASS/
+== radv-probe-control
+$ strace -f -qq -e trace=shmget -o /out/radv-probe-control.strace python3 -c import ctypes; c = ctypes.CDLL(None); i = c.shmget(0, 4096, 0o1600); print("shmid", i); c.shmctl(i, 0, None)
+shmid 0
+exit status 0 (expected 0)
+radv-probe-control: 1 shmget calls (expected 1)
+== radv-path-sw
+$ strace -f -qq -e trace=shmget -o /out/radv-path-sw.strace env MESA_VK_WSI_DEBUG=sw timeout 120 python3 /src/present_capture.py /out/radv-path-sw /build/release/vk-nonce-present 1
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1, 5.5 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 0: expected nonce 1, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 0 of 32768 pixels differ from the oracle of nonce 1; 32768 differ from the oracle of the wrong nonce 2
+client exit status 0; 1 of 1 frames matched; PASS
+exit status 0 (expected 0)
+radv-path-sw: 0 shmget calls (expected 0)
+== radv-path-sw-noshm
+$ strace -f -qq -e trace=shmget -o /out/radv-path-sw-noshm.strace env MESA_VK_WSI_DEBUG=sw,noshm timeout 120 python3 /src/present_capture.py /out/radv-path-sw-noshm /build/release/vk-nonce-present 1
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw,noshm
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1, 5.4 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 0: expected nonce 1, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 0 of 32768 pixels differ from the oracle of nonce 1; 32768 differ from the oracle of the wrong nonce 2
+client exit status 0; 1 of 1 frames matched; PASS
+exit status 0 (expected 0)
+radv-path-sw-noshm: 0 shmget calls (expected 0)
+== radv-asan-sw
+$ env MESA_VK_WSI_DEBUG=sw timeout 120 python3 /src/present_capture.py /out/radv-asan-sw /tmp/asan 1 3141592653
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1, 5.5 ms after the GPU finished
+client: PRESENTED nonce=1
+capture 0: expected nonce 1, client printed 1, sha256=e1aac0e5f846d89fd13e82cec3073b22cb86f48281419096eea0e004e97d7c08: 0 of 32768 pixels differ from the oracle of nonce 1; 32768 differ from the oracle of the wrong nonce 2
+vk-nonce-present: the window shows the image of nonce 3141592653, 5.8 ms after the GPU finished
+client: PRESENTED nonce=3141592653
+capture 1: expected nonce 3141592653, client printed 3141592653, sha256=c6a2c8f5728b8c107f5fd510d82ac4bdfa8930c0f6f54513b68658568cd8ace0: 0 of 32768 pixels differ from the oracle of nonce 3141592653; 32768 differ from the oracle of the wrong nonce 3141592654
+client exit status 0; 2 of 2 frames matched; PASS
+exit status 0 (expected 0)
+ok: radv-asan-sw has /2 of 2 frames matched; PASS/
+ok: radv-asan-sw lacks /ERROR: AddressSanitizer|runtime error/
+== prefix-radv-sw
+$ env MESA_VK_WSI_DEBUG=sw timeout 120 python3 /src/present_capture.py /out/prefix-radv-sw /prefix/vk-nonce-present 1 3141592653
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the X server did not confirm the frame of nonce 1 within 10 s: VK_TIMEOUT (2)
+client exit status 5; 0 of 2 frames matched; FAIL
+exit status 1 (expected 1)
+ok: prefix-radv-sw has /did not confirm the frame of nonce 1 within 10 s: VK_TIMEOUT/
+== prefix-radv-sw-noshm
+$ env MESA_VK_WSI_DEBUG=sw,noshm timeout 120 python3 /src/present_capture.py /out/prefix-radv-sw-noshm /prefix/vk-nonce-present 1 3141592653
+vk-nonce-present: device 0: "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw,noshm
+client: DEVICE name="AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+client: DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+client: WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the X server did not confirm the frame of nonce 1 within 10 s: VK_TIMEOUT (2)
+client exit status 5; 0 of 2 frames matched; FAIL
+exit status 1 (expected 1)
+ok: prefix-radv-sw-noshm has /did not confirm the frame of nonce 1 within 10 s: VK_TIMEOUT/
+PRESENT_CHECKS_PASS gpu
+EXIT=0 2026-12-09T08:41:26Z

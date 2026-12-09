@@ -1,0 +1,13 @@
+COMMAND: podman run --rm --name lending-guest-r2-build-M5-event-count-timer --network=none --cpus 2 --memory 2g -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/trees/M5-event-count-timer/src:/src:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/client/src/tests:/tests:ro -v /srv/qubes-lab/runs/lending.QfgOPc8i/guest/work/r2/build/M5-event-count-timer:/build localhost/lending-guest-clientbuild:f44 bash /tests/r2-build.sh client (cwd /srv/qubes-lab/runs/lending.QfgOPc8i/guest, start 2026-12-09T08:43:08Z)
+make: Entering directory '/build/release'
+glslangValidator -V --target-env vulkan1.2 --vn nonce_vert_spv -o nonce.vert.h nonce.vert
+nonce.vert
+glslangValidator -V --target-env vulkan1.2 --vn nonce_frag_spv -o nonce.frag.h nonce.frag
+nonce.frag
+cc -std=c11 -Wall -Wextra -Werror -O2 -g  -o vk-nonce-present vk-nonce-present.c \
+	 -lvulkan -lxcb
+make: Leaving directory '/build/release'
+8d151d0bcbac95f03e020c50f89eb2ff3208e81bbc8a4a8f97ae321781e7d721  /build/release/vk-nonce-present
+readelf: Warning: Gap in build notes detected from 0x402eb7 to 0x402ec4
+    Build ID: 181d045a176e758e9dd8bec58724e2728fb4bf52
+EXIT=0 2026-12-09T08:43:09Z

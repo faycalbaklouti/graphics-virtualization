@@ -1,0 +1,9 @@
+# Fedora 44 (the R4.3.2 default template's release) with the rebuilt Mesa RPMs of mesa/ installed by
+# dnf install ./*.rpm, plus Xvfb and the capture tools for src/tests/present-checks.sh:
+#   podman build -v <lane>/mesa:/rpms:ro --build-arg BASE=<Fedora 44 image> -f Containerfile.test .
+ARG BASE
+FROM ${BASE}
+RUN cd /rpms && dnf -y install --setopt=install_weak_deps=False ./*.rpm \
+ && dnf -y install --setopt=install_weak_deps=False xorg-x11-server-Xvfb xdpyinfo xwd netpbm-progs \
+      python3 vulkan-loader vulkan-tools libasan libubsan strace \
+ && dnf clean all
