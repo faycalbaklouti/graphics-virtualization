@@ -1,0 +1,681 @@
+From aa19402c19ffae459443511d28f942688a002b09 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:54:46 +0000
+Subject: [PATCH] xen/privcmd: map memory into a domain the caller controls
+
+An IOREQ server that provides a virtio shared memory region, such as the
+host-visible memory region of a virtio-GPU device, has to map buffers it
+owns (a memfd, or a DMA-BUF exported by a GPU driver) into the guest it
+serves.
+
+Add IOCTL_PRIVCMD_MAP_TO_DOMAIN.  It pins the pages of a memfd range with
+memfd_pin_folios(), or of a DMA-BUF with a static attachment, and maps
+them into the target domain with XENMEM_add_to_physmap_range,
+XENMAPSPACE_gmfn_foreign and DOMID_SELF as the owner.  With
+PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP, the same domain, frame and count, and
+fd and offset 0, or when the file is closed, the pages are removed from
+the domain first and only then unpinned.
+
+The domain can write to the pages, so the memfd or DMA-BUF must be open
+for writing, and a memfd must not carry F_SEAL_WRITE or
+F_SEAL_FUTURE_WRITE.  Like a shared writable mmap(), a mapped memfd holds
+mapping_map_writable(), so F_SEAL_WRITE cannot be added while the domain
+can write to it.
+
+A map that fails part way removes only the pages that it mapped itself,
+as Xen reports them per page, and leaves alone whatever another mapping
+put at the other frames.  If Xen fails to remove a page for any reason
+other than the page or the domain being gone, the unmap fails with
+-EBUSY, and the pages stay pinned and on the file's list: the next unmap
+of the range, or the release of the file, tries again.  At release, the
+memory of pages that still cannot be removed is leaked rather than
+released while the domain may still reach it, and the module stays
+loaded, since a leaked DMA-BUF attachment refers to its device.  A
+range stays listed while it is being unmapped, so a concurrent map of
+an overlapping range,
+or unmap of the same range, fails with -EBUSY.
+
+IOCTL_PRIVCMD_RESTRICT fails with -EBUSY while the file has pages mapped
+into another domain, because a restricted file could not unmap them, and
+a map checks the restriction again under the lock that
+IOCTL_PRIVCMD_RESTRICT takes.
+
+This needs a hypervisor that accepts DOMID_SELF for
+XENMAPSPACE_gmfn_foreign.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ drivers/xen/Kconfig        |   1 +
+ drivers/xen/privcmd.c      | 467 ++++++++++++++++++++++++++++++++++++-
+ include/uapi/xen/privcmd.h |  35 +++
+ 3 files changed, 497 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/xen/Kconfig b/drivers/xen/Kconfig
+index f9a35ed..af5f060 100644
+--- a/drivers/xen/Kconfig
++++ b/drivers/xen/Kconfig
+@@ -263,6 +263,7 @@ config XEN_PRIVCMD
+ 	tristate "Xen hypercall passthrough driver"
+ 	depends on XEN
+ 	default m
++	select DMA_SHARED_BUFFER
+ 	help
+ 	  The hypercall passthrough driver allows privileged user programs to
+ 	  perform Xen hypercalls. This driver is normally required for systems
+diff --git a/drivers/xen/privcmd.c b/drivers/xen/privcmd.c
+index f37d8d2..90eb0f7 100644
+--- a/drivers/xen/privcmd.c
++++ b/drivers/xen/privcmd.c
+@@ -35,6 +35,14 @@
+ #include <linux/security.h>
+ #include <linux/virtio_mmio.h>
+ #include <linux/wait.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-direct.h>
++#include <linux/swiotlb.h>
++#include <linux/bitmap.h>
++#include <linux/fcntl.h>
++#include <linux/hugetlb.h>
++#include <linux/overflow.h>
++#include <linux/shmem_fs.h>
+ 
+ #include <asm/xen/hypervisor.h>
+ #include <asm/xen/hypercall.h>
+@@ -59,6 +67,7 @@
+ 
+ MODULE_DESCRIPTION("Xen hypercall passthrough driver");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("DMA_BUF");
+ 
+ #define PRIV_VMA_LOCKED ((void *)1)
+ 
+@@ -80,6 +89,31 @@ MODULE_PARM_DESC(unrestricted,
+ 
+ struct privcmd_data {
+ 	domid_t domid;
++	/* Pages mapped into other domains with IOCTL_PRIVCMD_MAP_TO_DOMAIN */
++	struct mutex domain_maps_lock;
++	struct list_head domain_maps;
++};
++
++/*
++ * Pages of a memfd or DMA-BUF that this file mapped into another domain with
++ * IOCTL_PRIVCMD_MAP_TO_DOMAIN.  They stay pinned until they are unmapped from
++ * that domain again, so the domain never sees memory that was given back.
++ */
++struct privcmd_domain_map {
++	struct list_head node;
++	domid_t dom;
++	/* An unmap is in progress; the map stays listed until it ends */
++	bool unmapping;
++	xen_pfn_t gfn;
++	unsigned long num;
++	/* The memfd, held writable as by a shared writable mmap() */
++	struct file *memfd;
++	struct folio **folios;
++	unsigned long nr_folios;
++	struct dma_buf_attachment *attach;
++	struct sg_table *sgt;
++	/* Pages that may still be mapped in dom */
++	unsigned long mapped[];
+ };
+ 
+ /* DOMID_INVALID implies no restriction */
+@@ -732,18 +766,30 @@ out:
+ static long privcmd_ioctl_restrict(struct file *file, void __user *udata)
+ {
+ 	struct privcmd_data *data = file->private_data;
++	struct privcmd_domain_map *map;
+ 	domid_t dom;
++	long rc = 0;
+ 
+ 	if (copy_from_user(&dom, udata, sizeof(dom)))
+ 		return -EFAULT;
+ 
++	mutex_lock(&data->domain_maps_lock);
+ 	/* Set restriction to the specified domain, or check it matches */
+-	if (data->domid == DOMID_INVALID)
+-		data->domid = dom;
+-	else if (data->domid != dom)
+-		return -EINVAL;
+-
+-	return 0;
++	if (data->domid == DOMID_INVALID) {
++		/* A restricted file could not unmap pages in other domains. */
++		list_for_each_entry(map, &data->domain_maps, node) {
++			if (map->dom != dom) {
++				rc = -EBUSY;
++				goto out;
++			}
++		}
++		WRITE_ONCE(data->domid, dom);
++	} else if (data->domid != dom) {
++		rc = -EINVAL;
++	}
++out:
++	mutex_unlock(&data->domain_maps_lock);
++	return rc;
+ }
+ 
+ static long privcmd_ioctl_mmap_resource(struct file *file,
+@@ -1521,6 +1567,386 @@ static inline void privcmd_ioeventfd_exit(void)
+ }
+ #endif /* CONFIG_XEN_PRIVCMD_EVENTFD */
+ 
++#define PRIVCMD_MAP_TO_DOMAIN_MAX_PAGES (1UL << 18)
++#define PRIVCMD_MAP_TO_DOMAIN_BATCH 64
++
++static struct device *privcmd_dma_dev;
++
++/*
++ * memfd_get_seals() is not exported to modules, so read the seals the way it
++ * does.  A version for upstream would export memfd_get_seals() instead.
++ */
++static int privcmd_memfd_seals(struct file *file)
++{
++	if (shmem_file(file))
++		return READ_ONCE(SHMEM_I(file_inode(file))->seals);
++#ifdef CONFIG_HUGETLBFS
++	if (is_file_hugepages(file))
++		return READ_ONCE(HUGETLBFS_I(file_inode(file))->seals);
++#endif
++	return -EINVAL;
++}
++
++static int privcmd_domain_map_memfd(struct privcmd_domain_map *map,
++				    struct file *file, u64 offset,
++				    xen_ulong_t *frames)
++{
++	unsigned long i = 0, f;
++	pgoff_t first;
++	int seals, rc;
++	long nr;
++
++	seals = privcmd_memfd_seals(file);
++	if (seals < 0)
++		return seals;
++	/* The domain can write to the pages, so the caller must be able to. */
++	if (!(file->f_mode & FMODE_WRITE))
++		return -EACCES;
++	if (seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE))
++		return -EPERM;
++	/* Like a shared writable mmap(), keep F_SEAL_WRITE from being added. */
++	rc = mapping_map_writable(file->f_mapping);
++	if (rc)
++		return rc;
++	map->memfd = file;
++
++	map->folios = kvcalloc(map->num, sizeof(*map->folios), GFP_KERNEL);
++	if (!map->folios)
++		return -ENOMEM;
++
++	nr = memfd_pin_folios(file, offset,
++			      offset + (map->num << PAGE_SHIFT) - 1,
++			      map->folios, map->num, &first);
++	if (nr < 0)
++		return nr;
++	map->nr_folios = nr;
++
++	for (f = 0; f < map->nr_folios && i < map->num; f++) {
++		struct folio *folio = map->folios[f];
++		unsigned long p = f ? 0 : first >> PAGE_SHIFT;
++
++		for (; p < folio_nr_pages(folio) && i < map->num; p++)
++			frames[i++] = pfn_to_gfn(folio_pfn(folio) + p);
++	}
++
++	return i == map->num ? 0 : -EINVAL;
++}
++
++static int privcmd_domain_map_dmabuf(struct privcmd_domain_map *map,
++				     struct dma_buf *dmabuf, u64 offset,
++				     xen_ulong_t *frames)
++{
++	unsigned long first = offset >> PAGE_SHIFT, n = 0, i = 0;
++	struct sg_dma_page_iter iter;
++	struct scatterlist *sg;
++	unsigned int k;
++	int rc;
++
++	if (!privcmd_dma_dev)
++		return -EOPNOTSUPP;
++	/* The domain can write to the buffer, so the caller must be able to. */
++	if (!(dmabuf->file->f_mode & FMODE_WRITE))
++		return -EACCES;
++	if (offset + (map->num << PAGE_SHIFT) > dmabuf->size)
++		return -EINVAL;
++
++	map->attach = dma_buf_attach(dmabuf, privcmd_dma_dev);
++	if (IS_ERR(map->attach)) {
++		rc = PTR_ERR(map->attach);
++		map->attach = NULL;
++		return rc;
++	}
++
++	/* A static attachment keeps the buffer pinned while it is mapped. */
++	map->sgt = dma_buf_map_attachment_unlocked(map->attach,
++						   DMA_BIDIRECTIONAL);
++	if (IS_ERR(map->sgt)) {
++		rc = PTR_ERR(map->sgt);
++		map->sgt = NULL;
++		return rc;
++	}
++
++	/* The frames below are only right if every segment is whole pages. */
++	if (!map->sgt->nents)
++		return -EINVAL;
++	for_each_sgtable_dma_sg(map->sgt, sg, k) {
++		if (!sg_dma_len(sg) || !PAGE_ALIGNED(sg_dma_address(sg)) ||
++		    !PAGE_ALIGNED(sg_dma_len(sg)))
++			return -EINVAL;
++	}
++
++	/* As in gntdev-dmabuf: derive the frames from the DMA addresses. */
++	for_each_sgtable_dma_page(map->sgt, &iter, 0) {
++		dma_addr_t addr = sg_page_iter_dma_address(&iter);
++		unsigned long pfn =
++			bfn_to_pfn(XEN_PFN_DOWN(dma_to_phys(privcmd_dma_dev, addr)));
++
++		if (n++ < first)
++			continue;
++		if (i == map->num)
++			break;
++		/* A bounce buffer or I/O memory is not the buffer's own memory. */
++		if (!pfn_valid(pfn) ||
++		    swiotlb_find_pool(privcmd_dma_dev, PFN_PHYS(pfn)))
++			return -EINVAL;
++		frames[i++] = pfn_to_gfn(pfn);
++	}
++
++	return i == map->num ? 0 : -EINVAL;
++}
++
++/*
++ * Removes the pages of @map that may still be mapped in its domain.  Returns
++ * false if one may still be mapped: then its memory must stay pinned.
++ */
++static bool privcmd_remove_from_domain(struct privcmd_domain_map *map)
++{
++	bool removed = true;
++	unsigned long i;
++
++	for_each_set_bit(i, map->mapped, map->num) {
++		struct xen_remove_from_physmap xrfp = {
++			.domid = map->dom,
++			.gpfn = map->gfn + i,
++		};
++		int rc = HYPERVISOR_memory_op(XENMEM_remove_from_physmap, &xrfp);
++
++		/*
++		 * -ENOENT: nothing is mapped there.
++		 * -EILSEQ: the frame there changed after Xen looked it up.
++		 * Xen never replaces a foreign frame in place, so ours had
++		 * been removed before; the domain can remove it itself.
++		 * -ESRCH: the domain is gone, and Xen dropped its foreign
++		 * mappings when it was destroyed.
++		 */
++		if (!rc || rc == -ENOENT || rc == -EILSEQ || rc == -ESRCH) {
++			__clear_bit(i, map->mapped);
++		} else {
++			pr_err_ratelimited("cannot unmap gfn %#llx from d%u: %d\n",
++					   (unsigned long long)(map->gfn + i),
++					   map->dom, rc);
++			removed = false;
++		}
++		cond_resched();
++	}
++
++	return removed;
++}
++
++/*
++ * Maps @frames into the domain of @map and marks each page that Xen mapped,
++ * so that a failure can be undone by removing exactly those pages.
++ */
++static int privcmd_add_to_domain(struct privcmd_domain_map *map,
++				 xen_ulong_t *frames)
++{
++	xen_pfn_t gpfns[PRIVCMD_MAP_TO_DOMAIN_BATCH];
++	int errs[PRIVCMD_MAP_TO_DOMAIN_BATCH];
++	unsigned long done = 0;
++	int rc = 0;
++
++	while (!rc && done < map->num) {
++		unsigned int n = min_t(unsigned long, map->num - done,
++				       PRIVCMD_MAP_TO_DOMAIN_BATCH), k;
++		struct xen_add_to_physmap_range xatp = {
++			.domid = map->dom,
++			.space = XENMAPSPACE_gmfn_foreign,
++			.size = n,
++			.foreign_domid = DOMID_SELF,
++		};
++
++		for (k = 0; k < n; k++) {
++			gpfns[k] = map->gfn + done + k;
++			/* Xen sets 0 or an error for each page it gets to */
++			errs[k] = 1;
++		}
++		set_xen_guest_handle(xatp.idxs, frames + done);
++		set_xen_guest_handle(xatp.gpfns, gpfns);
++		set_xen_guest_handle(xatp.errs, errs);
++
++		rc = HYPERVISOR_memory_op(XENMEM_add_to_physmap_range, &xatp);
++		for (k = 0; k < n; k++) {
++			if (!errs[k])
++				__set_bit(done + k, map->mapped);
++			else if (!rc)
++				rc = errs[k];
++		}
++		done += n;
++		cond_resched();
++	}
++
++	return rc;
++}
++
++static void privcmd_domain_map_free(struct privcmd_domain_map *map)
++{
++	if (map->sgt)
++		dma_buf_unmap_attachment_unlocked(map->attach, map->sgt,
++						  DMA_BIDIRECTIONAL);
++	if (map->attach) {
++		struct dma_buf *dmabuf = map->attach->dmabuf;
++
++		dma_buf_detach(dmabuf, map->attach);
++		dma_buf_put(dmabuf);
++	}
++	if (map->nr_folios)
++		unpin_folios(map->folios, map->nr_folios);
++	kvfree(map->folios);
++	if (map->memfd) {
++		mapping_unmap_writable(map->memfd->f_mapping);
++		fput(map->memfd);
++	}
++	kvfree(map);
++}
++
++static long privcmd_unmap_from_domain(struct privcmd_data *data, domid_t dom,
++				      xen_pfn_t gfn, unsigned long num)
++{
++	struct privcmd_domain_map *map = NULL, *pos;
++	bool removed;
++
++	mutex_lock(&data->domain_maps_lock);
++	list_for_each_entry(pos, &data->domain_maps, node) {
++		if (pos->dom == dom && pos->gfn == gfn && pos->num == num) {
++			map = pos;
++			break;
++		}
++	}
++	if (!map || map->unmapping) {
++		mutex_unlock(&data->domain_maps_lock);
++		return map ? -EBUSY : -ENOENT;
++	}
++	/* Stay listed, so that a map of these gfns fails meanwhile. */
++	map->unmapping = true;
++	mutex_unlock(&data->domain_maps_lock);
++
++	removed = privcmd_remove_from_domain(map);
++
++	mutex_lock(&data->domain_maps_lock);
++	map->unmapping = false;
++	/* If a page may still be mapped, keep the map for another try. */
++	if (removed)
++		list_del(&map->node);
++	mutex_unlock(&data->domain_maps_lock);
++
++	if (!removed)
++		return -EBUSY;
++	privcmd_domain_map_free(map);
++	return 0;
++}
++
++static long privcmd_ioctl_map_to_domain(struct file *file, void __user *udata)
++{
++	struct privcmd_data *data = file->private_data;
++	struct privcmd_domain_map *map, *pos;
++	struct privcmd_map_to_domain kdata;
++	xen_ulong_t *frames = NULL;
++	struct dma_buf *dmabuf;
++	xen_pfn_t gfn_end;
++	domid_t domid;
++	loff_t end;
++	long rc;
++
++	if (PAGE_SIZE != XEN_PAGE_SIZE)
++		return -EOPNOTSUPP;
++
++	if (copy_from_user(&kdata, udata, sizeof(kdata)))
++		return -EFAULT;
++
++	if (kdata.flags & ~PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP ||
++	    memchr_inv(kdata.pad, 0, sizeof(kdata.pad)))
++		return -EINVAL;
++
++	/* If restriction is in place, check the domid matches */
++	domid = READ_ONCE(data->domid);
++	if (domid != DOMID_INVALID && domid != kdata.dom)
++		return -EPERM;
++
++	/* The frames must fit xen_pfn_t, also where that is 32 bits wide. */
++	if (!kdata.num || kdata.num > PRIVCMD_MAP_TO_DOMAIN_MAX_PAGES ||
++	    check_add_overflow(kdata.gfn, kdata.num, &gfn_end))
++		return -EINVAL;
++
++	if (kdata.flags & PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP) {
++		if (kdata.fd || kdata.offset)
++			return -EINVAL;
++		return privcmd_unmap_from_domain(data, kdata.dom, kdata.gfn,
++						 kdata.num);
++	}
++
++	/* The byte range must fit loff_t, which memfd_pin_folios() takes. */
++	if (!PAGE_ALIGNED(kdata.offset) ||
++	    check_add_overflow(kdata.offset, kdata.num << PAGE_SHIFT, &end))
++		return -EINVAL;
++
++	map = kvzalloc(struct_size(map, mapped, BITS_TO_LONGS(kdata.num)), GFP_KERNEL);
++	frames = kvcalloc(kdata.num, sizeof(*frames), GFP_KERNEL);
++	if (!map || !frames) {
++		kvfree(map);
++		kvfree(frames);
++		return -ENOMEM;
++	}
++	map->dom = kdata.dom;
++	map->gfn = kdata.gfn;
++	map->num = kdata.num;
++
++	dmabuf = dma_buf_get(kdata.fd);
++	if (!IS_ERR(dmabuf)) {
++		rc = privcmd_domain_map_dmabuf(map, dmabuf, kdata.offset, frames);
++		if (!map->attach)
++			dma_buf_put(dmabuf);
++	} else if (PTR_ERR(dmabuf) == -EINVAL) {
++		struct file *memfd = fget(kdata.fd);
++
++		rc = -EBADF;
++		if (memfd) {
++			rc = privcmd_domain_map_memfd(map, memfd, kdata.offset,
++						      frames);
++			if (!map->memfd)
++				fput(memfd);
++		}
++	} else {
++		rc = PTR_ERR(dmabuf);
++	}
++	if (rc)
++		goto out_free;
++
++	mutex_lock(&data->domain_maps_lock);
++	/* IOCTL_PRIVCMD_RESTRICT may have run since the check above. */
++	if (data->domid != DOMID_INVALID && data->domid != map->dom) {
++		rc = -EPERM;
++		goto out_unlock;
++	}
++	list_for_each_entry(pos, &data->domain_maps, node) {
++		if (pos->dom == map->dom && pos->gfn < map->gfn + map->num &&
++		    map->gfn < pos->gfn + pos->num) {
++			rc = -EBUSY;
++			goto out_unlock;
++		}
++	}
++
++	rc = privcmd_add_to_domain(map, frames);
++	/*
++	 * On failure, remove the pages that this call mapped.  If that
++	 * fails too, keep the map like a failed unmap does, so that an
++	 * unmap or the release of the file can retry.
++	 */
++	if (rc && privcmd_remove_from_domain(map))
++		goto out_unlock;
++	list_add(&map->node, &data->domain_maps);
++	mutex_unlock(&data->domain_maps_lock);
++	kvfree(frames);
++
++	return rc;
++
++out_unlock:
++	mutex_unlock(&data->domain_maps_lock);
++out_free:
++	kvfree(frames);
++	privcmd_domain_map_free(map);
++	return rc;
++}
++
+ static long privcmd_ioctl(struct file *file,
+ 			  unsigned int cmd, unsigned long data)
+ {
+@@ -1568,6 +1994,10 @@ static long privcmd_ioctl(struct file *file,
+ 		ret = privcmd_ioctl_pcidev_get_gsi(file, udata);
+ 		break;
+ 
++	case IOCTL_PRIVCMD_MAP_TO_DOMAIN:
++		ret = privcmd_ioctl_map_to_domain(file, udata);
++		break;
++
+ 	default:
+ 		break;
+ 	}
+@@ -1587,6 +2017,8 @@ static int privcmd_open(struct inode *ino, struct file *file)
+ 		return -ENOMEM;
+ 
+ 	data->domid = target_domain;
++	mutex_init(&data->domain_maps_lock);
++	INIT_LIST_HEAD(&data->domain_maps);
+ 
+ 	file->private_data = data;
+ 	return 0;
+@@ -1595,7 +2027,22 @@ static int privcmd_open(struct inode *ino, struct file *file)
+ static int privcmd_release(struct inode *ino, struct file *file)
+ {
+ 	struct privcmd_data *data = file->private_data;
++	struct privcmd_domain_map *map, *tmp;
+ 
++	list_for_each_entry_safe(map, tmp, &data->domain_maps, node) {
++		list_del(&map->node);
++		if (privcmd_remove_from_domain(map)) {
++			privcmd_domain_map_free(map);
++		} else {
++			/*
++			 * A leaked DMA-BUF attachment refers to privcmd's
++			 * device, so the module must stay loaded.
++			 */
++			__module_get(THIS_MODULE);
++			pr_err_ratelimited("leaking %lu pages still mapped in d%u\n",
++					   map->num, map->dom);
++		}
++	}
+ 	kfree(data);
+ 	return 0;
+ }
+@@ -1748,6 +2195,12 @@ static int __init privcmd_init(void)
+ 		return err;
+ 	}
+ 
++	if (!dma_coerce_mask_and_coherent(privcmd_dev.this_device,
++					  DMA_BIT_MASK(64)))
++		privcmd_dma_dev = privcmd_dev.this_device;
++	else
++		pr_warn("no DMA mask, cannot map DMA-BUFs to domains\n");
++
+ 	err = misc_register(&xen_privcmdbuf_dev);
+ 	if (err != 0) {
+ 		pr_err("Could not register Xen hypercall-buf device\n");
+@@ -1765,6 +2218,7 @@ static int __init privcmd_init(void)
+ err_irqfd:
+ 	misc_deregister(&xen_privcmdbuf_dev);
+ err_privcmdbuf:
++	privcmd_dma_dev = NULL;
+ 	misc_deregister(&privcmd_dev);
+ 	return err;
+ }
+@@ -1776,6 +2230,7 @@ static void __exit privcmd_exit(void)
+ 
+ 	privcmd_ioeventfd_exit();
+ 	privcmd_irqfd_exit();
++	privcmd_dma_dev = NULL;
+ 	misc_deregister(&privcmd_dev);
+ 	misc_deregister(&xen_privcmdbuf_dev);
+ }
+diff --git a/include/uapi/xen/privcmd.h b/include/uapi/xen/privcmd.h
+index 8e2c8fd..576d1b8 100644
+--- a/include/uapi/xen/privcmd.h
++++ b/include/uapi/xen/privcmd.h
+@@ -131,6 +131,19 @@ struct privcmd_pcidev_get_gsi {
+ 	__u32 gsi;
+ };
+ 
++/* For privcmd_map_to_domain::flags */
++#define PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP (1 << 0)
++
++struct privcmd_map_to_domain {
++	__u64 offset;	/* Byte offset into fd, page aligned; 0 to unmap */
++	__u64 num;	/* Number of pages */
++	__u64 gfn;	/* First frame in dom where the pages appear */
++	__u32 fd;	/* memfd or DMA-BUF, open for writing; 0 to unmap */
++	__u32 flags;
++	domid_t dom;
++	__u8 pad[6];
++};
++
+ /*
+  * @cmd: IOCTL_PRIVCMD_HYPERCALL
+  * @arg: &privcmd_hypercall_t
+@@ -143,6 +156,26 @@ struct privcmd_pcidev_get_gsi {
+  * returned and errno is set to EINVAL, EFAULT etc.  As an exception,
+  * if the operation was otherwise successful but any frame failed with
+  * -ENOENT, then -1 is returned and errno is set to ENOENT.
++ *
++ * @cmd: IOCTL_PRIVCMD_MAP_TO_DOMAIN
++ * @arg: &struct privcmd_map_to_domain
++ * Return: 0 on success.  Maps @num pages of @fd, starting at @offset, into
++ * domain @dom at @gfn and keeps them pinned until they are unmapped again,
++ * with PRIVCMD_MAP_TO_DOMAIN_FLAG_UNMAP and the same @dom, @gfn and @num, or
++ * until the file is closed.  @dom sees them as foreign frames and can write
++ * to them, so @fd must be open for writing (EACCES), and a memfd must not be
++ * sealed with F_SEAL_WRITE or F_SEAL_FUTURE_WRITE (EPERM).  While a memfd is
++ * mapped, F_SEAL_WRITE cannot be added to it.  Truncating the memfd or
++ * punching a hole into it does not unmap the pages: @dom keeps the pinned
++ * pages, which the file then no longer contains.
++ * An unmap needs @fd and @offset 0 (EINVAL).  If Xen cannot remove a page, the
++ * unmap fails with EBUSY and the pages stay pinned until an unmap of the same
++ * range or the closing of the file removes them.  A map that fails part way
++ * removes the pages that it mapped; if that fails too, they stay pinned the
++ * same way.  Map and unmap fail with EOPNOTSUPP if PAGE_SIZE is not
++ * XEN_PAGE_SIZE.
++ * IOCTL_PRIVCMD_RESTRICT fails with EBUSY while the file has pages mapped into
++ * a domain other than the one that it restricts the file to.
+  */
+ #define IOCTL_PRIVCMD_HYPERCALL					\
+ 	_IOC(_IOC_NONE, 'P', 0, sizeof(struct privcmd_hypercall))
+@@ -164,5 +197,7 @@ struct privcmd_pcidev_get_gsi {
+ 	_IOW('P', 9, struct privcmd_ioeventfd)
+ #define IOCTL_PRIVCMD_PCIDEV_GET_GSI				\
+ 	_IOC(_IOC_NONE, 'P', 10, sizeof(struct privcmd_pcidev_get_gsi))
++#define IOCTL_PRIVCMD_MAP_TO_DOMAIN				\
++	_IOW('P', 11, struct privcmd_map_to_domain)
+ 
+ #endif /* __LINUX_PUBLIC_PRIVCMD_H__ */
+-- 
+2.47.3
+
