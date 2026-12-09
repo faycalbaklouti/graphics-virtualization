@@ -1,7 +1,7 @@
-From bfc4a255923389ac3c785f4b55a3952994ded5b3 Mon Sep 17 00:00:00 2001
+From 5a8b5d469ddec32b190877a753376ea7bdcfe749 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 07:54:06 +0000
-Subject: [PATCH 1/2] xen/gntdev: add ioctl to restrict a file to one domain
+Subject: [PATCH 2/3] xen/gntdev: add ioctl to restrict a file to one domain
 
 A process that holds a /dev/xen/gntdev file descriptor can map, copy
 and convert grant references of every domain that grants pages to its
@@ -136,7 +136,7 @@ index 80fc91dc8..22279d6f8 100644
  					   priv->dma_dev, op.fd,
  					   op.count, op.domid);
 diff --git a/drivers/xen/gntdev.c b/drivers/xen/gntdev.c
-index 385ba47d0..8847e7d1c 100644
+index c1bbcc2e8..2a353a3a7 100644
 --- a/drivers/xen/gntdev.c
 +++ b/drivers/xen/gntdev.c
 @@ -590,6 +590,9 @@ static int gntdev_open(struct inode *inode, struct file *flip)
@@ -263,7 +263,7 @@ index 385ba47d0..8847e7d1c 100644
  	mutex_lock(&priv->batch_lock);
  	if (!priv->batch) {
  		batch = kmalloc_obj(*batch);
-@@ -995,7 +1061,8 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+@@ -996,7 +1062,8 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
  			goto out;
  		}
  
@@ -273,7 +273,7 @@ index 385ba47d0..8847e7d1c 100644
  		if (ret < 0) {
  			gntdev_put_pages(batch);
  			goto out;
-@@ -1015,12 +1082,40 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+@@ -1016,12 +1083,40 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
  	return ret;
  }
  
@@ -318,7 +318,7 @@ index 385ba47d0..8847e7d1c 100644
  	switch (cmd) {
  	case IOCTL_GNTDEV_MAP_GRANT_REF:
  		return gntdev_ioctl_map_grant_ref(priv, ptr);
-@@ -1059,6 +1154,57 @@ static long gntdev_ioctl(struct file *flip,
+@@ -1060,6 +1155,57 @@ static long gntdev_ioctl(struct file *flip,
  	return 0;
  }
  

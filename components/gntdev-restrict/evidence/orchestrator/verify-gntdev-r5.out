@@ -1,0 +1,24 @@
+patch SUMS: 3 OK, 0 not OK, 3 patches
+patches-round4 kept: 2
+gntdev-restrict=8b843308a196 r4=af3d1158edb3
+AM_OK
+trees EQUAL
+lane dirty entries: 0
+Fixes: d6bbc2ff68fd ("xen/gntdev.c: Convert get_user_pages*() to pin_user_pages*()")
+Cc: stable@vger.kernel.org
+kunit plain rc=0
+[14:48:51] Testing complete. Ran 17 tests: passed: 17
+   console problem lines: 0
+kunit slab_debug=P rc=0
+[14:49:07] Testing complete. Ran 17 tests: passed: 17
+   console problem lines: 0
+== mutant no-writeable-init: 0+/1- drivers/xen/gntdev.c
+   kunit slab_debug=P rc=1 (want non-zero)
+   [14:49:25] [FAILED] gntdev_test_copy_killed
+   [14:49:25] ============ [FAILED] xen_gntdev_restrict_ioctl ============
+   [14:49:25] Testing complete. Ran 17 tests: passed: 16, failed: 1
+   UBSAN: invalid-load in /o/linux/drivers/xen/gntdev.c:858:66
+   load of value 107 is not a valid value for type '_Bool'
+restored, dirty entries: 0
+VERIFY_GNTDEV_R5_DONE
+# exit=0

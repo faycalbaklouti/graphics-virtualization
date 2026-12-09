@@ -1,0 +1,89 @@
+$ cd /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4 && ./tools/testing/kunit/kunit.py run --arch=x86_64 --kunitconfig=drivers/xen --jobs=6 --timeout=300 --build_dir=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r5-kunit-r4 --kernel_args slab_debug=P 
+# tree: /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4 af3d1158edb32ed7e42a9acdcc57fd1c6d3bd46e, 0 modified files
+[13:52:14] Configuring KUnit Kernel ...
+Generating .config ...
+Populating config with:
+$ make ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r5-kunit-r4 olddefconfig
+[13:52:17] Building KUnit Kernel ...
+Populating config with:
+$ make ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r5-kunit-r4 olddefconfig
+Building with:
+$ make all compile_commands.json scripts_gdb ARCH=x86_64 O=/srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r5-kunit-r4 --jobs=6
+[13:54:30] Starting KUnit Kernel (1/1)...
+[13:54:30] ============================================================
+Running tests with:
+$ qemu-system-x86_64 -nodefaults -m 1024 -kernel /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/build/r5-kunit-r4/arch/x86/boot/bzImage -append 'slab_debug=P kunit.enable=1 console=ttyS0 kunit_shutdown=reboot' -no-reboot -nographic -accel kvm -accel hvf -accel tcg -serial stdio -bios qboot.rom
+[13:54:31] ========== xen_gntdev_restrict_check (2 subtests) ==========
+[13:54:31] [PASSED] gntdev_test_domid_allowed
+[13:54:31] [PASSED] gntdev_test_copy_seg_allowed
+[13:54:31] ============ [PASSED] xen_gntdev_restrict_check ============
+[13:54:31] ========= xen_gntdev_restrict_ioctl (15 subtests) ==========
+[13:54:31] [PASSED] gntdev_test_restrict_once
+[13:54:31] [PASSED] gntdev_test_restrict_invalid
+[13:54:31] [PASSED] gntdev_test_map_restricted
+[13:54:31] [PASSED] gntdev_test_map_unrestricted
+[13:54:31] [PASSED] gntdev_test_restrict_waits
+[13:54:31] [PASSED] gntdev_test_locked_requests
+[13:54:31] [PASSED] gntdev_test_unlocked_requests
+[13:54:31] [PASSED] gntdev_test_copy_restricted
+[13:54:31] [PASSED] gntdev_test_copy_unrestricted
+[13:54:31] [PASSED] gntdev_test_copy_seg_recheck
+[13:54:31] ------------[ cut here ]------------
+[13:54:31] UBSAN: invalid-load in /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4/drivers/xen/gntdev.c:858:2
+[13:54:31]     # gntdev_test_copy_killed: lib/ubsan.c:228: invalid-load in /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4/drivers/xen/gntdev.c
+[13:54:31] load of value 107 is not a valid value for type '_Bool'
+[13:54:31] CPU: 0 UID: 0 PID: 66 Comm: kunit_try_catch Tainted: G                 N  7.4.0-rc6-gaf3d1158edb3 #1 PREEMPT(lazy)
+[13:54:31] Tainted: [N]=TEST
+[13:54:31] Hardware name: QEMU Standard PC (i440FX + PIIX, 1996), BIOS 0.1 11/11/2019
+[13:54:31] Call Trace:
+[13:54:31]  <TASK>
+[13:54:31]  dump_stack_lvl+0x46/0x70
+[13:54:31]  ubsan_epilogue+0x5/0x2a
+[13:54:31]  __ubsan_handle_load_invalid_value.cold+0x64/0x72
+[13:54:31]  gntdev_ioctl_grant_copy.cold+0x13/0x30
+[13:54:31]  ? __pfx_gntdev_ioctl_grant_copy+0x10/0x10
+[13:54:31]  ? __pfx_kernel_sigaction+0x10/0x10
+[13:54:31]  ? gntdev_test_copy_killed+0x3bc/0xac0
+[13:54:31]  ? lock_release+0xe5/0x2e0
+[13:54:31]  ? lockdep_hardirqs_on_prepare+0xec/0x190
+[13:54:31]  gntdev_test_copy_killed+0x5be/0xac0
+[13:54:31]  ? __pfx_gntdev_test_copy_killed+0x10/0x10
+[13:54:31]  ? lock_acquire+0x119/0x2f0
+[13:54:31]  ? ktime_get_ts64+0x36/0x2d0
+[13:54:31]  ? find_held_lock+0x2b/0x80
+[13:54:31]  ? trace_hardirqs_on+0x17/0x140
+[13:54:31]  ? seqcount_lockdep_reader_access.constprop.0+0x82/0x90
+[13:54:31]  ? kvm_clock_get_cycles+0x17/0x30
+[13:54:31]  ? ktime_get_ts64+0x21b/0x2d0
+[13:54:31]  kunit_try_run_case+0x1b8/0x2f0
+[13:54:31]  ? __pfx_kunit_try_run_case+0x10/0x10
+[13:54:31]  ? __kthread_parkme+0x8c/0x2d0
+[13:54:31]  ? lockdep_hardirqs_on_prepare+0xec/0x190
+[13:54:31]  ? trace_hardirqs_on+0x17/0x140
+[13:54:31]  ? __pfx_kunit_generic_run_threadfn_adapter+0x10/0x10
+[13:54:31]  ? __pfx_kunit_generic_run_threadfn_adapter+0x10/0x10
+[13:54:31]  kunit_generic_run_threadfn_adapter+0x80/0xf0
+[13:54:31]  kthread+0x3a7/0x540
+[13:54:31]  ? __pfx_kthread+0x10/0x10
+[13:54:31]  ret_from_fork+0x4ce/0x9b0
+[13:54:31]  ? __pfx_ret_from_fork+0x10/0x10
+[13:54:31]  ? __switch_to+0x70d/0xb60
+[13:54:31]  ? __pfx_kthread+0x10/0x10
+[13:54:31]  ret_from_fork_asm+0x19/0x30
+[13:54:31]  </TASK>
+[13:54:31] ---[ end trace ]---
+[13:54:31] [FAILED] gntdev_test_copy_killed
+[13:54:31] [PASSED] gntdev_test_notify_restricted
+[13:54:31] [PASSED] gntdev_test_notify_unrestricted
+[13:54:31] [PASSED] gntdev_test_dmabuf_exp
+[13:54:31] [PASSED] gntdev_test_dmabuf_imp
+[13:54:31]     # module: xen_gntdev
+[13:54:31] # xen_gntdev_restrict_ioctl: pass:14 fail:1 skip:0 total:15
+[13:54:31] # Totals: pass:14 fail:1 skip:0 total:15
+[13:54:31] ============ [FAILED] xen_gntdev_restrict_ioctl ============
+[13:54:31] ============================================================
+[13:54:31] Testing complete. Ran 17 tests: passed: 16, failed: 1
+[13:54:32] Elapsed time: 138.082s total, 3.222s configuring, 133.129s building, 1.314s running
+
+exit_status=1
+# bzImage sha256: ea91de09c4e7bda9989a835b5ac667885125c314a47f7132b5c7b4109485c4e9

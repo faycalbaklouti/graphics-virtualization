@@ -1,0 +1,281 @@
+Linux version 7.4.0-rc6-gaf3d1158edb3 (debian@27e678c666c3) (gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3), GNU ld version 2.46.1-1.fc44) #1 PREEMPT_DYNAMIC Wed Dec  9 13:54:24 UTC 2026
+Command line: slab_debug=P kunit.enable=1 console=ttyS0 kunit_shutdown=reboot
+BIOS-provided physical RAM map:
+BIOS-e820: [mem 0x0000000000000000-0x000000000009fbff]  System RAM
+BIOS-e820: [mem 0x000000000009fc00-0x000000000009ffff]  device reserved
+BIOS-e820: [gap 0x00000000000a0000-0x00000000000cffff]
+BIOS-e820: [mem 0x00000000000d0000-0x00000000000effff]  ACPI NVS
+BIOS-e820: [mem 0x00000000000f0000-0x00000000000fffff]  device reserved
+BIOS-e820: [mem 0x0000000000100000-0x000000003fffffff]  System RAM
+BIOS-e820: [gap 0x0000000040000000-0x00000000feffbfff]
+BIOS-e820: [mem 0x00000000feffc000-0x00000000feffffff]  device reserved
+BIOS-e820: [gap 0x00000000ff000000-0x000000fcffffffff]
+BIOS-e820: [mem 0x000000fd00000000-0x000000ffffffffff]  device reserved
+NX (Execute Disable) protection: active
+APIC: Static calls initialized
+DMI: SMBIOS 2.8 present.
+DMI: QEMU Standard PC (i440FX + PIIX, 1996), BIOS 0.1 11/11/2019
+DMI: Memory slots populated: 1/1
+Hypervisor detected: KVM
+last_pfn = 0x40000 max_arch_pfn = 0x400000000
+kvm-clock: Using msrs 4b564d01 and 4b564d00
+kvm-clock: using sched offset of 236724707 cycles
+clocksource: kvm-clock: mask: 0xffffffffffffffff max_cycles: 0x1cd42e4dffb, max_idle_ns: 881590591483 ns
+tsc: Detected 3792.892 MHz processor
+last_pfn = 0x40000 max_arch_pfn = 0x400000000
+MTRRs disabled by BIOS
+x86/PAT: Configuration [0-7]: WB  WC  UC- UC  WB  WP  UC- WT  
+found SMP MP-table at [mem 0x0009fc00-0x0009fc0f]
+ACPI: Early table checksum verification disabled
+ACPI: RSDP 0x00000000000F5E20 000014 (v00 BOCHS )
+ACPI: RSDT 0x00000000000D2306 000034 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: FACP 0x00000000000D21BA 000074 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: DSDT 0x00000000000D0040 00217A (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: FACS 0x00000000000D0000 000040
+ACPI: APIC 0x00000000000D222E 000078 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: HPET 0x00000000000D22A6 000038 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: WAET 0x00000000000D22DE 000028 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: Reserving FACP table memory at [mem 0xd21ba-0xd222d]
+ACPI: Reserving DSDT table memory at [mem 0xd0040-0xd21b9]
+ACPI: Reserving FACS table memory at [mem 0xd0000-0xd003f]
+ACPI: Reserving APIC table memory at [mem 0xd222e-0xd22a5]
+ACPI: Reserving HPET table memory at [mem 0xd22a6-0xd22dd]
+ACPI: Reserving WAET table memory at [mem 0xd22de-0xd2305]
+KernelAddressSanitizer initialized (generic)
+ACPI: PM-Timer IO Port: 0x608
+ACPI: LAPIC_NMI (acpi_id[0xff] dfl dfl lint[0x1])
+IOAPIC[0]: apic_id 0, version 17, address 0xfec00000, GSI 0-23
+ACPI: INT_SRC_OVR (bus 0 bus_irq 0 global_irq 2 dfl dfl)
+ACPI: INT_SRC_OVR (bus 0 bus_irq 5 global_irq 5 high level)
+ACPI: INT_SRC_OVR (bus 0 bus_irq 9 global_irq 9 high level)
+ACPI: INT_SRC_OVR (bus 0 bus_irq 10 global_irq 10 high level)
+ACPI: INT_SRC_OVR (bus 0 bus_irq 11 global_irq 11 high level)
+ACPI: Using ACPI (MADT) for SMP configuration information
+ACPI: HPET id: 0x8086a201 base: 0xfed00000
+CPU topo: Max. logical packages:   1
+CPU topo: Max. logical nodes:      1
+CPU topo: Num. nodes per package:  1
+CPU topo: Max. logical dies:       1
+CPU topo: Max. dies per package:   1
+CPU topo: Max. threads per core:   1
+CPU topo: Num. cores per package:     1
+CPU topo: Num. threads per package:   1
+CPU topo: Allowing 1 present CPUs plus 0 hotplug CPUs
+kvm-guest: APIC: eoi() replaced with kvm_guest_apic_eoi_write()
+[gap 0x40000000-0xfeffbfff] available for PCI devices
+Booting paravirtualized kernel on KVM
+clocksource: refined-jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645519600211568 ns
+Zone ranges:
+  DMA      [mem 0x0000000000001000-0x0000000000ffffff]
+  DMA32    [mem 0x0000000001000000-0x000000003fffffff]
+  Normal   empty
+Movable zone start for each node
+Early memory node ranges
+  node   0: [mem 0x0000000000001000-0x000000000009efff]
+  node   0: [mem 0x0000000000100000-0x000000003fffffff]
+Initmem setup node 0 [mem 0x0000000000001000-0x000000003fffffff]
+On node 0, zone DMA: 1 pages in unavailable ranges
+On node 0, zone DMA: 97 pages in unavailable ranges
+Kernel command line: slab_debug=P kunit.enable=1 console=ttyS0 kunit_shutdown=reboot
+printk: log buffer data + meta data: 131072 + 458752 = 589824 bytes
+Dentry cache hash table entries: 131072 (order: 8, 1048576 bytes, linear)
+Inode-cache hash table entries: 65536 (order: 7, 524288 bytes, linear)
+Built 1 zonelists, mobility grouping on.  Total pages: 262046
+mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+stackdepot: allocating hash table via alloc_large_system_hash
+stackdepot hash table entries: 1048576 (order: 12, 16777216 bytes, linear)
+stackdepot: allocating space for 8192 stack pools via memblock
+**********************************************************
+**   NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE   **
+**                                                      **
+** This system shows unhashed kernel memory addresses   **
+** via the console, logs, and other interfaces. This    **
+** might reduce the security of your system.            **
+**                                                      **
+** If you see this message and you are not debugging    **
+** the kernel, report this immediately to your system   **
+** administrator!                                       **
+**                                                      **
+** Use hash_pointers=always to force this mode off      **
+**                                                      **
+**   NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE   **
+**********************************************************
+SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+Dynamic Preempt: lazy
+Running RCU self tests
+Running RCU synchronous self tests
+rcu: Preemptible hierarchical RCU implementation.
+rcu: 	RCU event tracing is enabled.
+rcu: 	RCU lockdep checking is enabled.
+	Trampoline variant of Tasks RCU enabled.
+	Tracing variant of Tasks RCU enabled.
+rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+Running RCU synchronous self tests
+RCU Tasks: Setting shift to 0 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=1.
+NR_IRQS: 4352, nr_irqs: 48, preallocated irqs: 16
+rcu: srcu_init: Setting srcu_struct sizes based on contention.
+clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+Console: colour *CGA 80x25
+printk: console [ttyS0] enabled
+Lock dependency validator: Copyright (c) 2006 Red Hat, Inc., Ingo Molnar
+... MAX_LOCKDEP_SUBCLASSES:  8
+... MAX_LOCK_DEPTH:          48
+... MAX_LOCKDEP_KEYS:        8192
+... CLASSHASH_SIZE:          4096
+... MAX_LOCKDEP_ENTRIES:     32768
+... MAX_LOCKDEP_CHAINS:      65536
+... CHAINHASH_SIZE:          32768
+ memory used by lock dependency info: 6429 kB
+ memory used for stack traces: 16896 kB
+ per task-struct memory footprint: 1920 bytes
+ACPI: Core revision 20260408
+clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604467 ns
+APIC: Switch to symmetric I/O mode setup
+x2apic enabled
+APIC: Switched APIC routing to: physical x2apic
+..TIMER: vector=0x30 apic1=0 pin1=2 apic2=-1 pin2=-1
+clocksource: tsc-early: mask: 0xffffffffffffffff max_cycles: 0x6d583bae5a8, max_idle_ns: 881590525300 ns
+Calibrating delay loop (skipped) preset value.. 7585.78 BogoMIPS (lpj=15171568)
+Last level iTLB entries: 4KB 512, 2MB 255, 4MB 127
+Last level dTLB entries: 4KB 512, 2MB 255, 4MB 127, 1GB 0
+CPU: AMD QEMU Virtual CPU version 2.5+ (family: 0xf, model: 0x6b, stepping: 0x1)
+mitigations: Enabled attack vectors: user_kernel, user_user, SMT mitigations: auto
+Spectre V2 : Mitigation: Retpolines
+Spectre V1 : Mitigation: usercopy/swapgs barriers and __user pointer sanitization
+Spectre V2 : Spectre v2 / SpectreRSB: Filling RSB on context switch and VMEXIT
+x86/fpu: x87 FPU will use FXSAVE
+pid_max: default: 32768 minimum: 301
+Mount-cache hash table entries: 2048 (order: 2, 16384 bytes, linear)
+Mountpoint-cache hash table entries: 2048 (order: 2, 16384 bytes, linear)
+VFS: Finished mounting rootfs on nullfs
+Running RCU synchronous self tests
+Running RCU synchronous self tests
+Performance Events: AMD PMU driver.
+... version:                   0
+... bit width:                 48
+... generic counters:          4
+... generic bitmap:            000000000000000f
+... fixed-purpose counters:    0
+... fixed-purpose bitmap:      0000000000000000
+... value mask:                0000ffffffffffff
+... max period:                00007fffffffffff
+... global_ctrl mask:          000000000000000f
+signal: max sigframe size: 1040
+rcu: Hierarchical SRCU implementation.
+rcu: 	Max phase no-delay instances is 1000.
+Memory: 816372K/1048184K available (17619K kernel code, 4815K rwdata, 3808K rodata, 2620K init, 23864K bss, 229472K reserved, 0K cma-reserved)
+ACPI: PM: Registering ACPI NVS region [mem 0x000d0000-0x000effff] (131072 bytes)
+Running RCU synchronous self tests
+Running RCU synchronous self tests
+Running RCU Tasks wait API self tests
+Running RCU Tasks Trace wait API self tests
+posixtimers hash table entries: 512 (order: 4, 36864 bytes, linear)
+futex hash table entries: 256 (22528 bytes on 1 NUMA nodes, total 22 KiB, linear).
+thermal_sys: Registered thermal governor 'step_wise'
+cpuidle: using governor ladder
+ACPI: Added _OSI(Module Device)
+ACPI: Added _OSI(Processor Device)
+ACPI: Added _OSI(Processor Aggregator Device)
+ACPI Error: AE_BAD_PARAMETER, During Region initialization (20260408/tbxfload-52)
+ACPI: Unable to load the System Description Tables
+ACPI Error: Could not remove SCI handler (20260408/evmisc-251)
+Callback from call_rcu_tasks_trace() invoked.
+iommu: Default domain type: Translated
+iommu: DMA domain TLB invalidation policy: lazy mode
+clocksource: Switched to clocksource kvm-clock
+pnp: PnP ACPI: disabled
+clocksource: acpi_pm: mask: 0xffffff max_cycles: 0xffffff, max_idle_ns: 2085701024 ns
+clocksource: tsc: mask: 0xffffffffffffffff max_cycles: 0x6d583bae5a8, max_idle_ns: 881590525300 ns
+platform rtc_cmos: registered fallback platform RTC device
+workingset: timestamp_bits=62 (anon: 57) max_order=18 bucket_order=0 (anon: 0)
+io scheduler mq-deadline registered
+io scheduler kyber registered
+Callback from call_rcu_tasks() invoked.
+Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
+serial8250: ttyS0 I/O:0x3f8 (irq = 4, base_baud = 115200) is a 16550A
+i8042: PNP: No PS/2 controller found.
+i8042: Probing ports directly.
+serio: i8042 KBD port at 0x60,0x64 irq 1
+serio: i8042 AUX port at 0x60,0x64 irq 12
+input: AT Raw Set 2 keyboard as /devices/platform/i8042/serio0/input/input0
+sched_clock: Marking stable (495099426, 242542052)->(738028852, -387374)
+KTAP version 1
+1..2
+    KTAP version 1
+    # Subtest: xen_gntdev_restrict_check
+    # module: xen_gntdev
+    1..2
+    ok 1 gntdev_test_domid_allowed
+    ok 2 gntdev_test_copy_seg_allowed
+# xen_gntdev_restrict_check: pass:2 fail:0 skip:0 total:2
+# Totals: pass:2 fail:0 skip:0 total:2
+ok 1 xen_gntdev_restrict_check
+    KTAP version 1
+    # Subtest: xen_gntdev_restrict_ioctl
+    # module: xen_gntdev
+    1..15
+    ok 1 gntdev_test_restrict_once
+    ok 2 gntdev_test_restrict_invalid
+    ok 3 gntdev_test_map_restricted
+    ok 4 gntdev_test_map_unrestricted
+    ok 5 gntdev_test_restrict_waits
+    ok 6 gntdev_test_locked_requests
+    ok 7 gntdev_test_unlocked_requests
+    ok 8 gntdev_test_copy_restricted
+    ok 9 gntdev_test_copy_unrestricted
+    ok 10 gntdev_test_copy_seg_recheck
+------------[ cut here ]------------
+UBSAN: invalid-load in /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4/drivers/xen/gntdev.c:858:2
+    # gntdev_test_copy_killed: lib/ubsan.c:228: invalid-load in /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4/drivers/xen/gntdev.c
+load of value 107 is not a valid value for type '_Bool'
+CPU: 0 UID: 0 PID: 66 Comm: kunit_try_catch Tainted: G                 N  7.4.0-rc6-gaf3d1158edb3 #1 PREEMPT(lazy) 
+Tainted: [N]=TEST
+Hardware name: QEMU Standard PC (i440FX + PIIX, 1996), BIOS 0.1 11/11/2019
+Call Trace:
+ <TASK>
+ dump_stack_lvl+0x46/0x70
+ ubsan_epilogue+0x5/0x2a
+ __ubsan_handle_load_invalid_value.cold+0x64/0x72
+ gntdev_ioctl_grant_copy.cold+0x13/0x30
+ ? __pfx_gntdev_ioctl_grant_copy+0x10/0x10
+ ? __pfx_kernel_sigaction+0x10/0x10
+ ? gntdev_test_copy_killed+0x3bc/0xac0
+ ? lock_release+0xe5/0x2e0
+ ? lockdep_hardirqs_on_prepare+0xec/0x190
+ gntdev_test_copy_killed+0x5be/0xac0
+ ? __pfx_gntdev_test_copy_killed+0x10/0x10
+ ? lock_acquire+0x119/0x2f0
+ ? ktime_get_ts64+0x36/0x2d0
+ ? find_held_lock+0x2b/0x80
+ ? trace_hardirqs_on+0x17/0x140
+ ? seqcount_lockdep_reader_access.constprop.0+0x82/0x90
+ ? kvm_clock_get_cycles+0x17/0x30
+ ? ktime_get_ts64+0x21b/0x2d0
+ kunit_try_run_case+0x1b8/0x2f0
+ ? __pfx_kunit_try_run_case+0x10/0x10
+ ? __kthread_parkme+0x8c/0x2d0
+ ? lockdep_hardirqs_on_prepare+0xec/0x190
+ ? trace_hardirqs_on+0x17/0x140
+ ? __pfx_kunit_generic_run_threadfn_adapter+0x10/0x10
+ ? __pfx_kunit_generic_run_threadfn_adapter+0x10/0x10
+ kunit_generic_run_threadfn_adapter+0x80/0xf0
+ kthread+0x3a7/0x540
+ ? __pfx_kthread+0x10/0x10
+ ret_from_fork+0x4ce/0x9b0
+ ? __pfx_ret_from_fork+0x10/0x10
+ ? __switch_to+0x70d/0xb60
+ ? __pfx_kthread+0x10/0x10
+ ret_from_fork_asm+0x19/0x30
+ </TASK>
+---[ end trace ]---
+    not ok 11 gntdev_test_copy_killed
+    ok 12 gntdev_test_notify_restricted
+    ok 13 gntdev_test_notify_unrestricted
+    ok 14 gntdev_test_dmabuf_exp
+    ok 15 gntdev_test_dmabuf_imp
+# xen_gntdev_restrict_ioctl: pass:14 fail:1 skip:0 total:15
+# Totals: pass:14 fail:1 skip:0 total:15
+not ok 2 xen_gntdev_restrict_ioctl
+input: ImExPS/2 Generic Explorer Mouse as /devices/platform/i8042/serio1/input/input2
+reboot: Restarting system
+reboot: machine restart

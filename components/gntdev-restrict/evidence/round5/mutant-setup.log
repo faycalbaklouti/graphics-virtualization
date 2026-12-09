@@ -1,0 +1,16 @@
+$ bash scratch/r5-setup-wt.sh
++ git worktree add -q --detach /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4 gntdev-restrict-r4
++ git worktree add -q --detach /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-mut5 gntdev-restrict
++ git -C /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-r4 rev-parse HEAD
+af3d1158edb32ed7e42a9acdcc57fd1c6d3bd46e
++ git -C /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-mut5 rev-parse HEAD
+8b843308a196b4df9515312614c68e3b32890eae
++ git show 416e87d478955127e6a8c9b621aed06f1ea97061 -- drivers/xen/gntdev.c
++ git -C /srv/qubes-lab/runs/lending.QfgOPc8i/gntdev/linux-mut5 apply -R
++ set +x
+mutant numstat: 0	1	drivers/xen/gntdev.c
+mutant removed lines:
+-	batch->writeable = false;
+mutant tree vs round 4 (empty = same files as round 4):
+diff_exit=0
+exit_status=0

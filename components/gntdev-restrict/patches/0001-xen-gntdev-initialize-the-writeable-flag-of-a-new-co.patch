@@ -1,0 +1,56 @@
+From 416e87d478955127e6a8c9b621aed06f1ea97061 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:47:35 +0000
+Subject: [PATCH 1/3] xen/gntdev: initialize the writeable flag of a new copy
+ batch
+
+gntdev_ioctl_grant_copy() resets only nr_ops and nr_pages of the batch
+that it takes from the free list or allocates with kmalloc_obj().  The
+writeable flag is set by gntdev_grant_copy_seg() right before each
+gntdev_get_page() call, and cleared by gntdev_put_pages() after it has
+passed the flag to unpin_user_pages_dirty_lock().
+
+So gntdev_put_pages() loads an uninitialized flag when it puts a newly
+allocated batch before any gntdev_get_page() call.  Stock paths that do
+this include:
+
+ - the first segment cannot be read with copy_from_user(), or its
+   status cannot be written with put_user();
+ - gntdev_grant_copy_seg() refuses the first segment before it pins a
+   page: a local to local copy, or a grant reference side whose offset
+   plus len exceeds XEN_PAGE_SIZE;
+ - gntdev_copy() runs on a batch that holds only grant reference to
+   grant reference copies, which pin no page.
+
+Nothing breaks today: on each of these paths nr_pages is 0, so
+unpin_user_pages_dirty_lock() unpins and dirties no page, whatever the
+flag holds.  Loading a bool that holds neither 0 nor 1 is still
+undefined behaviour.  With CONFIG_UBSAN_BOOL and slab poisoning
+(slab_debug=P), a local to local copy on a newly allocated batch makes
+UBSAN report "load of value 107 is not a valid value for type '_Bool'";
+107 is 0x6b, the slab poison byte.
+
+Initialize the flag together with nr_ops and nr_pages.
+
+Fixes: d6bbc2ff68fd ("xen/gntdev.c: Convert get_user_pages*() to pin_user_pages*()")
+Cc: stable@vger.kernel.org
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ drivers/xen/gntdev.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/xen/gntdev.c b/drivers/xen/gntdev.c
+index 385ba47d0..c1bbcc2e8 100644
+--- a/drivers/xen/gntdev.c
++++ b/drivers/xen/gntdev.c
+@@ -985,6 +985,7 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+ 
+ 	batch->nr_ops = 0;
+ 	batch->nr_pages = 0;
++	batch->writeable = false;
+ 
+ 	for (i = 0; i < copy.count; i++) {
+ 		struct gntdev_grant_copy_segment seg;
+-- 
+2.56.1
+
