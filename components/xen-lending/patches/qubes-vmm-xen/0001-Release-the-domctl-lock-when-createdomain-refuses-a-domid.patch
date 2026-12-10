@@ -1,0 +1,88 @@
+From 57a350a867572f3f775fae1041598ed1d30b1031 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:13:27 +0000
+Subject: [PATCH] Release the domctl lock when createdomain refuses a domid
+
+Patch 1011 ("Always allocate domid sequentially, and do not reuse them")
+makes XEN_DOMCTL_createdomain return directly when the caller names a
+domid (-EINVAL), when the domid counter is used up (-ENOMEM) and when
+the next domid is in use (-EEXIST). do_domctl() takes domctl_lock and
+the caller's hypercall_deadlock_mutex before this switch and releases
+them only after it, so these returns leave both held. Every later
+domctl then fails its trylock and is retried forever: no domain can be
+created, paused or destroyed until the host reboots.
+
+Make each of these exits set ret and break, as the other domctls do.
+
+Only the control domain may issue XEN_DOMCTL_createdomain. The Qubes
+toolstack never names a domid, but the -ENOMEM exit is reached without
+one once automatic domids run out (domid 32751 is the last one handed
+out in a boot).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ ...domid-sequentially-and-do-not-reuse-.patch | 21 +++++++++++--------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+
+diff --git a/1011-Always-allocate-domid-sequentially-and-do-not-reuse-.patch b/1011-Always-allocate-domid-sequentially-and-do-not-reuse-.patch
+index 0766036..df118ce 100644
+--- a/1011-Always-allocate-domid-sequentially-and-do-not-reuse-.patch
++++ b/1011-Always-allocate-domid-sequentially-and-do-not-reuse-.patch
+@@ -1,4 +1,4 @@
+-From 5f8607649d9601eb421a4ee137bce5a4449076d3 Mon Sep 17 00:00:00 2001
++From b55a2ed0cd7d3cae6c7ce19170966a0395e475a3 Mon Sep 17 00:00:00 2001
+ From: =?UTF-8?q?Marek=20Marczykowski-G=C3=B3recki?=
+  <marmarek@invisiblethingslab.com>
+ Date: Fri, 3 Dec 2021 21:13:23 +0100
+@@ -7,14 +7,14 @@ Subject: [PATCH] Always allocate domid sequentially, and do not reuse them
+ While domid wrapping around is unlikely on Qubes, make sure it wont
+ happen, to avoid various corner cases.
+ ---
+- xen/common/domctl.c | 36 +++++++++++++-----------------------
+- 1 file changed, 13 insertions(+), 23 deletions(-)
++ xen/common/domctl.c | 39 ++++++++++++++++-----------------------
++ 1 file changed, 16 insertions(+), 23 deletions(-)
+ 
+ diff --git a/xen/common/domctl.c b/xen/common/domctl.c
+-index ea16b759109e..3ed121725089 100644
++index f2e90ff..e32f865 100644
+ --- a/xen/common/domctl.c
+ +++ b/xen/common/domctl.c
+-@@ -414,32 +414,22 @@ long do_domctl(XEN_GUEST_HANDLE_PARAM(xen_domctl_t) u_domctl)
++@@ -655,32 +655,25 @@ long do_domctl(XEN_GUEST_HANDLE_PARAM(xen_domctl_t) u_domctl)
+      case XEN_DOMCTL_createdomain:
+      {
+          domid_t        dom;
+@@ -44,22 +44,25 @@ index ea16b759109e..3ed121725089 100644
+ -
+ -            rover = dom;
+ +        /* Refuse explicit domid via op->domain */
+++        ret = -EINVAL;
+ +        if ( (op->domain > 0) && (op->domain < DOMID_FIRST_RESERVED) )
+-+            return -EINVAL;
+++            break;
+ +
+++        ret = -ENOMEM;
+ +        if ( rover >= DOMID_FIRST_RESERVED ) {
+ +            printk(XENLOG_ERR
+ +                   "domctl: out of available domid values, reboot the system\n");
+-+            return -ENOMEM;
+++            break;
+          }
+  
+ +        dom = rover++;
+++        ret = -EEXIST;
+ +        if ( ! is_free_domid(dom) )
+-+            return -EEXIST;
+++            break;
+ +
+          d = domain_create(dom, &op->u.createdomain, false);
+          if ( IS_ERR(d) )
+          {
+ -- 
+-2.44.0
++2.43.0
+ 
+-- 
+2.43.0
+

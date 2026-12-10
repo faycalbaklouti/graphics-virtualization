@@ -1,0 +1,10 @@
+# Excerpt of the s10-lender lane's lending-s10-lender/out/records/r18-rpm/serial.log (sha256 9d367a3232dc660b5e1f6febf6c45e69cd65ce89348cbc0541ad164519e7b4e0): lines 790-798, copied as written; nothing else is changed.
+G[s10-l-c] lend
+G[s10-l-c] ing
+G[s10-l-c] CLOSE_LENDING result=ok
+S10REC {"cmd": "close-lending", "reply": "CLOSE_LENDING result=ok", "result": "ok", "scenario": "borrower-death-domU-lender", "t": 1796892960.312, "where": "s10-l-c"}
+S10REC {"cmd": "xl list", "out": "Name                                        ID   Mem VCPUs\tState\tTime(s)\nDomain-0                                     0  1536     2     r-----      63.8\ns10-l-c                                      1   400     1     -b----      31.6\n(null)                             
+S10REC {"cmd": "xl info | grep -E '^(free_memory|total_memory|xen_version|xen_extra)'", "out": "total_memory           : 6143\nfree_memory            : 4141\nxen_extra              : .6\nxen_version            : 4.19.6\n", "rc": 0, "scenario": "borrower-death-domU-lender", "t": 1796892962.742, "where": "do
+S10REC {"cmd": "xl list | awk 'NR>1 && $1==\"(null)\"' | wc -l", "out": "1\n", "rc": 0, "scenario": "borrower-death-domU-lender", "t": 1796892963.237, "where": "dom0"}
+S10REC {"dying": "1", "event": "snapshot-borrower-destroyed-lender-alive", "scenario": "borrower-death-domU-lender", "t": 1796892963.302, "where": "dom0"}
+S10REC {"cmd": "/in/s10-recreate-xid 2 /out/cfg/s10-b-c.cfg", "out": "CREATE_FAILED want=2 rc=-3\nParsing config from /out/cfg/s10-b-c.cfg\nlibxl: info: libxl_create.c:168:libxl__domain_build_info_setdefault: qemu-xen is unavailable, using qemu-xen-traditional instead: No such file or directory\nlibxl: err

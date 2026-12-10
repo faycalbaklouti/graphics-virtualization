@@ -1,0 +1,18 @@
+start 2026-12-10T09:13:01Z
+patched xen/common/domctl.c
+author Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com> Fri Dec 3 21:13:23 2021 +0100
+Always allocate domid sequentially, and do not reuse them
+
+ xen/common/domctl.c | 39 ++++++++++++++++-----------------------
+ 1 file changed, 16 insertions(+), 23 deletions(-)
+vmm-xen commit 57a350a867572f3f775fae1041598ed1d30b1031 on v4.19.6-7 9fa87a4d44458fb3a8d451078ed9579ad7f2d4ff
+ ...ocate-domid-sequentially-and-do-not-reuse-.patch | 21 ++++++++++++---------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+applied 80 patches with fuzz 0
+domctl.c from the patched vmm-xen series: e32f8652fd5ebd41a0b30320b2ad8d6a58e4576c
+domctl.c in the tested fix build:         e32f8652fd5ebd41a0b30320b2ad8d6a58e4576c
+domctl.c in the shipped R4.3 tree:        f5c7ba2c462c3bb96d05ab168372c24777ac946e
+MATCH tested
+early returns in createdomain, patched series: 0
+early returns in createdomain, shipped R4.3:   3
+end 2026-12-10T09:13:36Z

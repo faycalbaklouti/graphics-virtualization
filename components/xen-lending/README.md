@@ -81,6 +81,7 @@ The orchestrator repeated the key steps in its own directory, from the exported 
 - The FLASK fixes have no test: the harness cannot link FLASK, and Qubes uses the default XSM policy, not FLASK. The full configuration compiles `flask/hooks.c` with 0 warnings; that is all.
 - Revoke timing has not been measured meaningfully. In the nested test bed, Xen runs inside KVM, and the host's KVM decides how long a revoke takes: in one 0.75 s stall it made the revoking CPU take 55 000 nested page-fault exits at Xen's write of a p2m leaf, and the same build ranged over a factor of 6-40 from run to run (handoff, round 3 (`receipt.tar.xz: HANDOFF.md`, section "The revoke slowdown is not a hypervisor regression")). On bare metal no hypervisor runs under Xen; the bare-metal timing check (S07) has not run.
 - No GPU memory has been lent.
+- The patch 1011 fix ran only in nested Xen inside KVM on an Intel build host, with the R4.3 dom0 kernel and domains created by `xl`, not by qubesd. The runs reach the `-EINVAL` refusal with a helper that names a domain ID; the `-ENOMEM` refusal (IDs used up) was not reached.
 
 ## Reviews
 
@@ -122,6 +123,33 @@ Open risks, from the handoff (round 3 (`receipt.tar.xz: HANDOFF.md`, section "No
 - `CONFIG_TRACEBUFFER`: the lending trace points (patch 0008) need it. Upstream's default turns it on, and so do this series' harness builds and the lab's R4.3 Xen packages (the R4.3 packaging lane's handoff; they are published with the R4.3 packages). Qubes' R4.3 Xen configuration leaves it off. On the bare-metal candidate, built with Qubes' configuration, `xentrace` failed with `ENOSYS`, so every Xen-trace check of the S05-S10 dry run failed ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). The lending code itself does not depend on it.
 - `CONFIG_MEM_LENDING` defaults to `y` in this lab; upstream will likely want `n` or `EXPERT`. FLASK policies without `hvm:lend` deny lending (round 1).
 
+## Outside the GPU path: a domctl lock leak in Qubes Xen patch 1011
+
+Found while building S10's test. It is not part of the lending series: it is a proposed fix for Qubes' own Xen package.
+
+**What breaks.** Qubes' Xen patch 1011 (qubes-vmm-xen `v4.19.6-7`) makes Xen refuse a domain ID that the caller names, and hand out each automatic ID only once per boot. Its three refusals in `XEN_DOMCTL_createdomain` return while Xen still holds the domctl lock. After one refused request, dom0 can no longer create, pause, unpause or destroy any domain until the host restarts.
+
+**Why.** `do_domctl` takes the lock at R4.3's `xen/common/domctl.c:572` and releases it after the switch, at line 955. Patch 1011's `return -EINVAL` (the caller named an ID), `return -ENOMEM` (the IDs are used up) and `return -EEXIST` (the next ID is still in use) skip that release, so every later domctl fails to take the lock and is retried forever.
+
+**Who can reach it.** Only the control domain: `do_domctl` checks `xsm_domctl` at line 568, before it takes the lock, and Qubes builds Xen without XSM, where creating a domain is for the control domain only. The `-EINVAL` refusal needs a tool that names a domain ID, which Qubes' toolstack never does. The `-ENOMEM` refusal needs none: automatic IDs run from 1 to 32751, so on a host that starts that many qubes and disposables in one boot, the next creation takes it. Patch 1011's counter does not produce the `-EEXIST` case. This is a robustness bug, outside the Qubes threat model.
+
+**The fix.** [`patches/qubes-vmm-xen/0001-Release-the-domctl-lock-when-createdomain-refuses-a-domid.patch`](patches/qubes-vmm-xen/0001-Release-the-domctl-lock-when-createdomain-refuses-a-domid.patch), on qubes-vmm-xen `v4.19.6-7`, rewrites the one hunk of patch 1011 so that each refusal sets the error and leaves the switch, where the lock is released. The regenerated patch 1011 keeps its original author, date and subject. Its sum is in [`patches/qubes-vmm-xen/SHA256SUMS`](patches/qubes-vmm-xen/SHA256SUMS).
+
+| Check | Result | Evidence |
+|---|---|---|
+| The package's patch series with the fix | all 80 patches apply with fuzz 0; the resulting `xen/common/domctl.c` is the file that r22-fix built and ran; early returns left in the `createdomain` case: 0, against 3 in the shipped tree | [`vmmxen-patch.log`](evidence/s10-lender/vmm-xen-1011/vmmxen-patch.log) |
+| Before: the shipped R4.3 hypervisor (r20-rpm) | `xl pause && xl unpause` returned 0; then the helper's request for a named ID was refused (`CREATE_FAILED want=1`, `Invalid argument`), and the next `xl pause` had not returned after 60.3 s | [`steps.jsonl`](evidence/s10-lender/records/r20-rpm/dom0-out/steps.jsonl), lines 13-15 |
+| Before: the same hypervisor (r18-rpm) | after a refused request (`CREATE_FAILED want=2`) the serial log ends: the next command, an `xl destroy` (as the lane's handoff says), never logged a result, and the host stopped the VM with signal 15 (the run went from 08:53:19Z to 09:02:44Z) | [`serial-excerpt.log`](evidence/s10-lender/records/r18-rpm/serial-excerpt.log), [`host.log`](evidence/s10-lender/records/r18-rpm/host.log) |
+| After: the same tree with the fix (r22-fix) | the refusal is unchanged (`Invalid argument`); the next `xl pause` returned 0 after 1.0 s, and `xl unpause; xl destroy` returned 0 | [`steps.jsonl`](evidence/s10-lender/records/r22-fix/dom0-out/steps.jsonl), lines 14-16 |
+| Control: upstream Xen staging with the lending series (r21-staging) | after a refused request (`CREATE_FAILED want=1`), the next `xl pause` returned 0 after 1.0 s | `receipt.tar.xz: s10-lender/records/r21-staging/dom0-out/steps.jsonl` |
+
+r18-rpm and r20-rpm ran the R4.3 package's hypervisor unchanged (sha256 `844e7599bfb4633764e4bc366d9174d9182965a8a5f71cb3ca39a563a8cdb8c4`), and r22-fix ran the same tree with the fix, built with Qubes' configuration (sha256 `ab5b145d74a549382889101c57b6d60706230b9bffce3a90a38a56347fa8a836`); each run's `host.log` names its hypervisor ([r18-rpm](evidence/s10-lender/records/r18-rpm/host.log), [r20-rpm](evidence/s10-lender/records/r20-rpm/host.log), [r22-fix](evidence/s10-lender/records/r22-fix/host.log)). The source pins are in [`source-pins.txt`](evidence/s10-lender/source-pins.txt).
+
+| Review | Task | Verdict | Findings on this fix |
+|---|---|---|---|
+| Gemini, direct route (`google/gemini-4-carbon`), of the s10-lender lane as a whole | `st_01a25f42` | ACCEPT-WITH-FIXES | none: it found that every exit of the `createdomain` case releases the lock, that patch 1011 has no other early return, and that the records above agree ([copy](evidence/s10-lender/review-series-s10-lender.md), "Checked and Found Correct"); its findings F1-F6 concern S10's test |
+| Fable | - | incomplete: not launched, since the provider stopped earlier reviews of this subject | - |
+
 ## Builds
 
 Built from the final head; the binaries are not published.
@@ -156,6 +184,7 @@ Then `bash build.sh "$B" - final-y` in `receipt.tar.xz: harness/` builds the har
 - `receipt.tar.xz: harness/`: the harness sources, the handoff's `work/tests/harness/`. Their version `363227f126c24718` (the first 16 hex digits of the sha256 over the sources, printed in every harness log) is the same for the published files.
 - [`evidence/`](evidence/) and `receipt.tar.xz: evidence/`: the lane's round-3 records at the lane's own paths, so each of the handoff's `evidence/...` paths resolves in one of the two: `r3/` (harness logs of the final head and of the failing controls, mutant tables, status files), `layout-r3/`, `build/` (warning lists, status files, per-commit builds), `trace/trace-decode.log`, `tools/tools-lending.log` and `series-apply.log`; `art-SHA256SUMS-and-build-ids.txt` is the lane's `art/SHA256SUMS-and-build-ids.txt`. Only records that the results cite stay in `evidence/`; the larger ones, such as the full harness logs, are in the receipt. The orchestrator's check is in `receipt.tar.xz: evidence/orchestrator/`.
 - Made by the publication pass: [`evidence/harness-check-counts.txt`](evidence/harness-check-counts.txt) and `receipt.tar.xz: evidence/reviews/review-ledger-excerpt.md`.
+- [`patches/qubes-vmm-xen/`](patches/qubes-vmm-xen/): the proposed fix for Qubes Xen patch 1011 (outside the GPU path). [`evidence/s10-lender/`](evidence/s10-lender/): the s10-lender lane's records that the sections on S10 and on patch 1011 cite, at the lane's paths, with two marked excerpts of serial logs, the review copy and `source-pins.txt` (made by the publication pass); the lane's other records are in `receipt.tar.xz: s10-lender/`.
 - Left out: the lane's `evidence/layout/`, which another lane's rerun overwrote (its `CORRECTION.txt` says so); round 3's layout result is [`evidence/layout-r3/`](evidence/layout-r3/).
 - Also left out: the per-mutant diffs and logs, the full build logs, the nested timing runs and every binary. [`SHA256SUMS`](SHA256SUMS) lists every file here except this README, and `receipt.SHA256SUMS` every member of the receipt.
 
@@ -167,10 +196,13 @@ Then `bash build.sh "$B" - final-y` in `receipt.tar.xz: harness/` builds the har
 | Series, round 3 | `bb62c783bc07bae17ea69d4dec79bb3787d1d4e0` (patch 1), `7446cc64764a1554d22fe5f3e8e3ad67e314e61e` (2), `996dde13637952ba96e533d36fd54fe21f04f28b` (3), `8e99f83a80f9eaeeb7f5218031299486adf7b45b` (4), `788620051fa2edbfb5d6828e82d8b230608a464f` (5), `37476d5802f3c78531ca7d52c032410757725fd3` (6), `52844f6a1fca77a57d987a040de022d3ea7bc89b` (7), `4de49e4944dc9d17f983ae4d2c7702280830f449` (8); branch `lending` in the lane's clone, not pushed; read 2026-12-09 |
 | Round 2 | `6f214c921f09e14b8f42fd46215a6937b4def263` (branch `lending-r2`, not published) |
 | Patch SHA-256 | [`patches/series-sha256.txt`](patches/series-sha256.txt) |
+| Patch 1011 fix (proposed) | qubes-vmm-xen tag `v4.19.6-7` = `9a0e6ec386ae5e0960a63c665147bf8c67abe0b7` (https://github.com/QubesOS/qubes-vmm-xen, read 2026-12-10); fix `57a350a867572f3f775fae1041598ed1d30b1031` in the s10-lender lane's clone, not pushed ([`evidence/s10-lender/source-pins.txt`](evidence/s10-lender/source-pins.txt)) |
 
 ## Receipt
 
 [`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the lane's handoff (`HANDOFF.md`); the harness sources (`harness/`); the full harness logs; the review and the orchestrator's check; and the other records of the build, layout and round-3 runs, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+The s10-lender lane's records are under `s10-lender/`: its `HANDOFF.md`, the lab scripts, the full serial logs and the runs that the sections above do not cite. `s10-lender/NOT-IN-RECEIPT.txt` lists the files published outside the receipt and names the lane's two helper binaries by SHA-256.
 
 ```sh
 sha256sum -c SHA256SUMS
