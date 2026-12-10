@@ -1,0 +1,29 @@
+# publish-9 apply check, kernel R4.3 backport (components/privcmd-lending/patches/qubes-linux-kernel-r4.3/), run 2026-12-10T17:46:52Z
+# base: qubes-linux-kernel tag v7.3.7-1-latest; its %prep is '%autopatch -p1' over linux-7.3.7.tar.xz, rebuilt here from public sources
+qubes-linux-kernel v7.3.7-1-latest = 44b9a3c532aadc492b245012dcd0446eb99e7677
+$ curl -fsSL -o linux-7.3.7.tar.xz https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz: exit=0
+linux-7.3.7.tar sha256 4a12ea1fa8309e0e8f9d2e6366ba437fcaef062a414e2a57ebc09ae13178f0c5; the lane's record: 4a12ea1f...f0c5 4a12ea1fa8309e0e8f9d2e6366ba437fcaef062a414e2a57ebc09ae13178f0c5 
+tar commit id: c75c928bb4af01748aa107d9fb254e7ac79c49a9 (the lane's: c75c928bb4af01748aa107d9fb254e7ac79c49a9)
+kernel.spec.in Patch entries: 13
+files in the tarball tree: 96105 (the lane's: 96105)
+tree of v7.3.7-tar: 783e441c1ae43b0e8d533aa5e287820fc20416ef
+spec patches applied with patch -p1 -s --fuzz=0: 13, failed: 0
+tree of qubes-v7.3.7-1: a19e46cd3e79849416476980c061fb367212e03d
+$ git am 0101-0106 onto qubes-v7.3.7-1: exit=0
+tree after git am: d004904937f7eb927f8ddc90e73bf5e316c059d1; the lane's lending tree: d004904937f7eb927f8ddc90e73bf5e316c059d1: EQUAL
+the 6 patches as rpmbuild applies them (patch -p1 -s --fuzz=0) onto qubes-v7.3.7-1:
+  applied 0101-xen-add-memory-lending-interface-definitions.patch
+  applied 0102-xen-privcmd-add-memory-lending.patch
+  applied 0103-xen-privcmd-add-KUnit-tests-for-memory-lending.patch
+  applied 0104-xen-gntdev-initialize-the-writeable-flag-of-a-new-co.patch
+  applied 0105-xen-gntdev-add-ioctl-to-restrict-a-file-to-one-domai.patch
+  applied 0106-xen-gntdev-add-KUnit-tests-for-IOCTL_GNTDEV_RESTRICT.patch
+tree after patch: d004904937f7eb927f8ddc90e73bf5e316c059d1: EQUAL to the lane's; failed: 0 of 6
+negative control 1: 0102 with its first context line changed, onto qubes-v7.3.7-1 + 0101
+  git am exit=128: refused, control passed
+negative control 2: 0101-0105 only (0106 left out)
+  tree e0b982de8a0881dfd54289ad85990eae65ab0c8c: different from the lane's, control passed
+cross-check with the shipped kernel-latest-devel (r8 bundle), files the series changes that the package ships:
+  against qubes-v7.3.7-1 + the 6 patches: same=8 differ=0 not-in-tree=0 (drivers/xen/Kconfig drivers/xen/Makefile include/trace/events/xen_privcmd.h include/uapi/xen/gntdev.h include/uapi/xen/privcmd.h include/xen/interface/hvm/dm_op.h include/xen/interface/hvm/ioreq.h include/xen/interface/memory.h )
+  against negative control 3, qubes-v7.3.7-1 without the series: same=0 differ=7 not-in-tree=1 (drivers/xen/Kconfig drivers/xen/Makefile include/trace/events/xen_privcmd.h include/uapi/xen/gntdev.h include/uapi/xen/privcmd.h include/xen/interface/hvm/dm_op.h include/xen/interface/hvm/ioreq.h include/xen/interface/memory.h )
+RESULT kernel git-am-tree=EQUAL patch-tree=EQUAL patch-failed=0

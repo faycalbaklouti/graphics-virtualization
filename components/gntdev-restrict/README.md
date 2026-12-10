@@ -4,6 +4,8 @@
 
 The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every round with its commands; its newest section, Round 5 (`receipt.tar.xz: HANDOFF.md`, section "Round 5"), comes first. The patches are in [`patches/`](patches/) (round 4's in `receipt.tar.xz: patches-round4/`), the files that the round-5 results cite in [`evidence/`](evidence/), and round 5's scripts in `receipt.tar.xz: scratch/`.
 
+The R4.3 backport of round 5 ships in the lab's dom0 kernel as the last three patches of [privcmd-lending's R4.3 backport](../privcmd-lending/README.md#r43-backport), which also has its review and the R4.3 kernel lane's handoff.
+
 ## Round 5: a fix to existing gntdev code
 
 - **The bug.** `gntdev_ioctl_grant_copy()` allocates a copy batch and does not set its `writeable` flag. On some paths the batch is released before any page was pinned, and `unpin_user_pages_dirty_lock()` then gets the uninitialized flag with 0 pages. Nothing is unpinned or dirtied, so nothing breaks today, but loading the flag is undefined behaviour. The series' own test `gntdev_test_copy_killed` reaches it: under `slab_debug=P`, UBSAN reports "load of value 107 is not a valid value for type '_Bool'" (107 is 0x6b, the slab poison byte).

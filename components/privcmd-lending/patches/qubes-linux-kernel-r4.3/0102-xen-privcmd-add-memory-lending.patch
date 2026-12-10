@@ -1,0 +1,1786 @@
+From 11ae52e214c43a9de1eee0184917bd2dedd3004b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:11:37 +0000
+Subject: [PATCH 102/106] xen/privcmd: add memory lending
+
+Memory that the kernel may move or free at any time, such as shared
+memory or the CPU mapping of a GPU buffer, can only be shared with a
+guest through grants or foreign mappings if it is pinned.  Xen memory
+lending maps such memory into a lending window of a translated guest
+revocably: Xen reports the guest's access to a frame of the window that
+is not lent, the lender lends the frame on demand, and it revokes the
+frame synchronously whenever the kernel invalidates the mapping.
+
+Add two ioctls:
+
+- IOCTL_PRIVCMD_LEND_OPEN, on a privcmd file restricted to the guest,
+  creates a memory lending IOREQ server for the guest, maps its ioreq
+  page into the kernel only, binds the event channels that Xen wrote
+  into the page, registers the window, enables the server and returns a
+  new close-on-exec file.  Xen enables a lending server only once all
+  its event channels are bound, and a disabled server sends no request.
+
+- IOCTL_PRIVCMD_LEND_SLOT on that file adds or deletes a slot, which
+  backs frames of the window with the pages of one shared shmem or memfd
+  mapping, or of one shared VM_PFNMAP mapping of a device file, of the
+  caller.  The first slot binds the file to the caller's mm.
+
+The interrupt handler claims a fault request and queues the vCPU's work
+item.  The work item finds the slot in a maple tree in RCU mode, without
+the window's mutex: a slot is stored there last when it is added, and
+freed only after the work items were drained.  It resolves the frame
+with hmm_range_fault() for shmem, or with follow_pfnmap_start() and
+fixup_user_fault() for a VM_PFNMAP mapping; a driver that does not map
+a usable PTE after three faults fails the access.  The frame is
+classified and lent under the slot mutex, and only if
+mmu_interval_read_retry() shows that no invalidation ran since the
+resolution started; no page reference or pin is taken.  A read fault
+lends the frame read-only, so that the first write faults again and
+dirties the page.
+
+The slot's mmu_interval_notifier takes the same mutex and revokes the
+lent frames of the range with XEN_DMOP_lend_revoke, in batches of at most
+256 frames, before it returns.  A non-blockable invalidation returns
+false without side effects unless the mutex is free and one batch is
+enough.  Unmapping the memory fails its frames until the slot is added
+again.  A fault that cannot be resolved is answered IOREQ_FAULT_FAIL, on
+which Xen crashes the guest; if Xen fails to revoke a frame the guest is
+crashed too, as it must not keep running on a stale frame.  Xen fails
+a revocation with -ESRCH only once it has torn the window of a dying
+guest down itself, which ends the window.
+
+In a PV domain the frame of a RAM page is its MFN from the p2m, an
+identity-mapped (MMIO) frame is passed as it is, and foreign and invalid
+frames are refused.  RAM and MMIO are lent with the cache type of the
+mapping: write-back, write-combining or uncached.  Write-through and
+write-protected mappings are refused.
+
+The kernel keeps the ioreq page mapped until the file is released.  This
+keeps the guest's domain ID allocated, so that the server and window of
+the file cannot name those of a later domain.
+
+Add tracepoints for windows, faults, resolutions (with the reason for a
+refused frame), replies, invalidations and revocations.
+
+The Xen interface is a draft that Xen has not merged, and this was not
+run on Xen yet.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ MAINTAINERS                        |    1 +
+ drivers/xen/Kconfig                |   15 +
+ drivers/xen/Makefile               |    1 +
+ drivers/xen/privcmd-lend.c         | 1326 ++++++++++++++++++++++++++++
+ drivers/xen/privcmd.c              |   11 +
+ drivers/xen/privcmd.h              |   11 +
+ include/trace/events/xen_privcmd.h |  192 ++++
+ include/uapi/xen/privcmd.h         |   47 +
+ 8 files changed, 1604 insertions(+)
+ create mode 100644 drivers/xen/privcmd-lend.c
+ create mode 100644 include/trace/events/xen_privcmd.h
+
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 782389bd5..b106999cb 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -29788,6 +29788,7 @@ F:	Documentation/ABI/stable/sysfs-hypervisor-xen
+ F:	Documentation/ABI/testing/sysfs-hypervisor-xen
+ F:	drivers/*/xen-*front.c
+ F:	drivers/xen/
++F:	include/trace/events/xen_privcmd.h
+ F:	include/uapi/xen/
+ F:	include/xen/
+ F:	kernel/configs/xen.config
+diff --git a/drivers/xen/Kconfig b/drivers/xen/Kconfig
+index 32e35a858..c4022a0d3 100644
+--- a/drivers/xen/Kconfig
++++ b/drivers/xen/Kconfig
+@@ -277,6 +277,21 @@ config XEN_PRIVCMD_EVENTFD
+ 	  Using the ioeventfd / irqfd mechanism a virtio backend running in a
+ 	  daemon can speed up interrupt delivery from / to a guest.
+ 
++config XEN_PRIVCMD_LEND
++	bool "Xen memory lending support"
++	depends on XEN_PRIVCMD && X86_64
++	select MMU_NOTIFIER
++	select HMM_MIRROR
++	help
++	  Memory lending lets a device model map memory of its own process,
++	  such as shared memory or a CPU mapping of a GPU buffer, into the
++	  lending window of a translated guest without pinning it.  The
++	  memory stays under the control of the kernel: before it is moved,
++	  written back or freed, Xen revokes it from the guest, and the
++	  guest's next access maps it again.
++
++	  If in doubt, say N.
++
+ config XEN_ACPI_PROCESSOR
+ 	tristate "Xen ACPI processor"
+ 	depends on XEN && XEN_DOM0 && X86 && ACPI_PROCESSOR && CPU_FREQ
+diff --git a/drivers/xen/Makefile b/drivers/xen/Makefile
+index 6ce2e2a52..1c6e022fe 100644
+--- a/drivers/xen/Makefile
++++ b/drivers/xen/Makefile
+@@ -37,6 +37,7 @@ xen-gntdev-y				:= gntdev.o
+ xen-gntdev-$(CONFIG_XEN_GNTDEV_DMABUF)	+= gntdev-dmabuf.o
+ xen-gntalloc-y				:= gntalloc.o
+ xen-privcmd-y				:= privcmd.o privcmd-buf.o
++xen-privcmd-$(CONFIG_XEN_PRIVCMD_LEND)	+= privcmd-lend.o
+ obj-$(CONFIG_XEN_FRONT_PGDIR_SHBUF)	+= xen-front-pgdir-shbuf.o
+ obj-$(CONFIG_XEN_UNPOPULATED_ALLOC)	+= unpopulated-alloc.o
+ obj-$(CONFIG_XEN_GRANT_DMA_OPS)		+= grant-dma-ops.o
+diff --git a/drivers/xen/privcmd-lend.c b/drivers/xen/privcmd-lend.c
+new file mode 100644
+index 000000000..91626fb28
+--- /dev/null
++++ b/drivers/xen/privcmd-lend.c
+@@ -0,0 +1,1326 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Memory lending: lend memory of the calling process revocably to a
++ * translated domain.
++ *
++ * IOCTL_PRIVCMD_LEND_OPEN, on a privcmd file restricted to a domain, creates
++ * a memory lending IOREQ Server for the domain, registers its lending window
++ * and returns a file for it.  IOCTL_PRIVCMD_LEND_SLOT on that file adds and
++ * deletes slots, each of which backs a range of the window with a range of
++ * the caller's address space.  Nothing is lent when a slot is added: the
++ * domain's first access to a window frame is sent to this driver as an
++ * IOREQ_TYPE_FAULT request, which a worker resolves from the slot's VMA and
++ * answers after lending the frame with XENMAPSPACE_lend.  An MMU interval
++ * notifier per slot revokes lent frames with XEN_DMOP_lend_revoke before the
++ * memory can be moved or freed, so no page reference or pin is kept.
++ *
++ * The ioreq page of the server is mapped only in the kernel.  Keeping it
++ * mapped keeps the domain's ID allocated until the file is released, so the
++ * server and window IDs used here cannot name objects of a later domain.
++ *
++ * Lock order: lend->lock, then mmap_lock, then slot->lock.  The fault worker
++ * takes mmap_lock and slot->lock one after the other, never nested.
++ *
++ * Fault workers look slots up in lend->gfns without lend->lock.  The tree is
++ * in RCU mode, a new slot is stored in it last, once nothing can fail any
++ * more, and a slot is freed only after it was erased from the tree and the
++ * workers were drained.
++ */
++
++#define pr_fmt(fmt) "xen:" KBUILD_MODNAME ": " fmt
++
++#include <linux/anon_inodes.h>
++#include <linux/bitmap.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/hmm.h>
++#include <linux/interrupt.h>
++#include <linux/ioport.h>
++#include <linux/maple_tree.h>
++#include <linux/mm.h>
++#include <linux/mmu_notifier.h>
++#include <linux/mutex.h>
++#include <linux/overflow.h>
++#include <linux/sched/mm.h>
++#include <linux/shmem_fs.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/workqueue.h>
++#include <linux/xarray.h>
++
++#include <asm/xen/hypercall.h>
++#include <asm/xen/hypervisor.h>
++#include <asm/xen/page.h>
++
++#include <xen/events.h>
++#include <xen/interface/event_channel.h>
++#include <xen/interface/hvm/dm_op.h>
++#include <xen/interface/hvm/ioreq.h>
++#include <xen/interface/memory.h>
++#include <xen/interface/sched.h>
++#include <xen/interface/xen.h>
++#include <xen/page.h>
++#include <xen/privcmd.h>
++#include <xen/xen-ops.h>
++#include <xen/xen.h>
++
++#include "privcmd.h"
++
++#define CREATE_TRACE_POINTS
++#include <trace/events/xen_privcmd.h>
++
++#define LEND_MAX_FRAMES		(SZ_1G >> XEN_PAGE_SHIFT)
++#define LEND_MAX_SLOTS		4096
++#define LEND_REVOKE_BATCH	256
++#define LEND_MAX_VCPUS		(XEN_PAGE_SIZE / sizeof(struct ioreq))
++#define LEND_FAULT_TRIES	4
++#define LEND_FIXUP_ROUNDS	3
++
++enum lend_vma_class {
++	LEND_VMA_SHMEM,
++	LEND_VMA_PFNMAP,
++};
++
++struct privcmd_lend;
++
++struct lend_vcpu {
++	struct privcmd_lend *lend;
++	struct work_struct work;
++	unsigned int id;
++	int irq;
++	evtchn_port_t port;
++	/* The claimed request, written by lend_claim(). */
++	u64 gfn;
++	u64 request;
++	bool write;
++};
++
++struct lend_slot {
++	struct mmu_interval_notifier notifier;
++	struct privcmd_lend *lend;
++	/* Serialises lending frames with revoking them. */
++	struct mutex lock;
++	u32 id;
++	u64 gen;
++	u64 gfn;
++	u64 nr;
++	unsigned long uaddr;
++	bool writable;
++	bool pfnmap;
++	bool dead;
++	/* Frames that may be lent: never fewer than Xen has lent. */
++	unsigned long *resident;
++	/* Frames lent writable. */
++	unsigned long *rw;
++	/* Frames whose mapping was unmapped: they fail until re-added. */
++	unsigned long *lost;
++};
++
++struct privcmd_lend {
++	u64 window;
++	domid_t domid;
++	ioservid_t server;
++	bool have_server;
++	bool have_window;
++	bool armed;
++	u64 first_gfn;
++	u64 nr;
++	struct page *ioreq_page;
++	struct ioreq *ioreq;
++	struct workqueue_struct *wq;
++	/* Protects mm, slots and gfns against concurrent slot changes. */
++	struct mutex lock;
++	struct mm_struct *mm;
++	struct xarray slots;
++	struct maple_tree gfns;
++	atomic64_t requests;
++	bool dead;
++	unsigned int nr_vcpus;
++	struct lend_vcpu vcpus[] __counted_by(nr_vcpus);
++};
++
++/* Why a frame cannot be lent, for the trace and the log. */
++enum lend_refusal {
++	LEND_REFUSE_NONE,
++	LEND_REFUSE_NO_PTE,
++	LEND_REFUSE_RO_PTE,
++	LEND_REFUSE_WT,
++	LEND_REFUSE_WP,
++	LEND_REFUSE_CACHE,
++};
++
++static const char *const lend_refusals[] = {
++	[LEND_REFUSE_NONE] = "none",
++	[LEND_REFUSE_NO_PTE] = "no-pte",
++	[LEND_REFUSE_RO_PTE] = "read-only-pte",
++	[LEND_REFUSE_WT] = "cache-wt",
++	[LEND_REFUSE_WP] = "cache-wp",
++	[LEND_REFUSE_CACHE] = "cache-unknown",
++};
++
++struct lend_frame {
++	unsigned long pfn;
++	pgprot_t prot;
++	xen_ulong_t xen_frame;
++	u16 flags;
++	enum lend_refusal refusal;
++	bool shmem;
++	bool iomem;
++};
++
++struct lend_dm_op {
++	u32 op;
++	u32 pad;
++	union {
++		struct xen_dm_op_create_ioreq_server create;
++		struct xen_dm_op_ioreq_server_range range;
++		struct xen_dm_op_set_ioreq_server_state state;
++		struct xen_dm_op_destroy_ioreq_server destroy;
++		struct xen_dm_op_remote_shutdown shutdown;
++		struct xen_dm_op_nr_vcpus nr_vcpus;
++		struct xen_dm_op_lend_revoke revoke;
++	} u;
++};
++
++static atomic64_t lend_windows;
++static atomic64_t lend_slot_gens;
++
++static int lend_dm_op(domid_t domid, struct lend_dm_op *op)
++{
++	struct xen_dm_op_buf buf;
++
++	set_xen_guest_handle(buf.h, op);
++	buf.size = sizeof(*op);
++	return HYPERVISOR_dm_op(domid, 1, &buf);
++}
++
++/*
++ * Xen may continue a DMOP for long, such as one on a large window: from
++ * process context, let it be preempted, as privcmd does for its own DMOPs.
++ */
++static int lend_dm_op_preemptible(domid_t domid, struct lend_dm_op *op)
++{
++	int rc;
++
++	xen_preemptible_hcall_begin();
++	rc = lend_dm_op(domid, op);
++	xen_preemptible_hcall_end();
++	return rc;
++}
++
++static int lend_hyp_map(struct privcmd_lend *lend, u64 gfn,
++			xen_ulong_t frame, u16 flags)
++{
++	struct xen_add_to_physmap_range xatp = {
++		.domid = lend->domid,
++		.space = XENMAPSPACE_lend,
++		.size = 1,
++		.lend_flags = flags,
++	};
++	xen_pfn_t gpfn = gfn;
++	int err = 0;
++	int rc;
++
++	set_xen_guest_handle(xatp.idxs, &frame);
++	set_xen_guest_handle(xatp.gpfns, &gpfn);
++	set_xen_guest_handle(xatp.errs, &err);
++	rc = HYPERVISOR_memory_op(XENMEM_add_to_physmap_range, &xatp);
++	return rc ?: err;
++}
++
++static int lend_hyp_revoke(struct privcmd_lend *lend, u64 first_gfn, u32 nr,
++			   bool blockable, u64 *epoch)
++{
++	struct lend_dm_op op = {
++		.op = XEN_DMOP_lend_revoke,
++		.u.revoke = {
++			.id = lend->server,
++			.nr = nr,
++			.first_gfn = first_gfn,
++		},
++	};
++	int rc = blockable ? lend_dm_op_preemptible(lend->domid, &op) :
++			     lend_dm_op(lend->domid, &op);
++
++	*epoch = op.u.revoke.epoch;
++	return rc;
++}
++
++/*
++ * Stop a borrower whose frames could not be revoked: Xen refused to revoke
++ * a frame that the core MM is about to reuse.  This never happens with a
++ * correct hypervisor; the domain must not run on with a stale frame.
++ */
++static void lend_quarantine(struct privcmd_lend *lend, int rc)
++{
++	struct lend_dm_op op = {
++		.op = XEN_DMOP_remote_shutdown,
++		.u.shutdown.reason = SHUTDOWN_crash,
++	};
++
++	pr_err_ratelimited("domain %u: revoking lent frames failed (%d), crashing it\n",
++			   lend->domid, rc);
++	WRITE_ONCE(lend->dead, true);
++	lend_dm_op(lend->domid, &op);
++}
++
++#ifdef CONFIG_XEN_PV
++static int lend_mmu_update(struct mmu_update *u, domid_t domid)
++{
++	return HYPERVISOR_mmu_update(u, 1, NULL, domid);
++}
++
++/* An unpopulated page keeps an empty PTE in the linear map; fill it. */
++static int lend_pv_map(struct privcmd_lend *lend, xen_pfn_t mfn)
++{
++	unsigned long va = (unsigned long)page_address(lend->ioreq_page);
++	struct mmu_update u;
++	unsigned int level;
++	pte_t *ptep;
++
++	ptep = lookup_address(va, &level);
++	if (!ptep || level != PG_LEVEL_4K)
++		return -EINVAL;
++	/*
++	 * @mfn is a machine frame of a page that belongs to the domain: map
++	 * it untranslated, as xen_remap_domain_mfn_array() maps the frames of
++	 * an acquired resource.
++	 */
++	u.ptr = arbitrary_virt_to_machine(ptep).maddr |
++		MMU_PT_UPDATE_NO_TRANSLATE;
++	u.val = pte_val_ma(mfn_pte(mfn, PAGE_KERNEL));
++	return lend_mmu_update(&u, lend->domid);
++}
++
++static int lend_pv_unmap(struct privcmd_lend *lend)
++{
++	unsigned long va = (unsigned long)page_address(lend->ioreq_page);
++
++	return HYPERVISOR_update_va_mapping(va, __pte_ma(0),
++					    UVMF_INVLPG | UVMF_ALL);
++}
++#else
++static int lend_pv_map(struct privcmd_lend *lend, xen_pfn_t mfn)
++{
++	return -EOPNOTSUPP;
++}
++
++static int lend_pv_unmap(struct privcmd_lend *lend)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
++static int lend_map_ioreq_page(struct privcmd_lend *lend)
++{
++	struct xen_mem_acquire_resource xmar = {
++		.domid = lend->domid,
++		.type = XENMEM_resource_ioreq_server,
++		.id = lend->server,
++		.frame = XENMEM_resource_ioreq_server_frame_ioreq(0),
++		.nr_frames = 1,
++	};
++	xen_pfn_t frame = 0;
++	int rc;
++
++	rc = xen_alloc_unpopulated_pages(1, &lend->ioreq_page);
++	if (rc)
++		return rc;
++
++	/*
++	 * A PV caller gets the MFN back; a translated caller names the empty
++	 * local GFN at which Xen places the page.
++	 */
++	if (!xen_pv_domain())
++		frame = xen_page_to_gfn(lend->ioreq_page);
++	set_xen_guest_handle(xmar.frame_list, &frame);
++	xen_preemptible_hcall_begin();
++	rc = HYPERVISOR_memory_op(XENMEM_acquire_resource, &xmar);
++	xen_preemptible_hcall_end();
++	if (!rc && xen_pv_domain())
++		rc = lend_pv_map(lend, frame);
++	if (rc) {
++		xen_free_unpopulated_pages(1, &lend->ioreq_page);
++		lend->ioreq_page = NULL;
++		return rc;
++	}
++	lend->ioreq = page_address(lend->ioreq_page);
++	return 0;
++}
++
++static void lend_unmap_ioreq_page(struct privcmd_lend *lend)
++{
++	struct xen_remove_from_physmap xrfp = {
++		.domid = DOMID_SELF,
++	};
++	int rc;
++
++	if (xen_pv_domain()) {
++		rc = lend_pv_unmap(lend);
++	} else {
++		xrfp.gpfn = xen_page_to_gfn(lend->ioreq_page);
++		rc = HYPERVISOR_memory_op(XENMEM_remove_from_physmap, &xrfp);
++	}
++	if (rc) {
++		pr_crit("domain %u: cannot unmap ioreq page (%d), leaking it\n",
++			lend->domid, rc);
++		return;
++	}
++	xen_free_unpopulated_pages(1, &lend->ioreq_page);
++}
++
++static void lend_notify(struct lend_vcpu *v)
++{
++	notify_remote_via_evtchn(v->port);
++	xen_irq_lateeoi(v->irq, 0);
++}
++
++static void lend_reply(struct lend_vcpu *v, u32 reply)
++{
++	struct ioreq *req = &v->lend->ioreq[v->id];
++
++	trace_privcmd_lend_reply(v->lend->window, v->id, v->request, reply);
++	req->data = reply;
++	/* Publish the reply before handing the request back. */
++	virt_wmb();
++	req->state = STATE_IORESP_READY;
++	lend_notify(v);
++}
++
++static void lend_queue(struct lend_vcpu *v)
++{
++	queue_work(v->lend->wq, &v->work);
++}
++
++/* Claims a request of the vCPU; returns false if none is pending. */
++static bool lend_claim(struct lend_vcpu *v)
++{
++	struct privcmd_lend *lend = v->lend;
++	struct ioreq *req = &lend->ioreq[v->id];
++
++	if (req->state != STATE_IOREQ_READY)
++		return false;
++
++	/* Xen publishes the request before changing its state to READY. */
++	virt_rmb();
++
++	if (req->type != IOREQ_TYPE_FAULT) {
++		/* Xen sends nothing else to a lending server: don't strand it. */
++		virt_mb();
++		req->state = STATE_IORESP_READY;
++		lend_notify(v);
++		return true;
++	}
++
++	v->gfn = req->addr >> XEN_PAGE_SHIFT;
++	v->write = req->dir == IOREQ_WRITE;
++	v->request = atomic64_inc_return(&lend->requests);
++	/* Finish reading the request before claiming it. */
++	virt_mb();
++	req->state = STATE_IOREQ_INPROCESS;
++	trace_privcmd_lend_fault(lend->window, lend->domid, v->gfn, v->write,
++				 v->id, v->request);
++	lend_queue(v);
++	return true;
++}
++
++static irqreturn_t lend_interrupt(int irq, void *dev_id)
++{
++	if (!lend_claim(dev_id))
++		xen_irq_lateeoi(irq, XEN_EOI_FLAG_SPURIOUS);
++	return IRQ_HANDLED;
++}
++
++static int lend_evtchn_op(int cmd, void *arg)
++{
++	return HYPERVISOR_event_channel_op(cmd, arg);
++}
++
++static int lend_bind_irq(struct lend_vcpu *v, evtchn_port_t port)
++{
++	return bind_evtchn_to_irqhandler_lateeoi(port, lend_interrupt, 0,
++						 "privcmd-lend", v);
++}
++
++/*
++ * Close @port, which bind_evtchn_to_irqhandler_lateeoi() failed to bind,
++ * unless the event channel code closed it.  It does if it failed after it
++ * attached the port to an IRQ (port setup or request_irq()), and it does
++ * not if it failed before (a port number it cannot track, or no IRQ
++ * descriptor).  The error does not tell which, and a closed port may
++ * already belong to another user: close @port only if Xen still has it
++ * bound to @remote_port of the domain.
++ */
++static void lend_close_port(struct lend_vcpu *v, evtchn_port_t port,
++			    evtchn_port_t remote_port)
++{
++	struct evtchn_status status = {
++		.dom = DOMID_SELF,
++		.port = port,
++	};
++	struct evtchn_close close = {
++		.port = port,
++	};
++
++	if (lend_evtchn_op(EVTCHNOP_status, &status) ||
++	    status.status != EVTCHNSTAT_interdomain ||
++	    status.u.interdomain.dom != v->lend->domid ||
++	    status.u.interdomain.port != remote_port)
++		return;
++	lend_evtchn_op(EVTCHNOP_close, &close);
++}
++
++static int lend_bind_vcpu(struct lend_vcpu *v, evtchn_port_t remote_port)
++{
++	struct evtchn_bind_interdomain bind = {
++		.remote_dom = v->lend->domid,
++		.remote_port = remote_port,
++	};
++	int irq, rc;
++
++	rc = lend_evtchn_op(EVTCHNOP_bind_interdomain, &bind);
++	if (rc)
++		return rc;
++	irq = lend_bind_irq(v, bind.local_port);
++	if (irq < 0) {
++		lend_close_port(v, bind.local_port, remote_port);
++		return irq;
++	}
++	v->port = bind.local_port;
++	v->irq = irq;
++	return 0;
++}
++
++static int lend_vma_class(struct vm_area_struct *vma)
++{
++	if (vma->vm_flags & VM_MIXEDMAP)
++		return -EOPNOTSUPP;
++	/*
++	 * Only shared mappings of a file: special mappings such as the vDSO's
++	 * have no file and map kernel pages, and the pages of a private
++	 * mapping can be replaced by copies.
++	 */
++	if (!vma->vm_file || !(vma->vm_flags & VM_SHARED))
++		return -EOPNOTSUPP;
++	if (vma->vm_flags & VM_PFNMAP) {
++		/* privcmd maps frames of other domains: never lend them on. */
++		if (vma->vm_file->f_op == &xen_privcmd_fops)
++			return -EOPNOTSUPP;
++		return LEND_VMA_PFNMAP;
++	}
++	if (shmem_mapping(vma->vm_file->f_mapping))
++		return LEND_VMA_SHMEM;
++	return -EOPNOTSUPP;
++}
++
++static int lend_check_vma(struct lend_slot *slot, struct vm_area_struct *vma,
++			  bool write)
++{
++	unsigned long end = slot->uaddr + (slot->nr << PAGE_SHIFT);
++	int class;
++
++	if (!vma || vma->vm_start > slot->uaddr || vma->vm_end < end)
++		return -EFAULT;
++	class = lend_vma_class(vma);
++	if (class != (slot->pfnmap ? LEND_VMA_PFNMAP : LEND_VMA_SHMEM))
++		return -EFAULT;
++	/* As on ADD: every lend reads, and a writable one writes too. */
++	if (!(vma->vm_flags & VM_READ) ||
++	    (write && !(vma->vm_flags & VM_WRITE)))
++		return -EACCES;
++	return 0;
++}
++
++static int lend_fault_shmem(struct lend_slot *slot, unsigned long addr,
++			    bool write, unsigned long seq,
++			    struct lend_frame *frame)
++{
++	unsigned long hpfn = 0;
++	struct hmm_range range = {
++		.notifier = &slot->notifier,
++		.notifier_seq = seq,
++		.start = addr,
++		.end = addr + PAGE_SIZE,
++		.hmm_pfns = &hpfn,
++		.default_flags = HMM_PFN_REQ_FAULT |
++				 (write ? HMM_PFN_REQ_WRITE : 0),
++	};
++	int rc;
++
++	rc = hmm_range_fault(&range);
++	if (rc)
++		return rc;
++	if (!(hpfn & HMM_PFN_VALID) || (hpfn & HMM_PFN_ERROR) ||
++	    (write && !(hpfn & HMM_PFN_WRITE)))
++		return -EFAULT;
++	/* The page is used only under slot->lock, after the sequence check. */
++	frame->pfn = PHYS_PFN(hmm_pfn_to_phys(hpfn));
++	frame->prot = PAGE_KERNEL;
++	frame->shmem = true;
++	return 0;
++}
++
++/*
++ * Find the frame that the driver of @vma mapped at @addr.  A missing or
++ * read-only PTE is faulted in by the driver, LEND_FIXUP_ROUNDS times at most:
++ * if the driver never maps a usable one, the access fails, rather than the
++ * domain retrying it forever.
++ */
++static int lend_follow_pfnmap(struct lend_slot *slot,
++			      struct vm_area_struct *vma, unsigned long addr,
++			      bool write, unsigned long seq,
++			      struct lend_frame *frame)
++{
++	struct mm_struct *mm = slot->notifier.mm;
++	unsigned int flags = FAULT_FLAG_REMOTE | (write ? FAULT_FLAG_WRITE : 0);
++	enum lend_refusal refusal;
++	unsigned int round;
++	bool unlocked;
++	int rc;
++
++	for (round = 0; ; round++) {
++		struct follow_pfnmap_args args = { .vma = vma, .address = addr };
++
++		refusal = LEND_REFUSE_NO_PTE;
++		if (!follow_pfnmap_start(&args)) {
++			bool usable = !write || args.writable;
++
++			frame->pfn = args.pfn;
++			/* A PMD or PUD leaf keeps its PAT bit where PTEs don't. */
++			frame->prot = args.addr_mask == PAGE_MASK ? args.pgprot :
++				      pgprot_large_2_4k(args.pgprot);
++			follow_pfnmap_end(&args);
++			if (usable)
++				return 0;
++			refusal = LEND_REFUSE_RO_PTE;
++		}
++		if (round == LEND_FIXUP_ROUNDS)
++			break;
++
++		unlocked = false;
++		rc = fixup_user_fault(mm, addr, flags, &unlocked);
++		if (rc)
++			return rc;
++		if (unlocked) {
++			/* mmap_lock was dropped: the VMA may have changed. */
++			vma = vma_lookup(mm, addr);
++			rc = lend_check_vma(slot, vma, write);
++			if (rc)
++				return rc;
++		}
++	}
++
++	/* An invalidation may have removed the PTE again after each fault. */
++	if (mmu_interval_check_retry(&slot->notifier, seq))
++		return -EAGAIN;
++	frame->refusal = refusal;
++	return -EFAULT;
++}
++
++/*
++ * Turn a local frame into the frame and flags XENMAPSPACE_lend takes.  Called
++ * under slot->lock after the sequence check, while the frame is still mapped:
++ * a frame freed meanwhile may have been ballooned out or reused for a
++ * foreign mapping, which changes its P2M entry.
++ */
++static int lend_classify(struct lend_frame *f, bool write)
++{
++	unsigned long cache = pgprot_val(f->prot) & _PAGE_CACHE_MASK;
++	unsigned long mfn;
++
++	if (is_zero_pfn(f->pfn))
++		return -EFAULT;
++
++	if (xen_pv_domain()) {
++		/* A pseudo-physical frame is never passed as a machine frame. */
++		mfn = __pfn_to_mfn(f->pfn);
++		if (mfn == INVALID_P2M_ENTRY || (mfn & FOREIGN_FRAME_BIT))
++			return -EFAULT;
++		f->iomem = mfn & IDENTITY_FRAME_BIT;
++		f->xen_frame = f->iomem ? f->pfn : mfn;
++	} else {
++		f->iomem = !page_is_ram(f->pfn);
++		f->xen_frame = f->pfn;
++	}
++
++	if (f->shmem && f->iomem)
++		return -EFAULT;
++
++	/*
++	 * RAM and MMIO alike get the cache type of the lender's PTE, such as
++	 * WC for a GPU buffer in system RAM.  UC is tested before WC: without
++	 * PAT, WC falls back to the encoding of UC-.
++	 */
++	if (cache == cachemode2protval(_PAGE_CACHE_MODE_WB)) {
++		f->flags = XEN_LEND_F_CACHE_WB;
++	} else if (cache == cachemode2protval(_PAGE_CACHE_MODE_UC) ||
++		   cache == cachemode2protval(_PAGE_CACHE_MODE_UC_MINUS)) {
++		f->flags = XEN_LEND_F_CACHE_UC;
++	} else if (cache == cachemode2protval(_PAGE_CACHE_MODE_WC)) {
++		f->flags = XEN_LEND_F_CACHE_WC;
++	} else {
++		/* Xen has no write-through or write-protected lending. */
++		if (cache == cachemode2protval(_PAGE_CACHE_MODE_WT))
++			f->refusal = LEND_REFUSE_WT;
++		else if (cache == cachemode2protval(_PAGE_CACHE_MODE_WP))
++			f->refusal = LEND_REFUSE_WP;
++		else
++			f->refusal = LEND_REFUSE_CACHE;
++		return -EOPNOTSUPP;
++	}
++	if (write)
++		f->flags |= XEN_LEND_F_WRITABLE;
++	return 0;
++}
++
++/* Find the frame backing @addr; validates the VMA under mmap_read_lock. */
++static int lend_resolve(struct lend_slot *slot, unsigned long addr,
++			bool write, unsigned long seq, struct lend_frame *frame)
++{
++	struct mm_struct *mm = slot->notifier.mm;
++	struct vm_area_struct *vma;
++	int rc;
++
++	memset(frame, 0, sizeof(*frame));
++	mmap_read_lock(mm);
++	vma = vma_lookup(mm, addr);
++	rc = lend_check_vma(slot, vma, write);
++	if (!rc && slot->pfnmap)
++		rc = lend_follow_pfnmap(slot, vma, addr, write, seq, frame);
++	else if (!rc)
++		rc = lend_fault_shmem(slot, addr, write, seq, frame);
++	mmap_read_unlock(mm);
++	return rc;
++}
++
++/*
++ * Revoke the frames of [@first, @last) that may be lent, in chunks of
++ * LEND_REVOKE_BATCH frames.  Each call returns 0 after Xen has flushed every
++ * cached translation of the chunk and dropped its references, also while Xen
++ * tears the window of a dying domain down.  Xen returns -ESRCH only once
++ * that teardown is complete, which did the same for every frame of the
++ * window: the window ends.  Any other error may leave a frame lent.
++ */
++static int lend_revoke(struct lend_slot *slot, unsigned long first,
++		       unsigned long last, bool blockable)
++{
++	struct privcmd_lend *lend = slot->lend;
++	unsigned long start, end;
++	u64 epoch;
++	int rc;
++
++	lockdep_assert_held(&slot->lock);
++
++	for (start = find_next_bit(slot->resident, last, first); start < last;
++	     start = find_next_bit(slot->resident, last, end)) {
++		end = find_last_bit(slot->resident,
++				    min(start + LEND_REVOKE_BATCH, last)) + 1;
++		epoch = 0;
++		rc = lend_hyp_revoke(lend, slot->gfn + start, end - start,
++				     blockable, &epoch);
++		trace_privcmd_lend_revoke(lend->window, slot->gfn + start,
++					  end - start, epoch, rc);
++		/* Torn down by Xen: nothing lent can be reached. */
++		if (rc == -ESRCH) {
++			WRITE_ONCE(lend->dead, true);
++			rc = 0;
++		}
++		if (rc) {
++			lend_quarantine(lend, rc);
++			return rc;
++		}
++		bitmap_clear(slot->resident, start, end - start);
++		bitmap_clear(slot->rw, start, end - start);
++		if (blockable)
++			cond_resched();
++	}
++	return 0;
++}
++
++/* True if lend_revoke(@first, @last) needs at most one hypercall. */
++static bool lend_revoke_bounded(struct lend_slot *slot, unsigned long first,
++				unsigned long last)
++{
++	unsigned long start = find_next_bit(slot->resident, last, first);
++
++	return start >= last ||
++	       find_next_bit(slot->resident, last,
++			     start + LEND_REVOKE_BATCH) >= last;
++}
++
++static bool lend_invalidate(struct mmu_interval_notifier *mni,
++			    const struct mmu_notifier_range *range,
++			    unsigned long cur_seq)
++{
++	struct lend_slot *slot = container_of(mni, struct lend_slot, notifier);
++	unsigned long end = slot->uaddr + (slot->nr << PAGE_SHIFT);
++	unsigned long first = (max(range->start, slot->uaddr) - slot->uaddr) >>
++			      PAGE_SHIFT;
++	unsigned long last = DIV_ROUND_UP(min(range->end, end) - slot->uaddr,
++					  PAGE_SIZE);
++	bool blockable = mmu_notifier_range_blockable(range);
++	u64 window = slot->lend->window;
++
++	trace_privcmd_lend_invalidate_start(window, slot->gen,
++					    slot->gfn + first, last - first,
++					    blockable, cur_seq, range->event);
++
++	if (blockable) {
++		mutex_lock(&slot->lock);
++	} else if (!mutex_trylock(&slot->lock)) {
++		goto would_block;
++	} else if (!lend_revoke_bounded(slot, first, last)) {
++		mutex_unlock(&slot->lock);
++		goto would_block;
++	}
++
++	mmu_interval_set_seq(mni, cur_seq);
++	lend_revoke(slot, first, last, blockable);
++	if (range->event == MMU_NOTIFY_UNMAP ||
++	    range->event == MMU_NOTIFY_RELEASE)
++		bitmap_set(slot->lost, first, last - first);
++	mutex_unlock(&slot->lock);
++	trace_privcmd_lend_invalidate_end(window, slot->gen, true);
++	return true;
++
++would_block:
++	trace_privcmd_lend_invalidate_end(window, slot->gen, false);
++	return false;
++}
++
++static const struct mmu_interval_notifier_ops lend_slot_ops = {
++	.invalidate = lend_invalidate,
++};
++
++/* Lend @f at index @idx of @slot unless a sufficient frame is lent. */
++static int lend_install(struct lend_slot *slot, unsigned long idx,
++			struct lend_frame *f, bool write)
++{
++	int rc;
++
++	lockdep_assert_held(&slot->lock);
++
++	if (test_bit(idx, slot->resident)) {
++		if (!write || test_bit(idx, slot->rw))
++			return 0;
++		/* Xen never replaces a lent frame: revoke the read-only one. */
++		rc = lend_revoke(slot, idx, idx + 1, true);
++		if (rc)
++			return rc;
++	}
++
++	__set_bit(idx, slot->resident);
++	if (write)
++		__set_bit(idx, slot->rw);
++	rc = lend_hyp_map(slot->lend, slot->gfn + idx, f->xen_frame, f->flags);
++	if (rc) {
++		__clear_bit(idx, slot->resident);
++		__clear_bit(idx, slot->rw);
++		return rc;
++	}
++	/* The PTE is mapped and cannot go away while slot->lock is held. */
++	if (write && f->shmem)
++		folio_mark_dirty(pfn_folio(f->pfn));
++	return 0;
++}
++
++static u32 lend_fault_slot(struct lend_slot *slot, u64 gfn, bool write)
++{
++	unsigned long idx = gfn - slot->gfn;
++	unsigned long addr = slot->uaddr + (idx << PAGE_SHIFT);
++	struct lend_frame frame = {};
++	unsigned int tries;
++	unsigned long seq;
++	int rc = -EAGAIN;
++
++	for (tries = 0; tries < LEND_FAULT_TRIES; tries++) {
++		seq = mmu_interval_read_begin(&slot->notifier);
++		rc = lend_resolve(slot, addr, write, seq, &frame);
++		if (rc == -EBUSY || rc == -EAGAIN)
++			continue;
++		if (rc)
++			break;
++
++		mutex_lock(&slot->lock);
++		if (slot->dead || test_bit(idx, slot->lost)) {
++			rc = -ENOENT;
++		} else if (mmu_interval_read_retry(&slot->notifier, seq)) {
++			rc = -EAGAIN;
++		} else {
++			/* Until slot->lock is dropped, the frame stays mapped. */
++			rc = lend_classify(&frame, write);
++			if (!rc)
++				rc = lend_install(slot, idx, &frame, write);
++		}
++		mutex_unlock(&slot->lock);
++		if (rc != -EAGAIN)
++			break;
++	}
++
++	trace_privcmd_lend_resolve(slot->lend->window, slot->gen, gfn, write,
++				   frame.iomem, frame.xen_frame, rc,
++				   lend_refusals[frame.refusal]);
++	if (frame.refusal)
++		pr_warn_ratelimited("domain %u: cannot lend gfn 0x%llx: %s\n",
++				    slot->lend->domid, gfn,
++				    lend_refusals[frame.refusal]);
++	if (rc == -EAGAIN || rc == -EBUSY)
++		return IOREQ_FAULT_RETRY;
++	return rc ? IOREQ_FAULT_FAIL : IOREQ_FAULT_RETRY;
++}
++
++static u32 lend_fault(struct privcmd_lend *lend, u64 gfn, bool write)
++{
++	struct lend_slot *slot;
++	struct mm_struct *mm;
++	u32 reply;
++
++	if (READ_ONCE(lend->dead))
++		return IOREQ_FAULT_FAIL;
++	/*
++	 * Without lend->lock: the tree is in RCU mode, and a slot is freed
++	 * only after it was erased from it and the workers were drained.
++	 */
++	slot = mtree_load(&lend->gfns, gfn);
++	if (!slot || (write && !slot->writable))
++		return IOREQ_FAULT_FAIL;
++	mm = slot->notifier.mm;
++	if (!mmget_not_zero(mm))
++		return IOREQ_FAULT_FAIL;
++	reply = lend_fault_slot(slot, gfn, write);
++	mmput_async(mm);
++	return reply;
++}
++
++static void lend_fault_work(struct work_struct *work)
++{
++	struct lend_vcpu *v = container_of(work, struct lend_vcpu, work);
++
++	lend_reply(v, lend_fault(v->lend, v->gfn, v->write));
++}
++
++static void lend_slot_free(struct lend_slot *slot)
++{
++	bitmap_free(slot->resident);
++	bitmap_free(slot->rw);
++	bitmap_free(slot->lost);
++	kfree(slot);
++}
++
++static struct lend_slot *lend_slot_alloc(struct privcmd_lend *lend,
++					 const struct privcmd_lend_slot *arg)
++{
++	struct lend_slot *slot = kzalloc_obj(*slot);
++
++	if (!slot)
++		return NULL;
++	slot->lend = lend;
++	mutex_init(&slot->lock);
++	slot->id = arg->slot;
++	slot->gfn = arg->gfn;
++	slot->nr = arg->nr;
++	slot->uaddr = arg->userspace_addr;
++	slot->writable = arg->flags & PRIVCMD_LEND_F_WRITE;
++	slot->resident = bitmap_zalloc(arg->nr, GFP_KERNEL);
++	slot->rw = bitmap_zalloc(arg->nr, GFP_KERNEL);
++	slot->lost = bitmap_zalloc(arg->nr, GFP_KERNEL);
++	if (!slot->resident || !slot->rw || !slot->lost) {
++		lend_slot_free(slot);
++		return NULL;
++	}
++	return slot;
++}
++
++/* Fence the slot and revoke everything it lent. */
++static void lend_slot_kill(struct lend_slot *slot)
++{
++	mutex_lock(&slot->lock);
++	slot->dead = true;
++	lend_revoke(slot, 0, slot->nr, true);
++	mutex_unlock(&slot->lock);
++}
++
++/* Only slot changes, under lend->lock, look slots up by ID. */
++static int lend_slot_index(struct privcmd_lend *lend, struct lend_slot *slot)
++{
++	return xa_insert(&lend->slots, slot->id, slot, GFP_KERNEL);
++}
++
++/* From here on, fault workers can find the slot. */
++static int lend_slot_publish(struct privcmd_lend *lend, struct lend_slot *slot)
++{
++	return mtree_store_range(&lend->gfns, slot->gfn,
++				 slot->gfn + slot->nr - 1, slot, GFP_KERNEL);
++}
++
++static int lend_admit_vma(struct lend_slot *slot, struct vm_area_struct *vma)
++{
++	unsigned long end = slot->uaddr + (slot->nr << PAGE_SHIFT);
++	int class;
++
++	if (!vma || vma->vm_start > slot->uaddr || vma->vm_end < end)
++		return -EINVAL;
++	class = lend_vma_class(vma);
++	if (class < 0)
++		return class;
++	slot->pfnmap = class == LEND_VMA_PFNMAP;
++	if (!(vma->vm_flags & VM_READ) ||
++	    (slot->writable && !(vma->vm_flags & VM_WRITE)))
++		return -EACCES;
++	return 0;
++}
++
++static int lend_slot_add(struct privcmd_lend *lend,
++			 const struct privcmd_lend_slot *arg)
++{
++	struct mm_struct *mm = current->mm;
++	unsigned long len, end, index;
++	struct lend_slot *slot;
++	int rc;
++
++	if ((arg->flags & ~PRIVCMD_LEND_F_WRITE) || arg->reserved ||
++	    arg->slot >= LEND_MAX_SLOTS || !arg->nr)
++		return -EINVAL;
++	if (arg->gfn < lend->first_gfn || arg->nr > lend->nr ||
++	    arg->gfn - lend->first_gfn > lend->nr - arg->nr)
++		return -EINVAL;
++	if (!PAGE_ALIGNED(arg->userspace_addr) ||
++	    check_mul_overflow(arg->nr, PAGE_SIZE, &len) ||
++	    check_add_overflow(arg->userspace_addr, len, &end))
++		return -EINVAL;
++	if (!mm)
++		return -EINVAL;
++
++	slot = lend_slot_alloc(lend, arg);
++	if (!slot)
++		return -ENOMEM;
++
++	mutex_lock(&lend->lock);
++	rc = -ESRCH;
++	if (READ_ONCE(lend->dead))
++		goto unlock;
++	rc = -EPERM;
++	if (lend->mm && lend->mm != mm)
++		goto unlock;
++	rc = -EEXIST;
++	index = arg->gfn;
++	if (xa_load(&lend->slots, arg->slot) ||
++	    mt_find(&lend->gfns, &index, arg->gfn + arg->nr - 1))
++		goto unlock;
++
++	mmap_write_lock(mm);
++	rc = lend_admit_vma(slot, vma_lookup(mm, slot->uaddr));
++	if (!rc)
++		rc = mmu_interval_notifier_insert_locked(&slot->notifier, mm,
++							 slot->uaddr, len,
++							 &lend_slot_ops);
++	mmap_write_unlock(mm);
++	if (rc)
++		goto unlock;
++
++	/*
++	 * Publish the slot only now that its notifier is live, and last: a
++	 * slot that a fault worker may have found must not be freed here.
++	 */
++	slot->gen = atomic64_inc_return(&lend_slot_gens);
++	rc = lend_slot_index(lend, slot);
++	if (rc)
++		goto remove;
++	rc = lend_slot_publish(lend, slot);
++	if (rc) {
++		xa_erase(&lend->slots, slot->id);
++		goto remove;
++	}
++	if (!lend->mm) {
++		mmgrab(mm);
++		lend->mm = mm;
++	}
++	mutex_unlock(&lend->lock);
++	return 0;
++
++remove:
++	mutex_unlock(&lend->lock);
++	mmu_interval_notifier_remove(&slot->notifier);
++	lend_slot_free(slot);
++	return rc;
++unlock:
++	mutex_unlock(&lend->lock);
++	lend_slot_free(slot);
++	return rc;
++}
++
++static int lend_slot_delete(struct privcmd_lend *lend,
++			    const struct privcmd_lend_slot *arg)
++{
++	struct lend_slot *slot;
++
++	if (arg->flags || arg->reserved || arg->gfn || arg->nr ||
++	    arg->userspace_addr)
++		return -EINVAL;
++
++	mutex_lock(&lend->lock);
++	if (lend->mm && lend->mm != current->mm) {
++		mutex_unlock(&lend->lock);
++		return -EPERM;
++	}
++	slot = xa_erase(&lend->slots, arg->slot);
++	if (!slot) {
++		mutex_unlock(&lend->lock);
++		return -ENOENT;
++	}
++	mtree_erase(&lend->gfns, slot->gfn);
++	lend_slot_kill(slot);
++	/* A worker may still hold the slot it looked up before the erase. */
++	flush_workqueue(lend->wq);
++	mutex_unlock(&lend->lock);
++
++	mmu_interval_notifier_remove(&slot->notifier);
++	lend_slot_free(slot);
++	return 0;
++}
++
++static int lend_slot_ctl(struct privcmd_lend *lend,
++			 const struct privcmd_lend_slot *arg)
++{
++	switch (arg->op) {
++	case PRIVCMD_LEND_SLOT_ADD:
++		return lend_slot_add(lend, arg);
++	case PRIVCMD_LEND_SLOT_DELETE:
++		return lend_slot_delete(lend, arg);
++	default:
++		return -EINVAL;
++	}
++}
++
++static int lend_io_range(struct privcmd_lend *lend, u32 op)
++{
++	struct lend_dm_op dm_op = {
++		.op = op,
++		.u.range = {
++			.id = lend->server,
++			.type = XEN_DMOP_IO_RANGE_LEND,
++			.start = lend->first_gfn,
++			.end = lend->first_gfn + lend->nr - 1,
++		},
++	};
++
++	return lend_dm_op_preemptible(lend->domid, &dm_op);
++}
++
++static int lend_start(struct privcmd_lend *lend)
++{
++	struct lend_dm_op op = {
++		.op = XEN_DMOP_create_ioreq_server,
++		.u.create.flags = XEN_DMOP_IOREQ_SERVER_LENDING,
++	};
++	unsigned int i;
++	int rc;
++
++	rc = lend_dm_op_preemptible(lend->domid, &op);
++	if (rc)
++		return rc;
++	lend->server = op.u.create.id;
++	lend->have_server = true;
++
++	/* Xen writes the event channels into the page when it is acquired. */
++	rc = lend_map_ioreq_page(lend);
++	if (rc)
++		return rc;
++
++	/* Xen enables the server only once every channel is bound. */
++	for (i = 0; i < lend->nr_vcpus; i++) {
++		rc = lend_bind_vcpu(&lend->vcpus[i],
++				    READ_ONCE(lend->ioreq[i].vp_eport));
++		if (rc)
++			return rc;
++	}
++
++	rc = lend_io_range(lend, XEN_DMOP_map_io_range_to_ioreq_server);
++	if (rc)
++		return rc;
++	lend->have_window = true;
++
++	/* A disabled server posts no requests: none was missed until now. */
++	op = (struct lend_dm_op) {
++		.op = XEN_DMOP_set_ioreq_server_state,
++		.u.state = { .id = lend->server, .enabled = 1 },
++	};
++	return lend_dm_op_preemptible(lend->domid, &op);
++}
++
++/* Undo whatever lend_start() and the slots set up, in reverse. */
++static void lend_destroy(struct privcmd_lend *lend)
++{
++	struct lend_dm_op op = {
++		.op = XEN_DMOP_destroy_ioreq_server,
++		.u.destroy.id = lend->server,
++	};
++	struct lend_slot *slot;
++	unsigned long id;
++	unsigned int i;
++	int rc;
++
++	WRITE_ONCE(lend->dead, true);
++	for (i = 0; i < lend->nr_vcpus; i++)
++		if (lend->vcpus[i].irq >= 0)
++			disable_irq(lend->vcpus[i].irq);
++	/* Claimed requests are answered while their event channels exist. */
++	flush_workqueue(lend->wq);
++	for (i = 0; i < lend->nr_vcpus; i++)
++		if (lend->vcpus[i].irq >= 0)
++			unbind_from_irqhandler(lend->vcpus[i].irq,
++					       &lend->vcpus[i]);
++
++	xa_for_each(&lend->slots, id, slot) {
++		xa_erase(&lend->slots, id);
++		mtree_erase(&lend->gfns, slot->gfn);
++		lend_slot_kill(slot);
++		mmu_interval_notifier_remove(&slot->notifier);
++		lend_slot_free(slot);
++	}
++
++	if (lend->have_window) {
++		rc = lend_io_range(lend,
++				   XEN_DMOP_unmap_io_range_from_ioreq_server);
++		if (rc && rc != -ESRCH)
++			pr_warn("domain %u: unmapping window failed: %d\n",
++				lend->domid, rc);
++	}
++	if (lend->have_server) {
++		rc = lend_dm_op_preemptible(lend->domid, &op);
++		if (rc && rc != -ESRCH)
++			pr_warn("domain %u: destroying server failed: %d\n",
++				lend->domid, rc);
++	}
++	/* Last: until now the domain's ID cannot be reused. */
++	if (lend->ioreq_page)
++		lend_unmap_ioreq_page(lend);
++
++	if (lend->armed)
++		trace_privcmd_lend_window(lend->window, lend->domid,
++					  lend->server, lend->first_gfn,
++					  lend->nr, false);
++	destroy_workqueue(lend->wq);
++	mtree_destroy(&lend->gfns);
++	xa_destroy(&lend->slots);
++	if (lend->mm)
++		mmdrop(lend->mm);
++	kfree(lend);
++}
++
++static struct privcmd_lend *lend_create(domid_t restriction,
++					const struct privcmd_lend_open *arg)
++{
++	struct lend_dm_op op = { .op = XEN_DMOP_nr_vcpus };
++	struct privcmd_lend *lend;
++	unsigned int i, nr_vcpus;
++	u64 end;
++	int rc;
++
++	if (restriction == DOMID_INVALID || restriction != arg->dom)
++		return ERR_PTR(-EPERM);
++	if (arg->flags || arg->reserved || !arg->dom ||
++	    arg->dom >= DOMID_FIRST_RESERVED)
++		return ERR_PTR(-EINVAL);
++	if (!arg->nr || arg->nr > LEND_MAX_FRAMES ||
++	    check_add_overflow(arg->first_gfn, arg->nr, &end))
++		return ERR_PTR(-EINVAL);
++
++	rc = lend_dm_op_preemptible(arg->dom, &op);
++	if (rc)
++		return ERR_PTR(rc);
++	nr_vcpus = op.u.nr_vcpus.vcpus;
++	if (!nr_vcpus || nr_vcpus > LEND_MAX_VCPUS)
++		return ERR_PTR(-EOPNOTSUPP);
++
++	lend = kzalloc_flex(*lend, vcpus, nr_vcpus);
++	if (!lend)
++		return ERR_PTR(-ENOMEM);
++	lend->nr_vcpus = nr_vcpus;
++	lend->window = atomic64_inc_return(&lend_windows);
++	lend->domid = arg->dom;
++	lend->first_gfn = arg->first_gfn;
++	lend->nr = arg->nr;
++	mutex_init(&lend->lock);
++	xa_init(&lend->slots);
++	/* Fault workers look slots up without lend->lock. */
++	mt_init_flags(&lend->gfns, MT_FLAGS_USE_RCU);
++	for (i = 0; i < nr_vcpus; i++) {
++		lend->vcpus[i].lend = lend;
++		lend->vcpus[i].id = i;
++		lend->vcpus[i].irq = -1;
++		INIT_WORK(&lend->vcpus[i].work, lend_fault_work);
++	}
++	lend->wq = alloc_workqueue("privcmd-lend-%u", WQ_UNBOUND, 0,
++				   lend->domid);
++	if (!lend->wq) {
++		kfree(lend);
++		return ERR_PTR(-ENOMEM);
++	}
++
++	rc = lend_start(lend);
++	if (rc) {
++		lend_destroy(lend);
++		return ERR_PTR(rc);
++	}
++	lend->armed = true;
++	trace_privcmd_lend_window(lend->window, lend->domid, lend->server,
++				  lend->first_gfn, lend->nr, true);
++	return lend;
++}
++
++static int lend_release(struct inode *inode, struct file *file)
++{
++	lend_destroy(file->private_data);
++	return 0;
++}
++
++static long lend_ioctl(struct file *file, unsigned int cmd, unsigned long data)
++{
++	struct privcmd_lend_slot arg;
++
++	if (cmd != IOCTL_PRIVCMD_LEND_SLOT)
++		return -ENOTTY;
++	if (copy_from_user(&arg, (void __user *)data, sizeof(arg)))
++		return -EFAULT;
++	return lend_slot_ctl(file->private_data, &arg);
++}
++
++static const struct file_operations lend_fops = {
++	.owner = THIS_MODULE,
++	.release = lend_release,
++	.unlocked_ioctl = lend_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++	.llseek = noop_llseek,
++};
++
++long privcmd_lend_open(domid_t restriction, void __user *udata)
++{
++	struct privcmd_lend_open arg;
++	struct privcmd_lend *lend;
++	struct file *file;
++	int fd;
++
++	if (copy_from_user(&arg, udata, sizeof(arg)))
++		return -EFAULT;
++
++	lend = lend_create(restriction, &arg);
++	if (IS_ERR(lend))
++		return PTR_ERR(lend);
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0) {
++		lend_destroy(lend);
++		return fd;
++	}
++	file = anon_inode_getfile("[privcmd-lend]", &lend_fops, lend,
++				  O_RDWR | O_CLOEXEC);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		lend_destroy(lend);
++		return PTR_ERR(file);
++	}
++	/* The window is armed: only now may the caller see the file. */
++	fd_install(fd, file);
++	return fd;
++}
+diff --git a/drivers/xen/privcmd.c b/drivers/xen/privcmd.c
+index 2a710cff2..f79406004 100644
+--- a/drivers/xen/privcmd.c
++++ b/drivers/xen/privcmd.c
+@@ -1526,6 +1526,13 @@ static inline void privcmd_ioeventfd_exit(void)
+ }
+ #endif /* CONFIG_XEN_PRIVCMD_EVENTFD */
+ 
++static long privcmd_ioctl_lend_open(struct file *file, void __user *udata)
++{
++	struct privcmd_data *data = file->private_data;
++
++	return privcmd_lend_open(data->domid, udata);
++}
++
+ static long privcmd_ioctl(struct file *file,
+ 			  unsigned int cmd, unsigned long data)
+ {
+@@ -1573,6 +1580,10 @@ static long privcmd_ioctl(struct file *file,
+ 		ret = privcmd_ioctl_pcidev_get_gsi(file, udata);
+ 		break;
+ 
++	case IOCTL_PRIVCMD_LEND_OPEN:
++		ret = privcmd_ioctl_lend_open(file, udata);
++		break;
++
+ 	default:
+ 		break;
+ 	}
+diff --git a/drivers/xen/privcmd.h b/drivers/xen/privcmd.h
+index 0dd9f8f67..011a95b6d 100644
+--- a/drivers/xen/privcmd.h
++++ b/drivers/xen/privcmd.h
+@@ -1,6 +1,17 @@
+ #include <linux/fs.h>
+ 
++#include <xen/interface/xen.h>
++
+ extern const struct file_operations xen_privcmd_fops;
+ extern const struct file_operations xen_privcmdbuf_fops;
+ 
+ extern struct miscdevice xen_privcmdbuf_dev;
++
++#ifdef CONFIG_XEN_PRIVCMD_LEND
++long privcmd_lend_open(domid_t restriction, void __user *udata);
++#else
++static inline long privcmd_lend_open(domid_t restriction, void __user *udata)
++{
++	return -ENOTTY;
++}
++#endif
+diff --git a/include/trace/events/xen_privcmd.h b/include/trace/events/xen_privcmd.h
+new file mode 100644
+index 000000000..feda6c272
+--- /dev/null
++++ b/include/trace/events/xen_privcmd.h
+@@ -0,0 +1,192 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM xen_privcmd
++
++#if !defined(_TRACE_XEN_PRIVCMD_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_XEN_PRIVCMD_H
++
++#include <linux/tracepoint.h>
++
++/*
++ * Memory lending.  <window> numbers lending windows in the order they were
++ * opened since boot, <gen> numbers the slots of all windows likewise and
++ * <request> numbers the fault requests of a window, so that the events of a
++ * window can be associated without comparing timestamps.
++ */
++
++TRACE_EVENT(privcmd_lend_window,
++	TP_PROTO(u64 window, u16 domid, u16 server, u64 first_gfn, u64 nr,
++		 bool open),
++	TP_ARGS(window, domid, server, first_gfn, nr, open),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, first_gfn)
++		__field(u64, nr)
++		__field(u16, domid)
++		__field(u16, server)
++		__field(bool, open)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->first_gfn = first_gfn;
++		__entry->nr = nr;
++		__entry->domid = domid;
++		__entry->server = server;
++		__entry->open = open;
++	),
++	TP_printk("window=%llu dom=%u server=%u first_gfn=0x%llx nr=%llu %s",
++		  __entry->window, __entry->domid, __entry->server,
++		  __entry->first_gfn, __entry->nr,
++		  __entry->open ? "open" : "close")
++);
++
++TRACE_EVENT(privcmd_lend_fault,
++	TP_PROTO(u64 window, u16 domid, u64 gfn, bool write,
++		 unsigned int vcpu, u64 request),
++	TP_ARGS(window, domid, gfn, write, vcpu, request),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, gfn)
++		__field(u64, request)
++		__field(unsigned int, vcpu)
++		__field(u16, domid)
++		__field(bool, write)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->gfn = gfn;
++		__entry->request = request;
++		__entry->vcpu = vcpu;
++		__entry->domid = domid;
++		__entry->write = write;
++	),
++	TP_printk("window=%llu dom=%u gfn=0x%llx access=%s vcpu=%u request=%llu",
++		  __entry->window, __entry->domid, __entry->gfn,
++		  __entry->write ? "write" : "read", __entry->vcpu,
++		  __entry->request)
++);
++
++/* <reason> says why a frame was refused, or is "none". */
++TRACE_EVENT(privcmd_lend_resolve,
++	TP_PROTO(u64 window, u64 gen, u64 gfn, bool write, bool iomem,
++		 u64 frame, int rc, const char *reason),
++	TP_ARGS(window, gen, gfn, write, iomem, frame, rc, reason),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, gen)
++		__field(u64, gfn)
++		__field(u64, frame)
++		__field(int, rc)
++		__field(bool, write)
++		__field(bool, iomem)
++		__string(reason, reason)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->gen = gen;
++		__entry->gfn = gfn;
++		__entry->frame = frame;
++		__entry->rc = rc;
++		__entry->write = write;
++		__entry->iomem = iomem;
++		__assign_str(reason);
++	),
++	TP_printk("window=%llu gen=%llu gfn=0x%llx access=%s kind=%s frame=0x%llx rc=%d reason=%s",
++		  __entry->window, __entry->gen, __entry->gfn,
++		  __entry->write ? "write" : "read",
++		  __entry->iomem ? "iomem" : "ram", __entry->frame,
++		  __entry->rc, __get_str(reason))
++);
++
++TRACE_EVENT(privcmd_lend_reply,
++	TP_PROTO(u64 window, unsigned int vcpu, u64 request, u32 reply),
++	TP_ARGS(window, vcpu, request, reply),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, request)
++		__field(unsigned int, vcpu)
++		__field(u32, reply)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->request = request;
++		__entry->vcpu = vcpu;
++		__entry->reply = reply;
++	),
++	TP_printk("window=%llu vcpu=%u request=%llu reply=%s",
++		  __entry->window, __entry->vcpu, __entry->request,
++		  __print_symbolic(__entry->reply, { 0, "invalid" },
++				   { 1, "retry" }, { 2, "fail" }))
++);
++
++TRACE_EVENT(privcmd_lend_invalidate_start,
++	TP_PROTO(u64 window, u64 gen, u64 first_gfn, u64 nr, bool blockable,
++		 unsigned long seq, unsigned int event),
++	TP_ARGS(window, gen, first_gfn, nr, blockable, seq, event),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, gen)
++		__field(u64, first_gfn)
++		__field(u64, nr)
++		__field(unsigned long, seq)
++		__field(unsigned int, event)
++		__field(bool, blockable)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->gen = gen;
++		__entry->first_gfn = first_gfn;
++		__entry->nr = nr;
++		__entry->seq = seq;
++		__entry->event = event;
++		__entry->blockable = blockable;
++	),
++	TP_printk("window=%llu gen=%llu first_gfn=0x%llx nr=%llu blockable=%d seq=%lu event=%u",
++		  __entry->window, __entry->gen, __entry->first_gfn,
++		  __entry->nr, __entry->blockable, __entry->seq,
++		  __entry->event)
++);
++
++TRACE_EVENT(privcmd_lend_revoke,
++	TP_PROTO(u64 window, u64 first_gfn, u32 nr, u64 epoch, int rc),
++	TP_ARGS(window, first_gfn, nr, epoch, rc),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, first_gfn)
++		__field(u64, epoch)
++		__field(u32, nr)
++		__field(int, rc)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->first_gfn = first_gfn;
++		__entry->epoch = epoch;
++		__entry->nr = nr;
++		__entry->rc = rc;
++	),
++	TP_printk("window=%llu first_gfn=0x%llx nr=%u epoch=%llu rc=%d",
++		  __entry->window, __entry->first_gfn, __entry->nr,
++		  __entry->epoch, __entry->rc)
++);
++
++TRACE_EVENT(privcmd_lend_invalidate_end,
++	TP_PROTO(u64 window, u64 gen, bool ret),
++	TP_ARGS(window, gen, ret),
++	TP_STRUCT__entry(
++		__field(u64, window)
++		__field(u64, gen)
++		__field(bool, ret)
++	),
++	TP_fast_assign(
++		__entry->window = window;
++		__entry->gen = gen;
++		__entry->ret = ret;
++	),
++	TP_printk("window=%llu gen=%llu ret=%s", __entry->window,
++		  __entry->gen, __entry->ret ? "true" : "false")
++);
++
++#endif /* _TRACE_XEN_PRIVCMD_H */
++
++/* This part must be outside protection */
++#include <trace/define_trace.h>
+diff --git a/include/uapi/xen/privcmd.h b/include/uapi/xen/privcmd.h
+index 8e2c8fd44..e88cac6d1 100644
+--- a/include/uapi/xen/privcmd.h
++++ b/include/uapi/xen/privcmd.h
+@@ -131,6 +131,31 @@ struct privcmd_pcidev_get_gsi {
+ 	__u32 gsi;
+ };
+ 
++struct privcmd_lend_open {
++	domid_t dom;
++	__u16 flags;
++	__u32 reserved;
++	__aligned_u64 first_gfn;
++	__aligned_u64 nr;
++};
++
++/* For privcmd_lend_slot::op */
++#define PRIVCMD_LEND_SLOT_ADD		1
++#define PRIVCMD_LEND_SLOT_DELETE	2
++
++/* For privcmd_lend_slot::flags */
++#define PRIVCMD_LEND_F_WRITE		(1U << 0)
++
++struct privcmd_lend_slot {
++	__u32 op;
++	__u32 slot;
++	__u32 flags;
++	__u32 reserved;
++	__aligned_u64 gfn;
++	__aligned_u64 nr;
++	__aligned_u64 userspace_addr;
++};
++
+ /*
+  * @cmd: IOCTL_PRIVCMD_HYPERCALL
+  * @arg: &privcmd_hypercall_t
+@@ -143,6 +168,24 @@ struct privcmd_pcidev_get_gsi {
+  * returned and errno is set to EINVAL, EFAULT etc.  As an exception,
+  * if the operation was otherwise successful but any frame failed with
+  * -ENOENT, then -1 is returned and errno is set to ENOENT.
++ *
++ * @cmd: IOCTL_PRIVCMD_LEND_OPEN
++ * @arg: &struct privcmd_lend_open
++ * Return: A new close-on-exec file descriptor for the memory lending window
++ * of domain @dom, the @nr frames at guest frame @first_gfn, or -1 with errno
++ * set.  The privcmd file must be restricted to @dom with
++ * IOCTL_PRIVCMD_RESTRICT.  @flags and @reserved must be 0.
++ *
++ * @cmd: IOCTL_PRIVCMD_LEND_SLOT
++ * @arg: &struct privcmd_lend_slot
++ * Return: 0 on success, or -1 with errno set.  Valid only on a file returned
++ * by IOCTL_PRIVCMD_LEND_OPEN.  PRIVCMD_LEND_SLOT_ADD creates slot @slot,
++ * which backs the @nr window frames at @gfn with the @nr pages at
++ * @userspace_addr of the caller.  The pages must lie in one shared shmem or
++ * memfd mapping, or in one VM_PFNMAP mapping.  The first slot binds the file
++ * to the caller's address space.  Frames are lent read-only unless @flags
++ * contains PRIVCMD_LEND_F_WRITE.  PRIVCMD_LEND_SLOT_DELETE removes slot
++ * @slot; the other fields must be 0.  @reserved must be 0.
+  */
+ #define IOCTL_PRIVCMD_HYPERCALL					\
+ 	_IOC(_IOC_NONE, 'P', 0, sizeof(struct privcmd_hypercall))
+@@ -164,5 +207,9 @@ struct privcmd_pcidev_get_gsi {
+ 	_IOW('P', 9, struct privcmd_ioeventfd)
+ #define IOCTL_PRIVCMD_PCIDEV_GET_GSI				\
+ 	_IOC(_IOC_NONE, 'P', 10, sizeof(struct privcmd_pcidev_get_gsi))
++#define IOCTL_PRIVCMD_LEND_OPEN					\
++	_IOW('P', 11, struct privcmd_lend_open)
++#define IOCTL_PRIVCMD_LEND_SLOT					\
++	_IOW('P', 12, struct privcmd_lend_slot)
+ 
+ #endif /* __LINUX_PUBLIC_PRIVCMD_H__ */
+-- 
+2.47.3
+

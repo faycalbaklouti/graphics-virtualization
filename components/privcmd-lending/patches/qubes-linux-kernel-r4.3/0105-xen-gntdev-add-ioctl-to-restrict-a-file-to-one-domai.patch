@@ -1,0 +1,437 @@
+From f21bd88134ff957b09bc6301f0dcb234b7073234 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 07:54:06 +0000
+Subject: [PATCH 105/106] xen/gntdev: add ioctl to restrict a file to one
+ domain
+
+A process that holds a /dev/xen/gntdev file descriptor can map, copy
+and convert grant references of every domain that grants pages to its
+own domain.  A toolstack that runs one backend process per guest, such
+as the per-guest GPU services of Qubes OS, therefore cannot give a
+backend a descriptor that is limited to the guest it serves.
+
+Add IOCTL_GNTDEV_RESTRICT_DOMID, modelled on IOCTL_EVTCHN_RESTRICT_DOMID
+of the event channel device.  The restriction is set once per open
+file and cannot be lifted.  As for the event channel device, a second
+call fails with -EACCES, and domain 0 and reserved domain IDs such as
+DOMID_SELF are refused with -EINVAL.
+
+On a restricted file, requests that name another domain fail with
+-EPERM and change nothing:
+
+ - IOCTL_GNTDEV_MAP_GRANT_REF checks every grant reference before the
+   mapping is inserted.
+ - IOCTL_GNTDEV_GRANT_COPY checks the grant reference sides of every
+   segment before it processes any segment, and stops with -EINTR if a
+   fatal signal arrives during that check.  It checks each segment
+   again when processing it, because user space can change the segment
+   array in between.
+ - IOCTL_GNTDEV_DMABUF_EXP_FROM_REFS and IOCTL_GNTDEV_DMABUF_IMP_TO_REFS
+   check their domain ID.
+
+IOCTL_GNTDEV_SET_UNMAP_NOTIFY fails with -EPERM on a restricted file
+before it reads its argument.  Its event channel port names no domain
+that the restriction could check, and the kernel clears the byte
+through its own mapping of the page, which need not be mapped or
+writable when the grant is unmapped.
+
+These five requests run with a new per-file rw_semaphore held for
+reading, and IOCTL_GNTDEV_RESTRICT_DOMID sets the restriction with it
+held for writing.  The restriction thus waits for those that are
+already running, including one that waits in copy_from_user(), and
+none of them uses a grant reference of another domain after it has
+returned.  The other requests create no grant access and do not take
+the semaphore.  Two of them must not:
+IOCTL_GNTDEV_DMABUF_EXP_WAIT_RELEASED can wait for an
+IOCTL_GNTDEV_DMABUF_IMP_RELEASE, and if both took the semaphore, a
+restriction waiting for the first would block the second.  mmap() does
+not take the semaphore either.
+
+Unrestricted files behave as before.  Grant references inserted and
+dma-bufs created before the restriction remain usable, and unmap
+notifications set before it remain in effect, as event channels bound
+before IOCTL_EVTCHN_RESTRICT_DOMID do.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ drivers/xen/gntdev-common.h |  23 ++++++
+ drivers/xen/gntdev-dmabuf.c |   6 ++
+ drivers/xen/gntdev.c        | 158 ++++++++++++++++++++++++++++++++++--
+ include/uapi/xen/gntdev.h   |  39 +++++++++
+ 4 files changed, 220 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/xen/gntdev-common.h b/drivers/xen/gntdev-common.h
+index ac8ce3179..f63ca9368 100644
+--- a/drivers/xen/gntdev-common.h
++++ b/drivers/xen/gntdev-common.h
+@@ -14,12 +14,16 @@
+ #include <linux/mm.h>
+ #include <linux/mman.h>
+ #include <linux/mmu_notifier.h>
++#include <linux/rwsem.h>
+ #include <linux/types.h>
+ #include <xen/interface/event_channel.h>
+ #include <xen/grant_table.h>
+ 
+ struct gntdev_dmabuf_priv;
+ 
++/* gntdev_priv.restrict_domid until IOCTL_GNTDEV_RESTRICT_DOMID sets it. */
++#define GNTDEV_UNRESTRICTED_DOMID ((domid_t)-1)
++
+ struct gntdev_priv {
+ 	/* Maps with visible offsets in the file descriptor. */
+ 	struct list_head maps;
+@@ -30,6 +34,15 @@ struct gntdev_priv {
+ 	struct gntdev_copy_batch *batch;
+ 	struct mutex batch_lock;
+ 
++	/*
++	 * restrict_domid is set once, by IOCTL_GNTDEV_RESTRICT_DOMID with
++	 * restrict_sem held for writing.  The requests that read it run with
++	 * restrict_sem held for reading, so it cannot change while they run;
++	 * see gntdev_ioctl().
++	 */
++	struct rw_semaphore restrict_sem;
++	domid_t restrict_domid;
++
+ #ifdef CONFIG_XEN_GRANT_DMA_ALLOC
+ 	/* Device for which DMA memory is allocated. */
+ 	struct device *dma_dev;
+@@ -98,4 +111,14 @@ bool gntdev_test_page_count(unsigned int count);
+ 
+ int gntdev_map_grant_pages(struct gntdev_grant_map *map);
+ 
++/*
++ * A file restricted with IOCTL_GNTDEV_RESTRICT_DOMID may only name that
++ * domain in a request; an unrestricted file may name any domain.
++ */
++static inline bool gntdev_domid_allowed(domid_t restrict_domid, u32 domid)
++{
++	return restrict_domid == GNTDEV_UNRESTRICTED_DOMID ||
++	       domid == restrict_domid;
++}
++
+ #endif
+diff --git a/drivers/xen/gntdev-dmabuf.c b/drivers/xen/gntdev-dmabuf.c
+index df1883aca..92be09e76 100644
+--- a/drivers/xen/gntdev-dmabuf.c
++++ b/drivers/xen/gntdev-dmabuf.c
+@@ -738,6 +738,9 @@ long gntdev_ioctl_dmabuf_exp_from_refs(struct gntdev_priv *priv,
+ 	if (unlikely(gntdev_test_page_count(op.count)))
+ 		return -EINVAL;
+ 
++	if (!gntdev_domid_allowed(READ_ONCE(priv->restrict_domid), op.domid))
++		return -EPERM;
++
+ 	refs = kcalloc(op.count, sizeof(*refs), GFP_KERNEL);
+ 	if (!refs)
+ 		return -ENOMEM;
+@@ -785,6 +788,9 @@ long gntdev_ioctl_dmabuf_imp_to_refs(struct gntdev_priv *priv,
+ 	if (unlikely(gntdev_test_page_count(op.count)))
+ 		return -EINVAL;
+ 
++	if (!gntdev_domid_allowed(READ_ONCE(priv->restrict_domid), op.domid))
++		return -EPERM;
++
+ 	gntdev_dmabuf = dmabuf_imp_to_refs(priv->dmabuf_priv,
+ 					   priv->dma_dev, op.fd,
+ 					   op.count, op.domid);
+diff --git a/drivers/xen/gntdev.c b/drivers/xen/gntdev.c
+index 27a3ada0a..f442f335c 100644
+--- a/drivers/xen/gntdev.c
++++ b/drivers/xen/gntdev.c
+@@ -590,6 +590,9 @@ static int gntdev_open(struct inode *inode, struct file *flip)
+ 
+ 	mutex_init(&priv->batch_lock);
+ 
++	init_rwsem(&priv->restrict_sem);
++	priv->restrict_domid = GNTDEV_UNRESTRICTED_DOMID;
++
+ #ifdef CONFIG_XEN_GNTDEV_DMABUF
+ 	priv->dmabuf_priv = gntdev_dmabuf_init(flip);
+ 	if (IS_ERR(priv->dmabuf_priv)) {
+@@ -646,8 +649,10 @@ static int gntdev_release(struct inode *inode, struct file *flip)
+ static long gntdev_ioctl_map_grant_ref(struct gntdev_priv *priv,
+ 				       struct ioctl_gntdev_map_grant_ref __user *u)
+ {
++	domid_t restrict_domid = READ_ONCE(priv->restrict_domid);
+ 	struct ioctl_gntdev_map_grant_ref op;
+ 	struct gntdev_grant_map *map;
++	unsigned int i;
+ 	int err;
+ 
+ 	if (copy_from_user(&op, u, sizeof(op)) != 0)
+@@ -667,6 +672,14 @@ static long gntdev_ioctl_map_grant_ref(struct gntdev_priv *priv,
+ 		return -EFAULT;
+ 	}
+ 
++	for (i = 0; i < op.count; i++) {
++		if (!gntdev_domid_allowed(restrict_domid,
++					  map->grants[i].domid)) {
++			gntdev_put_map(NULL, map);
++			return -EPERM;
++		}
++	}
++
+ 	mutex_lock(&priv->lock);
+ 	gntdev_add_map(priv, map);
+ 	op.index = map->index << PAGE_SHIFT;
+@@ -750,6 +763,15 @@ static long gntdev_ioctl_notify(struct gntdev_priv *priv, void __user *u)
+ 	int out_flags;
+ 	evtchn_port_t out_event;
+ 
++	/*
++	 * A restricted file cannot set unmap notifications.  The event channel
++	 * port names no domain that the restriction could check, and the
++	 * kernel clears the byte through its own mapping of the page, which
++	 * need not be mapped or writable when the grant is unmapped.
++	 */
++	if (READ_ONCE(priv->restrict_domid) != GNTDEV_UNRESTRICTED_DOMID)
++		return -EPERM;
++
+ 	if (copy_from_user(&op, u, sizeof(op)))
+ 		return -EFAULT;
+ 
+@@ -867,12 +889,36 @@ static int gntdev_copy(struct gntdev_copy_batch *batch)
+ 	return 0;
+ }
+ 
++/*
++ * Return true if every grant reference in @seg names a domain that a file
++ * restricted to @restrict_domid may use.
++ */
++static bool
++gntdev_copy_seg_allowed(domid_t restrict_domid,
++			const struct gntdev_grant_copy_segment *seg)
++{
++	if ((seg->flags & GNTCOPY_source_gref) &&
++	    !gntdev_domid_allowed(restrict_domid, seg->source.foreign.domid))
++		return false;
++	if ((seg->flags & GNTCOPY_dest_gref) &&
++	    !gntdev_domid_allowed(restrict_domid, seg->dest.foreign.domid))
++		return false;
++	return true;
++}
++
+ static int gntdev_grant_copy_seg(struct gntdev_copy_batch *batch,
+ 				 struct gntdev_grant_copy_segment *seg,
+-				 s16 __user *status)
++				 s16 __user *status, domid_t restrict_domid)
+ {
+ 	uint16_t copied = 0;
+ 
++	/*
++	 * Check this copy of the segment too: user space may have changed it
++	 * since gntdev_ioctl_grant_copy() checked it.
++	 */
++	if (!gntdev_copy_seg_allowed(restrict_domid, seg))
++		return -EPERM;
++
+ 	/*
+ 	 * Disallow local -> local copies since there is only space in
+ 	 * batch->pages for one page per-op and this would be a very
+@@ -964,6 +1010,7 @@ static int gntdev_grant_copy_seg(struct gntdev_copy_batch *batch,
+ 
+ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+ {
++	domid_t restrict_domid = READ_ONCE(priv->restrict_domid);
+ 	struct ioctl_gntdev_grant_copy copy;
+ 	struct gntdev_copy_batch *batch;
+ 	unsigned int i;
+@@ -972,6 +1019,25 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+ 	if (copy_from_user(&copy, u, sizeof(copy)))
+ 		return -EFAULT;
+ 
++	/*
++	 * A restricted file checks every segment before copying any.  Nothing
++	 * has been copied yet, so a fatal signal can end the check.
++	 */
++	if (restrict_domid != GNTDEV_UNRESTRICTED_DOMID) {
++		for (i = 0; i < copy.count; i++) {
++			struct gntdev_grant_copy_segment seg;
++
++			if (fatal_signal_pending(current))
++				return -EINTR;
++			if (copy_from_user(&seg, &copy.segments[i],
++					   sizeof(seg)))
++				return -EFAULT;
++			if (!gntdev_copy_seg_allowed(restrict_domid, &seg))
++				return -EPERM;
++			cond_resched();
++		}
++	}
++
+ 	mutex_lock(&priv->batch_lock);
+ 	if (!priv->batch) {
+ 		batch = kmalloc_obj(*batch);
+@@ -996,7 +1062,8 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+ 			goto out;
+ 		}
+ 
+-		ret = gntdev_grant_copy_seg(batch, &seg, &copy.segments[i].status);
++		ret = gntdev_grant_copy_seg(batch, &seg, &copy.segments[i].status,
++					    restrict_domid);
+ 		if (ret < 0) {
+ 			gntdev_put_pages(batch);
+ 			goto out;
+@@ -1016,12 +1083,40 @@ static long gntdev_ioctl_grant_copy(struct gntdev_priv *priv, void __user *u)
+ 	return ret;
+ }
+ 
+-static long gntdev_ioctl(struct file *flip,
+-			 unsigned int cmd, unsigned long arg)
++static long gntdev_ioctl_restrict_domid(struct gntdev_priv *priv,
++					struct ioctl_gntdev_restrict_domid __user *u)
+ {
+-	struct gntdev_priv *priv = flip->private_data;
+-	void __user *ptr = (void __user *)arg;
++	struct ioctl_gntdev_restrict_domid op;
++	long ret = 0;
++
++	if (READ_ONCE(priv->restrict_domid) != GNTDEV_UNRESTRICTED_DOMID)
++		return -EACCES;
++
++	if (copy_from_user(&op, u, sizeof(op)) != 0)
++		return -EFAULT;
++
++	if (op.domid == 0 || op.domid >= DOMID_FIRST_RESERVED)
++		return -EINVAL;
+ 
++	/*
++	 * Wait for the running requests that read the restriction; see
++	 * gntdev_ioctl().
++	 */
++	if (down_write_killable(&priv->restrict_sem))
++		return -EINTR;
++	/* Set once: a racing second restriction fails like a later one. */
++	if (priv->restrict_domid != GNTDEV_UNRESTRICTED_DOMID)
++		ret = -EACCES;
++	else
++		WRITE_ONCE(priv->restrict_domid, op.domid);
++	up_write(&priv->restrict_sem);
++
++	return ret;
++}
++
++static long __gntdev_ioctl(struct gntdev_priv *priv, unsigned int cmd,
++			   void __user *ptr)
++{
+ 	switch (cmd) {
+ 	case IOCTL_GNTDEV_MAP_GRANT_REF:
+ 		return gntdev_ioctl_map_grant_ref(priv, ptr);
+@@ -1060,6 +1155,57 @@ static long gntdev_ioctl(struct file *flip,
+ 	return 0;
+ }
+ 
++static long gntdev_ioctl(struct file *flip,
++			 unsigned int cmd, unsigned long arg)
++{
++	struct gntdev_priv *priv = flip->private_data;
++	void __user *ptr = (void __user *)arg;
++	long ret;
++
++	switch (cmd) {
++	case IOCTL_GNTDEV_RESTRICT_DOMID:
++		return gntdev_ioctl_restrict_domid(priv, ptr);
++
++	/*
++	 * These requests read the restriction to decide whether a grant may
++	 * be mapped, copied, exported or imported, or, for
++	 * IOCTL_GNTDEV_SET_UNMAP_NOTIFY, whether the request is allowed at
++	 * all.  They run with restrict_sem held for reading, so the
++	 * restriction cannot change while they run.
++	 * IOCTL_GNTDEV_RESTRICT_DOMID takes restrict_sem for writing: it
++	 * returns only after those already running on this file have
++	 * finished, however long they waited in copy_from_user(), and every
++	 * later one sees the restriction.  None of them waits for another
++	 * request, on this file or on another one, while it holds
++	 * restrict_sem.
++	 */
++	case IOCTL_GNTDEV_MAP_GRANT_REF:
++	case IOCTL_GNTDEV_SET_UNMAP_NOTIFY:
++	case IOCTL_GNTDEV_GRANT_COPY:
++#ifdef CONFIG_XEN_GNTDEV_DMABUF
++	case IOCTL_GNTDEV_DMABUF_EXP_FROM_REFS:
++	case IOCTL_GNTDEV_DMABUF_IMP_TO_REFS:
++#endif
++		if (down_read_killable(&priv->restrict_sem))
++			return -EINTR;
++		ret = __gntdev_ioctl(priv, cmd, ptr);
++		up_read(&priv->restrict_sem);
++		return ret;
++
++	/*
++	 * The other requests create no grant access, so they run without
++	 * restrict_sem.  Two of them must:
++	 * IOCTL_GNTDEV_DMABUF_EXP_WAIT_RELEASED waits until a dma-buf is
++	 * released, which may take an IOCTL_GNTDEV_DMABUF_IMP_RELEASE on this
++	 * file or on another one, and a restriction waiting for the first
++	 * would make the second wait for it.  gntdev_mmap() and the paths
++	 * under the mmap lock never take restrict_sem either.
++	 */
++	default:
++		return __gntdev_ioctl(priv, cmd, ptr);
++	}
++}
++
+ static int gntdev_mmap(struct file *flip, struct vm_area_struct *vma)
+ {
+ 	struct gntdev_priv *priv = flip->private_data;
+diff --git a/include/uapi/xen/gntdev.h b/include/uapi/xen/gntdev.h
+index 7a7145395..781a1ccf1 100644
+--- a/include/uapi/xen/gntdev.h
++++ b/include/uapi/xen/gntdev.h
+@@ -194,6 +194,8 @@ struct gntdev_grant_copy_segment {
+  *         destination.
+  * EINVAL: A segment crosses the boundary of a foreign page.
+  * EFAULT: A segment's local buffer is not accessible.
++ * EPERM:  A segment names a domain other than the one set by
++ *         IOCTL_GNTDEV_RESTRICT_DOMID.
+  */
+ #define IOCTL_GNTDEV_GRANT_COPY \
+ 	_IOC(_IOC_NONE, 'G', 8, sizeof(struct ioctl_gntdev_grant_copy))
+@@ -312,4 +314,41 @@ struct ioctl_gntdev_dmabuf_imp_release {
+ 	__u32 reserved;
+ };
+ 
++/*
++ * Restrict this file descriptor so that it can only be used to map,
++ * copy or convert grant references of one domain, @domid.
++ *
++ * Once a file descriptor has been restricted it cannot be
++ * de-restricted, and must be closed and re-opened.  Requests that name
++ * another domain then fail with EPERM and have no effect:
++ * IOCTL_GNTDEV_MAP_GRANT_REF if one of its grant references does,
++ * IOCTL_GNTDEV_GRANT_COPY if a grant reference in one of its segments
++ * does (if another thread changes the segments during the call, earlier
++ * segments may already have been copied), and
++ * IOCTL_GNTDEV_DMABUF_EXP_FROM_REFS and IOCTL_GNTDEV_DMABUF_IMP_TO_REFS.
++ * IOCTL_GNTDEV_SET_UNMAP_NOTIFY always fails with EPERM and has no
++ * effect: its event channel port names no domain that the restriction
++ * could check, and the kernel clears the byte through its own mapping of
++ * the page, which need not be mapped or writable when the grant is
++ * unmapped.
++ *
++ * The call waits until the requests listed above that are already
++ * running on the file descriptor have finished, so that none of them
++ * uses a grant reference of another domain after it has returned.  It
++ * does not wait for the other requests, such as
++ * IOCTL_GNTDEV_DMABUF_EXP_WAIT_RELEASED.  Grant references inserted
++ * and dma-bufs created before restricting remain usable afterwards, and
++ * unmap notifications set before restricting remain in effect.
++ *
++ * EACCES: The file descriptor is already restricted.
++ * EINVAL: @domid is 0 or a reserved domain ID such as DOMID_SELF.
++ * EINTR:  A fatal signal arrived while the call was waiting.
++ */
++#define IOCTL_GNTDEV_RESTRICT_DOMID \
++	_IOC(_IOC_NONE, 'G', 13, sizeof(struct ioctl_gntdev_restrict_domid))
++struct ioctl_gntdev_restrict_domid {
++	/* IN parameters */
++	domid_t domid;
++};
++
+ #endif /* __LINUX_PUBLIC_GNTDEV_H__ */
+-- 
+2.47.3
+

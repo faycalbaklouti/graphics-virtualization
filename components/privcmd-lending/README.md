@@ -146,6 +146,41 @@ Round 4 changes only the test and had no review of its own.
 
 These are the open risks of the handoff (`receipt.tar.xz: HANDOFF.md`) ("Open risks" of rounds 4 and 3, and round 2's section 8), with the review's race added.
 
+## R4.3 backport
+
+The lab's Qubes R4.3 dom0 kernel carries this series and [gntdev-restrict](../gntdev-restrict/README.md)'s round 5 as a backport to Qubes' kernel-latest 7.3.7: [`patches/qubes-linux-kernel-r4.3/`](patches/qubes-linux-kernel-r4.3/), six patches named for their spec entries in qubes-linux-kernel (`Patch101`-`Patch106`), with [`SHA256SUMS`](patches/qubes-linux-kernel-r4.3/SHA256SUMS). `0101`-`0103` are this series' round 4 and `0104`-`0106` are gntdev-restrict's round 5. The r43-kernel lane made them in its round 3. Its handoff is `receipt.tar.xz: r43/HANDOFF.md`.
+
+**Base.** qubes-linux-kernel tag `v7.3.7-1-latest` (`44b9a3c532aa`). Its `%prep` applies Qubes' 13 patches to `linux-7.3.7.tar.xz`, and `%autopatch` applies the six patches last. The shipped config has `CONFIG_XEN_PRIVCMD_LEND=y`, with `XEN_PRIVCMD` a module.
+
+**How it differs from upstream.** Only by 7.3.7's own drift. Each of the six commits adds and removes exactly upstream's lines and keeps upstream's message, and the 19 files they touch differ from upstream only where 7.3.7 does. `0101`-`0104` equal upstream's patches with their context; `0105` differs in one context line and `0106` in the `.kunitconfig` it extends ([`evidence/r43/trace-r3.log`](evidence/r43/trace-r3.log)).
+
+**Known limitation.** The shipped dom0 kernel has no `XEN_PRIVCMD_EVENTFD`. That option depends on `CONFIG_XEN_VIRTIO`, which Qubes' kernel config leaves unset, so privcmd offers no ioeventfd and the frontend uses userspace queue notification (`--userspace-queue-notify`). The bare-metal diagnostics show it on the target ([diag2](../../evidence/bare-metal-diagnostics-20261210/diag2-20261210T0308Z/README.md)); the shipped package's config and Kconfig lines are in [`evidence/r43/shipped-kernel.txt`](evidence/r43/shipped-kernel.txt).
+
+| Check | Result | Evidence |
+|---|---|---|
+| The backport against upstream | 6 of 6 commits add and remove exactly upstream's lines; 19 of 19 touched files differ only by 7.3.7's drift | `receipt.tar.xz: r43/HANDOFF.md`, section "Verification (round 3)" |
+| KUnit with test doubles for every hypercall, not Xen, merged `.kunitconfig` | 42 of 42 under `slab_debug=P` and on each of 20 plain boots, 0 report lines | the same |
+| Forced-order harness | 5 of 5 boots pass 42 of 42 with 0 KASAN reports | the same |
+| Named mutants, merged config | 6 of 6 killed | the same |
+| W=1 of `drivers/xen`, Qubes' and the KUnit config | 0 new warnings against the stock tree | the same |
+| Package | `%autopatch` applies Qubes' 13 patches, then `0101`-`0106` | [`evidence/r43/patch-order.txt`](evidence/r43/patch-order.txt) |
+| Applies to its base (this publication) | Qubes' 7.3.7 tree, rebuilt from public sources, takes all six with `git am` and with `patch -p1 --fuzz=0`, and both give the lane's tree `d004904937f7`; a `0102` with one changed context line is refused, and `0101`-`0105` alone give another tree | [`evidence/r43/apply-kernel.txt`](evidence/r43/apply-kernel.txt) |
+| The shipped files (this publication) | update r8's `xen-privcmd.ko` and `xen-gntdev.ko` equal the lane's round-3 build; the 8 kernel-latest-devel files that the series changes equal the base plus the series, and 7 of them differ from the base alone | [`evidence/r43/shipped-kernel.txt`](evidence/r43/shipped-kernel.txt), [`evidence/r43/apply-kernel.txt`](evidence/r43/apply-kernel.txt) |
+
+**Reviews.** The R3 review ran on the direct Gemini route (`google/gemini-4-carbon`). `receipt.tar.xz: r43/review-ledger-excerpt.md` has the ledger's rows. The ledger has no row for round 2, which round 3 replaced.
+
+| Round | Task | Scope | Verdict | Findings | Outcome |
+|---|---|---|---|---|---|
+| R1 | - | round 1 (`eb70243a51b4`) | no review run | - | superseded by round 2, after the lane's round 1 failed on KUnit report lines |
+| R3 | `st_01a25b95` | round 3 (virtgpulab3): privcmd round 4 and gntdev round 5 on 7.3.7 | ACCEPT | 1 MINOR: the lane's `trace.tsv`, row 6 (`Patch106`), names `Patch105` in its adaptations text, left from round 1's numbering | not corrected here: `trace.tsv` is not in the off-host copy of the lane's records, so it is not published yet; it is to be published with a visible correction |
+| Fable | - | - | incomplete | the Fable review of this subject was stopped by a provider safeguard; not relaunched, not reworded; none was launched for the backport | - |
+
+**The shipped package.** Update r8 of the lab packages (bundle `virtgpu-lab-inputs-r8-20261210T134002Z.tar`, SHA-256 `efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115`) ships `kernel-latest-1000:7.3.7-1.qubes.virtgpulab3.fc41`, the lane's round-3 build: its `xen-privcmd.ko` (build ID `e951b1276f9e904720a7fc9f2711657855dfd03b`) and `xen-gntdev.ko` are byte for byte the files in the lane's records.
+
+**Provenance.** The six files are the lane's export, byte for byte. Each SHA-256 equals the lane's handoff table and its `SHA256SUMS`, the lane's trace names each one by the first 12 hex digits of its SHA-256, and rpmbuild's log shows `%autopatch` applying them after Qubes' 13 ([`evidence/r43/patch-order.txt`](evidence/r43/patch-order.txt)). A copy with one changed byte fails the same comparison ([`evidence/r43/provenance-kernel.txt`](evidence/r43/provenance-kernel.txt)).
+
+**What this does not show.** No result here comes from Xen or a dom0: the KUnit tests use test doubles for every hypercall. Round 1's open risks still hold (the lane's handoff, "Open risks (round 3)").
+
 ## Builds
 
 The PV dom0 kernel for nested testing, built from round 3's head (`de92b31720a6`) with `x86_64_defconfig` plus `receipt.tar.xz: dom0.config`, then `olddefconfig`; `CONFIG_XEN_PRIVCMD=m`, `CONFIG_XEN_PRIVCMD_LEND=y`, KUnit off. The binaries are not published; they are named by SHA-256 (`receipt.tar.xz: evidence/art-SHA256SUMS.txt`, `receipt.tar.xz: evidence/art-BUILD-INFO.txt`):
@@ -180,10 +215,14 @@ The lane ran the same command in its build container with `--build_dir=../build/
 | Series, round 3 | patch 3 `de92b31720a6628c2a275dbb89212c2134835c94`, kept as branch `lending-r3`; its patches are in `receipt.tar.xz: patches-round3/` |
 | Xen interface source | the Xen lending series round 2, `6f214c921f09e14b8f42fd46215a6937b4def263`; the orchestrator's round-4 check finds the 8 mirrored constants the same in Xen round 3 (`4de49e4944dc`), published in [components/xen-lending](../xen-lending/README.md) |
 | Patch SHA-256 | [`patches/SHA256SUMS`](patches/SHA256SUMS) |
+| R4.3 backport | qubes-linux-kernel tag `v7.3.7-1-latest` = `44b9a3c532aadc492b245012dcd0446eb99e7677` (https://github.com/QubesOS/qubes-linux-kernel, read 2026-12-10); `linux-7.3.7.tar` SHA-256 `4a12ea1fa8309e0e8f9d2e6366ba437fcaef062a414e2a57ebc09ae13178f0c5` (https://cdn.kernel.org/pub/linux/kernel/v7.x/); the lane's lending tree `d004904937f7eb927f8ddc90e73bf5e316c059d1` |
+| R4.3 patch SHA-256 | [`patches/qubes-linux-kernel-r4.3/SHA256SUMS`](patches/qubes-linux-kernel-r4.3/SHA256SUMS) |
 
 ## Receipt
 
 [`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds round 3's patches (`patches-round3/`); the lane's handoff (`HANDOFF.md`) and its published round-3 version (`HANDOFF-round3.md`); `dom0.config`; the reviews; the scripts (`scratch/`), the mutation diff, the orchestrator's check script and the other records of rounds 3 and 4, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+The R4.3 backport's records are under `r43/`: the r43-kernel lane's handoff as a marked copy (`HANDOFF.md`), the ledger rows of its review (`review-ledger-excerpt.md`), and this publication's scripts with their full output (`tools/`, `pkgcheck9.out`).
 
 ```sh
 sha256sum -c SHA256SUMS

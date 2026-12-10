@@ -1,0 +1,21 @@
+# publish-9 provenance check, kernel R4.3 backport: components/privcmd-lending/patches/qubes-linux-kernel-r4.3
+# The SHA-256 of each published file is compared with (1) the lane's handoff table, (2) the lane's SHA256SUMS,
+# and (3) build trace: the lane's trace and rpmbuild's patch order.
+# Inputs: the off-host copy of the lane's directory, taken 2026-12-09 23:15 UTC (setA.tar.zst, sha256 8ed1e5e3a19ec10e3d8b3a1f7525dafcc74e1b4df3c1f34ab7455514895b5ab1).
+# The published SHA256SUMS is byte for byte the lane's SHA256SUMS.
+# Handoff: HANDOFF.md sha256 339b6199c96555653d3eb3864621e1924a2851c30097a66a872946504f987e75 (section "Round 3", "Exported patches (round 3)"); SHA256SUMS sha256 ef2a88d4796cb76c011688fd808969d745bc91a28ff436f84c685ee5d743473c.
+# Trace: the lane's evidence/round3/07-trace.log (r3-trace.py: each spec patch, its upstream commit, its backport commit
+# and the first 12 hex digits of the patch's sha256) and evidence/round3/rpm/patch-order.txt (the order of %autopatch
+# in the rpmbuild log), published as evidence/r43/trace-r3.log and evidence/r43/patch-order.txt.
+
+file | sha256 | handoff | SHA256SUMS | build trace
+0101-xen-add-memory-lending-interface-definitions.patch | a6634116eec8f0f3d5941e25caae1e8fd25c64a8f05be1ebd483301080cbae09 | equal | equal | trace row 1 names a6634116eec8; %autopatch log line 49
+0102-xen-privcmd-add-memory-lending.patch | 68379e11c57dbd1775ab0c757c5d8ef32c16e4393c7f923cf3494ed53807156c | equal | equal | trace row 2 names 68379e11c57d; %autopatch log line 51
+0103-xen-privcmd-add-KUnit-tests-for-memory-lending.patch | d242f9208a55d05e9406e6557fcacc381b343335630eed220e3a6e101407755a | equal | equal | trace row 3 names d242f9208a55; %autopatch log line 53
+0104-xen-gntdev-initialize-the-writeable-flag-of-a-new-co.patch | 236bea57847c2046512229817de8b604de59bea73b51246b3da395ef7f601d04 | equal | equal | trace row 4 names 236bea57847c; %autopatch log line 54
+0105-xen-gntdev-add-ioctl-to-restrict-a-file-to-one-domai.patch | 892859cf3a6ba9627f4ef82150ce42656c6f97900ee14fe07310d77b86e59b29 | equal | equal | trace row 5 names 892859cf3a6b; %autopatch log line 57
+0106-xen-gntdev-add-KUnit-tests-for-IOCTL_GNTDEV_RESTRICT.patch | 73c3b41549b548806bc145bbdd76faa38049cac0cdce954575a0a1e801711e3a | equal | equal | trace row 6 names 73c3b41549b5; %autopatch log line 58
+RESULT 6 of 6 files equal the handoff table and SHA256SUMS, and appear in the trace
+
+negative control: 0102-xen-privcmd-add-memory-lending.patch with one byte changed (the second-to-last): sha256 414c955b13489fc3de44aacf9150437a4bbc184fddf478db2119bd84800843a9
+  handoff differs, SHA256SUMS differs -> the comparison fails, as it should

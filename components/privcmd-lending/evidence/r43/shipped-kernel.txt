@@ -1,0 +1,24 @@
+# publish-9: the dom0 kernel of update r8 against the r43-kernel lane's round-3 records, from the signed bundle
+# virtgpu-lab-inputs-r8-20261210T134002Z.tar (sha256 efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115) on the second build host.
+# Command: bash tools/pkgcheck9.sh (receipt.tar.xz: r43/tools/pkgcheck9.sh); these are its kernel lines, in order;
+# the full output is receipt.tar.xz: r43/pkgcheck9.out. The want values are the lane's handoff, section
+# "Build artifacts (round 3)", table "Modules".
+
+MATCH r8-bundle efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115
+NEVRA v3 kernel-latest-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+NEVRA v3 kernel-latest-modules-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+MODULE xen-privcmd file=xen-privcmd.ko sha256=de0311a9aa81c2a583ea58552270c4d94909ef5e73c845b116476bc6825c7f58 buildid=e951b1276f9e904720a7fc9f2711657855dfd03b
+MODULE xen-gntdev file=xen-gntdev.ko sha256=370241a40f266250c3cf4216b0bee15d3a93f40de6aff390276214a4a837e4cd buildid=b2e2407fc769987084f8eb87598e1c01ee23b9c5
+MATCH r8-xen-privcmd-vs-r43-kernel-handoff de0311a9aa81c2a583ea58552270c4d94909ef5e73c845b116476bc6825c7f58
+MATCH r8-xen-gntdev-vs-r43-kernel-handoff 370241a40f266250c3cf4216b0bee15d3a93f40de6aff390276214a4a837e4cd
+KCONFIG /boot/config-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+KCONFIG-LINE CONFIG_XEN_PRIVCMD=m
+KCONFIG-LINE CONFIG_XEN_PRIVCMD_LEND=y
+KCONFIG-LINE # CONFIG_XEN_VIRTIO is not set
+KCONFIG-EVENTFD config XEN_PRIVCMD_EVENTFD
+KCONFIG-EVENTFD 	bool "Xen Ioeventfd and irqfd support"
+KCONFIG-EVENTFD 	depends on XEN_PRIVCMD && XEN_VIRTIO && EVENTFD
+KCONFIG-EVENTFD 	help
+KCONFIG-EVENTFD 	  Using the ioeventfd / irqfd mechanism a virtio backend running in a
+KCONFIG-EVENTFD 	  daemon can speed up interrupt delivery from / to a guest.
+KCONFIG-EVENTFD 
