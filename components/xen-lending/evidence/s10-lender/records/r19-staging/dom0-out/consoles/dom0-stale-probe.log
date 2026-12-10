@@ -1,0 +1,60 @@
+
+>>> restrict 3
+restrict 3
+RESTRICT dom=3 result=ok
+
+>>> open 3 0x100000 512
+open 3 0x100000 512
+OPEN dom=3 first_gfn=0x100000 nr=512 result=ok fd=4
+
+>>> memfd s 16
+memfd s 16
+MEMFD name=s pages=16 result=ok
+
+>>> mmap s rw
+mmap s rw
+MMAP name=s prot=rw result=ok
+
+>>> slot-add 1 s 0x100000 16 rw
+slot-add 1 s 0x100000 16 rw
+SLOT op=add slot=1 gfn=0x100000 nr=16 prot=rw result=ok
+
+>>> pattern s 1
+pattern s 1
+PATTERN name=s gen=1 pages=16 result=ok
+
+>>> slot-del 1
+slot-del 1
+SLOT op=del slot=1 result=ok
+
+>>> slot-add 2 s 0x100010 16 rw
+slot-add 2 s 0x100010 16 rw
+SLOT op=add slot=2 gfn=0x100010 nr=16 prot=rw result=error errno=ESRCH
+
+>>> punch s 0 16
+punch s 0 16
+PUNCH name=s first=0 pages=16 result=ok
+
+>>> foreign-map 3 0x100000
+foreign-map 3 0x100000
+FOREIGN dom=3 gfn=0x100000 rc=0 frame_err=-22 result=error errno=EINVAL
+
+>>> close-lending
+close-lending
+CLOSE_LENDING result=ok
+
+>>> slot-del 1
+slot-del 1
+SLOT op=del slot=1 result=error errno=EBADF
+
+>>> slot-add 2 s 0x100010 16 rw
+slot-add 2 s 0x100010 16 rw
+SLOT op=add slot=2 gfn=0x100010 nr=16 prot=rw result=error errno=EBADF
+
+>>> punch s 0 16
+punch s 0 16
+PUNCH name=s first=0 pages=16 result=ok
+
+>>> foreign-map 3 0x100000
+foreign-map 3 0x100000
+FOREIGN dom=3 gfn=0x100000 rc=0 frame_err=-22 result=error errno=EINVAL
