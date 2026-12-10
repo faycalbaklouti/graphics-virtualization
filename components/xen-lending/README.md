@@ -119,6 +119,7 @@ Open risks, from the handoff (round 3 (`receipt.tar.xz: HANDOFF.md`, section "No
 - The log-dirty, sharing and paging checks are not atomic with window setup; that combination is not exercised (round 1).
 - A machine check on a lent frame is handled for the lender; the borrower's entry stays until revoke or teardown. Not tested (round 1).
 - Save, restore and migration of a borrower are not designed for (round 1).
+- `CONFIG_TRACEBUFFER`: the lending trace points (patch 0008) need it. Upstream's default turns it on, and so do this series' harness builds and the lab's R4.3 Xen packages (the R4.3 packaging lane's handoff; they are published with the R4.3 packages). Qubes' R4.3 Xen configuration leaves it off. On the bare-metal candidate, built with Qubes' configuration, `xentrace` failed with `ENOSYS`, so every Xen-trace check of the S05-S10 dry run failed ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). The lending code itself does not depend on it.
 - `CONFIG_MEM_LENDING` defaults to `y` in this lab; upstream will likely want `n` or `EXPERT`. FLASK policies without `hvm:lend` deny lending (round 1).
 
 ## Builds

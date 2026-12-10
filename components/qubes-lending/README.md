@@ -129,6 +129,12 @@ Both concern dom0's `/dev/xen/xenbus` in Linux, `drivers/xen/xenbus/xenbus_dev_f
 
 The filter avoids both. It keeps at most one request of the frontend outstanding at XenStore, and it keeps reading `/dev/xen/xenbus` when the frontend does not read. Any other dom0 process with `/dev/xen/xenbus` open could still cause the deadlock (handoff).
 
+## Known issues
+
+- **Stopping or killing a running qube's GPU frontend hangs the qube.** The frontend unit binds the other two units, so a stop or a failure of any of the three stops the frontend. On the bare-metal candidate, stopping the frontend hung every running qube it was tried on, and only `qvm-kill` recovered ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). A fix is under review; [transport-lending, "Known issues"](../transport-lending/README.md#known-issues), item 8, has the details.
+- **`qvm-start` reports success when the GPU pipeline failed.** In diag2 on the bare-metal candidate, the frontend failed device setup 3.7 s after the qube was unpaused, and systemd stopped the three units; `qvm-start` exited 0, and the qube kept running without a GPU ([diag2](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). The extension's checks end when the units are ready, before the guest uses the device, so a later failure is not reported to `qvm-start`.
+- **`MemoryMax=` and `LimitNOFILE=` are still not set.** Transport round 8 asks the server's unit for both: a `MemoryMax=` bounds the renderer's own allocations, and with the default limit of 1024 open files a guest gets about 500 shareable host blobs ([transport-lending, "Known issues"](../transport-lending/README.md#known-issues), item 4). The units here set neither.
+
 ## Open risks
 
 - The kernel's side was read, not run: that `/dev/xen/xenbus` never needs `msgbuffer_mutex` twice with one request in flight was read in the source, not observed.
