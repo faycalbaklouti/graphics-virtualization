@@ -1,0 +1,151 @@
+/* lend-guest: the borrower side of lend-qa (RAW-FORMAT.md 2.2), run as root inside the qube. */
+#include "guest.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <sched.h>
+#include <stdbool.h>
+#include <string.h>
+
+#include "common.h"
+
+static const char usage[] =
+	"usage: lend-guest window | check FIRST PAGES GEN | fill FIRST PAGES GEN | write PAGE GEN |\n"
+	"       run FIRST PAGES THREADS MS | hcall OP PAGE window|ram | read FIRST PAGES GEN CPU\n"
+	"OP: copy-in copy-out grant-copy decrease populate populate-2m. Pages are window page indexes.\n";
+static const char *const ops[] = { "copy-in", "copy-out", "grant-copy", "decrease", "populate", "populate-2m" };
+
+static int bad(FILE *out, const char *reason)
+{
+	fprintf(out, "USAGE reason=\"%s\"\n", reason);
+	return 2;
+}
+
+static void pages(FILE *out, struct lq_window *w, const char *cmd, uint64_t first, uint64_t n, unsigned gen)
+{
+	uint64_t badpages = 0;
+	int64_t first_bad = -1;
+
+	for (uint64_t i = first; i < first + n; i++) {
+		uint64_t *page = (uint64_t *)(uintptr_t)(w->map + i * LQ_PAGE_WORDS);
+		if (strcmp(cmd, "check") == 0) {
+			if (!lq_page_ok(page, gen, i) && badpages++ == 0)
+				first_bad = (int64_t)i;
+		} else {
+			lq_fill_page(page, gen, i);
+		}
+	}
+	if (strcmp(cmd, "check") == 0)
+		fprintf(out, "CHECK first=%" PRIu64 " pages=%" PRIu64 " gen=%u bad=%" PRIu64 " first_bad=%" PRId64 "\n", first, n,
+			gen, badpages, first_bad);
+	else if (strcmp(cmd, "fill") == 0)
+		fprintf(out, "FILL first=%" PRIu64 " pages=%" PRIu64 " gen=%u result=ok\n", first, n, gen);
+	else
+		fprintf(out, "WRITE page=%" PRIu64 " gen=%u result=ok\n", first, gen);
+}
+
+int lq_guest_read(FILE *out, struct lq_window *w, uint64_t first, uint64_t n, unsigned gen, unsigned cpu)
+{
+	uint64_t lent = 0, ones = 0, other = 0, words[LQ_PAGE_WORDS];
+	int64_t first_lent = -1;
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(cpu, &set);
+	if (sched_setaffinity(0, sizeof set, &set)) {
+		fprintf(out, "READ cpu=%u result=error reason=\"%s\"\n", cpu, strerror(errno));
+		return 1;
+	}
+	for (uint64_t i = first; i < first + n; i++) {
+		bool all_ones = true;
+
+		for (unsigned k = 0; k < LQ_PAGE_WORDS; k++) {
+			words[k] = w->map[i * LQ_PAGE_WORDS + k];
+			all_ones &= words[k] == UINT64_MAX;
+		}
+		if (lq_page_ok(words, gen, i)) {
+			if (lent++ == 0)
+				first_lent = (int64_t)i;
+		} else if (all_ones) {
+			ones++;
+		} else {
+			other++;
+		}
+	}
+	fprintf(out, "READ first=%" PRIu64 " pages=%" PRIu64 " gen=%u cpu=%u on=%d lent=%" PRIu64 " ones=%" PRIu64
+		" other=%" PRIu64 " first_lent=%" PRId64 "\n", first, n, gen, cpu, sched_getcpu(), lent, ones, other,
+		first_lent);
+	return 0;
+}
+
+int lq_guest_main(int argc, char **argv, FILE *out, const struct lq_guest_paths *paths)
+{
+	uint64_t a = 0, b = 1, c = 0, d = 0;
+	const char *cmd = argc > 1 ? argv[1] : "";
+	int op = -1;
+
+	if (argc == 2 && strcmp(cmd, "--help") == 0) {
+		fputs(usage, out);
+		return 0;
+	}
+	if (strcmp(cmd, "window") == 0) {
+		if (argc != 2)
+			return bad(out, "window takes no argument");
+	} else if (strcmp(cmd, "check") == 0 || strcmp(cmd, "fill") == 0) {
+		if (argc != 5 || !lq_parse_u64(argv[2], LQ_MAX_PAGES - 1, &a) || !lq_parse_u64(argv[3], LQ_MAX_PAGES, &b) || b == 0
+		    || !lq_parse_u64(argv[4], LQ_MAX_GEN, &c))
+			return bad(out, "check|fill FIRST PAGES GEN");
+	} else if (strcmp(cmd, "write") == 0) {
+		if (argc != 4 || !lq_parse_u64(argv[2], LQ_MAX_PAGES - 1, &a) || !lq_parse_u64(argv[3], LQ_MAX_GEN, &c))
+			return bad(out, "write PAGE GEN");
+	} else if (strcmp(cmd, "run") == 0) {
+		if (argc != 6 || !lq_parse_u64(argv[2], LQ_MAX_PAGES - 1, &a) || !lq_parse_u64(argv[3], LQ_MAX_PAGES, &b) || b == 0
+		    || !lq_parse_u64(argv[4], 64, &c) || c == 0 || !lq_parse_u64(argv[5], 86400000, &d) || d == 0)
+			return bad(out, "run FIRST PAGES THREADS(1-64) MS(1-86400000)");
+	} else if (strcmp(cmd, "read") == 0) {
+		if (argc != 6 || !lq_parse_u64(argv[2], LQ_MAX_PAGES - 1, &a) || !lq_parse_u64(argv[3], LQ_MAX_PAGES, &b) || b == 0
+		    || !lq_parse_u64(argv[4], LQ_MAX_GEN, &c) || !lq_parse_u64(argv[5], CPU_SETSIZE - 1, &d))
+			return bad(out, "read FIRST PAGES GEN CPU");
+	} else if (strcmp(cmd, "hcall") == 0) {
+		for (int i = 0; argc == 5 && i < (int)(sizeof ops / sizeof ops[0]); i++)
+			if (strcmp(argv[2], ops[i]) == 0)
+				op = i;
+		if (op < 0 || !lq_parse_u64(argv[3], LQ_MAX_PAGES - 1, &a) || (strcmp(argv[4], "window") && strcmp(argv[4], "ram")))
+			return bad(out, "hcall OP PAGE window|ram");
+	} else {
+		fputs(usage, out);
+		return bad(out, "unknown command");
+	}
+	struct lq_window w = { 0 };
+	char why[256];
+	if (lq_window_open(paths, &w, why, sizeof why)) {
+		fprintf(out, "WINDOW result=error reason=\"%s\"\n", why);
+		return 1;
+	}
+	uint64_t window_pages = w.size / LQ_PAGE;
+	if (a + b > window_pages)
+		return bad(out, "pages outside the window");
+	if (strcmp(cmd, "window") == 0)
+		fprintf(out, "WINDOW base=0x%" PRIx64 " size=0x%" PRIx64 " e820=0x%" PRIx64 "+0x%" PRIx64 " xenstore=0x%" PRIx64
+			"+0x%" PRIx64 " result=ok\n", w.base, w.size, w.e820_start, w.e820_len, w.base, w.size);
+	else if (strcmp(cmd, "run") == 0)
+		return lq_guest_run(out, &w, a, b, (unsigned)c, d);
+	else if (strcmp(cmd, "read") == 0)
+		return lq_guest_read(out, &w, a, b, (unsigned)c, (unsigned)d);
+	else if (strcmp(cmd, "hcall") == 0)
+		return lq_guest_hcall(out, paths, &w, ops[op], a, strcmp(argv[4], "ram") == 0);
+	else
+		pages(out, &w, cmd, a, strcmp(cmd, "write") == 0 ? 1 : b, (unsigned)c);
+	return 0;
+}
+
+#ifndef LQ_NO_MAIN
+int main(int argc, char **argv)
+{
+	static const struct lq_guest_paths paths = { "/sys/firmware/memmap", "/dev/xen/xenbus", "/dev/mem",
+						     "/dev/xen/privcmd", "/proc/self/pagemap" };
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	return lq_guest_main(argc, argv, stdout, &paths);
+}
+#endif

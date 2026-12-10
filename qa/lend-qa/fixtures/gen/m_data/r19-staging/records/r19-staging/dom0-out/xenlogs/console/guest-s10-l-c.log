@@ -1,0 +1,25 @@
+[   25.965046] ACPI: No IOAPIC entries present
+[   27.669114] PCI: Fatal: No config space access function found
+[   27.672351] virt/tdx: TDX not supported by the host platform
+[   27.716224] ACPI: OSL: SCI (ACPI GSI 9) not registered
+S10-GUEST-READY role=lender kernel=7.3.7-1.qubes.virtgpulab3.fc41.x86_64 privcmd=/dev/xen/privcmd
+S10$ [6necho S10-ALIVE-1
+S10-ALIVE-1
+S10$ [6nlend-probe
+RESTRICT dom=2 result=ok
+open 2 0x100000 512
+OPEN dom=2 first_gfn=0x100000 nr=512 result=ok fd=4
+memfd d 16
+MEMFD name=d pages=16 result=ok
+mmap d rw
+MMAP name=d prot=rw result=ok
+slot-add 1 d 0x100000 16 rw
+SLOT op=add slot=1 gfn=0x100000 nr=16 prot=rw result=ok
+pattern d 1
+PATTERN name=d gen=1 pages=16 result=ok
+slot-del 1
+SLOT op=del slot=1 result=ok
+slot-add 2 d 0x100010 16 rw
+SLOT op=add slot=2 gfn=0x100010 nr=16 prot=rw result=error errno=ESRCH
+close-lending
+CLOSE_LENDING result=ok

@@ -1,0 +1,826 @@
+"""S11 positive sets: two apps' three services each, their sandbox, killing one, restarting qubesd.
+
+Hand-chosen: UIDs (systemd's dynamic range 61184-65519), GIDs, PIDs, inode numbers, invocation IDs,
+errnos of the sandboxed probe (EPERM from DevicePolicy=closed, EACCES on the root-owned grant device,
+ENOENT under TemporaryFileSystem=/run), times. Formats: the qubes lane's three units per domain ID and their
+descriptors (qubes/HANDOFF.md, units/*.service); RENDERER_SHOW is systemd 256.17's `systemctl show` output, in
+its own order, for the lane's qubes-virtgpu-host@.service (captured in a Fedora 41 container from that unit with a
+stand-in ExecStart; ProtectClock=yes adds the DeviceAllow=char-rtc line). Second implementation: gpu-b's frame
+after the kill is vk-nonce-present --expect output (d_data/nonce-1414213562.ppm) inside a d_xwd capture.
+
+Two sets: `basic`, whose renderers hold two descriptors of the render node (libdrm_amdgpu's
+amdgpu_device_initialize() dups the fd), and `single-render-fd`, whose renderers hold one. The round-2 item
+negatives are copies of the second, the one round 1's verifier can also judge; its expect.json keeps round 1's
+renderer_unit_glob for that verifier, which nothing in round 2 reads.
+
+Update r6's live run (bare-metal Qubes R4.3) adds two: `fd-store`, the units' descriptor stores (finding G: every unit
+declares one, and the launcher stores the frontend's connection to its XenStore filter and the filter's listener with
+FDSTORE=1, so pid 1 holds both as well; STORES), and `inet-icmp6`, dom0's init-namespace inet listing of that run,
+whose NetworkManager ICMPv6 raw socket `ss -w` names icmp6 (R6_INIT_INET). `basic`'s units declare no store.
+
+`r6-synthetic-success` is synthetic, derived from that run's S11 record, for the orchestrator's rulings 1 and 2 on it:
+`fd-store`'s stores, the renderer's socketpair with its frontend as r6 shows it (the renderer's end on fd 20, which the
+frontend holds as fd 39 too, the frontend's end on fds 40, 42 and 44; PAIR_ENDS), and r6's final list-units with finding
+B fixed: the killed renderer failed, every other unit inactive with Result=success. Every set records each unit's state
+after its listings (state-<n>), the killed renderer right before the kill (kill-target) and once both qubes stopped
+(final-killed: Result=signal, ExecMainCode=2, ExecMainStatus=9, as systemd 255 shows a unit whose main process got
+SIGKILL; final-killed-procs: its cgroup gone). Its negatives, S11-r6-*, each differ from it in one defect.
+
+Every service's fds 1 and 2 are its journald stdout stream (StandardOutput=journal, decision 4 as amended for qa
+round 3b): systemd connects the client end in dom0's init namespace before the service enters its own, as a
+PrivateNetwork=yes transient unit showed on the build host (qa lane evidence/r3b/realshapes/).
+"""
+from pathlib import Path
+
+import json
+import re
+import shutil
+
+from casedir import CaseDir, make_negative
+from d_common import MS, NONCE_S11, RENDER_NODE, S, UUID, fresh, services, socket_dirs, socket_path
+import d_formats as fmt
+import d_s04
+
+FLAGS = {"apps": "gpu-a,gpu-b", "kill_one": True, "restart_qubesd": True, "probe_sandbox": True}
+ARGV = ["lend-qa", "S11", "collect", "--apps", "gpu-a,gpu-b", "--kill-one", "--restart-qubesd", "--probe-sandbox"]
+XID = {"gpu-a": 12, "gpu-b": 21}
+QUBES_GID, VIRTGPU_GID, RENDER_GID = 977, 978, 105
+INIT_NETNS = "net:[4026531840]"
+SS_INET = ("ss", "-t", "-u", "-w", "-a", "-n", "-e", "-p", "-H")
+#: per app and kind: (comm, PID, UID, net namespace). The filter and frontend have dynamic groups (GID = UID).
+PROCS = {
+    "gpu-a": {"renderer": ("qubes-virtgpu-h", 4711, 61873, "net:[4026532917]"),
+              "filter": ("qubes-virtgpu-x", 4703, 62209, "net:[4026532913]"),
+              "frontend": ("xen-vhost-front", 4719, 61921, "net:[4026532921]")},
+    "gpu-b": {"renderer": ("qubes-virtgpu-h", 4891, 62447, "net:[4026533100]"),
+              "filter": ("qubes-virtgpu-x", 4883, 64117, "net:[4026533096]"),
+              "frontend": ("xen-vhost-front", 4899, 63305, "net:[4026533104]")},
+}
+SENSITIVE = ["/dev/xen/privcmd", "/dev/xen/evtchn", "/dev/xen/xenbus", "/dev/xen/gntdev", "/dev/dri/card1",
+             "/run/xenstored/socket", "/var/run/qubesd.sock", socket_path(XID["gpu-a"])]
+SIBLING_ERRNO = {"/dev/xen/privcmd": "EPERM", "/dev/xen/evtchn": "EPERM", "/dev/xen/xenbus": "EPERM",
+                 "/dev/xen/gntdev": "EACCES", "/dev/dri/card1": "EPERM", "/run/xenstored/socket": "ENOENT",
+                 "/var/run/qubesd.sock": "ENOENT", socket_path(XID["gpu-a"]): "ENOENT"}
+EXPECT = {"render_node": RENDER_NODE, "sensitive_paths": SENSITIVE}
+ROUND1_EXPECT = {"renderer_unit_glob": "qubes-virtgpu-host@*.service"}
+#: the case's section of the context file, which collect copies to private/context.json: the qubes lane keys the
+#: renderer unit and its socket by the domain ID; collect appends the first app's socket to sensitive_paths
+CONTEXT = {"server_unit": "qubes-virtgpu-host@{xid}.service", "socket_path": "/run/qubes-virtgpu/{xid}/gpu.sock0"}
+#: the properties lend-qa's collector asks `systemctl show` for, in its order
+SHOW_QUERY = ("Id", "ActiveState", "DynamicUser", "User", "Group", "SupplementaryGroups", "UMask", "CapabilityBoundingSet",
+              "AmbientCapabilities", "NoNewPrivileges", "PrivateNetwork", "RestrictAddressFamilies", "PrivateDevices",
+              "DevicePolicy", "DeviceAllow", "TemporaryFileSystem", "BindPaths", "BindReadOnlyPaths", "ReadWritePaths",
+              "ReadOnlyPaths", "InaccessiblePaths", "ProtectSystem", "ProtectHome", "PrivateTmp", "ProtectProc",
+              "ProcSubset", "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups",
+              "ProtectClock", "ProtectHostname", "RestrictNamespaces", "RestrictRealtime", "RestrictSUIDSGID",
+              "LockPersonality", "MemoryDenyWriteExecute", "SystemCallArchitectures", "SystemCallFilter", "PrivateUsers",
+              "PrivateIPC", "RemoveIPC", "KeyringMode")
+RENDERER_SHOW = """DevicePolicy=closed
+DeviceAllow=char-rtc r
+DeviceAllow=/dev/xen/gntdev rw
+DeviceAllow=/dev/dri/qubes-virtgpu-render rw
+UMask=0007
+CapabilityBoundingSet=
+AmbientCapabilities=
+User=qubes-virtgpu-host-{xid}
+Group=qubes-virtgpu
+DynamicUser=yes
+RemoveIPC=yes
+SupplementaryGroups=render
+ReadWritePaths=
+ReadOnlyPaths=
+InaccessiblePaths=
+PrivateTmp=yes
+PrivateDevices=no
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+PrivateNetwork=yes
+PrivateUsers=no
+PrivateIPC=no
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+SystemCallFilter=~
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+BindPaths=/run/qubes-virtgpu/{xid}:/run/qubes-virtgpu/{xid}:rbind
+BindReadOnlyPaths=/run/systemd/notify:/run/systemd/notify:rbind /run/qubes-virtio-gpu/{xid}:/run/qubes-virtio-gpu/{xid}:rbind
+TemporaryFileSystem=/run
+KeyringMode=private
+ProtectProc=invisible
+ProcSubset=all
+ProtectHostname=yes
+Id=qubes-virtgpu-host@{xid}.service
+ActiveState=active
+"""
+
+
+def access(path: str, result: str | None) -> str:
+    mode = "connect" if path.endswith((".sock", "/socket", ".sock0")) else "open"
+    tail = "result=ok" if result is None else f"result=error errno={result}"
+    return f"ACCESS path={path} mode={mode} {tail}\n"
+
+
+def identity(vm: str, kind: str) -> tuple[str, str, int, list[int]]:
+    """(user, group, GID, supplementary groups) of a service, as the unit files give them"""
+    uid, xid = PROCS[vm][kind][2], XID[vm]
+    return {"renderer": (f"qubes-virtgpu-host-{xid}", "qubes-virtgpu", VIRTGPU_GID, [RENDER_GID, VIRTGPU_GID]),
+            "filter": (f"qubes-virtgpu-xenstore-{xid}", f"qubes-virtgpu-xenstore-{xid}", uid, []),
+            "frontend": (f"xen-vhost-frontend-{xid}", f"xen-vhost-frontend-{xid}", uid, [VIRTGPU_GID])}[kind]
+
+
+def base_inode(vm: str) -> int:
+    return 51013 + 211 * XID[vm]
+
+
+def ss_row(netid: str, state: str, path: str, inode: int, peer: int, users: str = "") -> str:
+    """One line of `ss -x -a -n -p -H`, as iproute2 6.15 prints it (seen on the build host): the local path right-aligned
+    and its inode, then * for the peer (ss's netlink mode never names it) and the peer's inode, then the owners."""
+    return f"{netid} {state:<6} 0      {4096 if state == 'LISTEN' else 0:<6} {path:>50} {inode:<8} * {peer:<8} {users}".rstrip() + "\n"
+
+
+def owner(vm: str, kind: str, fd: int) -> str:
+    comm, pid = PROCS[vm][kind][:2]
+    return f'users:(("{comm}",pid={pid},fd={fd}))'
+
+
+def owners(vm: str, *held: tuple[str, int]) -> str:
+    """ss's owners of a socket that several of the app's services hold: (kind, fd) each"""
+    return "users:(" + ",".join(f'("{PROCS[vm][kind][0]}",pid={PROCS[vm][kind][1]},fd={fd})' for kind, fd in held) + ")"
+
+
+#: update r6's record: the renderer's socketpair with its frontend, both ends in the frontend's namespace, as offsets
+#: from base_inode (the renderer's end, the frontend's end); the renderer holds its end as fd 20, the frontend that end
+#: as fd 39 and its own as fds 40, 42 and 44
+PAIR_ENDS = (87, 88)
+RENDERER_PAIR_FD, FRONTEND_PAIR_FDS = 20, {39: 87, 40: 88, 42: 88, 44: 88}
+
+
+def pair_rows(vm: str) -> tuple[str, str]:
+    """the rows of the renderer's end and of the frontend's end of the app's renderer-frontend socketpair"""
+    b, (mine, theirs) = base_inode(vm), PAIR_ENDS
+    return (ss_row("u_str", "ESTAB", "*", b + mine, b + theirs, owners(vm, ("renderer", RENDERER_PAIR_FD), ("frontend", 39))),
+            ss_row("u_str", "ESTAB", "*", b + theirs, b + mine, owners(vm, *(("frontend", fd) for fd in (40, 42, 44)))))
+
+
+#: when each app's units started, from which their InvocationIDs derive (S04's journals use the same clock)
+STARTED = {"gpu-a": 1800 * S + 102_455_000, "gpu-b": 1830 * S + 88_210_000}
+UNIT_OFFSET = {"filter": 0, "renderer": 301 * MS, "frontend": 806 * MS}
+#: the properties collect shows of a unit after its listings and of the killed renderer once both qubes stopped
+STATE_PROPS = "Id,InvocationID,ControlGroup,MainPID,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainPID"
+
+
+def invocation(vm: str, kind: str) -> str:
+    return f"{PROCS[vm][kind][1]:08x}{STARTED[vm] + UNIT_OFFSET[kind]:024x}"[-32:]
+
+
+def unit_of(vm: str, kind: str) -> str:
+    return next(name for name, k, _ in services(XID[vm]) if k == kind)
+
+
+def state_show(vm: str, kind: str, **changed) -> str:
+    """`systemctl show -p STATE_PROPS` of the app's running unit of that kind, with the properties `changed` changed"""
+    pid, name = PROCS[vm][kind][1], unit_of(vm, kind)
+    return fmt.systemctl_show({"MainPID": pid, "Result": "success", "ExecMainPID": pid, "ExecMainCode": 0, "ExecMainStatus": 0,
+                               "ControlGroup": cgroup(name), "Id": name, "ActiveState": "active", "SubState": "running",
+                               "InvocationID": invocation(vm, kind), **changed})
+
+
+def r6_listing(running: tuple[str, ...] = ()) -> str:
+    """r6's final list-units with finding B fixed: the killed renderer failed, every other unit inactive; the units in
+    `running` still active"""
+    killed = unit_of("gpu-a", "renderer")
+
+    def state(name: str) -> tuple[str, str]:
+        return ("active", "running") if name in running else ("failed", "failed") if name == killed else ("inactive", "dead")
+    return fmt.list_units([(name, "loaded", *state(name), desc)
+                           for name, _, desc in sorted(services(XID["gpu-a"]) + services(XID["gpu-b"]))])
+
+
+#: the descriptors pid 1 holds for each app's units in `fd-store`, from the first one up
+PID1_FD = {"gpu-a": 97, "gpu-b": 107}
+
+
+def with_pid1(users: str, fd: int) -> str:
+    """ss's owners of a socket that pid 1 holds as well, as a unit's descriptor store does; ss lists pid 1 last"""
+    return users[:-1] + f',("systemd",pid=1,fd={fd}))'
+
+
+def unix_tables(vm: str, fd_store: bool = False, pair: bool = False) -> tuple[dict[str, str], str]:
+    """(kind -> ss rows of the service's own network namespace, the app's rows in dom0's init namespace). The renderer
+    makes its listener and accepts the frontend there; the frontend connects to it from its own namespace. The filter
+    (RestrictAddressFamilies=none) holds only sockets its root launcher made in the init namespace: its listener, and the
+    accepted end of the frontend's XenStore stream, whose other end the launcher passes to the frontend. With fd_store
+    (update r6's units), pid 1 holds the listener and that other end as well: the launcher stored them (STORES). With pair
+    (update r6's record), the frontend's namespace also has the renderer's socketpair with the frontend (pair_rows)."""
+    b, xs = base_inode(vm), socket_dirs(XID[vm])[1] + "/sock"
+
+    def held(users: str, fd: int) -> str:
+        return with_pid1(users, PID1_FD[vm] + fd) if fd_store else users
+    own = {"renderer": ss_row("u_str", "LISTEN", socket_path(XID[vm]), b + 9, 0, owner(vm, "renderer", 5))
+           + ss_row("u_str", "ESTAB", socket_path(XID[vm]), b + 84, b + 83, owner(vm, "renderer", 8)),
+           "filter": "",
+           "frontend": ss_row("u_str", "ESTAB", "*", b + 83, b + 84, owner(vm, "frontend", 7))
+           # a socketpair whose ends the frontend holds both (fds 9 and 10): the shape decision F4 accepts
+           + ss_row("u_str", "ESTAB", "*", b + 85, b + 86, owner(vm, "frontend", 9))
+           + ss_row("u_str", "ESTAB", "*", b + 86, b + 85, owner(vm, "frontend", 10))
+           + ("".join(pair_rows(vm)) if pair else "")}
+    init = (ss_row("u_str", "LISTEN", xs, b + 71, 0, held(owner(vm, "filter", 5), 0))
+            + ss_row("u_str", "ESTAB", xs, b + 73, b + 72, owner(vm, "filter", 6))
+            + ss_row("u_str", "ESTAB", "*", b + 72, b + 73, held(owner(vm, "frontend", 6), 4))
+            + "".join(journal_rows(vm, kind) for kind in JOURNAL_OFFSET))
+    return own, init
+
+
+#: per kind: the client end of the service's journald stdout stream, as an offset from base_inode; journald's
+#: accepted end is the next inode
+JOURNAL_OFFSET = {"renderer": 100, "filter": 102, "frontend": 104}
+
+
+def journal_client(vm: str, kind: str) -> int:
+    return base_inode(vm) + JOURNAL_OFFSET[kind]
+
+
+def journal_rows(vm: str, kind: str) -> str:
+    """The service's journald stdout stream in dom0's init namespace: the client end, which the service holds as fds 1
+    and 2, and journald's accepted end, which carries the listener's path."""
+    client, (comm, pid) = journal_client(vm, kind), PROCS[vm][kind][:2]
+    journald_fd = {"gpu-a": 41, "gpu-b": 44}[vm] + list(JOURNAL_OFFSET).index(kind)
+    return (ss_row("u_str", "ESTAB", "*", client, client + 1, f'users:(("{comm}",pid={pid},fd=1),("{comm}",pid={pid},fd=2))')
+            + ss_row("u_str", "ESTAB", "/run/systemd/journal/stdout", client + 1, client,
+                     f'users:(("systemd-journal",pid=402,fd={journald_fd}))'))
+
+
+#: dom0's own sockets in the init namespace: xenstored's and qubesd's listeners, qmemman's connection to xenstored,
+#: journald's stdout listener, the journal stream of qubesd's stdout and stderr, journald's native and syslog sockets,
+#: qubesd's connection to the native one, sudo's to the syslog one and qui-domains' to qubesd.sock. One-file negatives
+#: hand the last three to gpu-a's renderer (S11-journal-native, -dev-log, -qubesd-socket), and S11-xenstored-socket
+#: xenstored's end to its frontend
+JOURNAL_CLIENT, JOURNAL_SERVER, NATIVE_LISTENER, DEVLOG_LISTENER = 40213, 40214, 12371, 12373
+NATIVE_CLIENT, DEVLOG_CLIENT, QUBESD_CLIENT, QUBESD_ACCEPTED = 40221, 40223, 40225, 40226
+XENSTORED_CLIENT, XENSTORED_ACCEPTED = 31101, 31102
+INIT_ROWS = (ss_row("u_str", "LISTEN", "/run/xenstored/socket", 31007, 0, 'users:(("xenstored",pid=901,fd=7))')
+             + ss_row("u_str", "ESTAB", "*", XENSTORED_CLIENT, XENSTORED_ACCEPTED, 'users:(("qmemmand",pid=2107,fd=5))')
+             + ss_row("u_str", "ESTAB", "/run/xenstored/socket", XENSTORED_ACCEPTED, XENSTORED_CLIENT,
+                      'users:(("xenstored",pid=901,fd=19))')
+             + ss_row("u_str", "LISTEN", "/var/run/qubesd.sock", 40209, 0, 'users:(("qubesd",pid=2931,fd=6))')
+             + ss_row("u_str", "LISTEN", "/run/systemd/journal/stdout", 12369, 0,
+                      'users:(("systemd-journal",pid=402,fd=3),("systemd",pid=1,fd=49))')
+             + ss_row("u_str", "ESTAB", "*", JOURNAL_CLIENT, JOURNAL_SERVER,
+                      'users:(("qubesd",pid=2931,fd=1),("qubesd",pid=2931,fd=2))')
+             + ss_row("u_str", "ESTAB", "/run/systemd/journal/stdout", JOURNAL_SERVER, JOURNAL_CLIENT,
+                      'users:(("systemd-journal",pid=402,fd=31))')
+             + ss_row("u_dgr", "ESTAB", "/run/systemd/journal/socket", NATIVE_LISTENER, 0,
+                      'users:(("systemd-journal",pid=402,fd=4),("systemd",pid=1,fd=47))')
+             + ss_row("u_dgr", "ESTAB", "/run/systemd/journal/dev-log", DEVLOG_LISTENER, 0,
+                      'users:(("systemd-journal",pid=402,fd=5),("systemd",pid=1,fd=48))')
+             + ss_row("u_dgr", "ESTAB", "*", NATIVE_CLIENT, NATIVE_LISTENER, 'users:(("qubesd",pid=2931,fd=11))')
+             + ss_row("u_dgr", "ESTAB", "*", DEVLOG_CLIENT, DEVLOG_LISTENER, 'users:(("sudo",pid=5120,fd=4))')
+             + ss_row("u_str", "ESTAB", "*", QUBESD_CLIENT, QUBESD_ACCEPTED, 'users:(("qui-domains",pid=3377,fd=9))')
+             + ss_row("u_str", "ESTAB", "/var/run/qubesd.sock", QUBESD_ACCEPTED, QUBESD_CLIENT,
+                      'users:(("qubesd",pid=2931,fd=14))'))
+#: `ss -t -u -w -a -n -e -p -H` (iproute2 6.15's row shape, seen on the build host) in dom0's init namespace: one
+#: loopback UDP socket of a dom0 process, which negative S11-inet-socket hands to gpu-a's renderer. The services' own
+#: namespaces (PrivateNetwork=yes) hold none.
+INET_SPARE = 40231
+INIT_INET = ("udp   UNCONN 0      0                  127.0.0.1:43117          0.0.0.0:*     "
+             f'users:(("python3",pid=5207,fd=3)) ino:{INET_SPARE} sk:3c cgroup:/user.slice/user-1000.slice <->\n')
+#: update r6's live run, dom0's init namespace (bare-metal Qubes R4.3, iproute2's row shape there): NetworkManager's
+#: ICMPv6 raw socket, which -w names icmp6, and its DHCP client; sshd's two listeners and four ssh connections. Taken
+#: from the run's redacted copy, whose addresses are <addr>; the generator writes documentation addresses (RFC 5737) by
+#: role in their place and in place of sshd's IPv4 wildcard, so the repository holds no address of the lab
+R6_ROLES = {"dom0": "192.0.2.10", "dhcp": "192.0.2.1", "client": "192.0.2.20", "any": "192.0.2.0"}
+R6_INIT_INET = "".join(row.format(**R6_ROLES) + "\n" for row in (
+    'icmp6 UNCONN 0      0                          *:58              *:*     '
+    'users:(("NetworkManager",pid=2035,fd=26))                               ino:17616 sk:328a '
+    'cgroup:/system.slice/NetworkManager.service v6only:0 <->         ',
+    'udp   ESTAB  0      0      {dom0}%enp6s0:68 {dhcp}:67    '
+    'users:(("NetworkManager",pid=2035,fd=25))                               ino:8150 sk:328b '
+    'cgroup:/system.slice/NetworkManager.service <->                   ',
+    'tcp   LISTEN 0      128                  {any}:22        {any}:*     '
+    'users:(("sshd",pid=2250,fd=7))                                          ino:17414 sk:328c '
+    'cgroup:/system.slice/sshd.service <->                            ',
+    'tcp   ESTAB  0      0             {dom0}:22  {client}:33654 '
+    'users:(("sshd-session",pid=3949,fd=4),("sshd-session",pid=3852,fd=4))   '
+    'timer:(keepalive,71min,0) ino:24943 sk:328d cgroup:/system.slice/sshd.service <->  ',
+    'tcp   ESTAB  0      0             {dom0}:22  {client}:33638 '
+    'users:(("sshd-session",pid=3884,fd=4),("sshd-session",pid=3804,fd=4))   '
+    'timer:(keepalive,71min,0) ino:24870 sk:328e cgroup:/system.slice/sshd.service <->  ',
+    'tcp   ESTAB  0      0             {dom0}:22 {client}:30858 '
+    'users:(("sshd-session",pid=30166,fd=4),("sshd-session",pid=30156,fd=4)) '
+    'timer:(keepalive,119min,0) ino:209548 sk:6008 cgroup:/system.slice/sshd.service <->',
+    'tcp   ESTAB  0      0             {dom0}:22  {client}:33620 '
+    'users:(("sshd-session",pid=3820,fd=4),("sshd-session",pid=3765,fd=4))   '
+    'timer:(keepalive,71min,0) ino:24834 sk:3290 cgroup:/system.slice/sshd.service <->  ',
+    'tcp   LISTEN 0      128                     [::]:22           [::]:*     '
+    'users:(("sshd",pid=2250,fd=8))                                          ino:17416 sk:3292 '
+    'cgroup:/system.slice/sshd.service v6only:1 <->                   '))
+
+
+def fd_table(vm: str, kind: str, dup_render: bool, pair: bool = False) -> list[tuple[int, str, str]]:
+    """stdout and stderr are the service's journald stdout stream (StandardOutput=journal), the one connection out of
+    the qube's socket trees that decision 4, as amended for qa round 3b, accepts, and only on fds 1 and 2."""
+    inode, stream = base_inode(vm), f"socket:[{journal_client(vm, kind)}]"
+    common = [(0, "lr-x------", "/dev/null"), (1, "lrwx------", stream), (2, "lrwx------", stream)]
+    if kind == "renderer":
+        return common + [(3, "lrwx------", "/dev/xen/gntdev"), (4, "lrwx------", RENDER_NODE),
+                         (5, "lrwx------", f"socket:[{inode + 9}]"), (6, "lrwx------", "anon_inode:[eventfd]"),
+                         (7, "lrwx------", "anon_inode:[eventpoll]"), (8, "lrwx------", f"socket:[{inode + 84}]")] \
+            + ([(9, "lrwx------", RENDER_NODE)] if dup_render else []) \
+            + ([(RENDERER_PAIR_FD, "lrwx------", f"socket:[{inode + PAIR_ENDS[0]}]")] if pair else [])
+    if kind == "filter":
+        return common + [(3, "lrwx------", "/dev/xen/xenbus"), (5, "lrwx------", f"socket:[{inode + 71}]"),
+                         (6, "lrwx------", f"socket:[{inode + 73}]")]
+    return common + [(3, "lrwx------", "/dev/xen/privcmd"), (4, "lrwx------", "/dev/xen/evtchn"),
+                     (5, "lrwx------", "/dev/xen/gntdev"), (6, "lrwx------", f"socket:[{inode + 72}]"),
+                     (7, "lrwx------", f"socket:[{inode + 83}]"), (8, "lrwx------", "anon_inode:[eventfd]"),
+                     (9, "lrwx------", f"socket:[{inode + 85}]"), (10, "lrwx------", f"socket:[{inode + 86}]")] \
+        + ([(fd, "lrwx------", f"socket:[{inode + end}]") for fd, end in FRONTEND_PAIR_FDS.items()] if pair else [])
+
+
+#: update r6's units (finding G): per kind, FileDescriptorStoreMax and what the launcher stores in it, by name: a Xen
+#: device node, or a socket of the app's, as an offset from base_inode (the filter's listener, the frontend's end of
+#: its XenStore stream)
+STORES = {"filter": (2, (("xenbus", "/dev/xen/xenbus"), ("listen", 71))),
+          "renderer": (1, (("gntdev", "/dev/xen/gntdev"),)),
+          "frontend": (4, (("xenbus", 72), ("gntdev", "/dev/xen/gntdev"), ("evtchn", "/dev/xen/evtchn"),
+                           ("privcmd", "/dev/xen/privcmd")))}
+#: each Xen device node's inode on devtmpfs and its misc device minor
+XEN_DEVICES = {"/dev/xen/xenbus": (1043, 121), "/dev/xen/gntdev": (1046, 122), "/dev/xen/evtchn": (1049, 123),
+               "/dev/xen/privcmd": (1052, 124)}
+
+
+def store_records(vm: str, kind: str, unit: str, fd_store: bool) -> tuple[str, tuple[int, str, str]]:
+    """(`systemctl show -p FileDescriptorStoreMax,NFileDescriptorStore`, systemd-analyze fdstore's exit status, stdout
+    and stderr) of a unit: basic's declare no store, which systemd-analyze refuses as systemd 255 does; update r6's list
+    what the launcher stored, as `--json=short` prints it (systemd 255 on the build host: `type` is the st_mode)"""
+    if not fd_store:
+        return (fmt.systemctl_show({"FileDescriptorStoreMax": 0, "NFileDescriptorStore": 0}),
+                (1, "", f"Failed to call DumpUnitFileDescriptorStore: File descriptor store not enabled for {unit}.\n"))
+    size, entries = STORES[kind]
+    listed = []
+    for fdname, what in entries:
+        if isinstance(what, int):
+            inode = base_inode(vm) + what
+            listed.append({"fdname": fdname, "type": 0o140777, "devno": [0, 8], "inode": inode, "rdevno": None,
+                           "path": f"socket:[{inode}]", "flags": "rw"})
+        else:
+            inode, minor = XEN_DEVICES[what]
+            listed.append({"fdname": fdname, "type": 0o20600, "devno": [0, 5], "inode": inode, "rdevno": [10, minor],
+                           "path": what, "flags": "rw"})
+    return (fmt.systemctl_show({"FileDescriptorStoreMax": size, "NFileDescriptorStore": len(entries)}),
+            (0, json.dumps(listed, separators=(",", ":")) + "\n", ""))
+
+
+def app_records(cd: CaseDir, vm: str, t: int, dup_render: bool, fd_store: bool = False, pair: bool = False) -> None:
+    p, xid = f"{vm}/", XID[vm]
+    cd.cmd(p + "start", ["qvm-start", "--skip-if-running", vm], "dom0", 0, "", "", t - 9 * S, t - 2 * S)
+    cd.cmd(p + "xid", ["xl", "domid", vm], "dom0", 0, f"{xid}\n", "", t - 1900 * MS, t - 1880 * MS)
+    cd.cmd(p + "uuid", ["qvm-prefs", vm, "uuid"], "dom0", 0, UUID[vm] + "\n", "", t - 1800 * MS, t - 1520 * MS)
+    units = services(xid)
+    cd.cmd(p + "units", ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--full",
+                         *(name for name, _, _ in units)], "dom0", 0,
+           fmt.list_units([(name, "loaded", "active", "running", desc) for name, _, desc in units]), "", t, t + 40 * MS)
+    for n, (name, kind, _) in enumerate(units):
+        comm, pid, uid, netns = PROCS[vm][kind]
+        user, group, gid, groups = identity(vm, kind)
+        at = t + (n + 1) * 200 * MS
+        cd.cmd(p + f"unit-{n}", ["systemctl", "show", "-p", "Id,MainPID,InvocationID,ControlGroup", name], "dom0", 0,
+               fmt.systemctl_show({"Id": name, "MainPID": pid, "InvocationID": invocation(vm, kind),
+                                   "ControlGroup": cgroup(name)}),
+               "", at, at + 30 * MS)
+        cd.cmd(p + f"procs-{n}", ["cat", f"/sys/fs/cgroup{cgroup(name)}/cgroup.procs"], "dom0", 0, f"{pid}\n", "",
+               at + 32 * MS, at + 33 * MS)
+        cd.cmd(p + f"status-{n}", ["cat", f"/proc/{pid}/status"], "dom0", 0,
+               fmt.proc_status(comm, pid, 1, uid, gid, groups, "0000000000000000", "0000000000000000", 1, 2), "",
+               at + 40 * MS, at + 42 * MS)
+        cd.cmd(p + f"fds-{n}", ["ls", "-l", f"/proc/{pid}/fd"], "dom0", 0,
+               fmt.ls_fd(user, group, "Dec  9 07:50", fd_table(vm, kind, dup_render, pair)), "", at + 50 * MS, at + 53 * MS)
+        cd.cmd(p + f"netns-{n}", ["readlink", f"/proc/{pid}/ns/net"], "dom0", 0, netns + "\n", "", at + 60 * MS, at + 61 * MS)
+        cd.cmd(p + f"unix-{n}", ["nsenter", "-t", str(pid), "-n", "ss", "-x", "-a", "-n", "-p", "-H"], "dom0", 0,
+               unix_tables(vm, pair=pair)[0][kind], "", at + 70 * MS, at + 79 * MS)
+        cd.cmd(p + f"inet-{n}", ["nsenter", "-t", str(pid), "-n", *SS_INET], "dom0", 0, "", "", at + 80 * MS, at + 84 * MS)
+        show, (rc, listed, err) = store_records(vm, kind, name, fd_store)
+        cd.cmd(p + f"store-{n}", ["systemctl", "show", "-p", "FileDescriptorStoreMax,NFileDescriptorStore", name], "dom0",
+               0, show, "", at + 90 * MS, at + 92 * MS)
+        cd.cmd(p + f"fdstore-{n}", ["systemd-analyze", "fdstore", "--json=short", name], "dom0", rc, listed, err,
+               at + 93 * MS, at + 99 * MS)
+        cd.cmd(p + f"state-{n}", ["systemctl", "show", "-p", STATE_PROPS, name], "dom0", 0, state_show(vm, kind), "",
+               at + 100 * MS, at + 103 * MS)
+
+
+def cgroup(unit: str) -> str:
+    """systemd's ControlGroup of a template instance: its template's slice, '-' escaped as \\x2d, under system.slice"""
+    return "/system.slice/system-" + unit.split("@")[0].replace("-", "\\x2d") + ".slice/" + unit
+
+
+def build(fixtures: Path) -> Path:
+    write(fixtures, "single-render-fd", dup_render=False)
+    basic = write(fixtures, "basic", dup_render=True)
+    find_utf8_positive(fixtures, basic)
+    write(fixtures, "fd-store", dup_render=True, fd_store=True)
+    r6_inet_positive(fixtures, basic)
+    write(fixtures, "r6-synthetic-success", dup_render=True, fd_store=True, r6=True)
+    negatives(fixtures)
+    return basic
+
+
+def find_utf8_positive(fixtures: Path, basic: Path) -> None:
+    """basic as dom0's UTF-8 locale writes it: find quotes each absent socket tree with U+2018 and U+2019 (update r6)"""
+    utf8 = fixtures / "positive" / "S11" / "find-utf8-quotes"
+    if utf8.exists():
+        shutil.rmtree(utf8)
+    shutil.copytree(basic, utf8)
+    final = utf8 / "private/final-sockets.stderr"
+    before = final.read_text()
+    final.write_text(fmt.find_utf8(before))
+    if final.read_text() == before:
+        raise SystemExit("S11/find-utf8-quotes: final-sockets.stderr holds no absent-tree line")
+
+
+def r6_inet_positive(fixtures: Path, basic: Path) -> None:
+    """basic with update r6's own init-namespace inet listing (R6_INIT_INET), icmp6 row included"""
+    r6 = fixtures / "positive" / "S11" / "inet-icmp6"
+    if r6.exists():
+        shutil.rmtree(r6)
+    shutil.copytree(basic, r6)
+    (r6 / "private/inet-init.stdout").write_text(R6_INIT_INET)
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise SystemExit(f"{path}: {old!r} occurs {text.count(old)} times")
+    path.write_text(text.replace(old, new))
+
+
+def _renderer_fd(inode: int):
+    """gpu-a's renderer (basic: its descriptors end at 9) also holds the socket with that inode, as fd 10"""
+    line = f"lrwx------ 1 qubes-virtgpu-host-12 qubes-virtgpu 64 Dec  9 07:50 10 -> socket:[{inode}]\n"
+    return lambda d: (d / "private/gpu-a/fds-0.stdout").write_text((d / "private/gpu-a/fds-0.stdout").read_text() + line)
+
+
+def _rows(rel: str, rows: str):
+    return lambda d: (d / "private" / rel).write_text((d / "private" / rel).read_text() + rows)
+
+
+def _sensitive(paths: list[str]):
+    return lambda d: (d / "expect.json").write_text(json.dumps({**json.loads((d / "expect.json").read_text()),
+                                                                "sensitive_paths": paths}, indent=1, sort_keys=True) + "\n")
+
+
+def _moved(rel: str, delta: int):
+    """the record taken delta nanoseconds later (earlier when negative), on both clocks"""
+    def mutate(d: Path) -> None:
+        path = d / "private" / rel
+        record = json.loads(path.read_text())
+        for key in ("t0_mono_ns", "t1_mono_ns", "t0_real_ns", "t1_real_ns"):
+            record[key] += delta
+        path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+    return mutate
+
+
+def _kill_after_presented(d: Path) -> None:
+    """basic's survivor run in the old collector order: the kill 9 ms after the client's first PRESENTED, the same
+    nonce presented again 10 ms after the kill ended, and one more accepted submission 5 ms after it"""
+    session = d / "private/after-kill/client.session.tsv"
+    lines = session.read_text().splitlines(keepends=True)
+    shown = next(int(line.split("\t")[0]) for line in lines if line.endswith(f"\tout\tPRESENTED nonce={NONCE_S11}\n"))
+    kill = json.loads((d / "private/kill.cmd.json").read_text())
+    _moved("kill.cmd.json", shown + 9 * MS - kill["t0_mono_ns"])(d)
+    end = shown + 9 * MS + kill["t1_mono_ns"] - kill["t0_mono_ns"]
+    ack = next(i for i, line in enumerate(lines) if line.endswith("\tin\tACK\n"))
+    session.write_text("".join(lines[:ack] + [f"{end + 10 * MS}\tout\tPRESENTED nonce={NONCE_S11}\n"] + lines[ack:]))
+    log = d / "private/after-kill/server-log.stdout"
+    rows = log.read_text().splitlines(keepends=True)
+    at, submit = end + 5 * MS, max(i for i, row in enumerate(rows) if "amdgpu_ccmd_cs_submit:1058:" in row)
+    rows.insert(submit + 1, re.sub(r"^\[\s*\d+\.\d+\]", f"[{at // S:>5}.{at % S // 1000:06d}]", rows[submit]))
+    log.write_text("".join(rows))
+
+
+def negatives(fixtures: Path) -> None:
+    """Decision F4 (qa round 4): the review's records of a listening socket and a socketpair outside the service, and
+    the S11 sweep's records of observations a check passed on although they were missing, failed or of another object."""
+    b, renderer_a, renderer_b = base_inode("gpu-a"), PROCS["gpu-a"]["renderer"], PROCS["gpu-b"]["renderer"]
+    fds, unix0 = "private/gpu-a/fds-0.stdout", "private/gpu-a/unix-0.stdout"
+    helper = 'users:(("virtgpu-helper",pid=5313,fd=4))'
+    other = f'users:(("{renderer_b[0]}",pid={renderer_b[1]},fd=11))'
+    status_b = fmt.proc_status(renderer_b[0], renderer_b[1], 1, renderer_b[2], VIRTGPU_GID, [RENDER_GID, VIRTGPU_GID],
+                               "0000000000000000", "0000000000000000", 1, 2)
+    client = 'users:(("python3",pid=5402,fd=3))'
+    other_12 = f'users:(("{renderer_b[0]}",pid={renderer_b[1]},fd=12))'
+    kill_dir, unit_b, unit_a = "private/after-kill", services(XID["gpu-b"])[0][0], services(XID["gpu-a"])[0][0]
+    socket_a = socket_path(XID["gpu-a"])
+    for defect, description, must_fail, mutate, files in (
+        ("listener-backdoor", "gpu-a's renderer holds, as fd 10, a socket listening at /run/backdoor.sock in its own "
+         "namespace (review F4)", ["sandbox-sockets-bound"],
+         lambda d: (_rows("gpu-a/unix-0.stdout", ss_row("u_str", "LISTEN", "/run/backdoor.sock", b + 90, 0,
+                                                       owner("gpu-a", "renderer", 10)))(d), _renderer_fd(b + 90)(d)),
+         [fds, unix0]),
+        ("listener-other-qube", f"gpu-a's renderer holds, as fd 10, gpu-b's listening socket "
+         f"{socket_path(XID['gpu-b'])} (review F4)", ["sandbox-sockets-bound"], _renderer_fd(base_inode("gpu-b") + 9), None),
+        ("pair-init-helper", "gpu-a's renderer holds, as fd 10, one end of a socketpair in dom0's init namespace whose "
+         "other end a root helper holds (review F4)", ["sandbox-sockets-pair"],
+         lambda d: (_rows("unix-init.stdout", ss_row("u_str", "ESTAB", "*", 40241, 40242, owner("gpu-a", "renderer", 10))
+                          + ss_row("u_str", "ESTAB", "*", 40242, 40241, helper))(d), _renderer_fd(40241)(d)),
+         [fds, "private/unix-init.stdout"]),
+        ("pair-other-renderer", "gpu-a's renderer holds, as fd 10, one end of a socketpair in its own namespace whose "
+         "other end gpu-b's renderer holds as fd 11 (review F4)", ["sandbox-sockets-pair"],
+         lambda d: (_rows("gpu-a/unix-0.stdout", ss_row("u_str", "ESTAB", "*", b + 91, b + 92, owner("gpu-a", "renderer", 10))
+                          + ss_row("u_str", "ESTAB", "*", b + 92, b + 91, other))(d), _renderer_fd(b + 91)(d)),
+         [fds, unix0]),
+        ("second-process", "gpu-a/procs-0: gpu-a's renderer unit has a second process, whose descriptors and sockets are "
+         "not recorded", ["sandbox-sockets"],
+         lambda d: _edit(d / "private/gpu-a/procs-0.stdout", f"{renderer_a[1]}\n", f"{renderer_a[1]}\n{renderer_a[1] + 101}\n"),
+         None),
+        ("status-other-process", "gpu-a/status-0: the status read is gpu-b's renderer's, not that of gpu-a's renderer's "
+         "MainPID", ["sandbox-uid"], lambda d: (d / "private/gpu-a/status-0.stdout").write_text(status_b), None),
+        ("init-netns-empty", "init-netns: reading dom0's init network namespace printed nothing", ["sandbox-netns"],
+         lambda d: (d / "private/init-netns.stdout").write_text(""), None),
+        ("kill-failed", "kill: `systemctl kill` of gpu-a's renderer exited 1, so nothing was killed",
+         ["other-keeps-rendering"], lambda d: _edit(d / "private/kill.cmd.json", '"rc": 0', '"rc": 1'), None),
+        ("stale-other-path", "stale-connect: the probe connected to /run/qubes-virtgpu/12/gpu.sock, not the killed "
+         "renderer's gpu.sock0", ["stale-socket-rejected"],
+         lambda d: _edit(d / "private/stale-connect.stdout", "/gpu.sock0 ", "/gpu.sock "), None),
+        ("second-not-running", "second-before and second-after: the renderer unit read was not running (MainPID 0, no "
+         "InvocationID), so both reads match", ["restart-qubesd-survives"],
+         lambda d: [(d / f"private/{o}.stdout").write_text(fmt.systemctl_show({"MainPID": 0, "InvocationID": ""}))
+                    for o in ("second-before", "second-after")],
+         ["private/second-after.stdout", "private/second-before.stdout"]),
+        ("cross-other-domain", "cross-qube: the OPEN named dom 99, no qube's, not gpu-b's dom 21", ["cross-qube-denied"],
+         lambda d: (_edit(d / "private/cross-qube.session.tsv", "open 21 ", "open 99 "),
+                    _edit(d / "private/cross-qube.session.tsv", "OPEN dom=21 ", "OPEN dom=99 ")), None),
+        ("final-units-failed", "final-units: `systemctl list-units` exited 1 and printed nothing", ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-units.cmd.json", '"rc": 0', '"rc": 1'), None),
+        ("no-sensitive-paths", "expect.json lists no sensitive path, and the probes tried only the first qube's renderer "
+         "socket, which round 4's collector appended: none of the paths S11 names (D1, qa round 5)", ["sibling-denied"],
+         lambda d: (_sensitive([])(d), (d / "private/sibling-probe.stdout").write_text(access(socket_a, "ENOENT")),
+                    (d / "private/root-baseline.stdout").write_text(access(socket_a, None))),
+         ["expect.json", "private/root-baseline.stdout", "private/sibling-probe.stdout"]),
+        ("accepted-dom0-client", f"gpu-a's renderer holds, as fd 10, a connection accepted on its {socket_a}, whose "
+         "unnamed client end a dom0 process outside the qube's services holds (review F3, qa round 5)",
+         ["sandbox-sockets-pair"],
+         lambda d: (_rows("gpu-a/unix-0.stdout", ss_row("u_str", "ESTAB", socket_a, b + 93, 40243,
+                                                       owner("gpu-a", "renderer", 10)))(d),
+                    _rows("unix-init.stdout", ss_row("u_str", "ESTAB", "*", 40243, b + 93, client))(d), _renderer_fd(b + 93)(d)),
+         [fds, unix0, "private/unix-init.stdout"]),
+        ("bound-pair-other-renderer", "gpu-a's renderer holds, as fd 10, one end of a socketpair bound in its own socket "
+         "tree, whose unnamed other end gpu-b's renderer holds as fd 12 (review F3, qa round 5)", ["sandbox-sockets-pair"],
+         lambda d: (_rows("gpu-a/unix-0.stdout", ss_row("u_str", "ESTAB", socket_dirs(XID["gpu-a"])[0] + "/aux.sock", b + 94,
+                                                       b + 95, owner("gpu-a", "renderer", 10))
+                          + ss_row("u_str", "ESTAB", "*", b + 95, b + 94, other_12))(d), _renderer_fd(b + 94)(d)),
+         [fds, unix0]),
+        ("sibling-reaches-qubesd", "expect.json lists /dev/xen/privcmd alone, and the sibling probe connected to "
+         "/var/run/qubesd.sock (review F4, qa round 5)", ["sibling-denied"],
+         lambda d: (_sensitive(["/dev/xen/privcmd"])(d),
+                    _edit(d / "private/sibling-probe.stdout", access("/var/run/qubesd.sock", "ENOENT"),
+                          access("/var/run/qubesd.sock", None))),
+         ["expect.json", "private/sibling-probe.stdout"]),
+        ("root-baseline-other-probe", "root-baseline: the root baseline ran /tmp/lend-probe, not the probe that the sibling "
+         "ran (review F4, qa round 5)", ["root-baseline-allowed"],
+         lambda d: _edit(d / "private/root-baseline.cmd.json", '"/usr/libexec/lend-qa/lend-probe"', '"/tmp/lend-probe"'), None),
+        ("after-kill-other-journal", "after-kill/server-log: the journal read is of the killed renderer's invocation, not "
+         "of the surviving one's (review F5, qa round 5)", ["other-keeps-rendering"],
+         lambda d: _edit(d / kill_dir / "server-log.cmd.json", d_s04.APPS["gpu-b"]["invocation"],
+                         d_s04.APPS["gpu-a"]["invocation"]), None),
+        ("after-kill-client-killed-qube", "after-kill/client: the client ran in gpu-a, the qube whose renderer was killed "
+         "(review F5, qa round 5)", ["other-keeps-rendering"],
+         lambda d: (_edit(d / kill_dir / "client.cmd.json", '"vm:gpu-b"', '"vm:gpu-a"'),
+                    _edit(d / kill_dir / "client.cmd.json", '"gpu-b",', '"gpu-a",')), None),
+        ("counted-renderer-killed", "after-kill/server-*: the renderer whose journal is counted is the one killed, gpu-a's "
+         f"{unit_a} (review F5, qa round 5: the two apps' XIDs)", ["other-keeps-rendering"],
+         lambda d: ((d / kill_dir / "server-xid.stdout").write_text(f"{XID['gpu-a']}\n"),
+                    _edit(d / kill_dir / "server-unit.cmd.json", unit_b, unit_a),
+                    _edit(d / kill_dir / "server-unit.stdout", unit_b, unit_a)),
+         [f"{kill_dir}/server-unit.cmd.json", f"{kill_dir}/server-unit.stdout", f"{kill_dir}/server-xid.stdout"]),
+        ("after-kill-server-other-unit", "after-kill/server-unit: the unit counted is a third qube's renderer, not the one "
+         "the context's server_unit names for gpu-b (review F5, qa round 5: desktop.server_of)", ["other-keeps-rendering"],
+         lambda d: (_edit(d / kill_dir / "server-unit.cmd.json", unit_b, services(33)[0][0]),
+                    _edit(d / kill_dir / "server-unit.stdout", unit_b, services(33)[0][0])),
+         [f"{kill_dir}/server-unit.cmd.json", f"{kill_dir}/server-unit.stdout"]),
+        ("qubesd-after-failed", "qubesd-after: `systemctl show` of qubesd exited 1 and printed nothing, as when qubesd did "
+         "not come back (review F5, qa round 5)", ["restart-qubesd-survives"],
+         lambda d: (_edit(d / "private/qubesd-after.cmd.json", '"rc": 0', '"rc": 1'),
+                    (d / "private/qubesd-after.stdout").write_text("")),
+         ["private/qubesd-after.cmd.json", "private/qubesd-after.stdout"]),
+        ("second-after-before-restart", "second-after: the second renderer was read 'after' six seconds before "
+         "restart-qubesd ran (review F5, qa round 5)", ["restart-qubesd-survives"], _moved("second-after.cmd.json", -6 * S),
+         None),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description, must_fail, mutate, files)
+    # update r6's live run (V4): fix 3 and finding G, each on the positive that shows the shape
+    frontend = [kind for _, kind, _ in services(XID["gpu-a"])].index("frontend")
+    link_users = owner("gpu-a", "frontend", 6)
+    link = ss_row("u_str", "ESTAB", "*", b + 72, b + 73, link_users)
+    stored_link = ss_row("u_str", "ESTAB", "*", b + 72, b + 73, with_pid1(link_users, PID1_FD["gpu-a"] + 4))
+    third_link = ss_row("u_str", "ESTAB", "*", b + 72, b + 73,
+                        with_pid1(link_users[:-1] + ',("qubesd",pid=2931,fd=23))', PID1_FD["gpu-a"] + 4))
+    socket_checks = ["sandbox-sockets", "sandbox-sockets-stdout-fds", "sandbox-sockets-stdio",
+                     "sandbox-sockets-journal-native", "sandbox-sockets-dom0", "sandbox-sockets-inet",
+                     "sandbox-sockets-bound", "sandbox-sockets-pair"]
+    for twin, defect, description, must_fail, mutate, files in (
+        ("inet-icmp6", "inet-unknown-netid", "inet-init: dom0's listing also has a row of netid sctp, which "
+         "`ss -t -u -w` does not print and S11 cannot read (fix 3 of update r6: an unknown netid still fails)",
+         socket_checks, _rows("inet-init.stdout", "sctp  LISTEN 0      128                        *:9               *:*"
+                                                  "     ino:40995 sk:3c1 <->\n"), None),
+        ("basic", "kill-after-presented", "kill: the first renderer was killed 9 ms after the after-kill client's first "
+         "PRESENTED, the order of the collector that killed at the first capture, and the client presented the nonce "
+         "again after the kill, after which the second renderer accepted one more submission (fix 3 of update r6)",
+         ["other-keeps-rendering"], _kill_after_presented,
+         ["private/after-kill/client.session.tsv", "private/after-kill/server-log.stdout", "private/kill.cmd.json"]),
+        ("basic", "fdstore-no-store", "unix-init: pid 1 also holds gpu-a's frontend end of its XenStore stream, though "
+         "none of gpu-a's units declares a descriptor store (finding G of update r6)", ["sandbox-sockets-pair"],
+         lambda d: _edit(d / "private/unix-init.stdout", link, stored_link), None),
+        ("fd-store", "fdstore-undeclared-socket", f"gpu-a/fdstore-{frontend}: the frontend's store holds another "
+         "socket, not the end of its XenStore stream that pid 1 holds (finding G of update r6)", ["sandbox-sockets-pair"],
+         lambda d: _edit(d / f"private/gpu-a/fdstore-{frontend}.stdout",
+                         f'"inode":{b + 72},"rdevno":null,"path":"socket:[{b + 72}]"',
+                         f'"inode":{b + 99},"rdevno":null,"path":"socket:[{b + 99}]"'), None),
+        ("fd-store", "fdstore-third-holder", "unix-init: qubesd holds gpu-a's frontend end of its XenStore stream as "
+         "well, beside the frontend and pid 1, whose store holds it (finding G of update r6)", ["sandbox-sockets-pair"],
+         lambda d: _edit(d / "private/unix-init.stdout", stored_link, third_link), None),
+        ("fd-store", "fdstore-not-declared", f"gpu-a/store-{frontend}: the frontend's unit declares no descriptor store "
+         "(FileDescriptorStoreMax=0, as after a reload that dropped it), though systemd still lists the stream pid 1 "
+         "holds among its stored descriptors (finding G of update r6)", ["sandbox-sockets-pair"],
+         lambda d: _edit(d / f"private/gpu-a/store-{frontend}.stdout", "FileDescriptorStoreMax=4\n",
+                         "FileDescriptorStoreMax=0\n"), None),
+    ):
+        make_negative(fixtures, "S11", twin, defect, description, must_fail, mutate, files)
+    # update r6's rulings 1 and 2: synthetic records derived from update r6's S11 record, one defect each
+    r6 = "synthetic, derived from update r6's S11 record: "
+    unix_fe, state_fe = f"private/gpu-a/unix-{frontend}.stdout", f"private/gpu-a/state-{frontend}.stdout"
+    x_row, y_row = pair_rows("gpu-a")
+    x_users, (mine, theirs) = owners("gpu-a", ("renderer", RENDERER_PAIR_FD), ("frontend", 39)), PAIR_ENDS
+    killed_pid, killed_inv = PROCS["gpu-a"]["renderer"][1], invocation("gpu-a", "renderer")
+    final_killed = ["private/final-killed.cmd.json", "private/final-killed.stderr", "private/final-killed.stdout"]
+    killed_procs = ["private/final-killed-procs.cmd.json", "private/final-killed-procs.stderr",
+                    "private/final-killed-procs.stdout"]
+
+    def ended(vm: str, kind: str, result: str, state: str) -> tuple[str, str]:
+        name = unit_of(vm, kind)
+        return f"Result=success\nId={name}\nActiveState=inactive\n", f"Result={result}\nId={name}\nActiveState={state}\n"
+    for defect, description, must_fail, mutate, files in (
+        ("r6-pair-third-holder", r6 + "qubesd holds the renderer's end of gpu-a's socketpair with its frontend as well, "
+         "as fd 23 (ruling 1: an end shared with a third process)", ["sandbox-sockets-pair"],
+         lambda d: _edit(d / unix_fe, x_row, ss_row("u_str", "ESTAB", "*", b + mine, b + theirs,
+                                                    x_users[:-1] + ',("qubesd",pid=2931,fd=23))')), None),
+        ("r6-pair-other-qube-frontend", r6 + "the frontend's end of gpu-a's renderer socketpair is held by gpu-b's "
+         "frontend (ruling 1: a peer held by the other qube)", ["sandbox-sockets-pair"],
+         lambda d: _edit(d / unix_fe, y_row, ss_row("u_str", "ESTAB", "*", b + theirs, b + mine,
+                                                    owners("gpu-b", *(("frontend", fd) for fd in (40, 42, 44))))), None),
+        ("r6-pair-peer-unmatched", r6 + f"the renderer's end of gpu-a's socketpair is connected to socket {b + 89}, which "
+         "no process holds and no descriptor of the qube's units names (ruling 1: a peer inode not found)",
+         ["sandbox-sockets-pair"],
+         lambda d: _edit(d / unix_fe, x_row, ss_row("u_str", "ESTAB", "*", b + mine, b + 89, x_users)
+                         + ss_row("u_str", "ESTAB", "*", b + 89, b + mine)), None),
+        ("r6-state-empty", r6 + "gpu-a's frontend unit's state after its listings printed nothing (an empty input)",
+         ["sandbox-sockets-pair"], lambda d: (d / state_fe).write_text(""), None),
+        ("r6-frontend-restarted", r6 + "gpu-a's frontend unit runs another invocation and main process after its "
+         "listings than before them, so its cgroup's processes are not the ones holding its sockets",
+         ["sandbox-sockets-pair"],
+         lambda d: (d / state_fe).write_text(state_show("gpu-a", "frontend", MainPID=4797, ExecMainPID=4797,
+                                                        InvocationID="9b2f4c6e8a1d43f5b7c9e0a2d4f6b8c1")), None),
+        ("r6-filter-at-renderer", r6 + "gpu-a's filter, not its frontend, holds the client end of the renderer's accepted "
+         "vhost-user connection (ruling 1: every socket the renderer holds has its peer held by the frontend alone)",
+         ["sandbox-sockets-pair"],
+         lambda d: _edit(d / unix_fe, owner("gpu-a", "frontend", 7), owner("gpu-a", "filter", 7)), None),
+        ("r6-killed-status-11", r6 + "the killed renderer's main process ended on signal 11, not the test's SIGKILL "
+         "(ExecMainStatus=11)", ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-killed.stdout", "ExecMainStatus=9\n", "ExecMainStatus=11\n"), None),
+        ("r6-killed-other-invocation", r6 + "the killed renderer's unit ended in another invocation than the one "
+         "kill-target showed before the kill", ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-killed.stdout", f"InvocationID={killed_inv}\n",
+                         "InvocationID=5d1e7a3b9c4f48e2a6b0d8c1f2e3a4b5\n"), None),
+        ("r6-killed-other-pid", r6 + "the main process that ended killed is not the one kill-target named before the kill "
+         "(ExecMainPID)", ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-killed.stdout", f"ExecMainPID={killed_pid}\n",
+                         f"ExecMainPID={killed_pid + 6}\n"), None),
+        ("r6-killed-activating", r6 + "the killed renderer's unit is activating again (SubState=auto-restart), not "
+         "stopped", ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-killed.stdout", "ActiveState=failed\nSubState=failed\n",
+                         "ActiveState=activating\nSubState=auto-restart\n"), None),
+        ("r6-killed-cgroup-process", r6 + "a process is left in the killed renderer's cgroup", ["clean-after-stop"],
+         lambda d: (_edit(d / "private/final-killed-procs.cmd.json", '"rc": 1', '"rc": 0'),
+                    (d / "private/final-killed-procs.stdout").write_text(f"{killed_pid + 7}\n"),
+                    (d / "private/final-killed-procs.stderr").write_text("")), killed_procs),
+        ("r6-runtime-dir-left", r6 + f"the killed renderer's runtime directory {socket_dirs(XID['gpu-a'])[0]} is left",
+         ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-sockets.stderr",
+                         f"find: '{socket_dirs(XID['gpu-a'])[0]}': No such file or directory\n", ""), None),
+        ("r6-killed-record-missing", r6 + "final-killed, the killed renderer's end, is not recorded (a missing input)",
+         ["clean-after-stop"], lambda d: [(d / f).unlink() for f in final_killed], final_killed),
+        ("r6-other-unit-signal", r6 + "gpu-b's renderer, which the test did not kill, ended failed with Result=signal",
+         ["clean-after-stop"], lambda d: _edit(d / "private/final-results.stdout", *ended("gpu-b", "renderer", "signal",
+                                                                                          "failed")), None),
+        ("r6-finding-b", r6 + "gpu-a's frontend ended failed with Result=exit-code, as finding B's stop hook made it on "
+         "update r6", ["clean-after-stop"],
+         lambda d: _edit(d / "private/final-results.stdout", *ended("gpu-a", "frontend", "exit-code", "failed")), None),
+        ("r6-unit-left-active", r6 + "list-units still shows gpu-b's frontend active after both qubes stopped",
+         ["clean-after-stop"],
+         lambda d: (d / "private/final-units.stdout").write_text(r6_listing(running=(unit_of("gpu-b", "frontend"),))),
+         None),
+        ("r6-target-after-kill", r6 + "kill-target, the killed renderer's invocation and main process, was read a second "
+         "after the kill", ["clean-after-stop"], _moved("kill-target.cmd.json", 1 * S), None),
+    ):
+        make_negative(fixtures, "S11", "r6-synthetic-success", defect, description, must_fail, mutate, files)
+
+
+def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r6: bool = False) -> Path:
+    root = fresh(fixtures / "positive" / "S11" / name)
+    cd = CaseDir(root, "S11", FLAGS, ARGV)
+    expect = EXPECT if dup_render else {**EXPECT, **ROUND1_EXPECT}
+    cd.expect(expect)
+    cd.file("context.json", json.dumps({**CONTEXT, "expect": {**expect, "sensitive_paths": SENSITIVE[:-1]}}, indent=1) + "\n")
+    t = 3000 * S
+    if r6:
+        (root / "POSITIVE.json").write_text(json.dumps({
+            "not_applicable": [], "synthetic": "derived from update r6's S11 record (live-pre-r6, run r6): its stores, the "
+            "renderer's socketpair with its frontend, and its final list-units with finding B fixed"}, indent=1) + "\n")
+    app_records(cd, "gpu-a", t, dup_render, fd_store, r6)
+    app_records(cd, "gpu-b", t + 1 * S, dup_render, fd_store, r6)
+    cd.cmd("init-netns", ["readlink", "/proc/1/ns/net"], "dom0", 0, INIT_NETNS + "\n", "", t + 2 * S, t + 2 * S + 1 * MS)
+    cd.cmd("unix-init", ["ss", "-x", "-a", "-n", "-p", "-H"], "dom0", 0,
+           INIT_ROWS + unix_tables("gpu-a", fd_store)[1] + unix_tables("gpu-b", fd_store)[1], "", t + 2010 * MS,
+           t + 2024 * MS)
+    cd.cmd("inet-init", list(SS_INET), "dom0", 0, INIT_INET, "", t + 2025 * MS, t + 2029 * MS)
+    cd.cmd("render-vendor", ["cat", f"/sys/class/drm/{RENDER_NODE.rsplit('/', 1)[-1]}/device/vendor"], "dom0", 0,
+           "0x1002\n", "", t + 2030 * MS, t + 2031 * MS)
+    cd.cmd("qubes-group", ["getent", "group", "qubes"], "dom0", 0, f"qubes:x:{QUBES_GID}:user\n", "",
+           t + 2100 * MS, t + 2100 * MS + 3 * MS)
+    second = services(XID["gpu-b"])[0][0]
+    shown = RENDERER_SHOW.format(xid=XID["gpu-b"])
+    cd.cmd("renderer-properties", ["systemctl", "show", "-p", ",".join(SHOW_QUERY), second], "dom0", 0, shown, "",
+           t + 2800 * MS, t + 2800 * MS + 35 * MS)
+    sandbox = [f"--property={line}" for line in shown.splitlines() if line.split("=", 1)[0] not in ("Id", "ActiveState")]
+    cd.cmd("sibling-probe", ["systemd-run", "--wait", "--pipe", "--quiet", *sandbox, "/usr/libexec/lend-qa/lend-probe"],
+           "dom0", 0, "".join(access(path, SIBLING_ERRNO[path]) for path in SENSITIVE), "", t + 3 * S, t + 3 * S + 620 * MS)
+    cd.cmd("root-baseline", ["/usr/libexec/lend-qa/lend-probe"], "dom0", 0,
+           "".join(access(path, None) for path in SENSITIVE), "", t + 4 * S, t + 4 * S + 40 * MS)
+    show = ["systemctl", "show", "-p", "InvocationID,MainPID"]
+    cd.cmd("qubesd-before", show + ["qubesd"], "dom0", 0,
+           fmt.systemctl_show({"MainPID": 2931, "InvocationID": "4c9e0a17b3d2468f9e51a7c0d3b86f24"}), "",
+           t + 5 * S, t + 5 * S + 30 * MS)
+    cd.cmd("second-before", show + [second], "dom0", 0,
+           fmt.systemctl_show({"MainPID": PROCS["gpu-b"]["renderer"][1], "InvocationID": d_s04.APPS["gpu-b"]["invocation"]}), "",
+           t + 5100 * MS, t + 5100 * MS + 30 * MS)
+    kill, killed = t + 10 * S, unit_of("gpu-a", "renderer")
+    cd.cmd("kill-target", ["systemctl", "show", "-p", "Id,MainPID,InvocationID,ControlGroup", killed], "dom0", 0,
+           fmt.systemctl_show({"Id": killed, "MainPID": PROCS["gpu-a"]["renderer"][1],
+                               "InvocationID": invocation("gpu-a", "renderer"), "ControlGroup": cgroup(killed)}), "",
+           kill - 40 * MS, kill - 25 * MS)
+    cd.cmd("kill", ["systemctl", "kill", "--signal=SIGKILL", services(XID["gpu-a"])[0][0]], "dom0", 0, "", "", kill, kill + 310 * MS)
+    cd.cmd("stale-connect", ["/usr/libexec/lend-qa/lend-probe"], "dom0", 0,
+           access(socket_path(XID["gpu-a"]), "ENOENT"), "", kill + 1 * S, kill + 1 * S + 4 * MS)
+    ta = t + 12 * S
+    d_s04.client(cd, "after-kill/client", "gpu-b", [NONCE_S11], ta, [520 * MS], [900 * MS])
+    d_s04.marker_observations(cd, "after-kill/", "gpu-b", 1, NONCE_S11, ta + 650 * MS)
+    cd.cmd("after-kill/label", ["qvm-prefs", "gpu-b", "label"], "dom0", 0, "blue\n", "", ta + 1100 * MS, ta + 1380 * MS)
+    # collect's gpu.server(): the app's XID, UUID and renderer unit, whose invocation's journal it then reads
+    cd.cmd("after-kill/server-xid", ["xl", "domid", "gpu-b"], "dom0", 0, f"{XID['gpu-b']}\n", "", ta + 1390 * MS,
+           ta + 1396 * MS)
+    cd.cmd("after-kill/server-uuid", ["qvm-prefs", "gpu-b", "uuid"], "dom0", 0, UUID["gpu-b"] + "\n", "", ta + 1400 * MS,
+           ta + 1470 * MS)
+    cd.cmd("after-kill/server-unit", ["systemctl", "show", "-p", "Id,InvocationID", second], "dom0", 0,
+           fmt.systemctl_show({"Id": second, "InvocationID": d_s04.APPS["gpu-b"]["invocation"]}), "", ta + 1475 * MS,
+           ta + 1495 * MS)
+    d_s04.server(cd, "after-kill/", "gpu-b", ta + 1500 * MS, [(ta + 300 * MS, 1, 7), (ta + 311 * MS, 1, 8)], 2,
+                 unit_record=False)
+    cd.cmd("restart-qubesd", ["systemctl", "restart", "qubesd"], "dom0", 0, "", "", t + 20 * S, t + 22 * S)
+    cd.cmd("qubesd-after", show + ["qubesd"], "dom0", 0,
+           fmt.systemctl_show({"MainPID": 9120, "InvocationID": "e6b1f4a2c07d4935b8e2d1a0c9f37b58"}), "",
+           t + 25 * S, t + 25 * S + 30 * MS)
+    cd.cmd("second-after", show + [second], "dom0", 0,
+           fmt.systemctl_show({"MainPID": PROCS["gpu-b"]["renderer"][1], "InvocationID": d_s04.APPS["gpu-b"]["invocation"]}), "",
+           t + 25100 * MS, t + 25100 * MS + 30 * MS)
+    tc = t + 30 * S
+    xa, xb = XID["gpu-a"], XID["gpu-b"]
+    cd.session("cross-qube", ["/usr/libexec/lend-qa/lend-probe"], "dom0", 0, [
+        (tc + 5 * MS, "in", f"restrict {xa}"), (tc + 6 * MS, "out", f"RESTRICT dom={xa} result=ok"),
+        (tc + 7 * MS, "in", f"open {xb} 0x140000 262144"),
+        (tc + 8 * MS, "out", f"OPEN dom={xb} first_gfn=0x140000 nr=262144 result=error errno=EPERM")], tc, tc + 11 * MS)
+    tf = t + 50 * S
+    names = [name for vm in ("gpu-a", "gpu-b") for name, _, _ in services(XID[vm])]
+    dirs = [d for vm in ("gpu-a", "gpu-b") for d in socket_dirs(XID[vm])]
+    cd.cmd("final-units", ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--full", *names], "dom0", 0,
+           r6_listing() if r6 else "", "", tf, tf + 40 * MS)
+    cd.cmd("final-results", ["systemctl", "show", "-p", "Id,ActiveState,Result", *names], "dom0", 0,
+           "\n".join(fmt.systemctl_show({"Result": "signal" if name == killed else "success", "Id": name,
+                                         "ActiveState": "failed" if name == killed else "inactive"}) for name in names),
+           "", tf + 50 * MS, tf + 80 * MS)
+    cd.cmd("final-sockets", ["find", *dirs, "-type", "s"], "dom0", 1, "",
+           "".join(f"find: '{d}': No such file or directory\n" for d in dirs), tf + 100 * MS, tf + 105 * MS)
+    cd.cmd("final-killed", ["systemctl", "show", "-p", STATE_PROPS, killed], "dom0", 0,
+           state_show("gpu-a", "renderer", MainPID=0, Result="signal", ExecMainCode=2, ExecMainStatus=9, ControlGroup="",
+                      ActiveState="failed", SubState="failed"), "", tf + 120 * MS, tf + 150 * MS)
+    procs = f"/sys/fs/cgroup{cgroup(killed)}/cgroup.procs"
+    cd.cmd("final-killed-procs", ["cat", procs], "dom0", 1, "", f"cat: '{procs}': No such file or directory\n",
+           tf + 160 * MS, tf + 161 * MS)
+    return root

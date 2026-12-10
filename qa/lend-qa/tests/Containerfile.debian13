@@ -1,0 +1,4 @@
+# Test image with Debian 13's Python; tests run with --network=none.
+FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends python3 git xvfb x11-apps \
+    && rm -rf /var/lib/apt/lists/*

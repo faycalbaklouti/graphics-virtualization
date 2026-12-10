@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Prove lend-qa's oracles (RAW-FORMAT.md section 5).
+
+  ./check verifier --all-cases --negative-fixtures   every positive passes, every negative fails its named checks
+  ./check swap        each negative swapped in for its twin makes `verifier` fail, naming the case
+  ./check mutants     each mutation of a verifier (tests/mutants.json) makes `verifier` (or `unit`, or `ablate`)
+                      fail, and the fixture, test or ablation cell named in its `caught_by` is among the failures
+  ./check unit        python unit and conformance tests (tests/)
+  ./check rounds      each round's fixes (tests/round2.json: round 1 against round 2; tests/round3.json: round 2
+                      against round 3; tests/round3b.json: round 3 against round 3b; tests/round4.json: round 3b
+                      against round 4; tests/round5.json: round 4 against this tree; tests/round5b.json: round 5
+                      stage 1, lending-r5-s01, against this tree): the older verifier accepts
+                      each negative and the newer one rejects it with the named check, and so on per kind
+                      (tests/rounds.py); every item has an entry and mutants
+  ./check contract    compare the event tables and UAPI with the xen and privcmd lanes' trees (both required;
+                      --spec-only compares against the specification alone)
+  ./check ablate      every observation a check of a positive reads, made missing, empty, failed or another
+                      object's (lendqa/ablate.py), fails that check unless its case module exempts it with the
+                      reason; --matrix FILE writes case x check x observation x variant -> verdict
+"""
+import argparse
+import filecmp
+import json
+from concurrent.futures import ThreadPoolExecutor
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+CASES = [f"S{n:02d}" for n in range(1, 13)]
+WORKERS = int(os.environ.get("LEND_QA_CHECK_WORKERS", min(6, os.cpu_count() or 1)))
+PROJECT = os.path.realpath(os.environ.get("LEND_QA_PROJECT", str(ROOT.parent / "project-ref")))
+REQUIRED_NEGATIVES = {  # the qa brief's list -> fixture directory
+    "one wrong pixel": "S04-wrong-pixel", "wrong alpha": "S03-wrong-alpha",
+    "a missing submission": "S03-missing-submission", "a mismatched incarnation": "S05-slot-generation",
+    "a missing flush event": "S07-missing-flush", "a shuffled event order": "S07-shuffled",
+    "REF_PUT before FLUSH_DONE": "S07-refput-before-flush", "a revoke epoch with no Linux revoke-done": "S07-no-linux-revoke-done",
+    "a callback over the deadline": "S07-deadline", "a software ICD": "S04-software-icd",
+    "a stale screenshot": "S04-stale-screenshot", "an empty trace": "S07-empty-trace",
+    "a missing case output": "S08-missing-output", "a copied-feature qube that got a device": "S02-disp-copy-device",
+    "a renderer unit with CapEff != 0": "S11-capeff",
+    "a client that repeats an earlier nonce": "S04-repeated-nonce", "a stale capture": "S04-stale-capture",
+    "two consecutive equal nonces": "S04-equal-nonces",
+    "a privcmd kernel option only in the opted-in qube (S02)": "S02-added-privcmd-option",
+    "a privcmd kernel option only in the opted-in qube (S03)": "S03-added-privcmd-option",
+    "a privcmd kernel option only in the stock control (S02, PLAN.md A24)": "S02-missing-lockdown",
+    "a privcmd kernel option only in the stock control (S03, PLAN.md A24)": "S03-missing-privcmd-option",
+    "no border calibration (S04, PLAN.md A29)": "S04-calibration-missing",
+    "a border calibration taken after the run (S04, PLAN.md A29)": "S04-calibration-after-run",
+}
+
+
+def env(tmp: Path) -> dict:
+    salt = tmp / "fixture.salt"
+    if not salt.exists():
+        salt.write_bytes(b"lend-qa fixture salt, not secret")
+        salt.chmod(0o600)
+    return {**os.environ, "LEND_QA_SALT_FILE": str(salt), "LEND_QA_PROJECT": PROJECT}
+
+
+def run_verify(case: str, src: Path, tmp: Path) -> tuple[int, dict | None, str]:
+    work = tmp / "cases" / f"{case}-{src.name}"
+    shutil.copytree(src, work, ignore=shutil.ignore_patterns("NEGATIVE.json", "POSITIVE.json"))
+    proc = subprocess.run([sys.executable, str(ROOT / "lend-qa"), case, "verify", str(work)],
+                          capture_output=True, text=True, env=env(tmp), timeout=900)
+    report = work / f"{case}.json"
+    return proc.returncode, json.loads(report.read_text()) if report.is_file() else None, proc.stdout + proc.stderr
+
+
+def changed(a: Path, b: Path) -> list[str]:
+    files = lambda root: {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p.name != "NEGATIVE.json"}
+    fa, fb = files(a), files(b)
+    return sorted((fa ^ fb) | {f for f in fa & fb if not filecmp.cmp(a / f, b / f, shallow=False)})
+
+
+def raw_frame_values(private: Path) -> set[int]:
+    sys.path.insert(0, str(ROOT))
+    from lendqa import ftrace, xentrace
+    values = set()
+    for f in private.rglob("*.bin"):
+        values |= {v for r in xentrace.decode(f.read_bytes()).records for k, v in r.fields.items() if k in xentrace.SALTED_FIELDS}
+    for f in private.rglob("linux-trace.txt"):
+        values |= {v for e in ftrace.events(f.read_text()) for k, v in e.fields.items() if k in ftrace.SALTED_FIELDS and isinstance(v, int)}
+    for f in private.rglob("*.stdout"):
+        values |= {int(v, 0) for k, v in re.findall(r"\b(\w+)=(0x[0-9a-f]+|\d+)\b", f.read_text(errors="replace"))
+                   if k in ("gfn", "first_gfn", "pfn", "frame", "base")}
+    return {v for v in values if v > 0xFFFF}
+
+
+def leaks(work: Path) -> list[str]:
+    values = raw_frame_values(work / "private")
+    found = []
+    for f in (p for p in work.rglob("*") if p.is_file() and "private" not in p.relative_to(work).parts):
+        text = f.read_bytes().decode("latin-1").lower()
+        found += [f"{f.name}: {v:#x}" for v in values if f"{v:#x}" in text]
+    return found
+
+
+def judge_positive(case: str, pos: Path, tmp: Path) -> tuple[bool, str]:
+    """The verifier passes the positive, and ends not applicable in exactly the checks its POSITIVE.json declares
+    (L6; none without the file)"""
+    sys.path.insert(0, str(ROOT))
+    from lendqa.verdict import declared_not_applicable
+    rc, report, out = run_verify(case, pos, tmp)
+    leaked = leaks(tmp / "cases" / f"{case}-{pos.name}")
+    if leaked:
+        return False, f"FAIL positive {case}/{pos.name}: published output has raw frame values {leaked[:4]}"
+    declared = json.loads((pos / "POSITIVE.json").read_text())["not_applicable"] if (pos / "POSITIVE.json").is_file() else []
+    problem = declared_not_applicable(report, declared)
+    if rc == 0 and report and report["verdict"] == "PASS" and problem is None:
+        return True, f"PASS positive {case}/{pos.name}: {len(report['checks'])} checks, no raw frame value published"
+    return False, (f"FAIL positive {case}/{pos.name}: verifier {case} exit {rc}, failed {(report or {}).get('failed')}"
+                   + (f", {problem}" if problem else "") + ": "
+                   + " | ".join(l for l in out.splitlines() if l.startswith("FAIL") or "Error" in l)[:600])
+
+
+def judge_negative(fixtures: Path, neg: Path, tmp: Path) -> tuple[bool, str]:
+    meta = json.loads((neg / "NEGATIVE.json").read_text())
+    case = meta["case"]
+    diff = changed(fixtures / meta["twin"], neg)
+    declared = meta["changed"] if isinstance(meta["changed"], list) else None   # a defect shown in several files
+    if diff != sorted(declared) if declared else len(diff) != 1:
+        return False, f"FAIL negative {neg.name}: differs from its twin in {len(diff)} files {diff[:4]}"
+    rc, report, out = run_verify(case, neg, tmp)
+    failed = set((report or {}).get("failed", []))
+    missing = [c for c in meta["must_fail"] if c not in failed]
+    if rc != 0 and report and not missing:
+        detail = next((c["detail"] for c in report["checks"] if c["id"] == meta["must_fail"][0]), "")
+        return True, f"PASS negative {neg.name}: verifier {case} rejected it ({', '.join(sorted(failed))}): {detail[:160]}"
+    return False, (f"FAIL negative {neg.name}: verifier {case} exit {rc}, failed {sorted(failed)}, "
+                   f"expected to fail {missing or meta['must_fail']}")
+
+
+def verifier(args) -> int:
+    fixtures, problems, jobs = Path(args.fixtures), [], []
+    cases = CASES if args.all_cases else [args.case]
+    with tempfile.TemporaryDirectory(prefix="lend-qa-check-") as t:
+        tmp = Path(t)
+        for case in cases:
+            positives = sorted(p for p in (fixtures / "positive" / case).glob("*") if p.is_dir())
+            if not positives:
+                problems.append(f"FAIL {case}: no positive fixture")
+            jobs += [(judge_positive, case, pos, tmp) for pos in positives]
+        if args.negative_fixtures:
+            negatives = sorted(p.parent for p in (fixtures / "negative").glob("*/NEGATIVE.json"))
+            names = {n.name for n in negatives}
+            problems += [f"FAIL required negative missing: {what} ({name})" for what, name in REQUIRED_NEGATIVES.items()
+                         if name not in names and name.split("-", 1)[0] in cases]
+            problems += [f"FAIL {case}: no negative fixture" for case in cases if not any(n.name.startswith(case + "-") for n in negatives)]
+            jobs += [(judge_negative, fixtures, neg, tmp) for neg in negatives if neg.name.split("-", 1)[0] in cases]
+        with ThreadPoolExecutor(WORKERS) as pool:
+            results = list(pool.map(lambda job: job[0](*job[1:]), jobs))
+    lines = [line for ok, line in results if ok]
+    problems += [line for ok, line in results if not ok]
+    print("\n".join(lines + problems))
+    if problems:
+        print(f"FAIL ORACLES: {len(problems)} problem(s)")
+        return 1
+    print("PASS ORACLES")
+    return 0
+
+
+def check_cmd(root: Path, fixtures: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(root / "check"), "verifier", "--all-cases", "--negative-fixtures",
+                           "--fixtures", str(fixtures)], capture_output=True, text=True, timeout=3600,
+                          env={**os.environ, "LEND_QA_PROJECT": PROJECT, "LEND_QA_CHECK_WORKERS": "1"})
+
+
+def swap_one(fixtures: Path, neg: Path) -> tuple[bool, str]:
+    meta = json.loads((neg / "NEGATIVE.json").read_text())
+    with tempfile.TemporaryDirectory(prefix="lend-qa-swap-") as t:
+        copy = Path(t) / "fixtures"
+        shutil.copytree(fixtures, copy)
+        shutil.rmtree(copy / meta["twin"])
+        shutil.copytree(neg, copy / meta["twin"], ignore=shutil.ignore_patterns("NEGATIVE.json"))
+        proc = check_cmd(ROOT, copy)
+    named = [l for l in proc.stdout.splitlines() if l.startswith(f"FAIL positive {meta['twin'].split('/', 1)[1]}")]
+    ok = proc.returncode != 0 and bool(named)
+    return ok, f"{'PASS' if ok else 'FAIL'} swap {neg.name} -> {meta['twin']}: exit {proc.returncode}; {named[0][:220] if named else 'positive not named'}"
+
+
+def swap(args) -> int:
+    fixtures = Path(args.fixtures)
+    negatives = sorted(p.parent for p in fixtures.glob(f"negative/{args.case or ''}*/NEGATIVE.json"))
+    with ThreadPoolExecutor(WORKERS) as pool:
+        results = list(pool.map(lambda neg: swap_one(fixtures, neg), negatives))
+    print("\n".join(line for _, line in results))
+    bad = sum(not ok for ok, _ in results)
+    print("SWAP PASS" if negatives and not bad else f"SWAP FAIL: {bad} of {len(negatives)}")
+    return 1 if bad or not negatives else 0
+
+
+def unit_cmd(root: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(root / "tests"), "-v"], cwd=root,
+                          capture_output=True, text=True, timeout=3600)
+
+
+def mutant_one(m: dict, fixtures: Path) -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory(prefix="lend-qa-mutant-") as t:
+        copy = Path(t) / "lend-qa"
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("fixtures", ".git", "__pycache__"))
+        target = copy / m["file"]
+        text = target.read_text()
+        if text.count(m["from"]) != 1:
+            return False, f"FAIL mutant {m['id']}: pattern occurs {text.count(m['from'])} times in {m['file']}"
+        target.write_text(text.replace(m["from"], m["to"]))
+        if m.get("via") == "unit":
+            (copy / "fixtures").symlink_to(fixtures)
+            proc = unit_cmd(copy)
+            caught = ["unit " + l.lstrip().split(" ")[0] for l in proc.stderr.splitlines() if l.endswith((" ... FAIL", " ... ERROR"))]
+        elif m.get("via") == "ablate":   # caught_by: ablate <case>/<positive> <check> <observation> <variant>
+            case = m["caught_by"].split()[1].split("/", 1)[0]
+            matrix = Path(t) / "matrix.tsv"
+            proc = subprocess.run([sys.executable, str(copy / "check"), "ablate", "--case", case, "--fixtures", str(fixtures),
+                                   "--matrix", str(matrix)], capture_output=True, text=True, timeout=3600,
+                                  env={**os.environ, "LEND_QA_PROJECT": PROJECT, "LEND_QA_CHECK_WORKERS": "1"})
+            rows = [l.split("\t") for l in matrix.read_text().splitlines()[1:]] if matrix.is_file() else []
+            caught = [f"ablate {r[0]}/{r[1]} {r[2]} {r[3]} {r[4]}" for r in rows if r[6] in ("pass", "absent", "n/a")]
+        else:
+            proc = check_cmd(copy, fixtures)
+            caught = [l.split(":")[0].replace("FAIL ", "") for l in proc.stdout.splitlines()
+                      if l.startswith("FAIL ") and "ORACLES" not in l]
+    ok = proc.returncode != 0 and m.get("caught_by") in caught
+    return ok, (f"{'PASS' if ok else 'FAIL'} mutant {m['id']} ({m['file']}: {m['what']}): caught by {caught or 'nothing'}"
+                + ("" if ok else f"; expected {m.get('caught_by')}"))
+
+
+def mutants(args) -> int:
+    table = json.loads((ROOT / "tests/mutants.json").read_text())
+    if args.only:
+        wanted = set(args.only.split(","))
+        table = [m for m in table if m["id"] in wanted]
+        if len(table) != len(wanted):
+            print(f"MUTANTS FAIL: unknown ids {sorted(wanted - {m['id'] for m in table})}")
+            return 1
+    fixtures = Path(args.fixtures).resolve()
+    with ThreadPoolExecutor(WORKERS) as pool:
+        results = list(pool.map(lambda m: mutant_one(m, fixtures), table))
+    print("\n".join(line for _, line in results))
+    bad = sum(not ok for ok, _ in results)
+    print("MUTANTS PASS" if table and not bad else f"MUTANTS FAIL: {bad} of {len(table)}")
+    return 1 if bad or not table else 0
+
+
+def unit(args) -> int:
+    return subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "tests"), "-v"], cwd=ROOT).returncode
+
+
+def rounds(args) -> int:
+    if not (args.base_tree and args.round2_tree and args.round3_tree and args.round3b_tree and args.round4_tree
+            and args.round5_s01_tree and args.round5_s01b_tree):
+        print("ROUNDS FAIL: --base-tree (round 1's lend-qa tree), --round2-tree, --round3-tree, --round3b-tree, "
+              "--round4-tree, --round5-s01-tree and --round5-s01b-tree (round 2's, round 3's, round 3b's, round 4's, "
+              "lending-r5-s01's and lending-r5-s01b's, with their fixtures) are required")
+        return 1
+    sys.path.insert(0, str(ROOT))
+    from tests import rounds as round_check
+    with tempfile.TemporaryDirectory(prefix="lend-qa-rounds-") as t:
+        tmp = Path(t)
+        run = round_check.Run(tmp, lambda: env(tmp))
+        return round_check.main(Path(args.base_tree).resolve(), Path(args.round2_tree).resolve(),
+                                Path(args.round3_tree).resolve(), Path(args.round3b_tree).resolve(),
+                                Path(args.round4_tree).resolve(), Path(args.round5_s01_tree).resolve(),
+                                Path(args.round5_s01b_tree).resolve(), ROOT, run, WORKERS,
+                                set(args.tables.split(",")) if args.tables else None)
+
+
+def ablate(args) -> int:
+    sys.path.insert(0, str(ROOT))
+    from lendqa import ablate as ablation
+    with tempfile.TemporaryDirectory(prefix="lend-qa-ablate-") as t:
+        os.environ.update(env(Path(t)))
+        fixtures = Path(args.fixtures)
+        positives = [(case, p) for case in ([args.case] if args.case else CASES)
+                     for p in sorted((fixtures / "positive" / case).iterdir()) if p.is_dir()]
+        rows, problems = ablation.ablate(positives, WORKERS)
+    if args.matrix:
+        ablation.write_matrix(Path(args.matrix), rows)
+    for case in sorted({r[0] for r in rows}):
+        counts = {}
+        for r in rows:
+            if r[0] == case:
+                counts[r[6]] = counts.get(r[6], 0) + 1
+        print(f"{case}: {sum(counts.values())} cells: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        exempted: dict[tuple, int] = {}
+        for r in rows:
+            if r[0] == case and r[6].startswith("exempt"):
+                exempted[r[2], r[4], r[7]] = exempted.get((r[2], r[4], r[7]), 0) + 1
+        print("\n".join(f"  exempt {check} {variant} ({n} cells): {why}" for (check, variant, why), n in sorted(exempted.items()))
+              or f"  {case}: no exemption")
+    print("\n".join(problems[:60]) + (f"\n... {len(problems) - 60} more" if len(problems) > 60 else ""))
+    print("ABLATE PASS" if rows and not problems else f"ABLATE FAIL: {len(problems)} problems, {len(rows)} cells")
+    return 1 if problems or not rows else 0
+
+
+def contract(args) -> int:
+    sys.path.insert(0, str(ROOT))
+    from tests.contract import compare
+    return compare(args.xen_tree, args.privcmd_tree, spec_only=args.spec_only)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="check", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("mode", choices=("verifier", "swap", "mutants", "unit", "rounds", "contract", "ablate"))
+    p.add_argument("--all-cases", action="store_true")
+    p.add_argument("--case", choices=CASES)
+    p.add_argument("--negative-fixtures", action="store_true")
+    p.add_argument("--fixtures", default=str(ROOT / "fixtures"))
+    p.add_argument("--xen-tree")
+    p.add_argument("--privcmd-tree")
+    p.add_argument("--spec-only", action="store_true", help="contract: compare with the specification alone, without trees")
+    p.add_argument("--only", help="mutants: run only these comma-separated ids")
+    p.add_argument("--matrix", help="ablate: write the matrix (tab-separated) to this file")
+    p.add_argument("--base-tree", help="rounds: directory holding the round-1 lend-qa tree")
+    p.add_argument("--round2-tree", help="rounds: directory holding the round-2 lend-qa tree with its fixtures")
+    p.add_argument("--round3-tree", help="rounds: directory holding the round-3 lend-qa tree with its fixtures")
+    p.add_argument("--round3b-tree", help="rounds: directory holding the round-3b lend-qa tree with its fixtures")
+    p.add_argument("--round4-tree", help="rounds: directory holding the round-4 lend-qa tree with its fixtures")
+    p.add_argument("--round5-s01-tree", help="rounds: directory holding lending-r5-s01's lend-qa tree with its fixtures")
+    p.add_argument("--round5-s01b-tree", help="rounds: directory holding lending-r5-s01b's lend-qa tree with its fixtures")
+    p.add_argument("--tables", help="rounds: run only these comma-separated tables (round2, round3, round3b, round4, "
+                   "round5, round5b)")
+    args = p.parse_args()
+    if args.mode == "verifier" and not (args.all_cases or args.case):
+        p.error("verifier needs --all-cases or --case")
+    return {"verifier": verifier, "swap": swap, "mutants": mutants, "unit": unit, "rounds": rounds,
+            "contract": contract, "ablate": ablate}[args.mode](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

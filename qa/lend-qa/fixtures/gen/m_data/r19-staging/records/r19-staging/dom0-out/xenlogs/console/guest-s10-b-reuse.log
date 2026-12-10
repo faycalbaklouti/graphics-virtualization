@@ -1,0 +1,24 @@
+[   20.759786] ACPI: No IOAPIC entries present
+[   22.747834] PCI: Fatal: No config space access function found
+[   22.748462] virt/tdx: TDX not supported by the host platform
+[   22.786167] ACPI: OSL: SCI (ACPI GSI 9) not registered
+S10-GUEST-READY role=borrower kernel=7.3.7-1.qubes.virtgpulab3.fc41.x86_64 privcmd=/dev/xen/privcmd
+S10$ [6necho S10-ALIVE-1
+S10-ALIVE-1
+S10$ [6nlend-guest check 0 16 1; echo S10-END-2 $?
+CHECK first=0 pages=16 gen=1 bad=0 first_bad=-1
+S10-END-2 0
+S10$ [6n[   17.443122] ACPI: No IOAPIC entries present
+[   18.645068] PCI: Fatal: No config space access function found
+[   18.645955] virt/tdx: TDX not supported by the host platform
+[   18.673624] ACPI: OSL: SCI (ACPI GSI 9) not registered
+S10-GUEST-READY role=borrower kernel=7.3.7-1.qubes.virtgpulab3.fc41.x86_64 privcmd=/dev/xen/privcmd
+S10$ [6necho S10-ALIVE-1
+S10-ALIVE-1
+S10$ [6nlend-guest check 0 16 3; echo S10-END-2 $?
+CHECK first=0 pages=16 gen=3 bad=0 first_bad=-1
+S10-END-2 0
+S10$ [6nlend-guest check 0 16 3; echo S10-END-3 $?
+CHECK first=0 pages=16 gen=3 bad=0 first_bad=-1
+S10-END-3 0
+S10$ [6n

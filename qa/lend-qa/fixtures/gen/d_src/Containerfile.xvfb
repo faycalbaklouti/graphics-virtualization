@@ -1,0 +1,4 @@
+# lend-qa desktop fixtures: real X tools for the one-off XWD, xwininfo and xprop cross-check.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False xorg-x11-server-Xvfb xwd xwininfo xprop xdpyinfo \
+      python3 python3-xlib && dnf clean all

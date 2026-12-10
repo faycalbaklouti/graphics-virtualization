@@ -1,0 +1,61 @@
+accept compare-normal: accept
+    COMPARE OK
+accept expect-patched-pass: accept
+    EXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-patched: 336 checks passed
+accept expect-base-checks: accept
+    EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-base: 170 of 336 checks failed in hvm-2g-shm,pv-2g-shm,pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-devices,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-8g-gpu,pvh-8g-shm,pvh-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back,pvh-two-devices
+accept expect-m3-sanitizer: accept
+    EXPECTED sanitizer /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m3-entry-not-counted: sanitizer stop in domain_construct_memmap
+accept compare-0001: accept
+    COMPARE OK
+accept expect-0001-checks: accept
+    EXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-0001: 42 of 336 checks failed in hvm-2g-shm,pv-2g-shm,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-8g-shm,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back
+reject compare-missing-file: reject
+    ERROR patched: cannot read /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/scratch/selftest/does-not-exist.txt: No such file or directory
+    COMPARE FAILED
+reject compare-missing-section: reject
+    ERROR patched: missing section memmap hvm-8g-none
+    ERROR missing unchanged section memmap hvm-8g-none
+    COMPARE FAILED
+reject compare-fewer-checks: reject
+    ERROR check pvh-gpu: base ran 24 checks, patched 23
+    ERROR check totals differ: base 336, patched 335
+    COMPARE FAILED
+reject compare-no-summary: reject
+    ERROR patched: no SUMMARY line, the run did not finish
+    COMPARE FAILED
+reject compare-changed-section: reject
+    ERROR unchanged section differs: xenstore hvm-gpu
+    COMPARE FAILED
+reject compare-0001-unlisted-change: reject
+    ERROR unchanged section differs: check pvh-8g-shm
+    ERROR unchanged section differs: memmap pvh-8g-shm
+    COMPARE FAILED
+reject compare-0001-changed-section: reject
+    ERROR unchanged section differs: xenstore hvm-gpu
+    COMPARE FAILED
+reject expect-patched-as-checks: reject
+    UNEXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-patched: exit status 0, expected 1; failing scenarios none, expected hvm-2g-shm,pv-2g-shm,pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-devices,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-8g-gpu,pvh-8g-shm,pvh-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back,pvh-two-devices
+reject expect-base-as-pass: reject
+    UNEXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-base: exit status 1, expected 0; failing scenarios hvm-2g-shm,pv-2g-shm,pvh-2g-gpu,pvh-2g-gpu-rsdp-below-1m,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-devices,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-8g-gpu,pvh-8g-shm,pvh-gpu,pvh-hole-full,pvh-rdm-over-first-pages,pvh-rdm-unaligned,pvh-rdm-up-to-lapic,pvh-rdm-up-to-special,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back,pvh-two-devices
+reject expect-status-mismatch: reject
+    UNEXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-patched: exit-status.txt says 'exit=0', run.sh returned 1; exit status 1, expected 0
+reject expect-missing-results: reject
+    UNEXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/scratch/selftest/out-no-results: missing /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/scratch/selftest/out-no-results/results.txt
+reject expect-missing-build-log: reject
+    UNEXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/scratch/selftest/out-no-build-log: missing /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/scratch/selftest/out-no-build-log/build.log
+reject expect-sanitizer-as-checks: reject
+    UNEXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m3-entry-not-counted: sanitizer report: ERROR: AddressSanitizer; no CHECK lines; no SUMMARY line, the harness did not finish; exit status 3, expected 1; failing scenarios none, expected pvh-gpu
+reject expect-sanitizer-wrong-function: reject
+    UNEXPECTED sanitizer /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-mut-m3-entry-not-counted: report starts in domain_construct_memmap, expected no_such_function
+reject expect-0001-as-pass: reject
+    UNEXPECTED pass /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-0001: exit status 1, expected 0; failing scenarios hvm-2g-shm,pv-2g-shm,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-8g-shm,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back
+reject expect-0001-missing-scenario: reject
+    UNEXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-ci-0001: failing scenarios hvm-2g-shm,pv-2g-shm,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-8g-shm,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back, expected hvm-2g-shm,pv-2g-shm,pvh-2g-shm,pvh-2g-shm-3m,pvh-2g-shm-and-plain,pvh-2g-shm-too-large,pvh-2g-shm-top-rdm,pvh-2g-two-shm,pvh-2g-unset-shm,pvh-shm,pvh-shm-and-plain,pvh-shm-read-back
+run.sh status for a broken build: 2 (2 expected)
+reject expect-build-failure: reject
+    UNEXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-selftest-broken: the build failed: /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/scratch/selftest/broken/libxl_virtio.c:219:2: error: #error selftest: deliberately broken; no harness binary; missing /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-selftest-broken/exit-status.txt; missing /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-selftest-broken/results.txt; missing /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-selftest-broken/libxl-stderr.txt
+run.sh status for a no-op mutant: 0 (0 expected)
+reject expect-uncaught-mutant: reject
+    UNEXPECTED checks /srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout/test/out-selftest-noop: exit status 0, expected 1; failing scenarios none, expected pvh-two-devices
+SELFTEST PASS

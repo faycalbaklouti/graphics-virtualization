@@ -1,0 +1,10 @@
+# Build image for the probes: the Fedora 41 userland of a Qubes R4.3 dom0. Run builds with --network=none.
+FROM localhost/qubes-r43-builder:hostmem
+RUN dnf -y install gcc make glibc-static libasan libubsan kernel-headers binutils && dnf clean all
+# s10-domctl builds against R4.3's Xen headers and libxenctrl: the R4.3 lab bundle's xen-devel and what it requires,
+# from the build context xen-rpms (README.md), checked against xen-rpms.sha256.
+COPY xen-rpms.sha256 /tmp/xen-rpms/SHA256SUMS
+COPY --from=xen-rpms xen-devel-4.19.6-7.virtgpulab2.fc41.x86_64.rpm xen-libs-4.19.6-7.virtgpulab2.fc41.x86_64.rpm \
+     xen-licenses-4.19.6-7.virtgpulab2.fc41.x86_64.rpm /tmp/xen-rpms/
+RUN cd /tmp/xen-rpms && sha256sum -c SHA256SUMS && dnf -y install --setopt=install_weak_deps=False ./*.rpm \
+    && dnf clean all && rm -rf /tmp/xen-rpms

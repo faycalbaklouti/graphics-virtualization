@@ -1,0 +1,28 @@
+
+>>> restrict 3
+restrict 3
+RESTRICT dom=3 result=ok
+
+>>> open 3 0x100000 512
+open 3 0x100000 512
+OPEN dom=3 first_gfn=0x100000 nr=512 result=ok fd=4
+
+>>> memfd n 16
+memfd n 16
+MEMFD name=n pages=16 result=ok
+
+>>> mmap n rw
+mmap n rw
+MMAP name=n prot=rw result=ok
+
+>>> slot-add 1 n 0x100000 16 rw
+slot-add 1 n 0x100000 16 rw
+SLOT op=add slot=1 gfn=0x100000 nr=16 prot=rw result=ok
+
+>>> pattern n 3
+pattern n 3
+PATTERN name=n gen=3 pages=16 result=ok
+
+>>> close-lending
+close-lending
+CLOSE_LENDING result=ok

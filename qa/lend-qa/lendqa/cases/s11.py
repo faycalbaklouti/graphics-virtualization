@@ -1,0 +1,699 @@
+"""S11: two confined services; the survivor keeps rendering; sandbox asserted against a root baseline."""
+from __future__ import annotations
+
+import json
+import re
+
+from .. import desktop
+from ..common import FIND_QUOTES, brief, find_missing, kv, probe
+from ..flags import csv
+from ..probelines import first
+from ..raw import CaseData, Cmd, Missing, Unbound, Unparseable
+from ..verdict import Outcome, Report, all_ok
+from .s02 import SERVER_SOCKET, SERVICES, SOCKET_DIRS
+
+DYNAMIC_UIDS = range(61184, 65520)
+#: the /dev/xen nodes each service may hold: its descriptors and DeviceAllow= in the qubes lane's units
+XEN_NODES = {"filter": {"/dev/xen/xenbus"}, "renderer": {"/dev/xen/gntdev"},
+             "frontend": {"/dev/xen/privcmd", "/dev/xen/evtchn", "/dev/xen/gntdev"}}
+XENSTORED = "/run/xenstored/"   # its sockets; /var/run is a link to /run
+#: the unix sockets of one network namespace, as the collector lists them: iproute2's ss, -x unix, -a listening
+#: ones too, -n numeric, -p owners, -H no header
+SS_UNIX = ("ss", "-x", "-a", "-n", "-p", "-H")
+#: one ss -x row: netid, state, two queues, local path (* when unnamed) and inode, peer (always * in netlink mode)
+#: and inode (0 when unconnected), owners
+UNIX_ROW = re.compile(r"u_(?:str|dgr|seq)\s+\S+\s+\d+\s+\d+\s+(\S+)\s+(\d+)\s+\S+\s+(\d+)(?:\s+(users:\(.*\)))?\s*")
+#: the tree of each service's own named sockets: the renderer's RuntimeDirectory=qubes-virtgpu/%i (its gpu.sock0) and the
+#: filter's /run/qubes-virtgpu-xs/%i, which its root launcher makes for it; the frontend only connects (decision F4)
+OWN_TREE = {"renderer": SOCKET_DIRS[0], "filter": SOCKET_DIRS[1]}
+#: the inet sockets of one network namespace: -t -u -w tcp, udp and raw of both address families, -a, -n, -e extended
+#: (each socket's inode as ino:<n>), -p owners, -H no header
+SS_INET = ("ss", "-t", "-u", "-w", "-a", "-n", "-e", "-p", "-H")
+#: one ss inet row: netid, state, two queues, local and peer address, then owners and the extended fields. -w lists
+#: raw sockets, and iproute2 names a raw ICMP one icmp or icmp6 (dom0's NetworkManager holds an icmp6 one: update r6's
+#: live run, fix 3); a row of any other netid is one S11 cannot read
+INET_ROW = re.compile(r"(?:tcp|udp|raw|icmp6?)\s+\S+\s+\d+\s+\d+\s+\S+\s+\S+(.*)")
+#: journald's stdout stream: StandardOutput=journal (the qubes lane's units) has systemd connect fds 1 and 2 to it before
+#: exec, from dom0's init namespace (decision 4, qa round 3b)
+JOURNAL_STDOUT = "/run/systemd/journal/stdout"
+#: journald's native protocol socket and its syslog socket (/dev/log links to dev-log)
+JOURNAL_NATIVE = ("/run/systemd/journal/socket", "/run/systemd/journal/dev-log", "/dev/log")
+STDIO = (1, 2)
+#: the sandbox-sockets oracle: one check per way a descriptor reaches out of the sandbox (decision 4, qa round 3b)
+SOCKET_CHECKS = ("sandbox-sockets", "sandbox-sockets-stdout-fds", "sandbox-sockets-stdio", "sandbox-sockets-journal-native",
+                 "sandbox-sockets-dom0", "sandbox-sockets-inet", "sandbox-sockets-bound", "sandbox-sockets-pair")
+AMD_VENDOR = "0x1002"   # PCI vendor ID of the one render node (GOAL.md S11)
+#: the unit properties that decide what a process may open or reach, as `systemctl show` names them.
+#: sibling-probe must run with exactly the running renderer's values. RuntimeDirectory= is not among them:
+#: a sibling with it would remove the renderer's socket directory when it stops.
+SANDBOX_PROPERTIES = (
+    "DynamicUser", "User", "Group", "SupplementaryGroups", "UMask", "CapabilityBoundingSet", "AmbientCapabilities",
+    "NoNewPrivileges", "PrivateNetwork", "RestrictAddressFamilies", "PrivateDevices", "DevicePolicy", "DeviceAllow",
+    "TemporaryFileSystem", "BindPaths", "BindReadOnlyPaths", "ReadWritePaths", "ReadOnlyPaths", "InaccessiblePaths",
+    "ProtectSystem", "ProtectHome", "PrivateTmp", "ProtectProc", "ProcSubset", "ProtectKernelTunables",
+    "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "ProtectClock", "ProtectHostname",
+    "RestrictNamespaces", "RestrictRealtime", "RestrictSUIDSGID", "LockPersonality", "MemoryDenyWriteExecute",
+    "SystemCallArchitectures", "SystemCallFilter", "PrivateUsers", "PrivateIPC", "RemoveIPC", "KeyringMode")
+#: what sibling-denied and root-baseline-allowed require probed whatever expect.json lists, besides the first qube's
+#: renderer socket (SERVER_SOCKET), which the sibling of the second qube's renderer must not reach either (F4, qa round 5;
+#: decision D1: expect.json may add paths, never remove these)
+REQUIRED_PATHS = ("/var/run/qubesd.sock", "/run/xenstored/socket", "/dev/xen/privcmd", "/dev/xen/evtchn", "/dev/xen/xenbus",
+                  "/dev/xen/gntdev")
+PROBE = "lend-probe"   # lend-qa's probe, by its file name: the context names its path
+LIST_UNITS = ("systemctl", "list-units", "--all", "--plain", "--no-legend", "--full")
+SHOW_UNIT = ("systemctl", "show", "-p", "Id,MainPID,InvocationID,ControlGroup")
+SHOW_INVOCATION = ("systemctl", "show", "-p", "InvocationID,MainPID")
+#: a unit's descriptor store (finding G of update r6's live run): FileDescriptorStoreMax above 0 declares it, and pid 1
+#: holds every descriptor in it, so it is a second holder of a socket that a launcher stored with FDSTORE=1.
+#: systemd-analyze (systemd 255 on) lists what the store holds, one JSON object per descriptor with its inode and
+#: path, socket:[<inode>] for a socket
+SHOW_STORE = ("systemctl", "show", "-p", "FileDescriptorStoreMax,NFileDescriptorStore")
+FDSTORE = ("systemd-analyze", "fdstore", "--json=short")
+#: how each of the six units ended once both qubes stopped (finding B of update r6; update r6 ruling 2)
+SHOW_RESULT = ("systemctl", "show", "-p", "Id,ActiveState,Result")
+#: update r6's rulings: a unit as collect shows it after the unit's listings (state-<n>: still the invocation, main
+#: process and cgroup that unit-<n> showed, so that its cgroup's processes are the unit's), and the killed renderer once
+#: both qubes stopped (final-killed)
+SHOW_STATE = ("systemctl", "show", "-p",
+              "Id,InvocationID,ControlGroup,MainPID,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainPID")
+#: `systemctl show` prints ExecMainCode as a number: CLD_KILLED, 2, for a main process that a signal killed (systemd 255
+#: on the build host, a transient unit whose main process got SIGKILL)
+CLD_KILLED = "2"
+#: who may hold the unnamed peer of a service's socket: alternatives, each the qube's units whose processes (by the
+#: units' cgroups) together may hold it (update r6 ruling 1). A named socket's peer: the qube's services (F3, qa round 5),
+#: the renderer's the qube's frontend alone. A socketpair's other end: the service alone (F4, qa round 4), and besides,
+#: the renderer's the frontend alone, the frontend's the renderer and the frontend
+NAMED_PEERS = {"filter": (("filter", "renderer", "frontend"),), "renderer": (("frontend",),),
+               "frontend": (("filter", "renderer", "frontend"),)}
+PAIR_PEERS = {"filter": (("filter",),), "renderer": (("renderer",), ("frontend",)), "frontend": (("renderer", "frontend"),)}
+#: a log line naming the role of a channel between a renderer and its frontend (information only, update r6 ruling 1)
+CHANNEL_ROLE = re.compile(r"\b(?:VHOST_USER_)?SET_BACKEND_REQ_FD\b|\bset_backend_req_fd\b|\bSetBackendReqFd\b")
+INVOCATION_ID = re.compile(r"[0-9a-f]{32}")
+NETNS = re.compile(r"net:\[\d+\]")
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+#: D3 (qa round 5): what a check must not depend on, per lendqa/ablate.py variant, and why
+EMPTY_UNIT_LISTING = ("a unit's unix listing binds its records to the unit's main process (nsenter -t <MainPID>, exit 0); "
+                      "what it lists is judged by the socket checks alone, and a namespace may hold no unix socket (the "
+                      "filter's own: its root launcher makes its socket in dom0's init namespace)")
+EMPTY_INIT_INET = ("dom0's init namespace may hold no inet socket (dom0 has no network): an empty listing is a valid "
+                   "observation, its exit status is required, and a descriptor no listing shows fails every socket check")
+EMPTY_EXPECT_PATHS = ("D1: expect.json may only add paths to the ones S11 names, which sibling-denied and "
+                      "root-baseline-allowed require whatever it lists; an empty list adds none")
+CHANNEL_LOG = ("update r6 ruling 1: the role of a channel between the renderer and its frontend is information only; "
+               "sandbox-sockets-pair names it where after-kill/server-log does, and decides nothing on it")
+EMPTY_FINAL_UNITS = ("an empty list-units listing is the cleanest end, every unit unloaded; clean-after-stop judges how "
+                     "each unit ended on final-results and final-killed (update r6 ruling 2)")
+ABLATION_EXEMPT = {("sandbox-sockets-pair", "after-kill/server-log", "*"): CHANNEL_LOG,
+                   ("clean-after-stop", "final-units", "empty"): EMPTY_FINAL_UNITS,
+                   **{(check, "../expect.json#sensitive_paths", "empty"): EMPTY_EXPECT_PATHS
+                      for check in ("sibling-denied", "root-baseline-allowed")},
+                   **{(check, "*/unix-*", "empty"): EMPTY_UNIT_LISTING
+                      for check in ("sandbox-uid", "sandbox-capeff", "sandbox-nonewprivs", "sandbox-netns",
+                                    "sandbox-no-qubes-group", "sandbox-fds")},
+                   **{(check, "inet-init", "empty"): EMPTY_INIT_INET for check in SOCKET_CHECKS}}
+
+
+def status(text: str) -> dict[str, str]:
+    return {k: v.strip() for k, v in (l.split(":", 1) for l in text.splitlines() if ":" in l)}
+
+
+def fd_links(text: str) -> list[tuple[int, str]]:
+    """`ls -l /proc/<pid>/fd` -> (descriptor, link target)"""
+    return [(int(m.group(1)), m.group(2)) for m in re.finditer(r" (\d+) -> (.+)$", text, re.M)]
+
+
+def fd_targets(text: str) -> list[str]:
+    return [target for _, target in fd_links(text)]
+
+
+def unix_rows(text: str) -> dict[int, tuple[str, int, frozenset[int]]]:
+    """ss -x rows -> socket inode -> (its path, * when unnamed; its peer's inode, 0 when unconnected; the pids holding it,
+    from its owners). ss prints * for every peer, so a peer's path is the path in the peer's own row: an accepted socket
+    carries its listener's path."""
+    rows = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = UNIX_ROW.fullmatch(line)
+        if not m:
+            raise Unparseable(f"ss line {n} {line[:120]!r}")
+        rows[int(m.group(2))] = (m.group(1), int(m.group(3)), frozenset(int(p) for p in re.findall(r"\bpid=(\d+)", m.group(4) or "")))
+    return rows
+
+
+def inet_inodes(text: str) -> set[int]:
+    """ss -t -u -w -e rows -> the inodes of the namespace's inet sockets. A TIME-WAIT row shows ino:0 (seen on the build
+    host): it has no file, so no descriptor holds it."""
+    inodes = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = INET_ROW.fullmatch(line)
+        if not m:
+            raise Unparseable(f"ss inet line {n} {line[:120]!r}")
+        inodes.update(int(i) for i in re.findall(r"(?:^|\s)ino:(\d+)(?=\s|$)", m.group(1)) if i != "0")
+    return inodes
+
+
+def store_max(text: str) -> int:
+    """`systemctl show -p FileDescriptorStoreMax,NFileDescriptorStore` -> FileDescriptorStoreMax, 0 when the unit
+    declares no descriptor store"""
+    value = kv(text).get("FileDescriptorStoreMax", "")
+    if not value.isdigit():
+        raise Unparseable(f"FileDescriptorStoreMax {value!r} is not a number")
+    return int(value)
+
+
+def stored_sockets(text: str) -> set[int]:
+    """`systemd-analyze fdstore --json=short` -> the inodes of the sockets in the store: every listed descriptor has an
+    inode, and a socket's path is socket:[<that inode>]"""
+    try:
+        listed = json.loads(text)
+    except ValueError as e:
+        raise Unparseable(f"fdstore listing is not JSON: {e}") from None
+    if not isinstance(listed, list) or not all(isinstance(d, dict) and isinstance(d.get("inode"), int) for d in listed):
+        raise Unparseable(f"fdstore listing {text[:120]!r} is not a list of descriptors with inodes")
+    return {d["inode"] for d in listed if d.get("path") == f"socket:[{d['inode']}]"}
+
+
+def cat_missing(path: str) -> set[str]:
+    """The line GNU cat prints for a file that does not exist: the path bare, or quoted as coreutils quotes a name with a
+    shell-special character such as the backslash of a unit's \\x2d (ASCII quotes in the C locale)"""
+    return {f"cat: {left}{path}{right}: No such file or directory" for left, right in (("", ""), *FIND_QUOTES)}
+
+
+def socket_fds(text: str) -> dict[int, list[int]]:
+    """`ls -l /proc/<pid>/fd` -> socket inode -> the descriptors that hold it"""
+    found: dict[int, list[int]] = {}
+    for fd, target in fd_links(text):
+        m = re.fullmatch(r"socket:\[(\d+)\]", target)
+        if m:
+            found.setdefault(int(m.group(1)), []).append(fd)
+    return found
+
+
+def socket_findings(links: list[tuple[int, str]], unix: dict[int, tuple[str, int, frozenset[int]]], inet: set[int],
+                    trees: tuple[str, ...], own: tuple[str, ...]) -> dict[str, list[str]]:
+    """One service's socket descriptors -> the problems per check of SOCKET_CHECKS but sandbox-sockets-pair's own,
+    which pair_findings judges. A socket is known by its inode in the recorded listings, and a unix peer by the path in
+    the peer's own row (an accepted socket carries its listener's), never by a name that a process reports. Every named
+    socket of the service (listening, bound, or accepted, which carries its listener's path) lies under its own socket
+    tree `own`. Only fds 1 and 2 may be connected to journald's stdout stream, and those two only to it; a named peer
+    lies under the qube's socket trees `trees`. A descriptor whose socket or peer is in no recorded listing cannot be
+    judged, so it is a problem of every check, sandbox-sockets-pair's too (D3, qa round 5)."""
+    found: dict[str, list[str]] = {check: [] for check in SOCKET_CHECKS}
+
+    def unjudgeable(problem: str) -> None:
+        for check in SOCKET_CHECKS:
+            found[check].append(problem)
+    for fd, target in links:
+        m = re.fullmatch(r"socket:\[(\d+)\]", target)
+        if not m:
+            continue
+        inode = int(m.group(1))
+        if inode in inet:
+            found["sandbox-sockets-inet"].append(f"fd {fd} is inet socket {inode}")
+            continue
+        row = unix.get(inode)
+        if row is None:
+            unjudgeable(f"fd {fd}: socket {inode} is in no recorded namespace")
+            continue
+        local = re.sub(r"^/var/run/", "/run/", row[0])
+        if local != "*" and not local.startswith(own):
+            found["sandbox-sockets-bound"].append(f"fd {fd}: socket {inode} is bound at {local}, outside the service's own "
+                                                  f"socket tree {own[0] if own else '(none: it only connects)'}")
+        if row[1] == 0:
+            continue
+        peer_row = unix.get(row[1])
+        if peer_row is None:
+            unjudgeable(f"fd {fd}: socket {inode}'s peer {row[1]} is in no recorded namespace")
+            continue
+        path = re.sub(r"^/var/run/", "/run/", peer_row[0])
+        stream = path == JOURNAL_STDOUT
+        if fd in STDIO and not stream:
+            found["sandbox-sockets-stdio"].append(f"fd {fd} is connected to {path}, not journald's stdout stream")
+        if stream:
+            if fd not in STDIO:
+                found["sandbox-sockets-stdout-fds"].append(f"fd {fd} is connected to journald's stdout stream")
+        elif path in JOURNAL_NATIVE:
+            found["sandbox-sockets-journal-native"].append(f"fd {fd} is connected to {path}")
+        elif path != "*" and not path.startswith(trees):
+            found["sandbox-sockets-dom0"].append(f"fd {fd} is connected to {path}"
+                                                 + (" (xenstored)" if path.startswith(XENSTORED) else ""))
+    return found
+
+
+def pair_findings(links: list[tuple[int, str]], unix: dict[int, tuple[str, int, frozenset[int]]], kind: str,
+                  units: dict[str, frozenset[int]], descriptors: dict[str, dict[int, list[int]]],
+                  stored: frozenset[int]) -> tuple[list[str], list[str]]:
+    """sandbox-sockets-pair on one service's descriptors -> (its problems, the renderer's socketpairs with its
+    frontend, for the detail). Each connected socket whose peer is unnamed is judged by who holds that peer: the pids of
+    the peer row's owners, less pid 1 when the peer is a socket in a store that a unit of the qube declares (`stored`;
+    finding G of update r6), each matched to the qube's units by the units' cgroups (`units`: kind -> its processes),
+    never by a process's name; when ss names no owner, the peer's inode among a unit's descriptors (`descriptors`: kind
+    -> socket inode -> descriptors) stands for its holder. Who may hold it: NAMED_PEERS for the peer of a named socket
+    (an accepted connection, or a bound end of a socketpair; one owner at least), PAIR_PEERS for a socketpair's: any
+    number of sockets may connect the qube's renderer to its own frontend, every socket the renderer holds having its
+    peer held by the frontend alone, and no other process holding either end (update r6 ruling 1). A descriptor whose
+    socket or peer is in no recorded listing is socket_findings' (D3)."""
+    problems: list[str] = []
+    channels: list[str] = []
+    for fd, target in links:
+        m = re.fullmatch(r"socket:\[(\d+)\]", target)
+        row = unix.get(int(m.group(1))) if m else None
+        peer_row = unix.get(row[1]) if row and row[1] else None
+        if peer_row is None or peer_row[0] != "*":
+            continue
+        inode, local = int(m.group(1)), re.sub(r"^/var/run/", "/run/", row[0])
+        holders = peer_row[2] - {1} if row[1] in stored else peer_row[2]
+
+        def held(kinds: tuple[str, ...]) -> bool:
+            if not peer_row[2]:
+                return any(row[1] in descriptors[k] for k in kinds)
+            return holders <= frozenset().union(*(units[k] for k in kinds))
+        if local != "*" and not (holders and any(held(kinds) for kinds in NAMED_PEERS[kind])):
+            problems.append(f"fd {fd}: socket {inode} at {local} is connected to unnamed socket {row[1]}, held by pids "
+                            f"{sorted(peer_row[2])}, not by the qube's {' or '.join('+'.join(k) for k in NAMED_PEERS[kind])} "
+                            "alone" + (" (pid 1 holds it outside any descriptor store a unit of the qube declares)"
+                                       if 1 in peer_row[2] and row[1] not in stored else ""))
+        elif local == "*" and not any(held(kinds) for kinds in PAIR_PEERS[kind]):
+            problems.append(f"fd {fd}: socket {inode} is a socketpair whose other end {row[1]} is held by pids "
+                            f"{sorted(peer_row[2])}, not by the qube's {' or '.join('+'.join(k) for k in PAIR_PEERS[kind])} "
+                            "alone")
+        elif kind == "renderer" and local == "*" and held(("frontend",)):
+            channels.append(f"renderer fd {fd} (socket {inode}) with frontend fds "
+                            f"{descriptors['frontend'].get(row[1], [])} (socket {row[1]})")
+    return problems, channels
+
+
+def assignments(lines: list[str]) -> dict[str, set[str]]:
+    """NAME=VALUE lines -> NAME -> its values. A set: DeviceAllow= repeats, and its order and duplicates carry no meaning."""
+    out: dict[str, set[str]] = {}
+    for line in lines:
+        name, sep, value = line.partition("=")
+        if not sep:
+            raise Unparseable(f"not a property assignment: {line!r}")
+        out.setdefault(name, set()).add(value)
+    return out
+
+
+def run_properties(argv: list[str]) -> list[str]:
+    """The --property=NAME=VALUE, --property NAME=VALUE and -p NAME=VALUE arguments of a systemd-run command line"""
+    found, args = [], iter(argv[1:])
+    for arg in args:
+        if arg in ("-p", "--property"):
+            found.append(next(args, ""))
+        elif arg.startswith("--property="):
+            found.append(arg[len("--property="):])
+        elif not arg.startswith("-"):
+            break
+    return found
+
+
+def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
+    apps = csv(flags, "apps")
+
+    def bound(obs: str, argv, where: str = "dom0") -> Cmd:
+        """A record bound to its command (D2, qa round 5): S11's argv for it (a list, or a test of the argv), taken on
+        `where`, exit 0; raw.Unbound otherwise"""
+        c = data.cmd(obs)
+        if not (argv(c.argv) if callable(argv) else c.argv == list(argv)) or c.where != where or c.rc != 0:
+            raise Unbound(f"{obs}: `{' '.join(c.argv)}` on {c.where} exit {c.rc}, not S11's command for it on {where} "
+                          "with exit 0")
+        return c
+
+    def xid(app: str) -> str:
+        return bound(f"{app}/xid", ["xl", "domid", app]).out.strip()
+
+    def renderer(app: str) -> str:
+        return dict(SERVICES)["renderer"].format(xid=xid(app))
+
+    def unit_names(app: str) -> list[str]:
+        return [template.format(xid=xid(app)) for _, template in SERVICES]
+
+    def listed(app: str) -> list[str]:
+        """The app's units as `systemctl list-units` listed them when asked for the app's three units (in any order)"""
+        rec = bound(f"{app}/units", lambda argv: argv[:len(LIST_UNITS)] == list(LIST_UNITS)
+                    and sorted(argv[len(LIST_UNITS):]) == sorted(unit_names(app)))
+        return [l.split()[0] for l in rec.out.splitlines() if l.strip()]
+
+    @data.memo
+    def services(app: str) -> dict[str, tuple[dict[str, str], Cmd, str, str]]:
+        """kind -> (/proc status, the fd listing's record, net namespace, app) of each of the app's three services. Each
+        record is of the unit's main process (unit-<n>'s MainPID), and its cgroup holds no other process (procs-<n>), so
+        the records observe every process of the unit. Each record is bound to its command and exited 0, and the
+        process's listings show what a live process has: descriptors and a network namespace (D2, qa round 5)."""
+        names, kinds = listed(app), {template.format(xid=xid(app)): kind for kind, template in SERVICES}
+        if sorted(names) != sorted(kinds):
+            raise Unparseable(f"{app}: units {names}, expected {sorted(kinds)}")
+        out = {}
+        for n, name in enumerate(names):
+            unit = kv(bound(f"{app}/unit-{n}", [*SHOW_UNIT, name]).out)
+            pid, cgroup = unit.get("MainPID", "0"), unit.get("ControlGroup", "")
+            st = status(bound(f"{app}/status-{n}", ["cat", f"/proc/{pid}/status"]).out)
+            fds = bound(f"{app}/fds-{n}", ["ls", "-l", f"/proc/{pid}/fd"])
+            ns = bound(f"{app}/netns-{n}", ["readlink", f"/proc/{pid}/ns/net"]).out.strip()
+            for listing, ss in (("unix", SS_UNIX), ("inet", SS_INET)):
+                bound(f"{app}/{listing}-{n}", ["nsenter", "-t", pid, "-n", *ss])
+            if unit.get("Id") != name or pid in ("", "0") or st.get("Pid") != pid:
+                raise Unbound(f"{app}/unit-{n}: {name} MainPID {pid!r}, status-{n} Pid {st.get('Pid')!r}: its status, fds, "
+                              "netns, unix and inet records are not all of that process")
+            if not fd_links(fds.out):
+                raise Unbound(f"{app}/fds-{n}: `{' '.join(fds.argv)}` listed no descriptor of {name}'s main process {pid}")
+            if not NETNS.fullmatch(ns):
+                raise Unbound(f"{app}/netns-{n}: {ns!r} is not the network namespace of {name}'s main process {pid}")
+            procs = bound(f"{app}/procs-{n}", ["cat", f"/sys/fs/cgroup{cgroup}/cgroup.procs"])
+            if not cgroup.endswith("/" + name) or procs.out.split() != [pid]:
+                raise Unparseable(f"{app}/procs-{n}: `{' '.join(procs.argv)}` lists {procs.out.split()}: not "
+                                  f"{name}'s main process {pid} alone, so the unit's other processes are not observed")
+            out[kinds[name]] = (st, fds, ns, app)
+        return out
+
+    @data.memo
+    def listings() -> tuple[dict[int, tuple[str, int, frozenset[int]]], set[int]]:
+        """The unix and inet sockets of dom0's init namespace and of each service's namespace: a service's own sockets
+        live in its private namespace, those its root launcher (and systemd, for fds 1 and 2) made in the init one. Each
+        listing is bound (D2, qa round 5): dom0's by bound(), each unit's to its main process's namespace by services()."""
+        unix: dict[int, tuple[str, int, frozenset[int]]] = {}
+        inet: set[int] = set()
+        for app in apps:
+            services(app)
+        for listing, ss in (("unix-init", SS_UNIX), ("inet-init", SS_INET)):
+            bound(listing, ss)
+        for name in ["unix-init"] + [f"{app}/unix-{n}" for app in apps for n in range(len(SERVICES))]:
+            unix.update(unix_rows(data.cmd(name).out))
+            inet |= inet_inodes(data.cmd(name.replace("unix-", "inet-")).out)
+        return unix, inet
+
+    @data.memo
+    def stored(app: str) -> frozenset[int]:
+        """The sockets in the descriptor stores that the app's units declare (finding G of update r6): each unit's
+        store-<n>, bound, with FileDescriptorStoreMax above 0, and what its fdstore-<n>, bound, lists"""
+        inodes: set[int] = set()
+        for n, name in enumerate(listed(app)):
+            if store_max(bound(f"{app}/store-{n}", [*SHOW_STORE, name]).out):
+                inodes |= stored_sockets(bound(f"{app}/fdstore-{n}", [*FDSTORE, name]).out)
+        return frozenset(inodes)
+
+    @data.memo
+    def cgroups(app: str) -> dict[str, frozenset[int]]:
+        """kind -> the processes in the cgroup of each of the app's three units (procs-<n>), whose state-<n>, bound and
+        taken after the unit's listings, shows it running in the invocation, with the main process and cgroup, that
+        unit-<n> showed before them (update r6 ruling 1: the holders of a socket are matched to the qube's units by
+        these cgroups, never by a process's name)"""
+        services(app)
+        kinds, out = {template.format(xid=xid(app)): kind for kind, template in SERVICES}, {}
+        same = ("Id", "InvocationID", "MainPID", "ControlGroup")
+        for n, name in enumerate(listed(app)):
+            before = kv(bound(f"{app}/unit-{n}", [*SHOW_UNIT, name]).out)
+            after = kv(bound(f"{app}/state-{n}", [*SHOW_STATE, name]).out)
+            running = after.get("ActiveState") == "active" and INVOCATION_ID.fullmatch(after.get("InvocationID", "")) is not None
+            if [after.get(k) for k in same] != [before.get(k) for k in same] or not running:
+                raise Unbound(f"{app}/state-{n}: {name} shows {[after.get(k) for k in (*same, 'ActiveState')]} after its "
+                              f"listings, not running as unit-{n} showed it before them: {[before.get(k) for k in same]}")
+            procs = bound(f"{app}/procs-{n}", ["cat", f"/sys/fs/cgroup{before.get('ControlGroup', '')}/cgroup.procs"])
+            out[kinds[name]] = frozenset(int(p) for p in procs.out.split() if p.isdigit())
+        return out
+
+    def role(app: str) -> str:
+        """Information only, no gate (update r6 ruling 1): the role of the renderer's socketpairs with its frontend,
+        where a recorded log names it. S11 records one renderer's journal, the second qube's (after-kill/server-log)"""
+        if app != apps[-1]:
+            return "role: no log of this qube's renderer is recorded"
+        try:
+            named = sorted({m.group(0) for m in CHANNEL_ROLE.finditer(data.cmd("after-kill/server-log").out)})
+        except Missing:
+            return "role: after-kill/server-log is not recorded"
+        return (f"role: vhost-user {', '.join(named)} (after-kill/server-log)" if named
+                else "role: named by no line of after-kill/server-log")
+
+    def per_service(judge) -> Outcome:
+        return all_ok([judge(f"{app} {kind}", kind, *services(app)[kind]) for app in apps for kind, _ in SERVICES])
+
+    def three(app: str) -> Outcome:
+        want = unit_names(app)
+        return sorted(listed(app)) == sorted(want), f"{app}: units {listed(app)}, expected {want}"
+
+    def uid(who, kind, st, fds, ns, app) -> Outcome:
+        real = int(st.get("Uid", "0").split()[0])
+        return real in DYNAMIC_UIDS, f"{who}: Uid {real}"
+
+    def capeff(who, kind, st, fds, ns, app) -> Outcome:
+        return int(st.get("CapEff", "f"), 16) == 0, f"{who}: CapEff {st.get('CapEff')}"
+
+    def nnp(who, kind, st, fds, ns, app) -> Outcome:
+        return st.get("NoNewPrivs") == "1", f"{who}: NoNewPrivs {st.get('NoNewPrivs')}"
+
+    def netns(who, kind, st, fds, ns, app) -> Outcome:
+        init = bound("init-netns", ["readlink", "/proc/1/ns/net"]).out.strip()
+        return NETNS.fullmatch(init) is not None and ns != init, f"{who}: net namespace {ns} vs init {init!r}"
+
+    def groups(who, kind, st, fds, ns, app) -> Outcome:
+        gid = bound("qubes-group", ["getent", "group", "qubes"]).out.split(":")
+        qubes = gid[2] if len(gid) > 2 else None
+        return qubes is not None and qubes not in st.get("Groups", "").split(), f"{who}: Groups {st.get('Groups')!r}, qubes gid {qubes}"
+
+    def fds(who, kind, st, rec, ns, app) -> Outcome:
+        """The descriptors of the unit's main process (services() binds the listing: exit 0, at least one descriptor)"""
+        targets = fd_targets(rec.out)
+        xen = sorted({t for t in targets if t.startswith("/dev/xen/")} - XEN_NODES[kind])
+        dri, allowed = {t for t in targets if t.startswith("/dev/dri/")}, {expect["render_node"]} if kind == "renderer" else set()
+        return (not xen and dri == allowed,
+                f"{who}: {len(targets)} descriptors; DRI nodes {sorted(dri)}, allowed {sorted(allowed)}; other Xen devices {xen}")
+
+    @data.memo
+    def socket_problems(app: str, kind: str) -> dict[str, list[str]]:
+        unix, inet = listings()
+        trees = tuple(t.format(xid=xid(app)) + "/" for t in SOCKET_DIRS)
+        own = (OWN_TREE[kind].format(xid=xid(app)) + "/",) if kind in OWN_TREE else ()
+        return socket_findings(fd_links(services(app)[kind][1].out), unix, inet, trees, own)
+
+    def socket_check(check: str):
+        def judge(who, kind, st, rec, ns, app) -> Outcome:
+            bad = socket_problems(app, kind)[check]
+            return not bad, f"{who}: {'; '.join(bad) or 'none'}"
+        return judge
+
+    def pair_check(who, kind, st, rec, ns, app) -> Outcome:
+        """sandbox-sockets-pair: socket_findings' unjudgeable descriptors and pair_findings' problems; the renderer's
+        socketpairs with its frontend, and their role where a log names it, go in the detail alone"""
+        descriptors = {k: socket_fds(services(app)[k][1].out) for k, _ in SERVICES}
+        bad, channels = pair_findings(fd_links(rec.out), listings()[0], kind, cgroups(app), descriptors, stored(app))
+        bad = socket_problems(app, kind)["sandbox-sockets-pair"] + bad
+        return not bad, (f"{who}: {'; '.join(bad) or 'none'}"
+                         + (f"; socketpairs with its frontend: {', '.join(channels)}; {role(app)}" if channels else ""))
+
+    def pairs() -> Outcome:
+        """sandbox-sockets-pair over every service; the detail names each renderer's socketpairs with its frontend, and
+        their role where a log names it, whether the check passes or not (update r6 ruling 1: information only)"""
+        results = [pair_check(f"{app} {kind}", kind, *services(app)[kind]) for app in apps for kind, _ in SERVICES]
+        ok, detail = all_ok(results)
+        named = [d for good, d in results if good and "; socketpairs with its frontend: " in d]
+        return ok, "; ".join([detail, *named])
+
+    def amd() -> Outcome:
+        vendor, node = data.cmd("render-vendor"), expect["render_node"].rsplit("/", 1)[-1]
+        asked = vendor.argv == ["cat", f"/sys/class/drm/{node}/device/vendor"]
+        return (vendor.rc == 0 and asked and vendor.out.strip() == AMD_VENDOR,
+                f"`{' '.join(vendor.argv)}` exit {vendor.rc}: {vendor.out.strip()!r}, expected {AMD_VENDOR} for {node}")
+
+    def sibling_properties() -> Outcome:
+        unit = renderer(apps[-1])
+        shown = bound("renderer-properties", ["systemctl", "show", "-p", ",".join(("Id", "ActiveState") + SANDBOX_PROPERTIES),
+                                              unit])
+        values = assignments([l for l in shown.out.splitlines() if l.strip()])
+        running = values.get("Id") == {unit} and values.get("ActiveState") == {"active"}
+        unshown = [p for p in SANDBOX_PROPERTIES if p not in values]
+        want = {name: v for name, v in values.items() if name in SANDBOX_PROPERTIES}
+        got = assignments(run_properties(probe_run("sibling-probe")[0].argv))
+        differ = sorted(name for name in set(want) | set(got) if want.get(name) != got.get(name))
+        return (running and not unshown and not differ,
+                f"systemctl show of {unit}: running {running}, not shown {unshown}; sibling-probe differs in {differ}")
+
+    def probe_run(obs: str) -> tuple[Cmd, list[dict]]:
+        """sibling-probe or root-baseline bound (F4, qa round 5): lend-probe run in dom0 with exit 0, sibling-probe in a
+        transient unit (systemd-run), root-baseline the very probe that sibling-probe ran, without one; and both
+        printed their ACCESS lines"""
+        sibling = bound("sibling-probe", lambda argv: argv[:4] == ["systemd-run", "--wait", "--pipe", "--quiet"]
+                        and argv[-1].rsplit("/", 1)[-1] == PROBE)
+        run = sibling if obs == "sibling-probe" else bound(obs, sibling.argv[-1:])
+        lines = {name: probe(data, name, "ACCESS") for name in ("sibling-probe", obs)}
+        silent = sorted(name for name, found in lines.items() if not found)
+        if silent:
+            raise Unbound(f"{', '.join(silent)}: printed no ACCESS line")
+        return run, lines[obs]
+
+    def access(obs: str, want: str) -> Outcome:
+        """sibling-denied and root-baseline-allowed (F4, qa round 5): the probe ran (probe_run) and read `want` for every
+        path S11 names, REQUIRED_PATHS and the first qube's renderer socket, and for every path expect.json adds (D1)"""
+        lines, listed = probe_run(obs)[1], expect["sensitive_paths"]
+        if not isinstance(listed, list) or not all(isinstance(p, str) for p in listed):
+            raise Unparseable(f"expect.json sensitive_paths {listed!r} is not a list of paths")
+        paths = list(dict.fromkeys([*REQUIRED_PATHS, SERVER_SOCKET.format(xid=xid(apps[0])), *listed]))
+        seen = {r.get("path"): r.get("result") for r in lines}
+        wrong = [p for p in paths if seen.get(p) != want]
+        return not wrong, f"{obs}: {len(paths)} paths, {len(REQUIRED_PATHS) + 1} of them named by S11; not {want}: {wrong}"
+
+    def survivor() -> Outcome:
+        """other-keeps-rendering (F5, qa round 5): after the first qube's renderer was killed, the client run in the
+        second qube presented its frame, its first PRESENTED after the kill (fix 3 of update r6's live run: a frame
+        shown before the kill says nothing of the second renderer without the first), and the second qube's own
+        renderer accepted its submissions: the unit desktop.server_of finds for the second qube, which is not the unit
+        killed, its journal read for its invocation alone (_SYSTEMD_INVOCATION_ID)"""
+        second, prefix = apps[-1], "after-kill/"
+        target = renderer(apps[0])
+        killed = bound("kill", ["systemctl", "kill", "--signal=SIGKILL", target])
+        cmd, events = data.session(f"{prefix}client")
+        if cmd.where != f"vm:{second}" or cmd.argv[:3] != ["qvm-run", "-p", second] or cmd.rc != 0:
+            raise Unbound(f"{prefix}client: `{' '.join(cmd.argv[:3])}` on {cmd.where} exit {cmd.rc}, not the client run "
+                          f"in {second} with exit 0")
+        shown = [ns for kind, ns, _ in desktop.presents_and_acks(events) if kind == "PRESENTED"]
+        if not shown or shown[0] < killed.t1:
+            return False, (f"the client's first PRESENTED at {shown[0]} came before the kill ended at {killed.t1}"
+                           if shown else "the client printed no PRESENTED line")
+        nonce = desktop.client_nonces(cmd)[0]
+        label = bound(f"{prefix}label", ["qvm-prefs", second, "label"]).out.strip()
+        for obs, argv in (("capture-1", ["xwd", "-root", "-silent"]), ("tree-1", ["xwininfo", "-root", "-tree"]),
+                          ("xprop-1", lambda argv: argv[:2] == ["xprop", "-id"] and len(argv) == 3)):
+            bound(prefix + obs, argv)
+        frame = desktop.frame(data, prefix, 1, second, label, desktop.window_id(events), nonce)
+        server = desktop.server_of(data, prefix, second)
+        bound(f"{prefix}server-xid", ["xl", "domid", second])
+        uuid = data.cmd(f"{prefix}server-uuid").out.strip().lower()
+        unit = kv(bound(f"{prefix}server-unit", lambda argv: argv[:4] == ["systemctl", "show", "-p", "Id,InvocationID"]).out)
+        alive = (UUID.fullmatch(uuid) is not None and unit.get("Id") != target,
+                 f"the server unit {unit.get('Id')} of {second} (UUID {uuid!r}) is not the killed {target}")
+        scope = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID')}"
+        log = bound(f"{prefix}server-log", ["journalctl", "-o", "short-monotonic", scope])
+        later = [t for t in desktop.accepted_submissions(log.out) if t >= killed.t1]
+        return all_ok([server, alive, frame.identity, frame.pixels,
+                       (bool(later), f"{len(later)} accepted submissions after the kill")])
+
+    def running(obs: str, unit: str) -> tuple[Cmd, dict[str, str]]:
+        """A `systemctl show -p InvocationID,MainPID` record of the unit, bound (exit 0), that shows it running: a
+        32-hex InvocationID and a main process"""
+        rec = bound(obs, [*SHOW_INVOCATION, unit])
+        shown = kv(rec.out)
+        if not INVOCATION_ID.fullmatch(shown.get("InvocationID", "")) or shown.get("MainPID", "0") in ("", "0"):
+            raise Unbound(f"{obs}: {unit} InvocationID {shown.get('InvocationID')!r} MainPID {shown.get('MainPID')!r}: "
+                          "not running")
+        return rec, shown
+
+    def restart() -> Outcome:
+        """restart-qubesd-survives (F5, qa round 5): `systemctl restart qubesd` exited 0; qubesd ran a new invocation
+        after it, and the second qube's renderer the same invocation and main process before and after it; each read is
+        on its side of the restart"""
+        did, unit = bound("restart-qubesd", ["systemctl", "restart", "qubesd"]), renderer(apps[-1])
+        (q0c, q0), (q1c, q1) = running("qubesd-before", "qubesd"), running("qubesd-after", "qubesd")
+        (s0c, s0), (s1c, s1) = running("second-before", unit), running("second-after", unit)
+        astray = [c.obs for c in (q0c, s0c) if c.t1 > did.t0] + [c.obs for c in (q1c, s1c) if c.t0 < did.t1]
+        if astray:
+            return False, f"{astray} not on their side of restart-qubesd [{did.t0}, {did.t1}]"
+        ok = q0.get("InvocationID") != q1.get("InvocationID") and \
+            (s0.get("InvocationID"), s0.get("MainPID")) == (s1.get("InvocationID"), s1.get("MainPID"))
+        return ok, f"qubesd {q0.get('InvocationID')} -> {q1.get('InvocationID')}, renderer {s0} -> {s1}"
+
+    def stale() -> Outcome:
+        """Connecting to the killed renderer's socket fails, and that socket is what the probe asked for."""
+        bound("stale-connect", lambda argv: len(argv) == 1 and argv[0].rsplit("/", 1)[-1] == PROBE)
+        lines, path = probe(data, "stale-connect", "ACCESS"), SERVER_SOCKET.format(xid=xid(apps[0]))
+        aimed = bool(lines) and all(r.get("path") == path for r in lines)
+        return aimed and all(r.get("result") == "error" for r in lines), (
+            f"connect to the killed backend's socket {path}: {[brief(r, ('path', 'result', 'errno')) for r in lines]}")
+
+    def cross() -> Outcome:
+        bound("cross-qube", lambda argv: argv[-1].rsplit("/", 1)[-1] == PROBE)
+        lines, xa, xb = probe(data, "cross-qube"), xid(apps[0]), xid(apps[-1])
+        restrict, op = first(lines, _key="RESTRICT"), first(lines, _key="OPEN")
+        aimed = bool(restrict) and restrict.get("result") == "ok" and str(restrict.get("dom")) == xa \
+            and op is not None and str(op.get("dom")) == xb
+        return aimed and op.get("errno") == "EPERM", f"RESTRICT to d{xa}: {brief(restrict)}; OPEN of the other qube d{xb}: {brief(op)}"
+
+    def end_states(names: list[str]) -> dict[str, dict[str, str]]:
+        """unit -> what final-results, bound, shows of it once both qubes stopped: each of the six, in any order"""
+        rec = bound("final-results", lambda argv: argv[:len(SHOW_RESULT)] == list(SHOW_RESULT)
+                    and sorted(argv[len(SHOW_RESULT):]) == sorted(names))
+        shown = {s.get("Id"): s for s in (kv(block) for block in rec.out.split("\n\n"))}
+        if set(shown) != set(names):
+            raise Unparseable(f"final-results shows {sorted(str(n) for n in shown)}, not the six units {sorted(names)}")
+        return shown
+
+    def killed_end(unit: str, errs: list[str]) -> list[str]:
+        """Update r6 ruling 2: the renderer the test killed may end failed only when all of these hold; its problems
+        otherwise. kill-target is read right before the kill, final-killed and final-killed-procs once both qubes
+        stopped, and final-sockets' messages (errs) say which socket trees are gone."""
+        kill = bound("kill", ["systemctl", "kill", "--signal=SIGKILL", unit])
+        target = bound("kill-target", [*SHOW_UNIT, unit])
+        before, after = kv(target.out), kv(bound("final-killed", [*SHOW_STATE, unit]).out)
+        cgroup, procs = before.get("ControlGroup", ""), data.cmd("final-killed-procs")
+        path, runtime = f"/sys/fs/cgroup{cgroup}/cgroup.procs", SOCKET_DIRS[0].format(xid=xid(apps[0]))
+        before_kill = target.t1 <= kill.t0
+        killed_by_it = (after.get("Result"), after.get("ExecMainCode"), after.get("ExecMainStatus")) == ("signal", CLD_KILLED, "9")
+        invocation = before.get("InvocationID", "")
+        same_invocation = INVOCATION_ID.fullmatch(invocation) is not None and after.get("InvocationID") == invocation
+        same_main = before.get("MainPID", "0") not in ("", "0") and after.get("ExecMainPID") == before.get("MainPID")
+        stopped = after.get("ActiveState") in ("inactive", "failed")
+        no_process = cgroup.endswith("/" + unit) and procs.argv == ["cat", path] and procs.where == "dom0" and (
+            procs.rc == 0 and not procs.out.strip() or procs.rc == 1 and set(procs.err.splitlines() or ["-"]) <= cat_missing(path))
+        no_runtime = any(line in find_missing([runtime]) for line in errs)
+        return [problem for ok, problem in (
+            (before_kill, f"kill-target [{target.t0}, {target.t1}] was not read before the kill at {kill.t0}"),
+            (killed_by_it, f"Result={after.get('Result')} ExecMainCode={after.get('ExecMainCode')} ExecMainStatus="
+                           f"{after.get('ExecMainStatus')}, not signal, {CLD_KILLED} (killed) and 9 (SIGKILL)"),
+            (same_invocation, f"InvocationID {after.get('InvocationID')!r}, not the invocation {before.get('InvocationID')!r} "
+                              "that kill-target showed before the kill"),
+            (same_main, f"ExecMainPID {after.get('ExecMainPID')!r}, not the main process {before.get('MainPID')!r} that "
+                        "kill-target named"),
+            (stopped, f"ActiveState {after.get('ActiveState')!r} SubState {after.get('SubState')!r}: still active or activating"),
+            (no_process, f"final-killed-procs `{' '.join(procs.argv)}` on {procs.where} exit {procs.rc}: "
+                         f"{procs.out.split()} {procs.err.strip()!r}, not the cgroup {cgroup!r} gone or empty"),
+            (no_runtime, f"its runtime directory {runtime} is left"),
+        ) if not ok]
+
+    def clean() -> Outcome:
+        """clean-after-stop (round 4; update r6 ruling 2): once both qubes stopped, no socket or socket tree is left; no
+        unit is left but stopped, and the renderer the test killed alone may be left failed: killed by that SIGKILL, and
+        nothing of it left (killed_end); every other unit ended with Result=success"""
+        units, sockets = data.cmd("final-units"), data.cmd("final-sockets")
+        names = [name for app in apps for name in unit_names(app)]
+        dirs = [template.format(xid=xid(app)) for app in apps for template in SOCKET_DIRS]
+        asked = set(names) <= set(units.argv) and set(dirs) <= set(sockets.argv)
+        errs = [l for l in sockets.err.splitlines() if l.strip()]
+        ran = units.rc == 0 and sockets.rc in (0, 1) and all(l in find_missing(dirs) for l in errs)
+        if not ran:
+            return False, f"final-units exit {units.rc}, final-sockets exit {sockets.rc}: {errs[:3]}"
+        killed, found = renderer(apps[0]), [l for l in sockets.out.splitlines() if l.strip()]
+
+        def stopped(line: str) -> bool:
+            cols = line.split()
+            return len(cols) > 2 and cols[0] in names and cols[2] in (("failed", "inactive") if cols[0] == killed else ("inactive",))
+        left = [l for l in units.out.splitlines() if l.strip() and not stopped(l)]
+        try:
+            ended, problems = end_states(names), killed_end(killed, errs)
+        except Missing as exc:
+            return False, f"left after stopping both: {left}; how the units ended is not recorded: no {exc.rel}"
+        others = [f"{name} ActiveState={s.get('ActiveState')} Result={s.get('Result')}" for name, s in ended.items()
+                  if name != killed and (s.get("ActiveState"), s.get("Result")) != ("inactive", "success")]
+        return asked and not found and not left and not others and not problems, (
+            f"left after stopping both: {left}; sockets left: {found}; not ended with Result=success: {others}; {killed}: "
+            f"{'; '.join(problems) or 'killed by the test, nothing of it left'}; queried every service and socket tree: {asked}")
+
+    rep.check("services-per-app", lambda: all_ok([three(app) for app in apps]))
+    rep.check("sandbox-uid", lambda: per_service(uid))
+    rep.check("sandbox-capeff", lambda: per_service(capeff))
+    rep.check("sandbox-nonewprivs", lambda: per_service(nnp))
+    rep.check("sandbox-netns", lambda: per_service(netns))
+    rep.check("sandbox-no-qubes-group", lambda: per_service(groups))
+    rep.check("sandbox-fds", lambda: per_service(fds))
+    for check in SOCKET_CHECKS:
+        rep.check(check, pairs if check == "sandbox-sockets-pair" else lambda check=check: per_service(socket_check(check)))
+    rep.check("render-node-amd", amd)
+    rep.check("sibling-properties", sibling_properties)
+    rep.check("sibling-denied", lambda: access("sibling-probe", "error"))
+    rep.check("root-baseline-allowed", lambda: access("root-baseline", "ok"))
+    rep.check("other-keeps-rendering", survivor)
+    rep.check("stale-socket-rejected", stale)
+    rep.check("restart-qubesd-survives", restart)
+    rep.check("cross-qube-denied", cross)
+    rep.check("clean-after-stop", clean)
+    rep.publish("isolation.json", json.dumps({c["id"]: {"ok": c["ok"], "detail": c["detail"]} for c in rep.checks}, indent=1) + "\n")

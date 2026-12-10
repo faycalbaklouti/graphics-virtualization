@@ -1,0 +1,55 @@
+PASS core-admin-prefix: process exit: got 1, expected 1
+PASS core-admin-postfix: process exit: got 0, expected 0
+PASS core-admin-black: process exit: got 0, expected 0
+PASS core-admin-4.3.51-lab-override: process exit: got 0, expected 0
+PASS core-admin before the patch: exactly the opt-in cases fail: ['qubes.tests.vm.dispvm/TC_00_DispVM/test_040_virtgpu_opt_in_names_own_uuid', "qubes.tests.vm.qubesvm/TC_90_QubesVM/test_600_libvirt_xml_pvh_virtgpu (value='cross-domain:7db78950-c467-4863-94d1-af59806384ea')", "qubes.tests.vm.qubesvm/TC_90_QubesVM/test_600_libvirt_xml_pvh_virtgpu (value='native:7db78950-c467-4863-94d1-af59806384ea')"]
+PASS core-admin after the patch: qubesvm and dispvm modules pass: OK (skipped=7)
+PASS core-admin black -l80
+PASS core-admin 4.3.51 with lab/xen-user.xml: both override tests pass
+PASS libvirt-12.8.0-cap-prefix: strict sanitizer build: see libvirt-12.8.0-cap-prefix-build.log
+PASS libvirt-12.8.0-cap-postfix: strict sanitizer build: see libvirt-12.8.0-cap-postfix-build.log
+FAIL libvirt-12.8.0-cap: post-patch strict sanitizer suite: see libvirt-12.8.0-cap-postfix.log
+PASS libvirt 12.8.0 cap prefix: new cases: {'virtio-gpu-pvh': 'FAILED', 'virtio-gpu-pvh-vga': 'The configuration was not rejected', 'virtio-gpu-pvh-heads': 'The configuration was not rejected', 'virtio-gpu-pvh-two': 'The configuration was not rejected'}
+PASS libvirt 12.8.0 cap prefix: all other cases OK: 18 cases, Counter({'OK': 18})
+PASS libvirt 12.8.0 cap prefix: no sanitizer error except leaks: []
+PASS libvirt 12.8.0 cap postfix: new cases: {'virtio-gpu-pvh': 'OK', 'virtio-gpu-pvh-vga': 'Got expected error: unsupported configuration', 'virtio-gpu-pvh-heads': 'Got expected error: unsupported configuration', 'virtio-gpu-pvh-two': 'Got expected error: unsupported configuration'}
+PASS libvirt 12.8.0 cap postfix: all other cases OK: 18 cases, Counter({'OK': 18})
+PASS libvirt 12.8.0 cap postfix: no sanitizer error except leaks: []
+PASS libvirt 12.8.0 cap: same leak reports before and after the patch: 25 leaks: ['virXPathString > virDomainDefParseCaps > virDomainDefParseXML > virDomainDefParseNode']
+PASS libvirt-12.8.0-nocap-prefix: strict sanitizer build: see libvirt-12.8.0-nocap-prefix-build.log
+PASS libvirt-12.8.0-nocap-postfix: strict sanitizer build: see libvirt-12.8.0-nocap-postfix-build.log
+FAIL libvirt-12.8.0-nocap: post-patch strict sanitizer suite: see libvirt-12.8.0-nocap-postfix.log
+PASS libvirt 12.8.0 nocap prefix: new cases: {'virtio-gpu-pvh': 'The configuration was not rejected', 'virtio-gpu-pvh-two': 'The configuration was not rejected'}
+PASS libvirt 12.8.0 nocap prefix: all other cases OK: 18 cases, Counter({'OK': 18})
+PASS libvirt 12.8.0 nocap prefix: no sanitizer error except leaks: []
+PASS libvirt 12.8.0 nocap postfix: new cases: {'virtio-gpu-pvh': 'Got expected error: unsupported configuration', 'virtio-gpu-pvh-two': 'Got expected error: unsupported configuration'}
+PASS libvirt 12.8.0 nocap postfix: all other cases OK: 18 cases, Counter({'OK': 18})
+PASS libvirt 12.8.0 nocap postfix: no sanitizer error except leaks: []
+PASS libvirt 12.8.0 nocap: same leak reports before and after the patch: 25 leaks: ['virXPathString > virDomainDefParseCaps > virDomainDefParseXML > virDomainDefParseNode']
+FAIL libvirt-10.5.0-cap-prefix: strict sanitizer build: see libvirt-10.5.0-cap-prefix-build.log
+FAIL libvirt-10.5.0-cap-postfix: strict sanitizer build: see libvirt-10.5.0-cap-postfix-build.log
+PASS libvirt 10.5.0 cap prefix: new cases: {'virtio-gpu-pvh': 'FAILED', 'virtio-gpu-pvh-heads': 'The configuration was not rejected', 'virtio-gpu-pvh-two': 'The configuration was not rejected'}
+PASS libvirt 10.5.0 cap prefix: all other cases OK: 13 cases, Counter({'OK': 13})
+PASS libvirt 10.5.0 cap postfix: new cases: {'virtio-gpu-pvh': 'OK', 'virtio-gpu-pvh-heads': 'Got expected error: unsupported configuration', 'virtio-gpu-pvh-two': 'Got expected error: unsupported configuration'}
+PASS libvirt 10.5.0 cap postfix: all other cases OK: 13 cases, Counter({'OK': 13})
+FAIL libvirt-10.5.0-nocap-prefix: strict sanitizer build: see libvirt-10.5.0-nocap-prefix-build.log
+FAIL libvirt-10.5.0-nocap-postfix: strict sanitizer build: see libvirt-10.5.0-nocap-postfix-build.log
+PASS libvirt 10.5.0 nocap prefix: new cases: {'virtio-gpu-pvh': 'The configuration was not rejected', 'virtio-gpu-pvh-two': 'The configuration was not rejected'}
+PASS libvirt 10.5.0 nocap prefix: all other cases OK: 13 cases, Counter({'OK': 13})
+PASS libvirt 10.5.0 nocap postfix: new cases: {'virtio-gpu-pvh': 'Got expected error: unsupported configuration', 'virtio-gpu-pvh-two': 'Got expected error: unsupported configuration'}
+PASS libvirt 10.5.0 nocap postfix: all other cases OK: 13 cases, Counter({'OK': 13})
+PASS module-official-load: needs only LIBVIRT_PRIVATE_10.5.0: ['LIBVIRT_PRIVATE_10.5.0']
+PASS module-official-load: dlopen with RTLD_NOW, then libxlRegister() returns 0
+PASS module-official-load: libvirtd 10.5.0-3 loads it and calls libxlRegister
+PASS module-cap-load: needs only LIBVIRT_PRIVATE_10.5.0: ['LIBVIRT_PRIVATE_10.5.0']
+PASS module-cap-load: dlopen with RTLD_NOW, then libxlRegister() returns 0
+PASS module-cap-load: libvirtd 10.5.0-3 loads it and calls libxlRegister
+PASS module-cap-load: built with the capability: 2 occurrences of virtio,device16
+INFO module-cap-load: SHA-256 fd9d7bf9d93c10c66aa37b88ced18fe4178094cbaab322d0e40cb2d1412b560d, different from the published module
+PASS module-nocap-load: needs only LIBVIRT_PRIVATE_10.5.0: ['LIBVIRT_PRIVATE_10.5.0']
+PASS module-nocap-load: dlopen with RTLD_NOW, then libxlRegister() returns 0
+PASS module-nocap-load: libvirtd 10.5.0-3 loads it and calls libxlRegister
+PASS module-nocap-load: built without the capability: 0 occurrences of virtio,device16
+INFO module-nocap-load: SHA-256 3087028408347455d8098447c81e657a268716932c9135e67f567c6a63cfa19a, different from the published module
+
+6 check(s) failed
