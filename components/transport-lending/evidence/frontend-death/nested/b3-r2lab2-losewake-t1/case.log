@@ -1,0 +1,31 @@
+[12:06:04] CASE variant=r2lab2 method=losewake run=b3-r2lab2-losewake-t1
+INSTALLED r2lab2: frontend 12ae0c85a1dcf7da launcher 37c41dba7001d315 unit bc1b67497975f903
+[12:06:08] domain fdguest xid=2 uuid=68118205-c3b6-4389-8a83-6b6ce142afb0
+[12:07:11] SERVED probes=3 after 43 s
+[12:07:11] frontend pid=1643 exe=12ae0c85a1dcf7da0a461ba4689bf6ef45a83f878cf68e8424cda9aee0b5644d
+[12:07:12] launcher=37c41dba7001d3156f9805de8778b936c9b37bea36c82fb4b0ae5a9f8ed15ac5
+[12:07:12] unit=bc1b67497975f9035c5ae408a8048a774b3fba13ed4f564bca7d0bb0160a3edd
+[12:07:13] mark: 9f040c68a7ee4762989e3cbf02cef9e5 68118205-c3b6-4389-8a83-6b6ce142afb0
+[12:07:13] METHOD losewake
+[12:07:16] wake lost: 0:---:54.7 1:-b-:4.6 
+[12:07:18] systemctl stop exit=0
+[12:07:43] VCPUS +20s: 0:---:54.7 1:r--:16.4 
+[12:07:43] VCPUS +25s: 0:---:54.7 1:-b-:19.0 
+[12:07:43] AFTER: probes=0 values: 
+[12:07:43] domain alive=yes
+LAB: the answer to vCPU 0 of domain 2 is not woken
+Stopping xen-vhost-frontend@2.service - virtio device frontend for Xen domain 2...
+Signal 15 received: no longer serving the guests
+Left the IOREQ server of domain 2 to Xen: a vCPU did not take its answer
+qubes-virtgpu-launch: xen-vhost-frontend@2 ended (exited 0) by itself: nothing to do
+xen-vhost-frontend@2.service: Deactivated successfully.
+Stopped xen-vhost-frontend@2.service - virtio device frontend for Xen domain 2.
+[12:07:43] JOURNAL 'Left the IOREQ server': 1
+[12:07:43] JOURNAL 'Woke vCPU': 0
+[12:07:43] JOURNAL 'Answered the request': 0
+[12:07:43] JOURNAL 'LAB:': 1
+[12:07:43] JOURNAL 'Failed to': 0
+[12:07:43] STUCK vCPUs (state ---, same time at +20 s and +25 s): 0:---:54.7 
+[12:07:43] VERDICT variant=r2lab2 method=losewake verdict=HANG
+[12:07:43] CLEANUP
+[12:07:55] END

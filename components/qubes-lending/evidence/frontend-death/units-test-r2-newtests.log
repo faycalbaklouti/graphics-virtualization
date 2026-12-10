@@ -1,0 +1,300 @@
++ pytest (round-2 launcher cf7f6e9 37c41dba7001d315, round-3 tests)
+............................................................FFFFFFF..F.. [ 88%]
+...F.....                                                                [100%]
+=================================== FAILURES ===================================
+_ test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[killed-KILL] _
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cd3b0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3288f34d0>
+code = 'killed', status = 'KILL'
+
+    @pytest.mark.parametrize(
+        "code, status",
+        [
+            ("killed", "KILL"),
+            ("killed", "TERM"),
+            ("dumped", "SEGV"),
+            ("exited", "101"),
+            ("exited", "3"),
+        ],
+    )
+    def test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own(
+        host, monkeypatch, code, status
+    ):
+        # TERM: a frontend that did not take the signal; 101: a Rust panic; 3: a
+        # frontend that could not stop serving the domain
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, code, status) == 0
+        assert destroyed(host) == [42]
+        # The hook changes nothing else: libxl removes the mark with the domain
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:554: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (killed KILL) without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+_ test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[killed-TERM] _
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cd130>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d4bb0>
+code = 'killed', status = 'TERM'
+
+    @pytest.mark.parametrize(
+        "code, status",
+        [
+            ("killed", "KILL"),
+            ("killed", "TERM"),
+            ("dumped", "SEGV"),
+            ("exited", "101"),
+            ("exited", "3"),
+        ],
+    )
+    def test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own(
+        host, monkeypatch, code, status
+    ):
+        # TERM: a frontend that did not take the signal; 101: a Rust panic; 3: a
+        # frontend that could not stop serving the domain
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, code, status) == 0
+        assert destroyed(host) == [42]
+        # The hook changes nothing else: libxl removes the mark with the domain
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:554: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (killed TERM) without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+_ test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[dumped-SEGV] _
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cc2d0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d4e50>
+code = 'dumped', status = 'SEGV'
+
+    @pytest.mark.parametrize(
+        "code, status",
+        [
+            ("killed", "KILL"),
+            ("killed", "TERM"),
+            ("dumped", "SEGV"),
+            ("exited", "101"),
+            ("exited", "3"),
+        ],
+    )
+    def test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own(
+        host, monkeypatch, code, status
+    ):
+        # TERM: a frontend that did not take the signal; 101: a Rust panic; 3: a
+        # frontend that could not stop serving the domain
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, code, status) == 0
+        assert destroyed(host) == [42]
+        # The hook changes nothing else: libxl removes the mark with the domain
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:554: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (dumped SEGV) without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+_ test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[exited-101] _
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cd4f0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d52b0>
+code = 'exited', status = '101'
+
+    @pytest.mark.parametrize(
+        "code, status",
+        [
+            ("killed", "KILL"),
+            ("killed", "TERM"),
+            ("dumped", "SEGV"),
+            ("exited", "101"),
+            ("exited", "3"),
+        ],
+    )
+    def test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own(
+        host, monkeypatch, code, status
+    ):
+        # TERM: a frontend that did not take the signal; 101: a Rust panic; 3: a
+        # frontend that could not stop serving the domain
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, code, status) == 0
+        assert destroyed(host) == [42]
+        # The hook changes nothing else: libxl removes the mark with the domain
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:554: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (exited 101) without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+_ test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[exited-3] _
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cdd10>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d5710>
+code = 'exited', status = '3'
+
+    @pytest.mark.parametrize(
+        "code, status",
+        [
+            ("killed", "KILL"),
+            ("killed", "TERM"),
+            ("dumped", "SEGV"),
+            ("exited", "101"),
+            ("exited", "3"),
+        ],
+    )
+    def test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own(
+        host, monkeypatch, code, status
+    ):
+        # TERM: a frontend that did not take the signal; 101: a Rust panic; 3: a
+        # frontend that could not stop serving the domain
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, code, status) == 0
+        assert destroyed(host) == [42]
+        # The hook changes nothing else: libxl removes the mark with the domain
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:554: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (exited 3) without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+____ test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself[0] ____
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cdef0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d5d30>
+status = '0'
+
+    @pytest.mark.parametrize("status", ["0", "1"])
+    def test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself(
+        host, monkeypatch, status
+    ):
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, "exited", status) == 0
+        assert destroyed(host) == []
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:565: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (exited 0) by itself: nothing to do
+____ test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself[1] ____
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cdb30>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d5e80>
+status = '1'
+
+    @pytest.mark.parametrize("status", ["0", "1"])
+    def test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself(
+        host, monkeypatch, status
+    ):
+        host.qube(42)
+        host.mark(42)
+        assert frontend_stopped(monkeypatch, "exited", status) == 0
+        assert destroyed(host) == []
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:565: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (exited 1) by itself: nothing to do
+____ test_frontend_stopped_spares_a_domain_that_replaced_its_own_meanwhile _____
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288cd9f0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d6200>
+
+    def test_frontend_stopped_spares_a_domain_that_replaced_its_own_meanwhile(
+        host, monkeypatch
+    ):
+        # libxl destroys the domain that this start served, and creates another
+        # one of the same qube with that ID, as a toolstack that reuses IDs at
+        # once could, while the hook runs: right after the first of its reads, of
+        # the domain's UUID and of the mark. The new domain has the same UUID.
+        host.qube(42)
+        host.mark(42)
+        reads = []
+    
+        def then_replaced(read):
+            def first_read(*args):
+                value = read(*args)
+                reads.append(read.__name__)
+                if len(reads) == 1:
+                    host.libxl_wipes(42)
+                return value
+    
+            return first_read
+    
+        monkeypatch.setattr(
+            Xc, "domain_getinfo", then_replaced(Xc.domain_getinfo)
+        )
+        monkeypatch.setattr(Xs, "read", then_replaced(Xs.read))
+        assert frontend_stopped(monkeypatch, "killed", "KILL") == 0
+>       assert destroyed(host) == []
+E       assert [42] == []
+E         
+E         Left contains one more item: 42
+E         Use -v to get more diff
+
+test_qubes_virtgpu_launch.py:614: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 ended (killed KILL) without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+______ test_frontend_stopped_destroys_when_the_frontend_outlived_sigkill _______
+
+host = <test_qubes_virtgpu_launch.Host object at 0x76f3288ce670>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76f3283d6dd0>
+
+    def test_frontend_stopped_destroys_when_the_frontend_outlived_sigkill(
+        host, monkeypatch
+    ):
+        # The stop timed out after SIGKILL: no EXIT_CODE, and MAINPID still set
+        host.qube(42)
+        host.mark(42)
+        monkeypatch.setenv("MAINPID", "4242")
+        assert launch.main(["launch", "frontend-stopped", "42"]) == 0
+        assert destroyed(host) == [42]
+>       assert MARK.format(42) in Xs.nodes
+E       AssertionError: assert '/local/domain/42/qubes-virtgpu-frontend' in {}
+E        +  where '/local/domain/42/qubes-virtgpu-frontend' = <built-in method format of str object at 0x76f328877a00>(42)
+E        +    where <built-in method format of str object at 0x76f328877a00> = '/local/domain/{}/qubes-virtgpu-frontend'.format
+E        +  and   {} = Xs.nodes
+
+test_qubes_virtgpu_launch.py:662: AssertionError
+----------------------------- Captured stderr call -----------------------------
+qubes-virtgpu-launch: xen-vhost-frontend@42 still runs after SIGKILL without stopping to serve domain 42, which would hang at its next access to the device: destroying domain 42, the qube 7db78950-c467-4863-94d1-af59806384ea
+=========================== short test summary info ============================
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[killed-KILL]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[killed-TERM]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[dumped-SEGV]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[exited-101]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own[exited-3]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself[0]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself[1]
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_spares_a_domain_that_replaced_its_own_meanwhile
+FAILED test_qubes_virtgpu_launch.py::test_frontend_stopped_destroys_when_the_frontend_outlived_sigkill
+9 failed, 72 passed in 0.65s
+exit=1

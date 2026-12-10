@@ -1,0 +1,626 @@
+From ab863c7b342c024ef9fe8750273b19e9c7dcc448 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:44:29 +0000
+Subject: [PATCH] Destroy a domain whose GPU frontend was killed or crashed
+
+A frontend that ends without stopping to serve its domain leaves its
+IOREQ server behind: a vCPU that then accesses the device waits for an
+answer forever, and the qube can be neither used nor shut down.
+
+xen-vhost-frontend stops serving the domain before it ends by itself,
+with status 0 or 1, and ends with status 3 if it could not. The unit
+now runs qubes-virtgpu-launch frontend-stopped as ExecStopPost=+, which
+destroys the domain after any other end and says in the journal what it
+decided.
+
+It destroys only the domain that this start of the unit served. The
+launcher marks that domain at the start, once the descriptors are
+stored: it writes the unit's INVOCATION_ID and the qube's UUID to
+/local/domain/XID/qubes-virtgpu-frontend, which only dom0 may read.
+libxl removes that directory when it destroys a domain and when it
+creates one with that ID, so a later domain of the same qube with the
+same ID, which may be starting, never carries the mark. The hook reads
+the domain's UUID before the mark, so that this holds also for a domain
+that replaced the one that the start served while the hook ran, and it
+changes nothing but the destroy. It does nothing when the frontend
+never ran (no EXIT_CODE and no MAINPID).
+
+The hook needs no path of the unit's private /run. Those bind mounts are
+now optional: the server unit removes its socket directory when it
+stops, possibly first, and the namespace setup of the hook failed then.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ .gitignore                   |   1 +
+ qubes-virtgpu-launch         | 123 ++++++++++++++-
+ test_qubes_virtgpu_launch.py | 286 ++++++++++++++++++++++++++++++++++-
+ xen-vhost-frontend@.service  |  25 ++-
+ 4 files changed, 420 insertions(+), 15 deletions(-)
+ create mode 100644 .gitignore
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..c18dd8d
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1 @@
++__pycache__/
+diff --git a/qubes-virtgpu-launch b/qubes-virtgpu-launch
+index f8bcf51..3135dbd 100755
+--- a/qubes-virtgpu-launch
++++ b/qubes-virtgpu-launch
+@@ -19,7 +19,7 @@
+ 
+ """Hand the Xen devices of one virtio GPU instance to its service.
+ 
+-usage: qubes-virtgpu-launch xenstore|server|frontend|xenstore-stopped XID
++usage: qubes-virtgpu-launch xenstore|server|frontend|xenstore-stopped|frontend-stopped XID
+ 
+ Runs as root from ExecStartPre=+ of qubes-virtgpu-xenstore@XID.service,
+ qubes-virtgpu-host@XID.service and xen-vhost-frontend@XID.service, whose
+@@ -40,11 +40,26 @@ LISTEN_FDS and LISTEN_FDNAMES (sd_listen_fds_with_names(3)):
+               xenbus, a connection to that socket
+ 
+ Nothing is stored unless every device was opened and restricted, and the
+-domain is the qube.
++domain is the qube. Once the frontend's devices are stored, the launcher
++marks the domain as the one that this start of the unit serves: it writes
++the unit's INVOCATION_ID and the qube's UUID to
++/local/domain/XID/qubes-virtgpu-frontend, which only dom0 may read. libxl
++removes that directory when it destroys a domain, and again when it creates
++one with that ID, so no other domain ever carries the mark.
+ 
+ xenstore-stopped, from ExecStopPost=+ of qubes-virtgpu-xenstore@XID.service,
+ removes that socket and its directory once the unit stopped or failed to
+ start.
++
++frontend-stopped, from ExecStopPost=+ of xen-vhost-frontend@XID.service,
++destroys domain XID if the frontend ran, did not end by itself, and the
++domain still carries the mark of this start of the unit and is still the
++qube. The frontend ends by itself, with status 0 or 1, only after it
++stopped serving the domain; status 3 says that it could not. A frontend
++that was killed or crashed may have left its IOREQ server behind, and a vCPU
++that then accesses the device waits for an answer that never comes. It
++needs nothing that another unit or qubesd may have removed already, and
++says in the journal what it decided.
+ """
+ 
+ import contextlib
+@@ -58,6 +73,7 @@ import uuid
+ 
+ # dom0's Xen bindings (python3-xen), absent from build containers
+ import xen.lowlevel.xc  # pylint: disable=import-error
++import xen.lowlevel.xs  # pylint: disable=import-error
+ 
+ #: qubesd (qubes/ext/virtio_gpu.py) writes the qube's UUID to <xid> here
+ INSTANCE_DIR = "/run/qubes-virtio-gpu"
+@@ -66,6 +82,9 @@ INSTANCE_DIR = "/run/qubes-virtio-gpu"
+ FILTER_DIR = "/run/qubes-virtgpu-xs"
+ #: DOMID_FIRST_RESERVED, xen/include/public/xen.h
+ DOMID_FIRST_RESERVED = 0x7FF0
++#: The XenStore node with the mark of the frontend unit's start, in the
++#: domain's own directory
++MARK = "/local/domain/{}/qubes-virtgpu-frontend"
+ #: _IOC(_IOC_NONE, 'P', 6, sizeof(domid_t)), include/uapi/xen/privcmd.h
+ IOCTL_PRIVCMD_RESTRICT = 0x00025006
+ #: _IOC(_IOC_NONE, 'E', 6, sizeof(struct ioctl_evtchn_restrict_domid)),
+@@ -210,9 +229,93 @@ def store(fds):
+                 raise LaunchError("short write to the notification socket")
+ 
+ 
++def invocation(env):
++    """The ID that systemd gives this start of the unit, in ENV of each
++    command that the start runs (systemd.exec(5))"""
++    value = env.get("INVOCATION_ID", "")
++    if re.fullmatch("[0-9a-f]{32}", value) is None:
++        raise LaunchError("INVOCATION_ID is not the ID of a start of a unit")
++    return value
++
++
++def mark(xid, started, qube):
++    """Mark domain XID, the qube QUBE, as the domain that the start STARTED
++    of the frontend unit serves. Only dom0 may read the mark; the guest
++    could not change it under the permissions of its directory either."""
++    xs = xen.lowlevel.xs.xs()
++    path = MARK.format(xid)
++    xs.write("", path, f"{started} {qube}")
++    xs.set_permissions("", path, [{"dom": 0}])
++
++
++def marked_qube(xid, started):
++    """The qube that the start STARTED of the frontend unit marked domain XID
++    with. None if domain XID does not carry the mark of that start: libxl
++    created it after the domain that the start served, or a later start
++    marked it. The mark stays: libxl removes it with the domain."""
++    value = xen.lowlevel.xs.xs().read("", MARK.format(xid))
++    if value is None:
++        return None
++    marked, _, qube = value.decode("ascii", "replace").partition(" ")
++    if marked != started:
++        return None
++    return qube
++
++
++def running_uuid(xid):
++    """The UUID that Xen has for domain XID, None without that domain"""
++    try:
++        return domain_uuid(xid)
++    except LaunchError:
++        return None
++
++
++def frontend_stopped(xid, env):
++    """Destroy domain XID if the frontend ran, did not end by itself, and
++    the domain is still the qube and carries the mark of this start of the
++    unit. ENV says how the frontend ended (systemd.exec(5)): its own ways out
++    are EXIT_CODE "exited" with EXIT_STATUS 0 or 1, and status 3 says that
++    it could not stop serving the domain. Without EXIT_CODE and MAINPID, the
++    frontend never ran: ExecStartPre= failed, or the start was stopped
++    before ExecStart=. Changes nothing but that destroy. Says what it
++    decided on stderr, for the journal."""
++    code, status = env.get("EXIT_CODE"), env.get("EXIT_STATUS")
++    unit = f"qubes-virtgpu-launch: xen-vhost-frontend@{xid}"
++    if code is None and "MAINPID" not in env:
++        print(f"{unit} never ran: nothing to do", file=sys.stderr)
++        return
++    started = invocation(env)
++    if code is None:
++        ended = "still runs after SIGKILL"
++    else:
++        ended = f"ended ({code} {status})"
++    if code == "exited" and status in ("0", "1"):
++        print(f"{unit} {ended} by itself: nothing to do", file=sys.stderr)
++        return
++    # The UUID first: libxl removes the mark with the domain, so a domain
++    # that replaced the one that this start served meanwhile has no mark of it
++    running, qube = running_uuid(xid), marked_qube(xid, started)
++    if running is None or qube != running:
++        # Gone, or another domain with that ID: no vCPU waits for this start
++        print(
++            f"{unit} {ended}, but domain {xid} is not the domain that this "
++            "start served: nothing to do",
++            file=sys.stderr,
++        )
++        return
++    print(
++        f"{unit} {ended} without stopping to serve domain {xid}, which "
++        "would hang at its next access to the device: destroying domain "
++        f"{xid}, the qube {qube}",
++        file=sys.stderr,
++    )
++    xen.lowlevel.xc.xc().domain_destroy(xid)
++
++
+ def main(argv):
+     """Exit status: 0 stored or removed, 1 refused or failed, 2 usage"""
+-    if len(argv) != 3 or argv[1] not in (*DEVICES, "xenstore-stopped"):
++    stopped = ("xenstore-stopped", "frontend-stopped")
++    if len(argv) != 3 or argv[1] not in (*DEVICES, *stopped):
+         print(__doc__.splitlines()[2], file=sys.stderr)
+         return 2
+     try:
+@@ -220,6 +323,10 @@ def main(argv):
+         if argv[1] == "xenstore-stopped":
+             remove_filter_socket(xid)
+             return 0
++        if argv[1] == "frontend-stopped":
++            frontend_stopped(xid, os.environ)
++            return 0
++        started = invocation(os.environ) if argv[1] == "frontend" else None
+         qube = recorded_uuid(xid)
+         fds = open_devices(argv[1], xid)
+         try:
+@@ -237,7 +344,15 @@ def main(argv):
+         finally:
+             for _, fd in fds:
+                 os.close(fd)
+-    except (LaunchError, OSError, xen.lowlevel.xc.Error) as err:
++        if started:
++            # Last: a start that failed leaves no mark
++            mark(xid, started, qube)
++    except (
++        LaunchError,
++        OSError,
++        xen.lowlevel.xc.Error,
++        xen.lowlevel.xs.Error,
++    ) as err:
+         print(f"qubes-virtgpu-launch: {err}", file=sys.stderr)
+         return 1
+     return 0
+diff --git a/test_qubes_virtgpu_launch.py b/test_qubes_virtgpu_launch.py
+index 7231720..a2177db 100644
+--- a/test_qubes_virtgpu_launch.py
++++ b/test_qubes_virtgpu_launch.py
+@@ -26,10 +26,15 @@ import pytest
+ 
+ UUID = "7db78950-c467-4863-94d1-af59806384ea"
+ OTHER_UUID = "f2c3d7b4-5d9e-4c8f-8a61-0c2f8e9b7a13"
++#: $INVOCATION_ID of a start of the frontend unit, and of a later one
++INVOCATION = "0123456789abcdef0123456789abcdef"
++OTHER_INVOCATION = "fedcba9876543210fedcba9876543210"
++#: The XenStore node that marks the domain that a start of the unit serves
++MARK = "/local/domain/{}/qubes-virtgpu-frontend"
+ 
+ 
+-class Xc:  # pylint: disable=too-few-public-methods
+-    """Test double of xen.lowlevel.xc.xc, of the one method that the launcher
++class Xc:
++    """Test double of xen.lowlevel.xc.xc, of the methods that the launcher
+     calls: the domains are in ``domains``"""
+ 
+     domains = []
+@@ -40,20 +45,69 @@ class Xc:  # pylint: disable=too-few-public-methods
+         found = [d for d in self.domains if d["domid"] >= first_dom]
+         return found[:max_doms]
+ 
++    def domain_destroy(self, dom):
++        self.calls.append(("domain_destroy", dom))
++
+ 
+ class XcError(RuntimeError):
+     """Test double of xen.lowlevel.xc.Error"""
+ 
+ 
++class XsError(RuntimeError):
++    """Test double of xen.lowlevel.xs.Error"""
++
++
++class Xs:
++    """Test double of xen.lowlevel.xs.xs, of the methods that the launcher
++    calls: ``nodes`` maps a path to its value and permissions"""
++
++    nodes = {}
++    fail = None  # the errno of every call, if set
++
++    def __init__(self):
++        if self.fail:
++            raise XsError(self.fail, os.strerror(self.fail))
++
++    def read(self, transaction, path):
++        assert transaction == ""
++        node = self.nodes.get(path)
++        return None if node is None else node[0]
++
++    def write(self, transaction, path, value):
++        assert transaction == ""
++        # A new node gets its parent's permissions: under /local/domain/XID
++        # the domain may read it.
++        xid = int(path.split("/")[3])
++        inherited = [{"dom": 0}, {"dom": xid, "read": True}]
++        self.nodes[path] = [value.encode("ascii"), inherited]
++
++    def rm(self, transaction, path):
++        assert transaction == ""
++        for node in list(self.nodes):
++            if node == path or node.startswith(path + "/"):
++                del self.nodes[node]
++
++    def set_permissions(self, transaction, path, perms):
++        assert transaction == ""
++        self.nodes[path][1] = perms
++
++
+ def _fake_xen():
+     """Install the test double of dom0's Xen Python bindings"""
+     xen = types.ModuleType("xen")
+     lowlevel = types.ModuleType("xen.lowlevel")
+     xc = types.ModuleType("xen.lowlevel.xc")
+     xc.xc, xc.Error = Xc, XcError
+-    xen.lowlevel, lowlevel.xc = lowlevel, xc
++    xs = types.ModuleType("xen.lowlevel.xs")
++    xs.xs, xs.Error = Xs, XsError
++    xen.lowlevel, lowlevel.xc, lowlevel.xs = lowlevel, xc, xs
+     sys.modules.update(
+-        {"xen": xen, "xen.lowlevel": lowlevel, "xen.lowlevel.xc": xc}
++        {
++            "xen": xen,
++            "xen.lowlevel": lowlevel,
++            "xen.lowlevel.xc": xc,
++            "xen.lowlevel.xs": xs,
++        }
+     )
+ 
+ 
+@@ -122,6 +176,12 @@ class Host:  # pylint: disable=too-many-instance-attributes
+         monkeypatch.setattr(launch.fcntl, "ioctl", fake_ioctl)
+         monkeypatch.setattr(Xc, "domains", [])
+         monkeypatch.setattr(Xc, "calls", self.events)
++        monkeypatch.setattr(Xs, "nodes", {})
++        monkeypatch.setattr(Xs, "fail", None)
++        # As systemd runs the launcher for a start of a unit
++        monkeypatch.setenv("INVOCATION_ID", INVOCATION)
++        for name in ("EXIT_CODE", "EXIT_STATUS", "MAINPID"):
++            monkeypatch.delenv(name, raising=False)
+         self.records = tmp_path / "qubes-virtio-gpu"
+         self.records.mkdir()
+         monkeypatch.setattr(launch, "INSTANCE_DIR", str(self.records))
+@@ -145,6 +205,20 @@ class Host:  # pylint: disable=too-many-instance-attributes
+                 key=lambda d: d["domid"],
+             )
+ 
++    @staticmethod
++    def mark(xid, started=INVOCATION, qube=UUID):
++        """The mark that the start STARTED of the frontend unit left on
++        domain XID"""
++        value = f"{started} {qube}".encode()
++        Xs.nodes[MARK.format(xid)] = [value, [{"dom": 0}]]
++
++    @staticmethod
++    def libxl_wipes(xid):
++        """What libxl does to the XenStore directory of domain XID when it
++        destroys the domain, and when it creates one with that ID
++        (libxl_domain.c:1605, libxl_create.c:892)"""
++        Xs().rm("", f"/local/domain/{xid}")
++
+     def filter(self, xid=42):
+         """Test double of the XenStore filter of XID: a listening socket"""
+         (self.filter_dir / str(xid)).mkdir(parents=True)
+@@ -410,3 +484,207 @@ def test_identity_checked_after_the_restrictions(host, kind):
+ def test_usage(host, argv):
+     assert launch.main(argv) == 2
+     assert host.opened == {}
++
++
++def frontend_stopped(monkeypatch, code, status, xid="42"):
++    """Run frontend-stopped as ExecStopPost= after the frontend ended with
++    EXIT_CODE CODE and EXIT_STATUS STATUS"""
++    monkeypatch.setenv("EXIT_CODE", code)
++    monkeypatch.setenv("EXIT_STATUS", status)
++    return launch.main(["launch", "frontend-stopped", xid])
++
++
++def destroyed(host):
++    return [e[1] for e in host.events if e[0] == "domain_destroy"]
++
++
++def test_only_a_frontend_start_that_succeeded_marks_the_domain(
++    host, monkeypatch
++):
++    host.filter()
++    host.qube(42)
++    # The descriptors cannot be stored: no mark
++    monkeypatch.delenv("NOTIFY_SOCKET")
++    assert launch.main(["launch", "frontend", "42"]) == 1
++    assert MARK.format(42) not in Xs.nodes
++    monkeypatch.setenv("NOTIFY_SOCKET", host.notify.getsockname())
++    assert launch.main(["launch", "frontend", "42"]) == 0
++    assert Xs.nodes[MARK.format(42)] == [
++        f"{INVOCATION} {UUID}".encode(),
++        [{"dom": 0}],
++    ]
++
++
++def test_frontend_refused_without_an_invocation_id(host, monkeypatch):
++    host.filter()
++    host.qube(42)
++    monkeypatch.delenv("INVOCATION_ID")
++    assert launch.main(["launch", "frontend", "42"]) == 1
++    assert not host.stored()
++    assert host.all_closed()
++
++
++def test_frontend_refused_when_xenstore_fails(host, monkeypatch):
++    host.filter()
++    host.qube(42)
++    monkeypatch.setattr(Xs, "fail", errno.EACCES)
++    assert launch.main(["launch", "frontend", "42"]) == 1
++
++
++@pytest.mark.parametrize(
++    "code, status",
++    [
++        ("killed", "KILL"),
++        ("killed", "TERM"),
++        ("dumped", "SEGV"),
++        ("exited", "101"),
++        ("exited", "3"),
++    ],
++)
++def test_frontend_stopped_destroys_its_domain_after_an_end_not_its_own(
++    host, monkeypatch, code, status
++):
++    # TERM: a frontend that did not take the signal; 101: a Rust panic; 3: a
++    # frontend that could not stop serving the domain
++    host.qube(42)
++    host.mark(42)
++    assert frontend_stopped(monkeypatch, code, status) == 0
++    assert destroyed(host) == [42]
++    # The hook changes nothing else: libxl removes the mark with the domain
++    assert MARK.format(42) in Xs.nodes
++
++
++@pytest.mark.parametrize("status", ["0", "1"])
++def test_frontend_stopped_keeps_the_qube_when_the_frontend_ended_itself(
++    host, monkeypatch, status
++):
++    host.qube(42)
++    host.mark(42)
++    assert frontend_stopped(monkeypatch, "exited", status) == 0
++    assert destroyed(host) == []
++    assert MARK.format(42) in Xs.nodes
++
++
++@pytest.mark.parametrize("case", ["same qube, same ID", "later start"])
++def test_frontend_stopped_spares_a_domain_that_this_start_did_not_serve(
++    host, monkeypatch, case
++):
++    # This start served domain 42, the qube UUID. libxl destroyed that domain
++    # and created another one of the same qube with the same ID, which is
++    # starting or running, while qubesd kept its record after a failed stop
++    # (qubes/ext/virtio_gpu.py on_domain_spawn). Or a later start of the unit
++    # marked the domain.
++    host.qube(42)
++    host.mark(42)
++    host.libxl_wipes(42)
++    if case == "later start":
++        host.mark(42, started=OTHER_INVOCATION)
++    assert frontend_stopped(monkeypatch, "killed", "KILL") == 0
++    assert destroyed(host) == []
++    if case == "later start":
++        assert MARK.format(42) in Xs.nodes
++
++
++def test_frontend_stopped_spares_a_domain_that_replaced_its_own_meanwhile(
++    host, monkeypatch
++):
++    # libxl destroys the domain that this start served, and creates another
++    # one of the same qube with that ID, as a toolstack that reuses IDs at
++    # once could, while the hook runs: right after the first of its reads, of
++    # the domain's UUID and of the mark. The new domain has the same UUID.
++    host.qube(42)
++    host.mark(42)
++    reads = []
++
++    def then_replaced(read):
++        def first_read(*args):
++            value = read(*args)
++            reads.append(read.__name__)
++            if len(reads) == 1:
++                host.libxl_wipes(42)
++            return value
++
++        return first_read
++
++    monkeypatch.setattr(
++        Xc, "domain_getinfo", then_replaced(Xc.domain_getinfo)
++    )
++    monkeypatch.setattr(Xs, "read", then_replaced(Xs.read))
++    assert frontend_stopped(monkeypatch, "killed", "KILL") == 0
++    assert destroyed(host) == []
++    assert reads == ["domain_getinfo", "read"]
++
++
++def test_frontend_stopped_needs_no_record(host, monkeypatch):
++    # qubesd's record is gone, or the unit's namespace has none: the mark
++    # alone says which domain this start served
++    host.qube(42, recorded=None)
++    host.mark(42)
++    assert frontend_stopped(monkeypatch, "killed", "KILL") == 0
++    assert destroyed(host) == [42]
++
++
++@pytest.mark.parametrize(
++    "running, dying", [(OTHER_UUID, False), (UUID, True), (None, False)]
++)
++def test_frontend_stopped_spares_what_is_not_the_running_qube(
++    host, monkeypatch, running, dying
++):
++    # Another qube's domain with the ID under a stale mark, a domain that
++    # dies already, and no domain
++    host.qube(42, running=running, dying=dying)
++    host.mark(42)
++    assert frontend_stopped(monkeypatch, "killed", "KILL") == 0
++    assert destroyed(host) == []
++
++
++def test_frontend_stopped_does_nothing_when_the_frontend_never_ran(
++    host, monkeypatch
++):
++    # ExecStartPre= succeeded, then the start was stopped before ExecStart=:
++    # systemd sets neither EXIT_CODE nor MAINPID
++    host.qube(42)
++    host.mark(42)
++    assert launch.main(["launch", "frontend-stopped", "42"]) == 0
++    assert destroyed(host) == []
++    assert MARK.format(42) in Xs.nodes
++
++
++def test_frontend_stopped_destroys_when_the_frontend_outlived_sigkill(
++    host, monkeypatch
++):
++    # The stop timed out after SIGKILL: no EXIT_CODE, and MAINPID still set
++    host.qube(42)
++    host.mark(42)
++    monkeypatch.setenv("MAINPID", "4242")
++    assert launch.main(["launch", "frontend-stopped", "42"]) == 0
++    assert destroyed(host) == [42]
++    assert MARK.format(42) in Xs.nodes
++
++
++def test_frontend_stopped_spares_the_qube_when_xenstore_fails(
++    host, monkeypatch
++):
++    host.qube(42)
++    host.mark(42)
++    monkeypatch.setattr(Xs, "fail", errno.EACCES)
++    assert frontend_stopped(monkeypatch, "killed", "KILL") == 1
++    assert destroyed(host) == []
++
++
++def test_frontend_stopped_reports_a_failed_destroy(host, monkeypatch):
++    host.qube(42)
++    host.mark(42)
++
++    def fail(self, dom):
++        raise XcError("permission denied")
++
++    monkeypatch.setattr(Xc, "domain_destroy", fail)
++    assert frontend_stopped(monkeypatch, "killed", "KILL") == 1
++
++
++@pytest.mark.parametrize("arg", ["0", "../42", "32752"])
++def test_frontend_stopped_refuses_what_is_no_domain_id(host, monkeypatch, arg):
++    host.qube(42)
++    assert frontend_stopped(monkeypatch, "killed", "KILL", xid=arg) == 1
++    assert destroyed(host) == []
+diff --git a/xen-vhost-frontend@.service b/xen-vhost-frontend@.service
+index 8e252c5..691f570 100644
+--- a/xen-vhost-frontend@.service
++++ b/xen-vhost-frontend@.service
+@@ -22,12 +22,13 @@ Type=notify
+ # As root: check that domain %i is the qube that qubesd started this
+ # instance for, open privcmd, evtchn and gntdev, restrict each to domain %i,
+ # connect to the XenStore filter of domain %i, and store all four for the
+-# frontend. Like every process of the unit, the launcher runs in its cgroup
+-# and mount namespace: hence DeviceAllow= of these devices and of the
++# frontend. Last, it marks domain %i in XenStore as the domain that this
++# start serves. Like every process of the unit, the launcher runs in its
++# cgroup and mount namespace: hence DeviceAllow= of these devices, of the
+ # hypercall buffer device, which xen.lowlevel.xc opens for the domain
+-# check, and the notification socket and qubesd's record bound into the
+-# private /run. The
+-# filter's socket is in no sandbox: the launcher connects to it from the
++# check, and of xenbus, through which xen.lowlevel.xs reaches XenStore, and
++# the notification socket and qubesd's record bound into the private /run.
++# The filter's socket is in no sandbox: the launcher connects to it from the
+ # mount namespace of the service manager.
+ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend %i
+ # --userspace-queue-notify: the frontend takes the guest's queue
+@@ -39,6 +40,15 @@ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend %i
+ # CONFIG_XEN_VIRTIO and CONFIG_XEN_PRIVCMD_EVENTFD, the kernel's ioeventfds
+ # could take over and save that round-trip.
+ ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i --userspace-queue-notify
++# As root, after the frontend stopped for any reason. The frontend stops
++# serving domain %i before it ends by itself, also at SIGTERM. One that was
++# killed or crashed may have left its IOREQ server behind, and a vCPU of the
++# domain that accesses the device would then wait for an answer forever: the
++# launcher destroys the domain instead, if it still carries the mark of this
++# start and is the qube, and says in the journal what it decided. It needs
++# none of the paths bound below, which may be gone by then: the server unit
++# removes its socket directory when it stops, and qubesd its record.
++ExecStopPost=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend-stopped %i
+ TimeoutStartSec=30
+ TimeoutStopSec=10
+ Restart=no
+@@ -56,8 +66,8 @@ User=xen-vhost-frontend-%i
+ # directory of domain %i
+ SupplementaryGroups=qubes-virtgpu
+ TemporaryFileSystem=/run
+-BindPaths=/run/qubes-virtgpu/%i
+-BindReadOnlyPaths=/run/systemd/notify /run/qubes-virtio-gpu/%i
++BindPaths=-/run/qubes-virtgpu/%i
++BindReadOnlyPaths=/run/systemd/notify -/run/qubes-virtio-gpu/%i
+ 
+ CapabilityBoundingSet=
+ AmbientCapabilities=
+@@ -75,6 +85,7 @@ DeviceAllow=/dev/xen/privcmd rw
+ DeviceAllow=/dev/xen/evtchn rw
+ DeviceAllow=/dev/xen/gntdev rw
+ DeviceAllow=/dev/xen/hypercall rw
++DeviceAllow=/dev/xen/xenbus rw
+ ProtectSystem=strict
+ ProtectHome=yes
+ PrivateTmp=yes
+-- 
+2.43.0
+

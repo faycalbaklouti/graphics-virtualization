@@ -1,0 +1,787 @@
+From c70ad220038915899456a238a659112efd0e3c78 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:44:29 +0000
+Subject: [PATCH 45/46] guest: Answer what vCPUs wait for before the IOREQ
+ server goes away
+
+Xen does not answer for an IOREQ server that goes away: a vCPU that sent
+it a request waits until the request is answered, also after the server
+is destroyed. XenGuest::exit() only stopped the serving thread, and the
+end of the process destroyed nothing.
+
+Stop serving a guest in this order (stop_serving()):
+
+1. disable the server, which Xen does with the domain paused: no vCPU
+   sends it a request after that, and Xen answers an access to the
+   device itself, a read with all ones;
+2. stop the serving thread;
+3. answer each request that a vCPU still waits for the same way, and
+   wake the vCPU; wake again each vCPU that was sent an answer that it
+   has not taken, since the serving thread may have failed to wake it;
+4. wait, for at most one second, until each vCPU took its answer: Xen's
+   wait_for_io() reads it from the server's slot, and a vCPU whose
+   server is destroyed before then reads 0;
+5. destroy the server, or, if a vCPU does not run in time, as in a
+   paused domain, leave it to Xen, which keeps the answer for the vCPU
+   and destroys the server with the domain. Until then, the server
+   takes one of the domain's eight IOREQ server slots.
+
+A step that fails, other than for a domain that is gone, makes
+exit_guest() return false, so that the caller can report it. A thread
+that panicked while it held one of the locks does not stop the release.
+A second call waits for the first one and returns what it returned; a
+first call that panicked failed.
+
+stop_serving() takes the server, the event channels and the request
+page through small traits, so that its order is tested with test
+doubles.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs   |   2 +-
+ src/frontend.rs |   6 +-
+ src/guest.rs    | 617 +++++++++++++++++++++++++++++++++++++++++++++++-
+ src/mmio.rs     |   4 +-
+ src/xdm.rs      |   6 +
+ 5 files changed, 620 insertions(+), 15 deletions(-)
+
+diff --git a/src/device.rs b/src/device.rs
+index b14b420..b27fb13 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -175,7 +175,7 @@ impl Platform for XenPlatform {
+         XenGuest::new(fe_domid, &self.files)
+     }
+ 
+-    fn exit_guest(&self, guest: &XenGuest) {
++    fn exit_guest(&self, guest: &XenGuest) -> bool {
+         guest.exit()
+     }
+ 
+diff --git a/src/frontend.rs b/src/frontend.rs
+index 1e1667c..1dd5eae 100644
+--- a/src/frontend.rs
++++ b/src/frontend.rs
+@@ -27,7 +27,8 @@ pub trait Platform: Send + Sync + 'static {
+     /// Sets up what the devices of domain `fe_domid` share, such as its ioreq server.
+     fn new_guest(&self, fe_domid: u16) -> Result<Arc<Self::Guest>>;
+     /// Stops serving a guest whose last device is gone.
+-    fn exit_guest(&self, guest: &Self::Guest);
++    /// Returns whether that worked, so that no vCPU of the guest waits for this process.
++    fn exit_guest(&self, guest: &Self::Guest) -> bool;
+     /// Sets up the part of a device that does not need the guest, such as lending into its
+     /// shared memory window and the connection to its backend. Dropping it undoes that.
+     fn host_side(&self, guest: &Arc<Self::Guest>, config: &DeviceConfig) -> Result<Self::Host>;
+@@ -289,8 +290,9 @@ pub mod tests {
+             Ok(Arc::new(fe_domid))
+         }
+ 
+-        fn exit_guest(&self, guest: &u16) {
++        fn exit_guest(&self, guest: &u16) -> bool {
+             self.0.note(format!("guest {} gone", guest));
++            true
+         }
+ 
+         fn host_side(&self, _: &Arc<u16>, config: &DeviceConfig) -> Result<FakeHost> {
+diff --git a/src/guest.rs b/src/guest.rs
+index dc4ebd3..163880d 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -6,14 +6,15 @@
+ use std::{
+     fs::File,
+     os::unix::io::AsRawFd,
+-    sync::{atomic::fence, atomic::Ordering, Arc, Mutex},
+-    thread::{Builder, JoinHandle},
++    sync::{atomic::fence, atomic::Ordering, Arc, Mutex, MutexGuard, PoisonError},
++    thread::{self, Builder, JoinHandle},
++    time::{Duration, Instant},
+ };
+ 
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+ use xen_bindings::bindings::{
+-    ioreq, IOREQ_TYPE_COPY, IOREQ_TYPE_INVALIDATE, STATE_IOREQ_INPROCESS, STATE_IOREQ_READY,
+-    STATE_IORESP_READY,
++    ioreq, IOREQ_READ, IOREQ_TYPE_COPY, IOREQ_TYPE_INVALIDATE, STATE_IOREQ_INPROCESS,
++    STATE_IOREQ_READY, STATE_IORESP_READY,
+ };
+ 
+ use super::{
+@@ -82,7 +83,7 @@ pub struct XenGuest {
+     pub gntdev: File,
+     pub fe_domid: u16,
+     devices: Mutex<GuestDevices>,
+-    handle: Mutex<Option<JoinHandle<()>>>,
++    handle: Mutex<Serving>,
+     exit: EventFd,
+ }
+ 
+@@ -113,7 +114,8 @@ impl XenGuest {
+             gntdev: files.gntdev().map_err(Error::XenIoctlError)?,
+             fe_domid,
+             devices: Mutex::new(GuestDevices::default()),
+-            handle: Mutex::new(None),
++            // Nothing to stop until setup_events() starts the serving thread
++            handle: Mutex::new(Serving::Stopped(true)),
+             exit: EventFd::new(EFD_NONBLOCK).unwrap(),
+         });
+ 
+@@ -174,7 +176,7 @@ impl XenGuest {
+         let epoll = XenEpoll::new(vec![efd, xfd])?;
+         let guest = self.clone();
+ 
+-        *self.handle.lock().unwrap() = Some(
++        *self.handle.lock().unwrap() = Serving::By(
+             Builder::new()
+                 .name(format!("guest {}", self.fe_domid))
+                 .spawn(move || {
+@@ -193,12 +195,241 @@ impl XenGuest {
+         Ok(())
+     }
+ 
+-    pub fn exit(&self) {
+-        self.exit.write(1).unwrap();
+-        if let Some(handle) = self.handle.lock().unwrap().take() {
+-            handle.join().unwrap();
++    /// Stops serving the guest, so that none of its vCPUs waits for this process any more (see
++    /// stop_serving()). Returns whether that worked.
++    pub fn exit(&self) -> bool {
++        stop_serving(
++            self.fe_domid,
++            &self.handle,
++            || self.exit.write(1).unwrap(),
++            &self.xdm,
++            &self.xec,
++            &self.xfm,
++            PATIENCE,
++        )
++    }
++}
++
++/// How long stop_serving() waits for the vCPUs to take the answers that they were sent. A vCPU
++/// that runs takes its answer at once.
++const PATIENCE: Duration = Duration::from_secs(1);
++
++/// Locks `mutex` also after a thread panicked while it held the lock: a guest must still stop
++/// being served then, since a vCPU that waits for this process otherwise never runs again.
++pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
++    mutex.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++/// The IOREQ server of a guest, as stop_serving() uses it: XenDeviceModel, or a test double.
++pub(crate) trait IoreqServer {
++    fn vcpus(&self) -> u32;
++    /// Makes Xen send the server no more requests: Xen answers the accesses itself.
++    fn disable(&self) -> Result<()>;
++    fn destroy(&mut self) -> Result<()>;
++    /// Leaves the server to Xen, which destroys it with the domain.
++    fn leave(&mut self);
++}
++
++/// The event channels between the guest's vCPUs and this process: XenEventChannel, or a test
++/// double.
++pub(crate) trait IoreqEvents {
++    /// The port of each vCPU, in order.
++    fn ports(&self) -> &[u32];
++    fn notify(&self, port: u32) -> Result<()>;
++}
++
++/// The page with the request slot of each vCPU of the guest: XenForeignMemory, or a test double.
++pub(crate) trait IoreqPage {
++    fn ioreq(&mut self, vcpu: u32) -> Result<&mut ioreq>;
++}
++
++impl IoreqServer for XenDeviceModel {
++    fn vcpus(&self) -> u32 {
++        XenDeviceModel::vcpus(self)
++    }
++
++    fn disable(&self) -> Result<()> {
++        self.set_ioreq_server_state(0)
++    }
++
++    fn destroy(&mut self) -> Result<()> {
++        self.destroy_ioreq_server()
++    }
++
++    fn leave(&mut self) {
++        self.leave_ioreq_server()
++    }
++}
++
++impl IoreqEvents for XenEventChannel {
++    fn ports(&self) -> &[u32] {
++        XenEventChannel::ports(self)
++    }
++
++    fn notify(&self, port: u32) -> Result<()> {
++        XenEventChannel::notify(self, port)
++    }
++}
++
++impl IoreqPage for XenForeignMemory {
++    fn ioreq(&mut self, vcpu: u32) -> Result<&mut ioreq> {
++        XenForeignMemory::ioreq(self, vcpu)
++    }
++}
++
++/// Whether a guest is served (see stop_serving()).
++pub(crate) enum Serving {
++    /// By this thread.
++    By(JoinHandle<()>),
++    /// No more, or not yet: whether stopping to serve the guest worked.
++    Stopped(bool),
++}
++
++/// Stops serving a guest, so that none of its vCPUs waits for this process any more. Returns
++/// whether that worked; it fails only for another reason than the domain being gone already.
++///
++/// Xen does not answer for an IOREQ server that goes away: a vCPU that sent it a request waits
++/// until the request is answered, also after the server is destroyed. So the server is disabled
++/// first, which Xen does with the domain paused: no vCPU sends it a request after that, and Xen
++/// answers an access to the device itself, a read with all ones. Then `stop_thread` makes the
++/// thread in `serving`, which serves the guest, end, and the requests that vCPUs still wait for
++/// are answered the same way. The server is destroyed only once each vCPU took its answer, for
++/// which Xen's wait_for_io() needs the server: a vCPU whose server is destroyed before then reads
++/// 0. A vCPU that does not run within `patience`, as in a paused domain, takes it later: the
++/// server is then left to Xen, which keeps the answers and destroys the server with the domain.
++///
++/// A thread that panicked while it held one of the locks does not stop this. A second call
++/// waits for the first one and returns what it returned; a first call that panicked failed.
++pub(crate) fn stop_serving(
++    domid: u16,
++    serving: &Mutex<Serving>,
++    stop_thread: impl FnOnce(),
++    server: &Mutex<impl IoreqServer>,
++    events: &Mutex<impl IoreqEvents>,
++    page: &Mutex<impl IoreqPage>,
++    patience: Duration,
++) -> bool {
++    let mut serving = lock(serving);
++    // Failed until this call ends, for a second call after a first one that panicked
++    let thread = match std::mem::replace(&mut *serving, Serving::Stopped(false)) {
++        Serving::By(thread) => thread,
++        stopped @ Serving::Stopped(released) => {
++            *serving = stopped;
++            return released;
++        }
++    };
++    let disabled = lock(server).disable();
++    stop_thread();
++    // A thread that panicked serves nothing more either.
++    let _ = thread.join();
++    let mut released = !failed(domid, "disable the IOREQ server", &disabled);
++    let vcpus = lock(server).vcpus();
++    released &= answer_waiting(domid, vcpus, &*lock(events), &mut *lock(page));
++    if answers_taken(vcpus, &mut *lock(page), patience) {
++        let destroyed = lock(server).destroy();
++        released &= !failed(domid, "destroy the IOREQ server", &destroyed);
++    } else {
++        println!(
++            "Left the IOREQ server of domain {} to Xen: a vCPU did not take its answer",
++            domid
++        );
++        lock(server).leave();
++    }
++    *serving = Serving::Stopped(released);
++    released
++}
++
++/// Answers each request that a vCPU of the guest still waits for as an access to nothing, and
++/// wakes the vCPU. A vCPU that was sent an answer that it has not taken is woken again: the
++/// serving thread may have failed to wake it. Returns whether each one could be read and woken.
++fn answer_waiting(
++    domid: u16,
++    vcpus: u32,
++    events: &impl IoreqEvents,
++    page: &mut impl IoreqPage,
++) -> bool {
++    let mut released = true;
++    for (cpu, &port) in (0..vcpus).zip(events.ports()) {
++        let ioreq = match page.ioreq(cpu) {
++            Ok(ioreq) => ioreq,
++            Err(e) => {
++                released &= !failed(domid, "read a request", &Err(e));
++                continue;
++            }
++        };
++        if answer_unclaimed(ioreq) {
++            println!(
++                "Answered the request that vCPU {} of domain {} waited for",
++                cpu, domid
++            );
++        } else if ioreq.state() == STATE_IORESP_READY as u8 {
++            println!(
++                "Woke vCPU {} of domain {} again for the answer that it was sent",
++                cpu, domid
++            );
++        } else {
++            continue;
+         }
++        released &= !failed(domid, "wake a vCPU", &events.notify(port));
+     }
++    released
++}
++
++/// Waits until each vCPU of the guest took the answer that it was sent, for at most `patience`.
++/// Xen's wait_for_io() sets the request slot to STATE_IOREQ_NONE as the vCPU takes it. Returns
++/// whether they all did.
++fn answers_taken(vcpus: u32, page: &mut impl IoreqPage, patience: Duration) -> bool {
++    let deadline = Instant::now() + patience;
++    loop {
++        // Memory barrier: the vCPUs change the slots
++        fence(Ordering::SeqCst);
++        let untaken = (0..vcpus).any(
++            |cpu| matches!(page.ioreq(cpu), Ok(ioreq) if ioreq.state() == STATE_IORESP_READY as u8),
++        );
++        if !untaken {
++            return true;
++        }
++        if Instant::now() >= deadline {
++            return false;
++        }
++        thread::sleep(Duration::from_millis(1));
++    }
++}
++
++/// Whether `res` of a step of stop_serving() failed for another reason than the domain or its
++/// IOREQ server being gone already, as after the toolstack destroyed the domain. Says so.
++fn failed(domid: u16, what: &str, res: &Result<()>) -> bool {
++    match res {
++        Ok(()) => false,
++        Err(Error::XenIoctlError(e)) if gone(e) => false,
++        Err(e) => {
++            println!("Failed to {} of domain {}: {}", what, domid, e);
++            true
++        }
++    }
++}
++
++/// Answers a request that a vCPU waits for as Xen answers an access that no IOREQ server claims:
++/// a read gets all ones, and a write does nothing. A read into guest memory is answered without
++/// filling it. Returns whether the vCPU waited, so that it is to be woken.
++pub(crate) fn answer_unclaimed(ioreq: &mut ioreq) -> bool {
++    let state = ioreq.state() as u32;
++    if state != STATE_IOREQ_READY && state != STATE_IOREQ_INPROCESS {
++        return false;
++    }
++    serve(ioreq, |ioreq| {
++        if ioreq.dir() as u32 == IOREQ_READ && ioreq.data_is_ptr() == 0 {
++            ioreq.data = u64::MAX;
++        }
++        Ok(())
++    });
++    true
++}
++
++/// Whether an ioctl failed because the domain or its IOREQ server is gone already, as after the
++/// toolstack destroyed the domain.
++fn gone(e: &std::io::Error) -> bool {
++    matches!(e.raw_os_error(), Some(libc::ESRCH) | Some(libc::ENOENT))
+ }
+ 
+ #[cfg(test)]
+@@ -216,4 +447,368 @@ mod tests {
+         serve(&mut req, |_| Err(Error::InvalidQueue(0)));
+         assert_eq!(req.state(), STATE_IORESP_READY as u8);
+     }
++
++    /// An MMIO request in `state`, a read or a write of `data`.
++    fn request(state: u32, read: bool, data: u64) -> ioreq {
++        // SAFETY: ioreq is a plain C structure, for which all zeroes is a valid value.
++        let mut req: ioreq = unsafe { std::mem::zeroed() };
++        req.type_ = IOREQ_TYPE_COPY as u8;
++        req.set_dir(if read { IOREQ_READ } else { 0 } as u8);
++        req.set_state(state as u8);
++        req.data = data;
++        req
++    }
++
++    #[test]
++    fn a_waiting_read_is_answered_with_all_ones() {
++        for state in [STATE_IOREQ_READY, STATE_IOREQ_INPROCESS] {
++            let mut req = request(state, true, 0x7472_6976);
++            assert!(answer_unclaimed(&mut req), "state {}", state);
++            assert_eq!(req.state(), STATE_IORESP_READY as u8);
++            assert_eq!(req.data, u64::MAX);
++        }
++    }
++
++    #[test]
++    fn a_waiting_write_is_answered_and_its_value_left_alone() {
++        let mut req = request(STATE_IOREQ_READY, false, 0x4);
++        assert!(answer_unclaimed(&mut req));
++        assert_eq!(req.state(), STATE_IORESP_READY as u8);
++        assert_eq!(req.data, 0x4);
++    }
++
++    #[test]
++    fn a_read_into_guest_memory_is_answered_without_a_value() {
++        let mut req = request(STATE_IOREQ_READY, true, 0x1000);
++        req.set_data_is_ptr(1);
++        assert!(answer_unclaimed(&mut req));
++        assert_eq!(req.state(), STATE_IORESP_READY as u8);
++        assert_eq!(req.data, 0x1000);
++    }
++
++    #[test]
++    fn a_request_that_no_vcpu_waits_for_is_left_alone() {
++        // STATE_IOREQ_NONE is 0: no request; a response not yet taken stays as it is.
++        for state in [0, STATE_IORESP_READY] {
++            let mut req = request(state, true, 0x5);
++            assert!(!answer_unclaimed(&mut req), "state {}", state);
++            assert_eq!(req.state(), state as u8);
++            assert_eq!(req.data, 0x5);
++        }
++    }
++
++    /// What stop_serving() did to the test doubles, in order.
++    #[derive(Clone, Default)]
++    struct Log(Arc<Mutex<Vec<String>>>);
++
++    impl Log {
++        fn note(&self, line: String) {
++            self.0.lock().unwrap().push(line);
++        }
++
++        fn lines(&self) -> Vec<String> {
++            self.0.lock().unwrap().clone()
++        }
++    }
++
++    /// The result of a step of a test double that fails with `errno`, if set.
++    fn outcome(errno: Option<i32>) -> Result<()> {
++        match errno {
++            Some(errno) => Err(Error::XenIoctlError(std::io::Error::from_raw_os_error(
++                errno,
++            ))),
++            None => Ok(()),
++        }
++    }
++
++    /// TEST DOUBLE of the IOREQ server of a guest with two vCPUs: no Xen takes part. A step
++    /// fails with the errno set for it.
++    #[derive(Default)]
++    struct FakeServer {
++        log: Log,
++        disable_fails: Option<i32>,
++        destroy_fails: Option<i32>,
++    }
++
++    impl IoreqServer for FakeServer {
++        fn vcpus(&self) -> u32 {
++            2
++        }
++
++        fn disable(&self) -> Result<()> {
++            self.log.note("disable".to_string());
++            outcome(self.disable_fails)
++        }
++
++        fn destroy(&mut self) -> Result<()> {
++            self.log.note("destroy".to_string());
++            outcome(self.destroy_fails)
++        }
++
++        fn leave(&mut self) {
++            self.log.note("leave".to_string());
++        }
++    }
++
++    /// TEST DOUBLE of the event channels of the two vCPUs, ports 7 and 8.
++    #[derive(Default)]
++    struct FakeEvents {
++        log: Log,
++        notify_fails: Option<i32>,
++    }
++
++    impl IoreqEvents for FakeEvents {
++        fn ports(&self) -> &[u32] {
++            &[7, 8]
++        }
++
++        fn notify(&self, port: u32) -> Result<()> {
++            self.log.note(format!("notify {}", port));
++            outcome(self.notify_fails)
++        }
++    }
++
++    /// TEST DOUBLE of the request page and of the two vCPUs: vCPU 0 waits for a read of its
++    /// device, vCPU 1 sent nothing. A vCPU takes an answer as Xen's wait_for_io() does, by
++    /// setting its slot to STATE_IOREQ_NONE (0): after its slot was read `takes_after` times with
++    /// the answer in it, or never with None. The vCPU in `lost_wake` was sent an answer whose
++    /// wake did not reach it: it counts no read until its port (7 + vCPU) was notified. The slot
++    /// of a vCPU in `unreadable` cannot be read.
++    struct FakeVcpus {
++        log: Log,
++        slots: [ioreq; 2],
++        takes_after: Option<usize>,
++        reads: [usize; 2],
++        lost_wake: Option<u32>,
++        unreadable: Option<u32>,
++    }
++
++    impl IoreqPage for FakeVcpus {
++        fn ioreq(&mut self, vcpu: u32) -> Result<&mut ioreq> {
++            if self.unreadable == Some(vcpu) {
++                return Err(Error::XenForeignMemoryFailure);
++            }
++            let cpu = vcpu as usize;
++            let asleep = self.lost_wake == Some(vcpu)
++                && !self.log.lines().contains(&format!("notify {}", 7 + vcpu));
++            let slot = &mut self.slots[cpu];
++            if slot.state() == STATE_IORESP_READY as u8 && !asleep {
++                self.reads[cpu] += 1;
++                if matches!(self.takes_after, Some(n) if self.reads[cpu] > n) {
++                    slot.set_state(0);
++                    self.log.note(format!("vCPU {} took {:#x}", cpu, slot.data));
++                }
++            }
++            Ok(slot)
++        }
++    }
++
++    /// The parts of a guest that stop_serving() takes, with a serving thread that ended already.
++    struct Guest {
++        log: Log,
++        serving: Mutex<Serving>,
++        server: Mutex<FakeServer>,
++        events: Mutex<FakeEvents>,
++        page: Mutex<FakeVcpus>,
++    }
++
++    impl Guest {
++        fn new(takes_after: Option<usize>) -> Self {
++            let log = Log::default();
++            Self {
++                serving: Mutex::new(Serving::By(thread::spawn(|| {}))),
++                server: Mutex::new(FakeServer {
++                    log: log.clone(),
++                    ..Default::default()
++                }),
++                events: Mutex::new(FakeEvents {
++                    log: log.clone(),
++                    ..Default::default()
++                }),
++                page: Mutex::new(FakeVcpus {
++                    log: log.clone(),
++                    slots: [
++                        request(STATE_IOREQ_READY, true, 0x7472_6976),
++                        request(0, false, 0),
++                    ],
++                    takes_after,
++                    reads: [0; 2],
++                    lost_wake: None,
++                    unreadable: None,
++                }),
++                log,
++            }
++        }
++
++        fn stop_serving(&self, patience: Duration) -> bool {
++            stop_serving(
++                5,
++                &self.serving,
++                || self.log.note("stop the serving thread".to_string()),
++                &self.server,
++                &self.events,
++                &self.page,
++                patience,
++            )
++        }
++    }
++
++    /// What stopping to serve a Guest does when nothing fails and vCPU 0 takes its answer.
++    const RELEASED: [&str; 5] = [
++        "disable",
++        "stop the serving thread",
++        "notify 7",
++        "vCPU 0 took 0xffffffffffffffff",
++        "destroy",
++    ];
++
++    #[test]
++    fn a_waiting_vcpu_is_answered_after_the_disable_and_takes_it_before_the_destroy() {
++        let guest = Guest::new(Some(2));
++        assert!(guest.stop_serving(PATIENCE));
++        assert_eq!(guest.log.lines(), RELEASED);
++        // A second call does nothing.
++        assert!(guest.stop_serving(PATIENCE));
++        assert_eq!(guest.log.lines(), RELEASED);
++    }
++
++    #[test]
++    fn a_vcpu_that_does_not_take_its_answer_leaves_the_server_to_xen() {
++        let guest = Guest::new(None);
++        assert!(guest.stop_serving(Duration::from_millis(20)));
++        assert_eq!(
++            guest.log.lines(),
++            ["disable", "stop the serving thread", "notify 7", "leave"]
++        );
++        let page = lock(&guest.page);
++        assert_eq!(page.slots[0].state(), STATE_IORESP_READY as u8);
++        assert_eq!(page.slots[0].data, u64::MAX);
++    }
++
++    #[test]
++    fn a_step_that_fails_makes_the_release_fail_and_the_others_are_still_done() {
++        for step in ["disable", "notify", "destroy", "read"] {
++            for (errno, released) in [
++                (libc::EIO, false),
++                (libc::ESRCH, true),
++                (libc::ENOENT, true),
++            ] {
++                let guest = Guest::new(Some(0));
++                match step {
++                    "disable" => lock(&guest.server).disable_fails = Some(errno),
++                    "notify" => lock(&guest.events).notify_fails = Some(errno),
++                    "destroy" => lock(&guest.server).destroy_fails = Some(errno),
++                    // Not an ioctl: never a domain that is gone
++                    _ if errno != libc::EIO => continue,
++                    _ => lock(&guest.page).unreadable = Some(1),
++                }
++                let what = format!("{} errno {}", step, errno);
++                assert_eq!(guest.stop_serving(PATIENCE), released, "{}", what);
++                assert_eq!(guest.log.lines(), RELEASED, "{}", what);
++            }
++        }
++    }
++
++    #[test]
++    fn a_lock_that_a_panicking_thread_held_does_not_stop_the_release() {
++        fn poison(guest: &Guest, which: usize) {
++            thread::scope(|s| {
++                let panicked = s.spawn(|| match which {
++                    0 => {
++                        let _held = guest.serving.lock();
++                        panic!("while holding the serving thread");
++                    }
++                    1 => {
++                        let _held = guest.server.lock();
++                        panic!("while holding the IOREQ server");
++                    }
++                    2 => {
++                        let _held = guest.events.lock();
++                        panic!("while holding the event channels");
++                    }
++                    _ => {
++                        let _held = guest.page.lock();
++                        panic!("while holding the request page");
++                    }
++                });
++                assert!(panicked.join().is_err());
++            });
++        }
++        for which in 0..4 {
++            let guest = Guest::new(Some(0));
++            poison(&guest, which);
++            assert!(guest.stop_serving(PATIENCE), "lock {}", which);
++            assert_eq!(guest.log.lines(), RELEASED, "lock {}", which);
++        }
++    }
++
++    #[test]
++    fn a_second_call_waits_for_the_first_and_returns_what_it_returned() {
++        // As exit_guests() calls it for a guest whose last device went away meanwhile
++        let guest = Guest::new(Some(0));
++        lock(&guest.server).disable_fails = Some(libc::EIO);
++        assert!(!guest.stop_serving(PATIENCE));
++        for _ in 0..2 {
++            assert!(!guest.stop_serving(PATIENCE));
++        }
++        assert_eq!(guest.log.lines(), RELEASED);
++    }
++
++    #[test]
++    fn a_call_that_panicked_leaves_the_release_failed() {
++        let guest = Guest::new(Some(0));
++        thread::scope(|s| {
++            let panicked = s.spawn(|| {
++                stop_serving(
++                    5,
++                    &guest.serving,
++                    || panic!("while stopping the serving thread"),
++                    &guest.server,
++                    &guest.events,
++                    &guest.page,
++                    PATIENCE,
++                )
++            });
++            assert!(panicked.join().is_err());
++        });
++        assert!(!guest.stop_serving(PATIENCE));
++    }
++
++    /// Makes the serving thread have answered vCPU 0 of `guest` with 0x1234, without the wake
++    /// reaching the vCPU, as when io_event() failed after the answer.
++    fn lose_the_wake(guest: &Guest) {
++        let mut page = lock(&guest.page);
++        page.slots[0] = request(STATE_IORESP_READY, true, 0x1234);
++        page.lost_wake = Some(0);
++    }
++
++    #[test]
++    fn a_vcpu_whose_wake_was_lost_is_woken_again_and_takes_its_answer() {
++        let guest = Guest::new(Some(2));
++        lose_the_wake(&guest);
++        assert!(guest.stop_serving(PATIENCE));
++        assert_eq!(
++            guest.log.lines(),
++            [
++                "disable",
++                "stop the serving thread",
++                "notify 7",
++                "vCPU 0 took 0x1234",
++                "destroy"
++            ]
++        );
++    }
++
++    #[test]
++    fn a_vcpu_that_cannot_be_woken_again_makes_the_release_fail() {
++        // Not woken, the vCPU does not take its answer either.
++        let guest = Guest::new(None);
++        lose_the_wake(&guest);
++        lock(&guest.events).notify_fails = Some(libc::EIO);
++        assert!(!guest.stop_serving(Duration::from_millis(20)));
++        assert_eq!(
++            guest.log.lines(),
++            ["disable", "stop the serving thread", "notify 7", "leave"]
++        );
++    }
+ }
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 013ff75..4d97a8e 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -2251,7 +2251,9 @@ mod tests {
+             Ok(Arc::new(fe_domid))
+         }
+ 
+-        fn exit_guest(&self, _: &u16) {}
++        fn exit_guest(&self, _: &u16) -> bool {
++            true
++        }
+ 
+         fn host_side(&self, _: &Arc<u16>, _: &DeviceConfig) -> Result<TestDevice> {
+             Ok(TestDevice::new(&self.gpu, Some(&self.lending)))
+diff --git a/src/xdm.rs b/src/xdm.rs
+index b41c155..218c56b 100644
+--- a/src/xdm.rs
++++ b/src/xdm.rs
+@@ -68,6 +68,12 @@ impl XenDeviceModel {
+         }
+     }
+ 
++    /// Leaves the IOREQ server to Xen, which destroys it with the domain: neither
++    /// destroy_ioreq_server() nor dropping this destroys it any more.
++    pub fn leave_ioreq_server(&mut self) {
++        self.id = None;
++    }
++
+     pub fn set_ioreq_server_state(&self, enabled: i32) -> Result<()> {
+         // A server that is gone is disabled already.
+         if self.id.is_none() && enabled == 0 {
+-- 
+2.43.0
+

@@ -1,0 +1,140 @@
+From e41ac82756044a235489d4b1cb113c16a6d783ae Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 09:44:29 +0000
+Subject: [PATCH 44/46] xdm: Return an error for an IOREQ server that is gone
+
+ioserver_id() unwrapped the ID of the IOREQ server, which
+destroy_ioreq_server() takes. A device thread that maps or unmaps its
+range after the guest stopped being served, as while the process ends,
+then panicked.
+
+Return ENOENT instead, as Xen does for a server that it does not have:
+mapping a range then fails the setup of the device. Disabling a server
+that is gone, or unmapping a range from it, has nothing to do and
+succeeds.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/guest.rs |  2 +-
+ src/xdm.rs   | 52 ++++++++++++++++++++++++++++++++++++++++++++++------
+ 2 files changed, 47 insertions(+), 7 deletions(-)
+
+diff --git a/src/guest.rs b/src/guest.rs
+index e63adbe..dc4ebd3 100644
+--- a/src/guest.rs
++++ b/src/guest.rs
+@@ -100,7 +100,7 @@ impl XenGuest {
+         xdm.create_ioreq_server()?;
+ 
+         let mut xfm = XenForeignMemory::new(files.privcmd().map_err(Error::XenIoctlError)?);
+-        xfm.map_resource(fe_domid, xdm.ioserver_id())?;
++        xfm.map_resource(fe_domid, xdm.ioserver_id()?)?;
+         xdm.set_ioreq_server_state(1)?;
+ 
+         let mut xec = XenEventChannel::new(files.event_channel().map_err(Error::XenIoctlError)?);
+diff --git a/src/xdm.rs b/src/xdm.rs
+index 560f373..b41c155 100644
+--- a/src/xdm.rs
++++ b/src/xdm.rs
+@@ -3,6 +3,8 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
++use std::io;
++
+ use vmm_sys_util::eventfd::EventFd;
+ 
+ use super::{Error, Result};
+@@ -35,8 +37,11 @@ impl XenDeviceModel {
+         Ok(xdm)
+     }
+ 
+-    pub fn ioserver_id(&self) -> u16 {
+-        self.id.unwrap()
++    /// The ID of the IOREQ server: ENOENT once it is destroyed or left to Xen, as after the guest
++    /// stopped being served, so that a device that is set up late fails, not the process.
++    pub fn ioserver_id(&self) -> Result<u16> {
++        self.id
++            .ok_or_else(|| Error::XenIoctlError(io::Error::from_raw_os_error(libc::ENOENT)))
+     }
+ 
+     pub fn vcpus(&self) -> u32 {
+@@ -53,7 +58,7 @@ impl XenDeviceModel {
+         Ok(())
+     }
+ 
+-    fn destroy_ioreq_server(&mut self) -> Result<()> {
++    pub fn destroy_ioreq_server(&mut self) -> Result<()> {
+         if let Some(id) = self.id.take() {
+             self.xdmh
+                 .destroy_ioreq_server(self.domid, id)
+@@ -64,8 +69,12 @@ impl XenDeviceModel {
+     }
+ 
+     pub fn set_ioreq_server_state(&self, enabled: i32) -> Result<()> {
++        // A server that is gone is disabled already.
++        if self.id.is_none() && enabled == 0 {
++            return Ok(());
++        }
+         self.xdmh
+-            .set_ioreq_server_state(self.domid, self.ioserver_id(), enabled)
++            .set_ioreq_server_state(self.domid, self.ioserver_id()?, enabled)
+             .map_err(Error::XenIoctlError)
+     }
+ 
+@@ -73,15 +82,19 @@ impl XenDeviceModel {
+         let end = start + size - 1;
+ 
+         self.xdmh
+-            .map_io_range_to_ioreq_server(self.domid, self.ioserver_id(), 1, start, end)
++            .map_io_range_to_ioreq_server(self.domid, self.ioserver_id()?, 1, start, end)
+             .map_err(Error::XenIoctlError)
+     }
+ 
+     pub fn ummap_io_range_from_ioreq_server(&self, start: u64, size: u64) -> Result<()> {
++        // A server that is gone claims no range.
++        let Some(id) = self.id else {
++            return Ok(());
++        };
+         let end = start + size - 1;
+ 
+         self.xdmh
+-            .unmap_io_range_from_ioreq_server(self.domid, self.ioserver_id(), 1, start, end)
++            .unmap_io_range_from_ioreq_server(self.domid, id, 1, start, end)
+             .map_err(Error::XenIoctlError)
+     }
+ 
+@@ -125,3 +138,30 @@ impl Drop for XenDeviceModel {
+         self.destroy_ioreq_server().ok();
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs::File;
++
++    #[test]
++    fn a_device_set_up_after_the_server_is_gone_fails_and_the_rest_has_nothing_to_undo() {
++        // No call may reach the handle: an ioctl on /dev/null fails.
++        let mut xdm = XenDeviceModel {
++            xdmh: XenDeviceModelHandle::from_file(File::open("/dev/null").unwrap()),
++            id: None,
++            domid: 5,
++            vcpus: 1,
++        };
++        assert!(matches!(
++            xdm.map_io_range_to_ioreq_server(0x200_0000, 0x200),
++            Err(Error::XenIoctlError(e)) if e.raw_os_error() == Some(libc::ENOENT)
++        ));
++        assert!(xdm.set_ioreq_server_state(1).is_err());
++        assert!(xdm
++            .ummap_io_range_from_ioreq_server(0x200_0000, 0x200)
++            .is_ok());
++        assert!(xdm.set_ioreq_server_state(0).is_ok());
++        assert!(xdm.destroy_ioreq_server().is_ok());
++    }
++}
+-- 
+2.43.0
+

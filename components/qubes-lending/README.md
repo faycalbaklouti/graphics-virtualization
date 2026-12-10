@@ -6,6 +6,8 @@ This component replaces the extension of [components/gpu-lifecycle](../gpu-lifec
 
 The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every check with its command line, newest round first. The patches are in [`patches/`](patches/) (round 3's in `receipt.tar.xz: patches-round3/`), the units, launcher and filter in [`units/`](units/) (round 3's in `receipt.tar.xz: build/r3/units/`), the scripts and the systemd harness in `receipt.tar.xz: build/`, and the files that the round-4 results cite in [`evidence/r4/`](evidence/r4/).
 
+The [frontend lifecycle fix](#the-frontend-lifecycle-fix-units-patch-0001) adds one patch to round 5's units, [`patches/units/0001`](patches/units/0001-Destroy-a-domain-whose-GPU-frontend-was-killed-or-cr.patch): the frontend unit destroys its qube when the frontend ended without stopping to serve it. `units/` holds round 5's files; apply the patch with `patch -p1 -d units`.
+
 ## What it does
 
 - **Opt-in, per qube, bound to its UUID** (core-admin patch [`0001`](patches/core-admin/0001-templates-add-a-virtio-GPU-to-a-PVH-qube-that-opts-i.patch)). A PVH qube gets a virtio GPU with blob resources in its libvirt XML only when its own feature `virtio-gpu` is `native:<uuid>`, with the qube's own UUID in lowercase. Disposables and clones copy the features of the qube they are made from, so a copied value names another qube and selects nothing. Only dom0 sets or removes the feature, through the Admin API. A qube without the feature gets nothing new.
@@ -22,8 +24,27 @@ The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every check with its comma
 | libvirt 10.5.0 | [`libvirt-10.5.0-3/`](patches/libvirt-10.5.0-3/): the same two, `0003` refuses the GVT-g settings |
 | qubes-core-libvirt, main (12.8.0-2) | [`qubes-core-libvirt-main/`](patches/qubes-core-libvirt-main/): the same two, `0003` RPM requirement |
 | qubes-core-libvirt, v10.5.0-3 | [`qubes-core-libvirt-v10.5.0-3/`](patches/qubes-core-libvirt-v10.5.0-3/): the same three, `0004` RPM requirement |
+| round 5's `units/` | [`units/`](patches/units/): `0001` destroys a qube whose GPU frontend was killed or crashed (the frontend lifecycle fix) |
 
-Patch sums: [`patches/SHA256SUMS`](patches/SHA256SUMS), 14 patches; unit sums: [`units/SHA256SUMS`](units/SHA256SUMS), 9 files.
+Patch sums: [`patches/SHA256SUMS`](patches/SHA256SUMS), 15 patches; unit sums: [`units/SHA256SUMS`](units/SHA256SUMS), 9 files.
+
+## The frontend lifecycle fix: units patch 0001
+
+Stopping or killing a running qube's GPU frontend hung the qube ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). The fix has two halves: the frontend stops serving its guests before it ends ([transport-lending, frontend 0044-0046](../transport-lending/README.md#the-frontend-lifecycle-fix-frontend-0044-0046-and-the-units-patch)), and this units patch handles the ends where the frontend cannot do that.
+
+- The launcher marks the domain that this start of the frontend unit serves: it writes the unit's `INVOCATION_ID` and the qube's UUID to `/local/domain/<xid>/qubes-virtgpu-frontend`, which only dom0 may read. libxl removes that directory when it destroys a domain and when it creates one with that ID.
+- The frontend unit runs `qubes-virtgpu-launch frontend-stopped` as `ExecStopPost=+`. After an end with status 0 or 1, the frontend stopped serving by itself, and the hook leaves the qube alone. After any other end (SIGKILL, a crash, a stop timeout, status 3), it destroys the marked domain and says why in the journal. It reads the domain's UUID before the mark, changes nothing in XenStore, and does nothing when the frontend never ran.
+- The units' `/run` bind mounts are now optional, so the hook's namespace setup no longer fails when the server unit removed its socket directory first. A `.gitignore` keeps `__pycache__/` out of the units.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Launcher tests, round-3 units | 81 passed; XenStore filter tests 381 passed | [`units-test-r3.log`](evidence/frontend-death/units-test-r3.log), [`units-xenstore-test-r3.log`](evidence/frontend-death/units-xenstore-test-r3.log) |
+| The round-3 launcher tests against round 2's launcher | exactly the 9 cases of review finding NF4 fail; 72 pass | [`units-test-r2-newtests.log`](evidence/frontend-death/units-test-r2-newtests.log) |
+| One-line mutants of the launcher, rounds 2 and 3 | 11 of 11 killed, each by a named test | [`RESULTS-units.txt`](evidence/frontend-death/RESULTS-units.txt) |
+| The patch | text only (0 binary hunks); it applies with `git am` and with GNU `patch -p1` and gives the lane's tree; its base equals `units/` without `SHA256SUMS` | [`patch-replay.log`](../transport-lending/evidence/frontend-death/patch-replay.log), [`source-pins.txt`](evidence/frontend-death/source-pins.txt) |
+| The killed, crashed and stuck cases in nested Xen | the hook destroyed the domain after SIGKILL, after an exit 3 and after a stop timeout | [transport-lending, "The frontend lifecycle fix"](../transport-lending/README.md#the-frontend-lifecycle-fix-frontend-0044-0046-and-the-units-patch) |
+
+Reviews: Gemini, direct route, round 1 REJECT, round 2 ACCEPT-WITH-FIXES, round 3 ACCEPT with no findings; Fable incomplete. The table is in [transport-lending](../transport-lending/README.md#the-frontend-lifecycle-fix-frontend-0044-0046-and-the-units-patch).
 
 ## Round 5: what changed
 
@@ -100,6 +121,7 @@ Earlier rounds' results, the libvirt builds and tests of round 2 included, are i
 ## What this does not show
 
 - Everything ran against test doubles: the filter talked to socket pairs and to a xenstored test double, qubesd to a systemctl test double, and the units ran under systemd 256 in a container with Xen test doubles.
+- The units patch of the frontend lifecycle fix ran in nested Xen inside KVM on an Intel build host, with guests that `xl` created and the units started in qubesd's order by the test bed, not by qubesd. It has not run on bare-metal Qubes.
 - Round 5's units did not run in dom0. Their test ran in a KVM VM with Fedora 41's kernel 6.11.4, not dom0's 7.3.7, with STAND-IN `/dev/xen` nodes and test doubles for `xc` and the restricting ioctls. On the bare-metal candidate, the same five lines and the flag ran only as runtime drop-ins over the packaged units, which are older than round 5, in diagnostic runs (DIAGNOSTIC, NOT EVIDENCE). No RPM was built from round 5's units.
 - That `--userspace-queue-notify` delivers queue notifications comes from those diagnostic runs, in which `render-check --native` passed in an opted-in qube. Round 5's harness checks only that the unit passes the flag.
 - None of round 4's results ran on Xen or in Qubes. In round 4's tests the filter never met a real `/dev/xen/xenbus` or xenstored, and qubesd never handled a real domain. The packaged extension, units, launcher and filter ran on the bare-metal candidate only in the diagnostic runs.
@@ -131,7 +153,7 @@ The filter avoids both. It keeps at most one request of the frontend outstanding
 
 ## Known issues
 
-- **Stopping or killing a running qube's GPU frontend hangs the qube.** The frontend unit binds the other two units, so a stop or a failure of any of the three stops the frontend. On the bare-metal candidate, stopping the frontend hung every running qube it was tried on, and only `qvm-kill` recovered ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). A fix is under review; [transport-lending, "Known issues"](../transport-lending/README.md#known-issues), item 8, has the details.
+- **The frontend lifecycle fix has run only in nested Xen.** Stopping or killing a running qube's GPU frontend hung the qube on the bare-metal candidate ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). Units patch `0001` and frontend 0044-0046 end that hang in nested Xen on an Intel build host ([above](#the-frontend-lifecycle-fix-units-patch-0001)); they have not run on bare-metal Qubes. [transport-lending, "Known issues"](../transport-lending/README.md#known-issues), item 8, lists what stays open.
 - **`qvm-start` reports success when the GPU pipeline failed.** In diag2 on the bare-metal candidate, the frontend failed device setup 3.7 s after the qube was unpaused, and systemd stopped the three units; `qvm-start` exited 0, and the qube kept running without a GPU ([diag2](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). The extension's checks end when the units are ready, before the guest uses the device, so a later failure is not reported to `qvm-start`.
 - **`MemoryMax=` and `LimitNOFILE=` are still not set.** Transport round 8 asks the server's unit for both: a `MemoryMax=` bounds the renderer's own allocations, and with the default limit of 1024 open files a guest gets about 500 shareable host blobs ([transport-lending, "Known issues"](../transport-lending/README.md#known-issues), item 4). The units here set neither.
 
@@ -165,10 +187,13 @@ Read 2026-12-09 in the lane's checkouts (`receipt.tar.xz: evidence/source-pins.t
 | qubes-core-libvirt | main at `7f449469129cf52cea946e9bde23bd582232e9fd` ("version 12.8.0-2", 2026-11-26); `v10.5.0-3` at `6075db6be6e742790b767891ac7233937d904a87` ("version 10.5.0-3", 2026-04-29) |
 | Frontend whose requests the filter's tests replay | xen-vhost-frontend transport round 4, `57a04f4ddb50f1b4aaddbe91ebd37243526bdb40` (not published in this pass) |
 | Units, round 5 | not committed by the round-5 lane; its [`units/SHA256SUMS`](units/SHA256SUMS) has SHA-256 `e0b78f5bb2f8687b0c99064dbd84b605390f42bd7e82fb44d58c6483e210878f` (read 2026-12-10) |
+| Units patch `0001` (frontend lifecycle fix) | `ab863c7b342c024ef9fe8750273b19e9c7dcc448` on `a04f8a9003c43e22014d189417d0ee86a47f1318` (round 5's `units/` without `SHA256SUMS`), branch `lending-r3` in the lifecycle lane's units clone, not pushed ([`source-pins.txt`](evidence/frontend-death/source-pins.txt), read 2026-12-10) |
 
 ## Receipt
 
 [`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. Round 5's records are under `r5/`: the round-5 lane's handoff, its harness and mutants, the logs that `evidence/r5/` does not hold, and `r5/NOT-IN-RECEIPT.txt`, which lists the files published elsewhere or left out. Round 4's units are under `units-round4/`. For rounds 1 to 4 it holds the lane's handoff (`HANDOFF.md`); round 3's patches (`patches-round3/`); the build and test scripts, the systemd harness and round 3's units (`build/`); the reviews; and the other records of rounds 2 to 4, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+
+The frontend lifecycle fix's records, the units patch's included, are in [transport-lending's receipt](../transport-lending/README.md#receipt), under `frontend-death/`.
 
 ```sh
 sha256sum -c SHA256SUMS
