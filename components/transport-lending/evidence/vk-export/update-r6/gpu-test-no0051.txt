@@ -1,0 +1,12 @@
+# 2026-12-10T08:04:10Z
+# command: bash /srv/qubes-lab/runs/lending.QfgOPc8i/r43-repo/bin/adhoc/update-r6/gpu-tests.sh run no0051 --locked --features xen --no-fail-fast -- --include-ignored
+rustc 1.100.1 (20ddd0171 2026-11-25)
+tree ff6eb709f7746b8eb4660368d689f84d96f0ff4f
+$ cargo test --locked --features xen --no-fail-fast -- --include-ignored
+exit 101
+SUMMARY no0051 suites=9 passed=131 failed=1 ignored=0
+FAILING test a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu ... FAILED
+dmabuf-lines 1
+thread 'a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu' (255711) panicked at vhost-device-gpu/tests/vhost_user.rs:1896:5:
+[2026-12-10T08:04:21Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [1|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+# exit status 101

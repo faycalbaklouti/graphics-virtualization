@@ -62,7 +62,7 @@ for f in /mesa/*.rpm; do
 done
 releases=$(for f in /mesa/*.rpm; do rpm -qp --qf '%{VERSION}-%{RELEASE}\n' "$f"; done | sort -u)
 echo "version-release of every binary RPM: $releases"
-[ "$releases" = 26.2.8-1.fc44.amdvirtio1 ] || fail "mixed or unexpected releases"
+[ "$releases" = 26.2.8-1.fc44.amdvirtio2 ] || fail "mixed or unexpected releases"
 [ "$(ls /mesa/*.rpm | wc -l)" -eq 13 ] || fail "expected the 13 binary subpackages of Fedora's spec"
 
 echo "== AMD driver files in the two driver packages"

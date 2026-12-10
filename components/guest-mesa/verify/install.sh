@@ -20,7 +20,7 @@ dnf -y install ./*.rpm
 echo "== installed Mesa packages"
 rpm -qa 'mesa-*' --qf '%{NEVRA}\n' | sort | tee /tmp/installed
 all=$(wc -l < /tmp/installed)
-ours=$(grep -c '\.amdvirtio1\.' /tmp/installed || true)
+ours=$(grep -c '\.amdvirtio2\.' /tmp/installed || true)
 echo "$ours of $all installed mesa-* packages are rebuilt ones; mesa/ has $(ls ./*.rpm | wc -l) binary RPMs"
 [ "$all" -eq "$ours" ] && [ "$ours" -eq "$(ls ./*.rpm | wc -l)" ]
 echo "== rpm -V of every installed Mesa package"

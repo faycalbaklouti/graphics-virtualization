@@ -1,0 +1,25 @@
+# 2026-12-10T08:04:26Z
+# command: bash /srv/qubes-lab/runs/lending.QfgOPc8i/r43-repo/bin/adhoc/update-r6/gpu-tests.sh run no0050 --locked --features xen --no-fail-fast -- --include-ignored
+rustc 1.100.1 (20ddd0171 2026-11-25)
+tree d2964a9d6faaa818db5641908c4547f0382a00cd
+$ cargo test --locked --features xen --no-fail-fast -- --include-ignored
+exit 101
+SUMMARY no0050 suites=9 passed=128 failed=4 ignored=0
+FAILING test a_host_blob_is_mapped_only_if_the_guest_created_it_mappable ... FAILED
+FAILING test a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu ... FAILED
+FAILING test a_shareable_host_blob_without_use_mappable_is_not_mapped_on_the_gpu ... FAILED
+FAILING test an_exportable_host_blob_without_flags_is_not_mapped_on_the_gpu ... FAILED
+dmabuf-lines 0
+thread 'a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu' (256600) panicked at vhost-device-gpu/tests/vhost_user.rs:1893:5:
+  left: 4613
+ right: 4352
+thread 'an_exportable_host_blob_without_flags_is_not_mapped_on_the_gpu' (256732) panicked at vhost-device-gpu/tests/vhost_user.rs:1915:5:
+  left: 4613
+ right: 4352
+thread 'a_host_blob_is_mapped_only_if_the_guest_created_it_mappable' (256593) panicked at vhost-device-gpu/tests/vhost_user.rs:1971:9:
+  left: 4608
+ right: 4613
+thread 'a_shareable_host_blob_without_use_mappable_is_not_mapped_on_the_gpu' (256693) panicked at vhost-device-gpu/tests/vhost_user.rs:1922:5:
+  left: 4608
+ right: 4613
+# exit status 101

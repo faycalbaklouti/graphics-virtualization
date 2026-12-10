@@ -49,11 +49,15 @@ The same libraries in the round-3 rebuild ([`evidence/r3/build-ids.txt`](evidenc
 | Mesa main `3e7dee3e6895`, `-Damd-options=virtio` | `radv_amdgpu_bo.c` builds with 0 warnings; the same check gives the same results | [`mesa-main-check.log`](evidence/vk-export/mesa-main-check.log) |
 | RADV rebuild from the patched 26.2.8 tree | `BUILD_RADV_OK`; 0 of the build's 41 warnings come from `radv_amdgpu_bo.c`; the library reports `Mesa 26.2.8 (git-0492928ea8)` | `receipt.tar.xz: vk-export/out-r2/logs/build-radv-26.2.8.log` |
 | The recipe on Fedora's signed SRPM, `rpmbuild -bp` only | the patch applies with `--fuzz=0`, exit 0 | [`recipe-prep.log`](evidence/vk-export/recipe-prep.log) |
+| The recipe's full build: `rpmbuild -ba` with the recipe's own command line, in the Fedora 44 build image with `--network=none` (update r6 of the R4.3 packages) | exit 0; 24 packages of release `amdvirtio2`, the source RPM among them | [`update-r6-mesa-build.txt`](evidence/vk-export/update-r6/update-r6-mesa-build.txt), `receipt.tar.xz: vk-export/update-r6/mesa-r6.sh` |
+| The recipe that update r6 built | its 4 files have the same content as [`recipe/`](recipe/); two scripts have mode 0644 there and 0755 here | [`recipe-equality.txt`](evidence/vk-export/update-r6/recipe-equality.txt) |
 | Exports | `git am` of each patch on a fresh clone of its base gives the round-2 tree; the base's tree differs | [`verify-exports.log`](evidence/vk-export/verify-exports.log) |
 | Round 1 to round 2 | the change that the round-1 review asked for: a demoted buffer stays listed for its whole life | [`mesa-26.2.8-round1-to-round2.diff`](evidence/vk-export/mesa-26.2.8-round1-to-round2.diff), [`mesa-main-round1-to-round2.diff`](evidence/vk-export/mesa-main-round1-to-round2.diff) |
 | On the bare-metal candidate Qubes R4.3.2, round 1's RADV and round 1's server as diagnostic builds | the client created its swapchain, opened its 256x128 window and presented both nonces; the server still logged 5 failed exports (DIAGNOSTIC, NOT EVIDENCE) | [vk and ck3](../../evidence/bare-metal-diagnostics-20261210/README.md) |
 
 **Reviews.** Gemini, direct route (`google/gemini-4-carbon`): round 1 (`st_01a25e68`) gave ACCEPT-WITH-FIXES with 2 MAJOR and 2 MINOR findings, handled in round 2. Round 2 (`st_01a25ee4`) gave ACCEPT-WITH-FIXES with no blocker: 1 MAJOR (the GPU tests, checkpoint 4's live run and `rpmbuild -ba` have not run) and 3 MINOR, which concern the server and rutabaga_gfx ([transport-lending, "Known issues"](../transport-lending/README.md#known-issues)). Copies: [round 1](../transport-lending/evidence/reviews/review-series-vk-export.md), [round 2](../transport-lending/evidence/reviews/review-series-vk-export-r2.md). Fable: incomplete (reviews of this subject were stopped by the provider's safeguards, and they are not retried). The vk-export lane's handoffs are `receipt.tar.xz: vk-export/out/HANDOFF.md` (round 1) and `receipt.tar.xz: vk-export/out-r2/HANDOFF.md` (round 2).
+
+Since that review, update r6 of the R4.3 packages ran `rpmbuild -ba` (above) and the server's GPU tests ([transport-lending](../transport-lending/README.md#the-vulkan-export-fix-server-0050-and-0051-rutabaga_gfx)); checkpoint 4's live run is still open.
 
 ## Results
 
@@ -74,7 +78,7 @@ The release-order verdicts are also rows of the guest round-2 matrix in [`qa/vk-
 
 ## What this does not show
 
-- The Vulkan export fix: no `amdvirtio2` package has been built (`rpmbuild -ba` has not run), signed or installed. [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) still lists the round-3 `amdvirtio1` packages, and the scripts in [`verify/`](verify/) still expect `amdvirtio1`; they have not run on `amdvirtio2`. Round 2's RADV has not run on a GPU: the bare-metal diagnostic runs used round 1's.
+- The Vulkan export fix: update r6 of the R4.3 packages built the `amdvirtio2` packages from this recipe (results above), but none has been installed in a template or run in a qube. [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) still lists the round-3 `amdvirtio1` packages. The scripts in [`verify/`](verify/) now expect `amdvirtio2`; they have not run on the `amdvirtio2` packages. Round 2's RADV has not run on a GPU: the bare-metal diagnostic runs used round 1's.
 - The `amdvirtio1` libraries met a native-context device only in the bare-metal diagnostic runs (DIAGNOSTIC, NOT EVIDENCE): radeonsi drew `render-check`'s image in diag3, and RADV selected the device in diag4 but failed at the swapchain ([records](../../evidence/bare-metal-diagnostics-20261210/README.md)). No acceptance test has used them.
 - The RPMs here are unsigned; whether a Qubes template accepts unsigned local RPMs depends on its dnf configuration.
 - The round-3 RPMs have the same NEVRs as round 1's, so dnf does not replace round 1's packages where they are already installed: such a template needs `dnf reinstall` of the 13 names, or a fresh install. The round-3 RPMs are not yet signed or in the final repository.
@@ -97,6 +101,8 @@ work/run-verify-mesa.sh      # receipt.tar.xz: lane/run-verify-mesa.sh here: bui
 The image build downloads Fedora's source package and checks its signature; `rpmbuild.sh` checks it again, runs offline and prints the spec diff. The two first lines are the commands the lane logged. The build log (26 MB, SHA-256 `56ee025af42392f2c1f21459b4e35c19a32da8bf69b9cf1d32f39e97ae8d96e6`) stays on the build host. `receipt.tar.xz: evidence/receipt.tar.xz` holds the round-1 evidence, including a feature check whose first run had harness defects, and the image build logs.
 
 Round 3 rebuilt the SRPM and the RPMs with `r43-vm/r3/run-mesa-r3.sh` and `rpmbuild-r3.sh` in round 1's Fedora 44 build root, `localhost/lending-guest-mesabuild:f44`, with `--network=none --cpus 6 --memory 12g`, unsigned (`../../qa/vk-nonce-present/receipt.tar.xz: HANDOFF.md`, section "m1: the source RPM that built the shipped Mesa RPMs"). `work/r3/run-m1.sh` ran the provenance check before and after. These scripts are in `receipt.tar.xz: r43-vm/r3/` and `receipt.tar.xz: work/r3/`. The round-3 build log (26 MB) is left out like round 1's; `receipt.tar.xz: LEFT-OUT.txt` gives its SHA-256.
+
+Since the Vulkan export fix, `verify/` here differs from the guest lane's `mesa/verify` in 5 lines: `build-config.sh`, `install.sh` and `release-order.sh` expect `amdvirtio2` instead of `amdvirtio1`.
 
 ## Source pins
 

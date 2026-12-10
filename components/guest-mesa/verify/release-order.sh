@@ -33,9 +33,9 @@ for n in 1 2; do
     fi
 done
 echo "for reference, not checked:"
-vrc=0; out=$(rpmdev-vercmp 26.2.8-1.fc44.amdvirtio1 26.2.8-2.fc44) || vrc=$?
+vrc=0; out=$(rpmdev-vercmp 26.2.8-1.fc44.amdvirtio2 26.2.8-2.fc44) || vrc=$?
 echo "  a rebuild of revision 1 against a stock revision 2: $out (exit $vrc); a newer Fedora build replaces it"
-vrc=0; out=$(rpmdev-vercmp 26.2.8-1.amdvirtio1.fc44 26.2.8-1.fc44) || vrc=$?
-echo "  %autorelease -e amdvirtio1 would give: $out (exit $vrc), below stock, so it is not used"
+vrc=0; out=$(rpmdev-vercmp 26.2.8-1.amdvirtio2.fc44 26.2.8-1.fc44) || vrc=$?
+echo "  %autorelease -e amdvirtio2 would give: $out (exit $vrc), below stock, so it is not used"
 if [ "$rc" -eq 0 ]; then echo "RELEASE_ORDER_PASS"; else echo "RELEASE_ORDER_FAIL"; fi
 exit "$rc"
