@@ -1,0 +1,41 @@
+# publish-9: the dom0 packages of update r8 that carry the lending changes, read from the signed bundle
+# Bundle: virtgpu-lab-inputs-r8-20261210T134002Z.tar, sha256 efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115 (equal to the pinned value), on the second build host.
+# Names and versions from each package's header (an epoch shown as (none) by rpm is written 0):
+$ rpm -qp --nosignature --qf '%{NAME}-%{EPOCH}:%{VERSION}-%{RELEASE}.%{ARCH} source %{SOURCERPM}' <package>
+xen-hypervisor-2001:4.19.6-7.virtgpulab3.fc41.x86_64 source xen-4.19.6-7.virtgpulab3.fc41.src.rpm
+kernel-latest-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64 source kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.src.rpm
+libvirt-daemon-driver-libxl-1000:10.5.0-3.virtgpulab1.fc41.x86_64 source libvirt-10.5.0-3.virtgpulab1.fc41.src.rpm
+qubes-core-dom0-0:4.3.53-1.virtgpulab1.fc41.noarch source qubes-core-dom0-4.3.53-1.virtgpulab1.fc41.src.rpm
+qubes-virtgpu-dom0-0:0^20261210.1319-1.virtgpulab1.fc41.x86_64 source qubes-virtgpu-dom0-0^20261210.1319-1.virtgpulab1.fc41.src.rpm
+
+# libvirt-daemon-driver-libxl and qubes-core-dom0 against the final bundle virtgpu-lab-inputs-final-20261209T225738Z.tar (sha256 f123de85c96d019c2e61ed3aa35f68143c233af69024bbc177c52640243ec816):
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab1.fc41.x86_64.rpm: r8 sha256 66d2a67fd9e9d056550483a620240213eb78907128c664fe332aa9506c7ad0a5, final bundle sha256 66d2a67fd9e9d056550483a620240213eb78907128c664fe332aa9506c7ad0a5: equal
+qubes-core-dom0-4.3.53-1.virtgpulab1.fc41.noarch.rpm: r8 sha256 44b3d46588b3f74c8111c678fea9e6ec058626e5b9b7399ce0b294104be02459, final bundle sha256 44b3d46588b3f74c8111c678fea9e6ec058626e5b9b7399ce0b294104be02459: equal
+
+# The final bundle's userspace packages, quoted from the R4.3 packaging lane's handoff (off-host copy, sha256 848e929210974fb72685f92c9ba6e13dc984ea777b291e9815b936d48c904b01):
+> | Userspace, r43-userspace final run `20261209T220331Z` | `r43-userspace/work/20261209T220331Z/candidates/lane` | 34 binary, 28 debug and 4 source RPMs, by the sha256 of its HANDOFF.md section "Final run" |
+
+# That run's exports (r43-userspace evidence/20261209T220331Z/backports/) against the published qubes-lending series,
+# by code change: the lines from the first 'diff --git' on, without index lines and the signature (tools/cmpseries9.py):
+SAME 0001-templates-add-a-virtio-GPU-to-a-PVH-qube-that-opts-i.patch 0001-templates-add-a-virtio-GPU-to-a-PVH-qube-that-opts-i.patch body-sha256-16 26701c51ea66cedd
+SAME 0002-ext-virtio_gpu-run-the-virtio-GPU-units-of-a-qube-wi.patch 0002-ext-virtio_gpu-run-the-virtio-GPU-units-of-a-qube-wi.patch body-sha256-16 95d32eecfa5d485d
+SAME 0001-libxl-add-a-virtio-GPU-to-PVH-domains.patch 0001-libxl-add-a-virtio-GPU-to-PVH-domains.patch body-sha256-16 59c606d7b28d5a08
+SAME 0002-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch 0002-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch body-sha256-16 724fc476f6e3ec5e
+SAME 0003-libxl-refuse-the-GVT-g-video-settings-for-a-PVH-virt.patch 0003-libxl-refuse-the-GVT-g-video-settings-for-a-PVH-virt.patch body-sha256-16 2e7b8cadc6231bf1
+SAME 0004-rpm-require-a-libxenlight-with-the-PVH-virtio-shared.patch 0004-rpm-require-a-libxenlight-with-the-PVH-virtio-shared.patch body-sha256-16 b7e225a8d04d49b4
+RESULT 6 of 6 pairs have the same code changes
+negative control, the published core-admin 0001 with one added line changed: RESULT 0 of 1 pairs have the same code changes
+
+# Not published: that run's libvirt-patches/0005-libxl-expect-the-GVT-g-test-inputs-of-a-PVH-virtio-G.patch (sha256 6c90b6f8f74249d5a153e3a009ac26106a04ec0d3b27c89d881a78a17dc94c5e), the lane's test-list
+# change for libvirt's own %check (the lane's handoff, "Lane adaptation 41ddccda2cb6").
+
+# qubes-virtgpu-dom0 0^20261210.1319 was built in update r8, after the off-host copy of the build host was taken;
+# its build inputs are recorded only on the build host. What it ships (rpm -qlp, 25 paths), its programs and units:
+/usr/bin/qubes-virtgpu-host
+/usr/bin/xen-vhost-frontend
+/usr/lib/systemd/system/qubes-virtgpu-host@.service
+/usr/lib/systemd/system/qubes-virtgpu-xenstore@.service
+/usr/lib/systemd/system/xen-vhost-frontend@.service
+/usr/libexec/qubes-virtgpu
+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch
+/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore

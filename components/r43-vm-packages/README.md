@@ -25,6 +25,19 @@ Release 1's `%preun` skips the removal guard only when the same version is reins
 - **Workaround** until a fixed package is installed: before an upgrade, opt the qube out with `qvm-prefs --default <qube> kernel`, upgrade, then select the kernel again.
 - **Fix, not built and not tested:** [`0001-Let-an-upgrade-that-keeps-the-kernel-directory-pass-.patch`](0001-Let-an-upgrade-that-keeps-the-kernel-directory-pass-.patch) (commit `14768afb4f0e4b520d013302c399a2336f61ea32`, SHA-256 `c67726f65400a65ba0add51fcb7775e6b898f21232dd841ed6b5d22d4025c2e6`) skips the guard while another installed instance of the package owns the kernel directory. Removal, and an upgrade to a package without that directory, still meet the guard. It belongs in the next rebuild, together with an upgrade test. No package contains it.
 
+<!-- lending-changes:begin -->
+## Lending changes in these packages
+
+Update r8 of the lab packages (bundle `virtgpu-lab-inputs-r8-20261210T134002Z.tar`, SHA-256 `efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115`) ships these guest-side packages. Their names and versions come from the bundle's package headers ([`evidence/lending-changes-r8.txt`](evidence/lending-changes-r8.txt)).
+
+| Package NEVRA | What changed | Published patches (path) | Review record |
+|---|---|---|---|
+| `qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-2.virtgpulab1.fc41.x86_64`, in the bundle's dom0 repository | the guest kernel bundle of the lending rebuild, as an extra VM kernel. Release 2 has release 1's payload and the r43-vm lane's `%preun` fix for the [known problem](#known-problem-release-1-blocks-its-own-upgrade-while-in-use); the R4.3 packaging lane built it and its upgrade tests passed (its handoff, quoted in the record) | [`guest-kernel/`](../guest-kernel/BUILD.md#a-rebuild-for-the-memory-lending-work), [`spec/`](spec/), [the `%preun` fix](0001-Let-an-upgrade-that-keeps-the-kernel-directory-pass-.patch) | [vk-nonce-present, Review](../../qa/vk-nonce-present/README.md#review): the guest rounds 1-3 |
+| `mesa-dri-drivers-0:26.2.8-1.fc44.amdvirtio2.x86_64`, with the other Mesa packages of release `amdvirtio2`, in the template repository | Mesa built with `-Damdgpu-virtio=true` and the RADV patch of the Vulkan export fix | [`guest-mesa/recipe/`](../guest-mesa/recipe/) | [guest-mesa, the Vulkan export fix](../guest-mesa/README.md#the-vulkan-export-fix-release-amdvirtio2) and its reviews; [vk-nonce-present, Review](../../qa/vk-nonce-present/README.md#review): the guest rounds 1-3 |
+
+The dom0 packages of update r8 are in [r43-dom0-packages](../r43-dom0-packages/README.md#lending-changes-in-these-packages). Each linked review table records the Gemini verdicts as written and Fable as incomplete: the Fable review of this subject was stopped by a provider safeguard; not relaunched, not reworded.
+<!-- lending-changes:end -->
+
 ## Results
 
 Every evidence file carries its command line and exit status; [`evidence/checks-summary.txt`](evidence/checks-summary.txt) lists round 1's checks, all PASS.

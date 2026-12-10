@@ -1,0 +1,13 @@
+# publish-9: the guest-side packages of update r8, read from the signed bundle
+# Bundle: virtgpu-lab-inputs-r8-20261210T134002Z.tar, sha256 efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115 (equal to the pinned value), on the second build host.
+# Names and versions from each package's header (an epoch shown as (none) by rpm is written 0):
+$ rpm -qp --nosignature --qf '%{NAME}-%{EPOCH}:%{VERSION}-%{RELEASE}.%{ARCH} source %{SOURCERPM}' <package>
+qubes-virtgpu-vm-kernel-0:7.4.0~rc4^next20261127-2.virtgpulab1.fc41.x86_64 source qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-2.virtgpulab1.fc41.src.rpm
+mesa-dri-drivers-0:26.2.8-1.fc44.amdvirtio2.x86_64 source mesa-26.2.8-1.fc44.amdvirtio2.src.rpm
+
+# Where the bundle holds them (tar -tf, the repository directory after the bundle's top directory):
+dom0-fc41/qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-2.virtgpulab1.fc41.x86_64.rpm
+vm-fc44/mesa-dri-drivers-26.2.8-1.fc44.amdvirtio2.x86_64.rpm
+
+# Release 2 of qubes-virtgpu-vm-kernel, quoted from the R4.3 packaging lane's handoff (off-host copy, sha256 848e929210974fb72685f92c9ba6e13dc984ea777b291e9815b936d48c904b01):
+> - `qubes-virtgpu-vm-kernel` release 2 is built with the r43-vm lane's `%preun` fix, and its payload is byte for byte that of release 1. Its upgrade tests pass:

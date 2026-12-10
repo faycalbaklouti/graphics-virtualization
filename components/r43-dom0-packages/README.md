@@ -13,6 +13,22 @@
 
 **The lab key.** [`RPM-GPG-KEY-virtgpu-lab`](RPM-GPG-KEY-virtgpu-lab) (SHA-256 `eddf45fb1e0bb55cd54830248cf4cb7c75efe97e5d84f41607aa55154067b722`), "Qubes virtio-GPU lab packages <lab@invalid>", RSA 4096, sign-only, fingerprint `483A 4C3E 8D82 CED2 BA2A  33DD E3CA CA4E 34FC B02F` ([`.fingerprint`](RPM-GPG-KEY-virtgpu-lab.fingerprint)). It has no passphrase, by design: any process of the build host's user can sign with it. The private key stays on the build host. Never install this key in a dom0 outside the lab.
 
+<!-- lending-changes:begin -->
+## Lending changes in these packages
+
+The stock rebuilds above carry no patch. Update r8 of the lab packages (bundle `virtgpu-lab-inputs-r8-20261210T134002Z.tar`, SHA-256 `efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115`) ships the dom0 packages below with the lending changes, built with this builder and signed with the same key. Their names and versions come from the bundle's package headers ([`evidence/lending-changes-r8.txt`](evidence/lending-changes-r8.txt)).
+
+| Package NEVRA | What changed | Published patches (path) | Review record |
+|---|---|---|---|
+| `xen-hypervisor-2001:4.19.6-7.virtgpulab3.fc41.x86_64`, with the other packages built from `xen` | Xen memory lending: round 3 ported to 4.19.6, one TLB flush per revoke chunk on AMD's NPT, and the libxl series; built with `CONFIG_TRACEBUFFER=y`, a lab deviation for the acceptance harness's xentrace checks | [`xen-lending/patches/qubes-vmm-xen-r4.3/`](../xen-lending/patches/qubes-vmm-xen-r4.3/) | [xen-lending, R4.3 backport](../xen-lending/README.md#r43-backport): R1 and R2 |
+| `kernel-latest-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64`, with `kernel-latest-modules` and `kernel-latest-devel` | privcmd memory lending (round 4) and gntdev restriction (round 5) | [`privcmd-lending/patches/qubes-linux-kernel-r4.3/`](../privcmd-lending/patches/qubes-linux-kernel-r4.3/) | [privcmd-lending, R4.3 backport](../privcmd-lending/README.md#r43-backport): R3 |
+| `libvirt-daemon-driver-libxl-1000:10.5.0-3.virtgpulab1.fc41.x86_64` | on x86 PVH, a virtio video device with blob resources becomes a libxl virtio GPU with a shared memory window, and the GVT-g settings are refused for it | [`qubes-lending/patches/qubes-core-libvirt-v10.5.0-3/`](../qubes-lending/patches/qubes-core-libvirt-v10.5.0-3/) `0001`-`0004`, the same code changes as the build's; the build also has a test-list patch for libvirt's own `%check`, not published | [qubes-lending, Reviews](../qubes-lending/README.md#reviews) |
+| `qubes-core-dom0-0:4.3.53-1.virtgpulab1.fc41.noarch` | core-admin `0001` (template) and `0002` (lifecycle extension) on `v4.3.53`, without `0003` | [`qubes-lending/patches/core-admin-v4.3.53/`](../qubes-lending/patches/core-admin-v4.3.53/) `0001`-`0002`, the same code changes as the build's | [qubes-lending, Reviews](../qubes-lending/README.md#reviews) |
+| `qubes-virtgpu-dom0-0:0^20261210.1319-1.virtgpulab1.fc41.x86_64` | the GPU server, the frontend and the units that run them for an opted-in qube | [`transport-lending/patches/`](../transport-lending/patches/), [`qubes-lending/units/`](../qubes-lending/units/) and [`qubes-lending/patches/units/`](../qubes-lending/patches/units/); the exact inputs of update r8's build are recorded only on the build host | [transport-lending, Review history](../transport-lending/README.md#review-history-rounds-2-to-8); [qubes-lending, Reviews](../qubes-lending/README.md#reviews) |
+
+`libvirt-daemon-driver-libxl` and `qubes-core-dom0` are byte for byte the final bundle's packages, which the R4.3 userspace lane's run `20261209T220331Z` built. The guest packages of update r8 are in [r43-vm-packages](../r43-vm-packages/README.md#lending-changes-in-these-packages). Each linked review table records the Gemini verdicts as written and Fable as incomplete: the Fable review of this subject was stopped by a provider safeguard; not relaunched, not reworded.
+<!-- lending-changes:end -->
+
 ## Results
 
 Each check writes its command, full output and exit status, and passes only if its own negative controls are rejected ([`evidence/checks-summary.txt`](evidence/checks-summary.txt): 6 of 6 PASS).
