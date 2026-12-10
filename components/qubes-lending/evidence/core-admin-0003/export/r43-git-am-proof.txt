@@ -1,0 +1,59 @@
+== R4.3 backport the way r43-userspace makes it (bin/make-branches, only R= changed)
+r43-userspace-orig = round 1's copy
+12c12
+< R=/srv/qubes-lab/runs/lending.QfgOPc8i L=$R/r43-userspace
+---
+> R=/srv/qubes-lab/runs/lending-swr-default/r2/r43sim L=$R/r43-userspace
+make-branches round 8: exit 0
+qubes-core-admin: lending 895f71d2 = v4.3.53 + 2 patches
+qubes-core-libvirt: lending 41ddccd = v10.5.0-3 + 4 patches
+upstream_commit	backport_commit	conflicts	adaptation
+8caa269f61343542d07f69b449010691d20af079	b119c03e56f5ffea6219a8aa9ddac2bdc29c9951	qubes/tests/vm/dispvm.py	qubes/tests/vm/dispvm.py: kept HEAD and app
+3a14e08d39dd73cfc3f2a1e94e00c4cd0ec526da	895f71d254df498db6662ce18d5ef2009dfb0be8	qubes/tests/__init__.py rpm_spec/core-dom0.spec.in	qubes/tests/__ini
+make-branches round 9: exit 0
+qubes-core-admin: lending a2550f75 = v4.3.53 + 3 patches
+qubes-core-libvirt: lending 41ddccd = v10.5.0-3 + 4 patches
+upstream_commit	backport_commit	conflicts	adaptation
+8caa269f61343542d07f69b449010691d20af079	b119c03e56f5ffea6219a8aa9ddac2bdc29c9951	qubes/tests/vm/dispvm.py	qubes/tests/vm/dispvm.py: kept HEAD and app
+3a14e08d39dd73cfc3f2a1e94e00c4cd0ec526da	895f71d254df498db6662ce18d5ef2009dfb0be8	qubes/tests/__init__.py rpm_spec/core-dom0.spec.in	qubes/tests/__ini
+74937f2bef57ec4d13a4a68aa5f2b3189f9e17c9	a2550f75ee8bbfc262db80cecffc89e7fed22ade	-	none: git am -3 applied it as it is
+round 8 replay HEAD 895f71d2, lane run 20261210T131953Z: 895f71d2
+REPLAY-MATCH round 8
+round 9 backport = round 8 backport + 1 commit
+
+== R4.3 backport, round 1 01e8e3d9f40d8e0e98773260d9700c8cfa9be478 vs round 2 a2550f75ee8bbfc262db80cecffc89e7fed22ade
+same parent 895f71d254df498db6662ce18d5ef2009dfb0be8
+$ diff <(git show 01e8e3d9f40d8e0e98773260d9700c8cfa9be478:qubes/ext/virtio_gpu.py) <(git show HEAD:qubes/ext/virtio_gpu.py)
+# exit status 0 (0: no difference)
+paths whose blob differs between the two commits (ls-tree -r):
+170c170
+< 100644 blob 0f18b1ef8805319e6dde8262a7415640ddedaedb	qubes/tests/ext_virtio_gpu.py
+---
+> 100644 blob c0e561e737186465e3df2c93b645eae06038e685	qubes/tests/ext_virtio_gpu.py
+main round 2 HEAD 74937f2bef57ec4d13a4a68aa5f2b3189f9e17c9: virtio_gpu.py 7b0283285b0d75c2eafca04cad5fd2af239dfcfc, ext_virtio_gpu.py c0e561e737186465e3df2c93b645eae06038e685
+r4.3 round 2 HEAD a2550f75ee8bbfc262db80cecffc89e7fed22ade: virtio_gpu.py 7b0283285b0d75c2eafca04cad5fd2af239dfcfc, ext_virtio_gpu.py c0e561e737186465e3df2c93b645eae06038e685
+
+== R4.3 export and git am proof at v4.3.53
+0001-templates-add-a-virtio-GPU-to-a-PVH-qube-that-opts-i.patch
+0002-ext-virtio_gpu-run-the-virtio-GPU-units-of-a-qube-wi.patch
+0003-ext-virtio_gpu-turn-off-the-software-rendering-defau.patch
+trace-qubes-core-admin.tsv
+r4.3 0001 and 0002 = round 1's
+git am 0001 0002 0003 on v4.3.53: exit 0
+TREE-MATCH r4.3 (a39c734ef3c50cfa8f44d9bbf0bc83094c7bf0f9)
+NEG-CONTROL r4.3: tree without 0003 differs
+git am 0003 on v4.3.53: exit 128
+NEG-CONTROL refused as expected
+main 0003 vs r4.3 0003, differing lines:
+1c1
+< From 74937f2bef57ec4d13a4a68aa5f2b3189f9e17c9 Mon Sep 17 00:00:00 2001
+---
+> From a2550f75ee8bbfc262db80cecffc89e7fed22ade Mon Sep 17 00:00:00 2001
+r4.3 0003, round 1 -> round 2: 50 changed lines (/srv/qubes-lab/runs/lending-swr-default/r2/evidence/export/0003-r4.3-r1-r2.diff)
+files in round 2's r4.3 0003: a/qubes/ext/virtio_gpu.py a/qubes/tests/ext_virtio_gpu.py 
+index lines, round 1 / round 2:
+out/patches/r4.3/0003-ext-virtio_gpu-turn-off-the-software-rendering-defau.patch:index b7ebcf89..7b028328 100644
+out/patches/r4.3/0003-ext-virtio_gpu-turn-off-the-software-rendering-defau.patch:index d6274639..0f18b1ef 100644
+out-r2/patches/r4.3/0003-ext-virtio_gpu-turn-off-the-software-rendering-defau.patch:index b7ebcf89..7b028328 100644
+out-r2/patches/r4.3/0003-ext-virtio_gpu-turn-off-the-software-rendering-defau.patch:index d6274639..c0e561e7 100644
+# exit status 0

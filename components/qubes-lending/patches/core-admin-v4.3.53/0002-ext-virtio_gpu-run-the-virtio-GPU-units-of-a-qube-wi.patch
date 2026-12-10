@@ -1,0 +1,1171 @@
+From 895f71d254df498db6662ce18d5ef2009dfb0be8 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 05:21:18 +0000
+Subject: [PATCH 2/3] ext/virtio_gpu: run the virtio GPU units of a qube with a
+ virtio GPU
+
+When libvirt has created the paused domain of a qube with the
+template's virtio GPU, check in XenStore that libxl created that
+device, of type virtio,device16 with a 1 GiB memory window: a libvirt
+or a Xen without the virtio GPU patches keeps the video element in the
+domain's XML but creates no such device. Then start
+qubes-virtgpu-xenstore@<xid>.service, the XenStore filter of the
+frontend, qubes-virtgpu-host@<xid>.service, the GPU server, and
+xen-vhost-frontend@<xid>.service. Each start returns once that unit is
+ready. If the check or a start fails, or the start is cancelled, the
+units are stopped, a failure of that stop is logged however often the
+start is cancelled meanwhile, and the qube does not start. libvirt is asked only
+about a qube with a virtio-gpu feature.
+
+Each instance is recorded in /run/qubes-virtio-gpu/<xid>, which holds
+the qube's UUID; the root launcher of each unit compares it with the
+domain's UUID in Xen. When any domain spawns, whether or not its qube
+has a virtio GPU, the units recorded for its ID, which Xen reuses, and
+for earlier domains of the same qube are stopped first. When a domain
+stops or fails to start, the units of the qube's recorded instances
+are stopped, whatever the feature says by then, also after a qubesd
+restart. Starts and stops of one domain ID take turns, also while a
+cancelled start stops its units and is cancelled again, and a stop acts
+only on instances still recorded for the stopping qube. A stop that
+systemd does not finish within 20 seconds, for example because a
+service postpones its own stop timeout, is finished with SIGKILL.
+
+Only dom0 may set or remove the feature through the Admin API: not a
+management qube, and not the qube that parses a backup to restore.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/ext/virtio_gpu.py       | 314 ++++++++++++++
+ qubes/tests/__init__.py       |   1 +
+ qubes/tests/ext_virtio_gpu.py | 752 ++++++++++++++++++++++++++++++++++
+ rpm_spec/core-dom0.spec.in    |   2 +
+ setup.py                      |   1 +
+ 5 files changed, 1070 insertions(+)
+ create mode 100644 qubes/ext/virtio_gpu.py
+ create mode 100644 qubes/tests/ext_virtio_gpu.py
+
+diff --git a/qubes/ext/virtio_gpu.py b/qubes/ext/virtio_gpu.py
+new file mode 100644
+index 00000000..b7ebcf89
+--- /dev/null
++++ b/qubes/ext/virtio_gpu.py
+@@ -0,0 +1,314 @@
++#
++# The Qubes OS Project, https://www.qubes-os.org/
++#
++# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, see <https://www.gnu.org/licenses/>.
++#
++
++"""Run the virtio-GPU units of a qube with a virtio GPU.
++
++``templates/libvirt/xen.xml`` gives a PVH qube a virtio GPU with blob
++resources when the qube's own ``virtio-gpu`` feature is ``native:<its
++UUID>``. Only dom0 may set or remove that feature through the Admin API.
++
++Once libvirt has created the still paused domain, this extension checks in
++XenStore that libxl created that device with its memory window, and then
++starts ``qubes-virtgpu-xenstore@<xid>.service`` (the XenStore filter of the
++frontend), ``qubes-virtgpu-host@<xid>.service`` (the GPU server) and
++``xen-vhost-frontend@<xid>.service``, in this order. Each start returns when
++that unit is ready. If the check or a start fails, or the start is
++cancelled, the units are stopped and the qube does not start.
++
++An instance is recorded in ``/run/qubes-virtio-gpu/<xid>``, which holds the
++qube's UUID. The record outlives a qubesd restart, and the root launcher of
++each unit compares it with the UUID that Xen has for the domain. When any
++domain spawns, the units recorded for its ID (Xen reuses IDs) and for
++earlier domains of the same qube are stopped first, whether or not the qube
++has a virtio GPU. When a domain stops or fails to start, the units of the
++qube's recorded instances are stopped, whatever the feature says by then.
++Starts and stops of one domain ID take turns. A stop that systemd does not
++finish within ``STOP_TIMEOUT`` seconds is finished with SIGKILL.
++"""
++
++import asyncio
++import contextlib
++import functools
++import os
++import re
++import weakref
++
++import lxml.etree
++
++import qubes.exc
++import qubes.ext
++import qubes.vm.adminvm
++
++INSTANCE_DIR = "/run/qubes-virtio-gpu"
++#: In start order. The frontend needs the other two, so when the units of
++#: an instance are stopped in one job, systemd stops the frontend first.
++UNITS = (
++    "qubes-virtgpu-xenstore@{}.service",
++    "qubes-virtgpu-host@{}.service",
++    "xen-vhost-frontend@{}.service",
++)
++#: Seconds that systemctl stop may take before the units are killed: a
++#: unit's process can postpone its own stop timeout (EXTEND_TIMEOUT_USEC)
++STOP_TIMEOUT = 20
++#: DOMID_FIRST_RESERVED, xen/include/public/xen.h
++DOMID_FIRST_RESERVED = 0x7FF0
++#: What libxl writes to the backend directory of the device that the
++#: template asks for: its type, and the size of its memory window (1 GiB)
++BACKEND_TYPE = b"virtio,device16"
++BACKEND_SHM_SIZE = b"0x40000000"
++
++#: One lock per domain ID, alive while a start or a stop holds or awaits it
++_xid_locks = weakref.WeakValueDictionary()
++
++
++def parse_xid(name):
++    """The domain ID that NAME spells in ASCII digits without a leading
++    zero, or None: dom0 and the reserved IDs are none"""
++    if re.fullmatch("[1-9][0-9]{0,4}", name) is None:
++        return None
++    xid = int(name)
++    return xid if xid < DOMID_FIRST_RESERVED else None
++
++
++def has_virtio_gpu(vm):
++    """Whether libvirt created the domain with the template's virtio GPU"""
++    xml = lxml.etree.fromstring(vm.libvirt_domain.XMLDesc())
++    return bool(xml.xpath("devices/video/model[@type='virtio'][@blob='on']"))
++
++
++def check_backend(vm, xid):
++    """Refuse a domain without the device that the template asks for.
++
++    A libvirt or a libxl without the virtio GPU patches keeps the video
++    element in the domain's XML, but creates no such device: what counts is
++    the backend directory that libxl wrote to XenStore."""
++    xs = vm.app.vmm.xs
++    path = "/local/domain/0/backend/virtio/{}".format(xid)
++    for devid in (xs.ls("", path) if xs is not None else None) or ():
++        if (
++            xs.read("", "{}/{}/type".format(path, devid)) == BACKEND_TYPE
++            and xs.read("", "{}/{}/shm_size".format(path, devid))
++            == BACKEND_SHM_SIZE
++        ):
++            return
++    raise qubes.exc.QubesVMError(
++        vm,
++        "libxl created no virtio GPU with a memory window for this domain"
++        " ({} has no device of type {} with shm_size {}): do libvirt and"
++        " Xen have the virtio GPU patches?".format(
++            path, BACKEND_TYPE.decode(), BACKEND_SHM_SIZE.decode()
++        ),
++    )
++
++
++def units(xids):
++    return [unit.format(xid) for xid in sorted(xids) for unit in UNITS]
++
++
++def record_path(xid):
++    return os.path.join(INSTANCE_DIR, str(xid))
++
++
++def read_record(xid):
++    try:
++        with open(record_path(xid), encoding="ascii") as record:
++            return record.read().strip()
++    except FileNotFoundError:
++        return None
++
++
++def recorded_xids(uuid):
++    """Domain IDs of the instances recorded for the qube with UUID"""
++    try:
++        names = os.listdir(INSTANCE_DIR)
++    except FileNotFoundError:
++        return set()
++    xids = {parse_xid(name) for name in names} - {None}
++    return {xid for xid in xids if read_record(xid) == uuid}
++
++
++def write_record(xid, uuid):
++    os.makedirs(INSTANCE_DIR, mode=0o700, exist_ok=True)
++    path = record_path(xid)
++    with open(path + ".new", "w", encoding="ascii") as record:
++        record.write(uuid + "\n")
++    os.replace(path + ".new", path)
++
++
++def forget(xids):
++    for xid in xids:
++        with contextlib.suppress(FileNotFoundError):
++            os.unlink(record_path(xid))
++
++
++@contextlib.asynccontextmanager
++async def xid_locks(xids):
++    """Hold the locks of the domain IDs XIDS, taken in ascending order"""
++    async with contextlib.AsyncExitStack() as stack:
++        for xid in sorted(xids):
++            lock = _xid_locks.get(xid)
++            if lock is None:
++                lock = _xid_locks[xid] = asyncio.Lock()
++            await stack.enter_async_context(lock)
++        yield
++
++
++async def systemctl(*args, timeout=None):
++    """Run systemctl: its exit status and output. A run longer than TIMEOUT
++    seconds raises asyncio.TimeoutError. Then, and when cancelled, systemctl
++    is killed; systemd goes on with the job that it was given."""
++    proc = await asyncio.create_subprocess_exec(
++        "systemctl",
++        *args,
++        stdin=asyncio.subprocess.DEVNULL,
++        stdout=asyncio.subprocess.PIPE,
++        stderr=asyncio.subprocess.STDOUT,
++    )
++    try:
++        output, _ = await asyncio.wait_for(proc.communicate(), timeout)
++    except BaseException:
++        with contextlib.suppress(ProcessLookupError):
++            proc.kill()
++        raise
++    return proc.returncode, output.decode("ascii", "replace").strip()
++
++
++async def stop_units(vm, xids):
++    """Stop the units of XIDS: if systemd takes more than STOP_TIMEOUT
++    seconds, SIGKILL their processes and stop them again"""
++    names = units(xids)
++    try:
++        return await systemctl("stop", "--", *names, timeout=STOP_TIMEOUT)
++    except asyncio.TimeoutError:
++        vm.log.warning(
++            "%s did not stop within %d s: killing them",
++            " ".join(names),
++            STOP_TIMEOUT,
++        )
++    try:
++        await systemctl(
++            "kill", "--signal=SIGKILL", "--", *names, timeout=STOP_TIMEOUT
++        )
++        return await systemctl("stop", "--", *names, timeout=STOP_TIMEOUT)
++    except asyncio.TimeoutError:
++        return 1, "still running {} s after SIGKILL".format(STOP_TIMEOUT)
++
++
++async def stop_instances(vm, xids):
++    """Stop the units of XIDS, whose locks the caller holds, and drop their
++    records. A failed stop keeps the records: the next domain with one of
++    these IDs, or the next start of the qube, stops them."""
++    returncode, output = await stop_units(vm, xids)
++    if returncode:
++        raise qubes.exc.QubesVMError(
++            vm,
++            "Failed to stop the virtio GPU units of domain {}: {}".format(
++                ", ".join(map(str, sorted(xids))), output
++            ),
++        )
++    forget(xids)
++
++
++def log_failed_stop(vm, stop):
++    """Log the error of STOP, a task of stop_instances() that ended. Done
++    here, whatever cancelled the code that awaits STOP meanwhile."""
++    if not stop.cancelled() and stop.exception() is not None:
++        vm.log.error("%s", stop.exception())
++
++
++class VirtioGPU(qubes.ext.Extension):
++    # pylint: disable=unused-argument
++
++    @qubes.ext.handler(
++        "admin-permission:admin.vm.feature.Set",
++        "admin-permission:admin.vm.feature.Remove",
++    )
++    def on_feature_set_or_remove(self, vm, event, arg, **kwargs):
++        """Only dom0 may give a qube the GPU or take it away: not a
++        management qube, and not the qube that restores a backup"""
++        # The event fires on the calling qube.
++        if arg == "virtio-gpu" and not isinstance(vm, qubes.vm.adminvm.AdminVM):
++            raise qubes.exc.PermissionDenied(
++                "only dom0 may change the virtio-gpu feature"
++            )
++
++    @qubes.ext.handler("domain-spawn")
++    async def on_domain_spawn(self, vm, event, **kwargs):
++        xid = vm.xid
++        uuid = str(vm.uuid)
++        xids = recorded_xids(uuid) | ({xid} if xid > 0 else set())
++        async with xid_locks(xids):
++            # Units left from an earlier domain with this ID (Xen reuses
++            # IDs), or from an earlier domain of this qube, must not serve
++            # this domain, whether or not this qube has a virtio GPU.
++            stale = {x for x in xids if read_record(x) == uuid}
++            if xid in xids and read_record(xid) is not None:
++                stale.add(xid)
++            if stale:
++                await stop_instances(vm, stale)
++            # Without the feature the template adds no GPU, and libvirt is
++            # not asked.
++            if not vm.features.get("virtio-gpu") or not has_virtio_gpu(vm):
++                return
++            if xid <= 0:
++                raise qubes.exc.QubesVMError(
++                    vm, "No domain to start a virtio GPU server for"
++                )
++            check_backend(vm, xid)
++            write_record(xid, uuid)
++            try:
++                for unit in units({xid}):
++                    returncode, output = await systemctl("start", "--", unit)
++                    if returncode:
++                        raise qubes.exc.QubesVMError(
++                            vm, "Failed to start {}: {}".format(unit, output)
++                        )
++            except BaseException:
++                # Also when the start is cancelled (qvm-shutdown while the
++                # qube starts): stop what started before passing it on. The
++                # domain ID stays locked until the stop is done, however
++                # often the start is cancelled meanwhile.
++                rollback = asyncio.create_task(stop_instances(vm, {xid}))
++                rollback.add_done_callback(
++                    functools.partial(log_failed_stop, vm)
++                )
++                while not rollback.done():
++                    with contextlib.suppress(Exception, asyncio.CancelledError):
++                        await asyncio.shield(rollback)
++                raise
++        vm.log.info(
++            "Started the virtio GPU XenStore filter, server and frontend"
++        )
++
++    @qubes.ext.handler("domain-stopped", "domain-start-failed")
++    async def on_domain_stopped(self, vm, event, **kwargs):
++        uuid = str(vm.uuid)
++        xids = recorded_xids(uuid)
++        if not xids:
++            return
++        async with xid_locks(xids):
++            # A domain of another qube may have taken one of these IDs while
++            # this waited: its units are not this qube's to stop.
++            xids = {xid for xid in xids if read_record(xid) == uuid}
++            if not xids:
++                return
++            try:
++                await stop_instances(vm, xids)
++            except qubes.exc.QubesVMError as err:
++                vm.log.error("%s", err)
+diff --git a/qubes/tests/__init__.py b/qubes/tests/__init__.py
+index ae74a6f9..927b11e6 100644
+--- a/qubes/tests/__init__.py
++++ b/qubes/tests/__init__.py
+@@ -1854,6 +1854,7 @@ def load_tests(loader, tests, pattern):  # pylint: disable=unused-argument
+         "qubes.tests.storage_kernels",
+         "qubes.tests.storage_zfs",
+         "qubes.tests.ext",
++        "qubes.tests.ext_virtio_gpu",
+         "qubes.tests.vm.qubesvm",
+         "qubes.tests.vm.mix.net",
+         "qubes.tests.vm.mix.dvmtemplate",
+diff --git a/qubes/tests/ext_virtio_gpu.py b/qubes/tests/ext_virtio_gpu.py
+new file mode 100644
+index 00000000..d6274639
+--- /dev/null
++++ b/qubes/tests/ext_virtio_gpu.py
+@@ -0,0 +1,752 @@
++#
++# The Qubes OS Project, https://www.qubes-os.org/
++#
++# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, see <https://www.gnu.org/licenses/>.
++#
++
++import asyncio
++import gc
++import os
++import shutil
++import stat
++import tempfile
++import unittest.mock
++
++import qubes.exc
++import qubes.ext.virtio_gpu
++import qubes.tests
++import qubes.tests.vm.qubesvm
++import qubes.vm.adminvm
++import qubes.vm.qubesvm
++
++UUID = "7db78950-c467-4863-94d1-af59806384ea"
++OTHER_UUID = "f2c3d7b4-5d9e-4c8f-8a61-0c2f8e9b7a13"
++#: In start order: the XenStore filter, the server, the frontend
++UNITS = (
++    "qubes-virtgpu-xenstore@{}.service",
++    "qubes-virtgpu-host@{}.service",
++    "xen-vhost-frontend@{}.service",
++)
++
++
++def stop(*xids):
++    return ("systemctl", "stop", "--") + tuple(
++        unit.format(xid) for xid in xids for unit in UNITS
++    )
++
++
++def start(index, xid=42):
++    return ("systemctl", "start", "--", UNITS[index].format(xid))
++
++
++STOP = stop(42)
++STARTS = [start(0), start(1), start(2)]
++KILL = ("systemctl", "kill", "--signal=SIGKILL", "--") + STOP[3:]
++GPU_XML = """<domain type="xen"><devices><video>
++    <model type="virtio" blob="on"/>
++</video></devices></domain>"""
++BACKEND = "/local/domain/0/backend/virtio/42"
++#: What libxl writes for the template's virtio GPU
++DEVICE = {
++    BACKEND + "/0/type": b"virtio,device16",
++    BACKEND + "/0/shm_size": b"0x40000000",
++}
++
++
++class Hold:
++    """A systemctl run that the test lets go on until it releases it"""
++
++    def __init__(self):
++        self.started = asyncio.Event()
++        self.released = asyncio.Event()
++        self.finished = asyncio.Event()
++
++
++class Systemctl:
++    """Test double of systemctl, labelled as such.
++
++    It records each command line when systemctl would start (``commands``)
++    and when its job would be done (``effects``). A run is done at once,
++    with the next queued result, unless the test holds that command line:
++    then once the test releases it. ``killed`` lists the runs that were
++    killed before they were done."""
++
++    def __init__(self):
++        self.commands = []
++        self.effects = []
++        self.killed = []
++        self.results = []
++        self.holds = {}
++
++    def reset(self):
++        self.commands.clear()
++        self.effects.clear()
++        self.killed.clear()
++
++    def hold(self, command):
++        hold = Hold()
++        self.holds.setdefault(command, []).append(hold)
++        return hold
++
++    def exec(self, *command, **kwargs):
++        self.commands.append(command)
++        result = self.results.pop(0) if self.results else (0, b"")
++        holds = self.holds.get(command)
++        return Process(self, command, result, holds.pop(0) if holds else None)
++
++
++class Process:
++    """Test double of the asyncio subprocess of one systemctl run"""
++
++    def __init__(self, systemctl, command, result, hold):
++        self.systemctl = systemctl
++        self.command = command
++        self.result = result
++        self.hold = hold
++        self.returncode = None
++
++    async def communicate(self):
++        if self.hold is not None:
++            self.hold.started.set()
++            await self.hold.released.wait()
++        self.returncode, output = self.result
++        self.systemctl.effects.append(self.command)
++        if self.hold is not None:
++            self.hold.finished.set()
++        return output, None
++
++    def kill(self):
++        self.systemctl.killed.append(self.command)
++
++
++class XenStore:
++    """Test double of xen.lowlevel.xs, labelled as such: a dict of nodes"""
++
++    def __init__(self, nodes):
++        self.nodes = dict(nodes)
++
++    def read(self, transaction, path):
++        return self.nodes.get(path)
++
++    def ls(self, transaction, path):
++        names = {
++            node[len(path) + 1 :].split("/")[0]
++            for node in self.nodes
++            if node.startswith(path + "/")
++        }
++        return sorted(names) if names else None
++
++
++class WatchedLock(asyncio.Lock):
++    """An asyncio.Lock that tells the test when a task has to wait for it"""
++
++    def __init__(self):
++        super().__init__()
++        self.contended = asyncio.Event()
++
++    async def acquire(self):
++        if self.locked():
++            self.contended.set()
++        return await super().acquire()
++
++
++class TC_00_VirtioGPU(
++    qubes.tests.vm.qubesvm.QubesVMTestsMixin, qubes.tests.QubesTestCase
++):
++    def setUp(self):
++        super().setUp()
++        self.vm = self.get_vm(uuid=UUID)
++        self.addCleanup(delattr, self, "vm")
++        self.vm.netvm = None
++        self.vm.virt_mode = "pvh"
++        self.systemctl = Systemctl()
++        tmp = tempfile.mkdtemp()
++        self.addCleanup(shutil.rmtree, tmp)
++        self.instances = os.path.join(tmp, "instances")
++        self.libvirt_domain = unittest.mock.Mock(
++            **{"XMLDesc.return_value": GPU_XML}
++        )
++        self.xid = unittest.mock.PropertyMock(return_value=42)
++        self.xenstore = XenStore(DEVICE)
++        for patch in (
++            unittest.mock.patch(
++                "asyncio.create_subprocess_exec",
++                side_effect=self.systemctl.exec,
++            ),
++            unittest.mock.patch.object(
++                qubes.ext.virtio_gpu, "INSTANCE_DIR", self.instances
++            ),
++            unittest.mock.patch.object(
++                self.vm.storage, "stop", unittest.mock.AsyncMock()
++            ),
++            unittest.mock.patch.object(
++                qubes.vm.qubesvm.QubesVM, "xid", new_callable=lambda: self.xid
++            ),
++            unittest.mock.patch.object(
++                qubes.vm.qubesvm.QubesVM,
++                "libvirt_domain",
++                new_callable=unittest.mock.PropertyMock,
++                return_value=self.libvirt_domain,
++            ),
++            unittest.mock.patch.object(self.app.vmm, "xs", self.xenstore),
++        ):
++            patch.start()
++            self.addCleanup(patch.stop)
++
++    def fire(self, event, **kwargs):
++        self.loop.run_until_complete(self.vm.fire_event_async(event, **kwargs))
++
++    def wait(self, awaitable):
++        """Run the loop until AWAITABLE is done, for at most 10 s"""
++        return self.loop.run_until_complete(asyncio.wait_for(awaitable, 10))
++
++    def wait_first(self, task, event):
++        """Run the loop until TASK is done or EVENT is set, at most 10 s"""
++        waiter = self.loop.create_task(event.wait())
++        self.loop.run_until_complete(
++            asyncio.wait(
++                {task, waiter}, timeout=10, return_when=asyncio.FIRST_COMPLETED
++            )
++        )
++        waiter.cancel()
++        self.loop.run_until_complete(
++            asyncio.gather(waiter, return_exceptions=True)
++        )
++
++    def task(self, coro):
++        return self.loop.create_task(coro)
++
++    def spawn_handler(self):
++        """The extension's domain-spawn handler in a task of its own:
++        cancelling this task cancels the handler (fire_event_async runs
++        each handler in a task that its caller's cancellation spares)"""
++        return self.task(
++            qubes.ext.virtio_gpu.VirtioGPU().on_domain_spawn(
++                self.vm, "domain-spawn", start_guid=False
++            )
++        )
++
++    def other_qube(self):
++        """Another qube with a virtio GPU, whose domain gets the same ID"""
++        vm = self.get_vm(name="other", qid=2, uuid=OTHER_UUID)
++        vm.virt_mode = "pvh"
++        vm.features["virtio-gpu"] = "native:" + OTHER_UUID
++        return vm
++
++    @staticmethod
++    def watch_lock(xid):
++        """Give domain ID XID a lock that tells when a task waits for it"""
++        lock = WatchedLock()
++        # pylint: disable=protected-access
++        qubes.ext.virtio_gpu._xid_locks[xid] = lock
++        return lock
++
++    def opt_in(self):
++        self.vm.features["virtio-gpu"] = "native:" + UUID
++
++    def record(self, name, uuid=UUID):
++        os.makedirs(self.instances, exist_ok=True)
++        with open(os.path.join(self.instances, str(name)), "w") as record:
++            record.write(uuid + "\n")
++
++    def recorded(self):
++        if not os.path.isdir(self.instances):
++            return {}
++        result = {}
++        for name in os.listdir(self.instances):
++            with open(os.path.join(self.instances, name)) as record:
++                result[name] = record.read()
++        return result
++
++    def test_000_units_only_where_template_adds_gpu(self):
++        kernel_dir = "/tmp/qubes-test/vm-kernels/dummy"
++        os.makedirs(kernel_dir, exist_ok=True)
++        open(os.path.join(kernel_dir, "vmlinuz"), "w").close()
++        open(os.path.join(kernel_dir, "initramfs"), "w").close()
++        self.addCleanup(shutil.rmtree, "/tmp/qubes-test")
++        with unittest.mock.patch(
++            "qubes.config.qubes_base_dir", "/tmp/qubes-test"
++        ):
++            self.vm.kernel = "dummy"
++            self.vm.volumes["kernel"] = unittest.mock.Mock(
++                **{
++                    "kernels_dir": kernel_dir,
++                    "block_device.return_value.domain": "dom0",
++                    "block_device.return_value.path": kernel_dir
++                    + "/modules.img",
++                    "block_device.return_value.devtype": "disk",
++                    "block_device.return_value.name": "kernel",
++                    "ephemeral": False,
++                }
++            )
++            for virt_mode, value, started in (
++                ("pvh", None, False),
++                ("pvh", "native:" + UUID, True),
++                ("pvh", "native", False),
++                ("pvh", "native:" + UUID.upper(), False),
++                # like the value a disposable or a clone copies
++                ("pvh", "native:" + OTHER_UUID, False),
++                ("hvm", "native:" + UUID, False),
++                ("pv", "native:" + UUID, False),
++            ):
++                with self.subTest(virt_mode=virt_mode, value=value):
++                    self.vm.virt_mode = virt_mode
++                    if "virtio-gpu" in self.vm.features:
++                        del self.vm.features["virtio-gpu"]
++                    if value is not None:
++                        self.vm.features["virtio-gpu"] = value
++                    # libvirt reports the domain it created from the template
++                    self.libvirt_domain.XMLDesc.return_value = (
++                        self.vm.create_config_file()
++                    )
++                    self.systemctl.commands.clear()
++                    self.fire("domain-spawn", start_guid=False)
++                    self.assertEqual(
++                        [c for c in self.systemctl.commands if c[1] == "start"],
++                        STARTS if started else [],
++                    )
++                    self.fire("domain-stopped")
++
++    def test_010_spawn_starts_filter_server_frontend(self):
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, STARTS)
++        self.assertEqual(self.recorded(), {"42": UUID + "\n"})
++        self.assertEqual(stat.S_IMODE(os.stat(self.instances).st_mode), 0o700)
++
++    def test_011_feature_without_device(self):
++        self.opt_in()
++        for xml in (
++            "<domain><devices/></domain>",
++            '<domain><devices><video><model type="virtio"/></video>'
++            "</devices></domain>",
++        ):
++            with self.subTest(xml=xml):
++                self.libvirt_domain.XMLDesc.return_value = xml
++                self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [])
++        self.assertEqual(self.recorded(), {})
++
++    def test_012_no_feature_leaves_domain_alone(self):
++        self.libvirt_domain.XMLDesc.side_effect = AssertionError("libvirt")
++        self.fire("domain-spawn", start_guid=False)
++        self.vm.features["virtio-gpu"] = ""
++        self.fire("domain-spawn", start_guid=False)
++        self.fire("domain-stopped")
++        self.fire("domain-start-failed", reason="test")
++        self.assertEqual(self.systemctl.commands, [])
++
++    def test_013_server_fails_to_start(self):
++        self.opt_in()
++        self.systemctl.results = [(0, b""), (1, b"Job failed")]
++        with self.assertRaises(qubes.exc.QubesVMError):
++            self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, STARTS[:2] + [STOP])
++        self.assertEqual(self.recorded(), {})
++        self.fire("domain-start-failed", reason="no server")
++        self.assertEqual(self.systemctl.commands, STARTS[:2] + [STOP])
++
++    def test_014_frontend_fails_to_start(self):
++        self.opt_in()
++        self.systemctl.results = [(0, b""), (0, b""), (1, b"Job failed")]
++        with self.assertRaises(qubes.exc.QubesVMError):
++            self.fire("domain-spawn", start_guid=False)
++        self.fire("domain-start-failed", reason="no frontend")
++        self.fire("domain-stopped")
++        self.assertEqual(self.systemctl.commands, STARTS + [STOP])
++        self.assertEqual(self.recorded(), {})
++
++    def test_015_stale_instance_fails_to_stop(self):
++        self.record(42, OTHER_UUID)
++        self.opt_in()
++        self.systemctl.results = [(1, b"Failed to stop")]
++        with self.assertRaises(qubes.exc.QubesVMError):
++            self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [STOP])
++        self.assertEqual(self.recorded(), {"42": OTHER_UUID + "\n"})
++
++    def test_016_no_domain(self):
++        self.opt_in()
++        for xid in (0, -1):
++            with self.subTest(xid=xid):
++                self.xid.return_value = xid
++                with self.assertRaises(qubes.exc.QubesVMError):
++                    self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [])
++
++    def test_020_stop_uses_recorded_instance(self):
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        # neither the domain ID nor the feature is needed any more
++        self.xid.return_value = -1
++        del self.vm.features["virtio-gpu"]
++        self.fire("domain-stopped")
++        self.assertEqual(self.systemctl.commands[3:], [STOP])
++        self.assertEqual(self.recorded(), {})
++        self.fire("domain-stopped")
++        self.assertEqual(self.systemctl.commands[3:], [STOP])
++
++    def test_021_stop_after_qubesd_restart(self):
++        # recorded by qubesd before it restarted
++        self.record(42)
++        self.fire("domain-stopped")
++        self.assertEqual(self.systemctl.commands, [STOP])
++        self.assertEqual(self.recorded(), {})
++
++    def test_022_stop_failure_keeps_record(self):
++        self.record(42)
++        self.systemctl.results = [(1, b"Failed to stop")]
++        with unittest.mock.patch.object(self.vm, "log") as log:
++            self.fire("domain-stopped")
++        log.error.assert_called_once()
++        self.assertEqual(self.recorded(), {"42": UUID + "\n"})
++
++    def test_023_reused_domain_id(self):
++        # another qube had this domain ID, and its units were not stopped
++        self.record(42, OTHER_UUID)
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [STOP] + STARTS)
++        self.assertEqual(self.recorded(), {"42": UUID + "\n"})
++
++    def test_024_missed_stop_of_this_qube(self):
++        self.record(17)
++        self.opt_in()
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [stop(17)] + STARTS)
++        self.assertEqual(self.recorded(), {"42": UUID + "\n"})
++
++    def test_025_other_qubes_instance_untouched(self):
++        self.record(17, OTHER_UUID)
++        self.record(42)
++        self.fire("domain-stopped")
++        self.assertEqual(self.systemctl.commands, [STOP])
++        self.assertEqual(self.recorded(), {"17": OTHER_UUID + "\n"})
++
++    def test_030_guest_cannot_request_feature(self):
++        self.fire(
++            "features-request",
++            untrusted_features={"virtio-gpu": "native:" + UUID},
++        )
++        self.assertNotIn("virtio-gpu", self.vm.features)
++
++    def test_040_any_qube_stops_units_left_on_its_domain_id(self):
++        # Xen gave the ID of another qube's domain, whose units were not
++        # stopped, to this qube, which has no virtio GPU
++        self.libvirt_domain.XMLDesc.side_effect = AssertionError("libvirt")
++        self.record(42, OTHER_UUID)
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [STOP])
++        self.assertEqual(self.recorded(), {})
++
++    def test_041_qube_without_feature_stops_its_missed_instance(self):
++        # the feature was removed after a missed stop of this qube's units
++        self.record(17)
++        self.fire("domain-spawn", start_guid=False)
++        self.assertEqual(self.systemctl.commands, [stop(17)])
++        self.assertEqual(self.recorded(), {})
++
++    def test_050_refused_without_the_device_in_xenstore(self):
++        # libvirt keeps the video element in the domain's XML whether or not
++        # it and libxl created the device
++        self.opt_in()
++        for case, nodes in (
++            ("no device", {}),
++            ("other type", {**DEVICE, BACKEND + "/0/type": b"virtio,device22"}),
++            ("no window", {BACKEND + "/0/type": b"virtio,device16"}),
++            ("other window", {**DEVICE, BACKEND + "/0/shm_size": b"0x8000000"}),
++            (
++                "other domain",
++                {k.replace("/42/", "/43/"): v for k, v in DEVICE.items()},
++            ),
++        ):
++            with self.subTest(case=case):
++                self.xenstore.nodes = nodes
++                with self.assertRaises(qubes.exc.QubesVMError):
++                    self.fire("domain-spawn", start_guid=False)
++                self.assertEqual(self.systemctl.commands, [])
++                self.assertEqual(self.recorded(), {})
++        with self.subTest(case="no XenStore"):
++            with unittest.mock.patch.object(self.app.vmm, "xs", None):
++                with self.assertRaises(qubes.exc.QubesVMError):
++                    self.fire("domain-spawn", start_guid=False)
++            self.assertEqual(self.systemctl.commands, [])
++
++    def test_060_only_dom0_may_change_the_feature(self):
++        dom0 = qubes.vm.adminvm.AdminVM(self.app, None)
++        for method in ("admin.vm.feature.Set", "admin.vm.feature.Remove"):
++            event = "admin-permission:" + method
++            with self.subTest(method=method):
++                # the event fires on the calling qube: here a management
++                # qube, or the disposable that parses a backup to restore
++                with self.assertRaises(qubes.exc.PermissionDenied):
++                    self.vm.fire_event(
++                        event, pre_event=True, dest=self.vm, arg="virtio-gpu"
++                    )
++                self.vm.fire_event(
++                    event, pre_event=True, dest=self.vm, arg="test-feature"
++                )
++                dom0.fire_event(
++                    event, pre_event=True, dest=self.vm, arg="virtio-gpu"
++                )
++
++    def test_070_stop_and_reuse_of_the_domain_id_take_turns(self):
++        # This qube's domain 42 is gone. While qubesd stops its units, Xen
++        # gives ID 42 to the domain of another qube with a virtio GPU.
++        other = self.other_qube()
++        self.record(42)
++        lock = self.watch_lock(42)
++        hold = self.systemctl.hold(STOP)
++        stopping = self.task(self.vm.fire_event_async("domain-stopped"))
++        self.wait(hold.started.wait())
++        spawning = self.task(
++            other.fire_event_async("domain-spawn", start_guid=False)
++        )
++        self.wait_first(spawning, lock.contended)
++        hold.released.set()
++        self.wait(asyncio.gather(stopping, spawning))
++        # the stop was done before the other qube's units started
++        self.assertEqual(self.systemctl.effects, [STOP] + STARTS)
++        self.assertEqual(self.recorded(), {"42": OTHER_UUID + "\n"})
++
++    def test_071_late_stop_spares_the_next_qube_on_the_domain_id(self):
++        # The other qube's domain got ID 42 and stops this qube's units
++        # there, while qubesd handles the end of this qube's domain 42.
++        other = self.other_qube()
++        self.record(42)
++        lock = self.watch_lock(42)
++        hold = self.systemctl.hold(STOP)
++        spawning = self.task(
++            other.fire_event_async("domain-spawn", start_guid=False)
++        )
++        self.wait(hold.started.wait())
++        stopping = self.task(self.vm.fire_event_async("domain-stopped"))
++        self.wait_first(stopping, lock.contended)
++        hold.released.set()
++        self.wait(asyncio.gather(stopping, spawning))
++        self.assertEqual(self.systemctl.effects, [STOP] + STARTS)
++        self.assertEqual(self.recorded(), {"42": OTHER_UUID + "\n"})
++
++    def test_080_cancelled_start_stops_the_units(self):
++        self.opt_in()
++        for index in range(3):
++            with self.subTest(unit=UNITS[index]):
++                self.systemctl.reset()
++                hold = self.systemctl.hold(start(index))
++                spawning = self.spawn_handler()
++                self.wait(hold.started.wait())
++                spawning.cancel()
++                with self.assertRaises(asyncio.CancelledError):
++                    self.wait(spawning)
++                self.assertEqual(self.systemctl.killed, [start(index)])
++                self.assertEqual(
++                    self.systemctl.commands, STARTS[: index + 1] + [STOP]
++                )
++                self.assertEqual(
++                    self.systemctl.effects, STARTS[:index] + [STOP]
++                )
++                self.assertEqual(self.recorded(), {})
++
++    def test_081_cancelled_stop_of_stale_units(self):
++        self.record(42, OTHER_UUID)
++        self.opt_in()
++        hold = self.systemctl.hold(STOP)
++        spawning = self.spawn_handler()
++        self.wait(hold.started.wait())
++        spawning.cancel()
++        with self.assertRaises(asyncio.CancelledError):
++            self.wait(spawning)
++        self.assertEqual(self.systemctl.killed, [STOP])
++        self.assertEqual(self.systemctl.commands, [STOP])
++        # not known to be stopped: the next start on ID 42 stops them
++        self.assertEqual(self.recorded(), {"42": OTHER_UUID + "\n"})
++
++    def test_082_cancelled_while_waiting_for_the_domain_id(self):
++        other = self.other_qube()
++        self.record(42, OTHER_UUID)
++        lock = self.watch_lock(42)
++        hold = self.systemctl.hold(STOP)
++        self.opt_in()
++        stopping = self.task(other.fire_event_async("domain-stopped"))
++        self.wait(hold.started.wait())
++        spawning = self.spawn_handler()
++        self.wait_first(spawning, lock.contended)
++        spawning.cancel()
++        with self.assertRaises(asyncio.CancelledError):
++            self.wait(spawning)
++        hold.released.set()
++        self.wait(stopping)
++        self.assertEqual(self.systemctl.commands, [STOP])
++        self.assertEqual(self.recorded(), {})
++
++    def test_083_rollback_survives_a_second_cancel(self):
++        self.opt_in()
++        hold_start = self.systemctl.hold(start(1))
++        hold_stop = self.systemctl.hold(STOP)
++        spawning = self.spawn_handler()
++        self.wait(hold_start.started.wait())
++        spawning.cancel()
++        self.wait(hold_stop.started.wait())
++        spawning.cancel()
++        hold_stop.released.set()
++        with self.assertRaises(asyncio.CancelledError):
++            self.wait(spawning)
++        self.assertTrue(hold_stop.finished.is_set())
++        self.assertEqual(self.systemctl.commands, STARTS[:2] + [STOP])
++        self.assertEqual(self.recorded(), {})
++
++    def test_084_rollback_keeps_the_domain_id_until_the_stop_is_done(self):
++        # Cancelled while it starts the server, the spawn stops the units
++        # it started, and is cancelled twice more meanwhile. The domain ID
++        # stays locked until that stop is done: another qube's domain that
++        # got ID 42 waits for it, and so does this qube's domain-stopped.
++        self.opt_in()
++        other = self.other_qube()
++        lock = self.watch_lock(42)
++        rollback = Hold()
++        stop_instances = qubes.ext.virtio_gpu.stop_instances
++
++        async def held_stop_instances(vm, xids):
++            """Test double of stop_instances, labelled as such: stops the
++            units once the test releases it"""
++            rollback.started.set()
++            await rollback.released.wait()
++            await stop_instances(vm, xids)
++            rollback.finished.set()
++
++        hold = self.systemctl.hold(start(1))
++        with unittest.mock.patch.object(
++            qubes.ext.virtio_gpu, "stop_instances", held_stop_instances
++        ):
++            spawning = self.spawn_handler()
++            self.wait(hold.started.wait())
++            spawning.cancel()
++            self.wait(rollback.started.wait())
++            spawning.cancel()
++            spawning_other = self.task(
++                other.fire_event_async("domain-spawn", start_guid=False)
++            )
++            self.wait_first(spawning_other, lock.contended)
++            self.assertTrue(lock.contended.is_set())
++            lock.contended.clear()
++            spawning.cancel()
++            stopping = self.task(self.vm.fire_event_async("domain-stopped"))
++            self.wait_first(stopping, lock.contended)
++            self.assertTrue(lock.contended.is_set())
++            self.assertTrue(lock.locked())
++            self.assertFalse(spawning.done())
++            self.assertFalse(rollback.finished.is_set())
++            rollback.released.set()
++            with self.assertRaises(asyncio.CancelledError):
++                self.wait(spawning)
++            self.assertTrue(rollback.finished.is_set())
++            self.wait(asyncio.gather(spawning_other, stopping))
++        # the other qube's units started after the stop
++        self.assertEqual(self.systemctl.effects, [start(0), STOP] + STARTS)
++        self.assertEqual(self.recorded(), {"42": OTHER_UUID + "\n"})
++
++    def test_085_failed_rollback_is_logged_and_the_cancel_goes_on(self):
++        self.opt_in()
++        hold = self.systemctl.hold(start(1))
++        failure = OSError("systemctl could not run")
++
++        async def failing_stop_instances(vm, xids):
++            """Test double of stop_instances, labelled as such: fails"""
++            raise failure
++
++        with unittest.mock.patch.object(
++            qubes.ext.virtio_gpu, "stop_instances", failing_stop_instances
++        ), unittest.mock.patch.object(self.vm, "log") as log:
++            spawning = self.spawn_handler()
++            self.wait(hold.started.wait())
++            spawning.cancel()
++            with self.assertRaises(asyncio.CancelledError):
++                self.wait(spawning)
++        log.error.assert_called_once_with("%s", failure)
++
++    def test_086_rollback_failing_as_the_start_is_cancelled_again(self):
++        self.opt_in()
++        hold = self.systemctl.hold(start(1))
++        failure = OSError("systemctl could not run")
++        reported = []
++        self.loop.set_exception_handler(
++            lambda loop, context: reported.append(context["message"])
++        )
++        self.addCleanup(self.loop.set_exception_handler, None)
++        spawning = None
++
++        async def failing_stop_instances(vm, xids):
++            """Test double of stop_instances, labelled as such: the start is
++            cancelled again in the event-loop turn in which this fails"""
++            spawning.cancel()
++            raise failure
++
++        with unittest.mock.patch.object(
++            qubes.ext.virtio_gpu, "stop_instances", failing_stop_instances
++        ), unittest.mock.patch.object(self.vm, "log") as log:
++            spawning = self.spawn_handler()
++            self.wait(hold.started.wait())
++            spawning.cancel()
++            with self.assertRaises(asyncio.CancelledError):
++                self.wait(spawning)
++            spawning = None
++            gc.collect()  # a task whose error nobody took reports it here
++        self.assertNotIn("Task exception was never retrieved", reported)
++        log.error.assert_called_once_with("%s", failure)
++
++    def test_090_stop_past_the_deadline_kills_the_units(self):
++        self.record(42)
++        self.systemctl.hold(STOP)  # never done: the service delays its stop
++        with unittest.mock.patch.object(
++            qubes.ext.virtio_gpu, "STOP_TIMEOUT", 0.05
++        ), unittest.mock.patch.object(self.vm, "log") as log:
++            self.wait(self.vm.fire_event_async("domain-stopped"))
++        self.assertEqual(self.systemctl.commands, [STOP, KILL, STOP])
++        self.assertEqual(self.systemctl.killed, [STOP])
++        log.warning.assert_called_once()
++        log.error.assert_not_called()
++        self.assertEqual(self.recorded(), {})
++
++    def test_091_units_that_survive_sigkill_keep_their_record(self):
++        self.record(42)
++        self.systemctl.hold(STOP)
++        self.systemctl.hold(STOP)
++        with unittest.mock.patch.object(
++            qubes.ext.virtio_gpu, "STOP_TIMEOUT", 0.05
++        ), unittest.mock.patch.object(self.vm, "log") as log:
++            self.wait(self.vm.fire_event_async("domain-stopped"))
++        self.assertEqual(self.systemctl.commands, [STOP, KILL, STOP])
++        log.error.assert_called_once()
++        self.assertEqual(self.recorded(), {"42": UUID + "\n"})
++
++    def test_100_only_plain_domain_ids_name_records(self):
++        for name in (
++            "042",
++            "0",
++            "32752",
++            "99999",
++            "+42",
++            "4 2",
++            "42\n",
++            "\u0664\u0662",  # Arabic-Indic digits
++            "\u00b2",  # superscript two
++            "4\u00b2",
++            "\uff14\uff12",  # fullwidth digits
++        ):
++            self.record(name)
++        self.record(32751)  # the highest domain ID
++        self.fire("domain-stopped")
++        self.assertEqual(self.systemctl.commands, [stop(32751)])
+diff --git a/rpm_spec/core-dom0.spec.in b/rpm_spec/core-dom0.spec.in
+index 10cc3a85..02ee1223 100644
+--- a/rpm_spec/core-dom0.spec.in
++++ b/rpm_spec/core-dom0.spec.in
+@@ -465,6 +465,7 @@ done
+ %{python3_sitelib}/qubes/ext/services.py
+ %{python3_sitelib}/qubes/ext/supported_features.py
+ %{python3_sitelib}/qubes/ext/utils.py
++%{python3_sitelib}/qubes/ext/virtio_gpu.py
+ %{python3_sitelib}/qubes/ext/windows.py
+ %{python3_sitelib}/qubes/ext/vm_config.py
+ 
+@@ -485,6 +486,7 @@ done
+ %{python3_sitelib}/qubes/tests/devices_pci.py
+ %{python3_sitelib}/qubes/tests/events.py
+ %{python3_sitelib}/qubes/tests/ext.py
++%{python3_sitelib}/qubes/tests/ext_virtio_gpu.py
+ %{python3_sitelib}/qubes/tests/firewall.py
+ %{python3_sitelib}/qubes/tests/init.py
+ %{python3_sitelib}/qubes/tests/never_awaited.py
+diff --git a/setup.py b/setup.py
+index 40f9839b..2655f9b5 100644
+--- a/setup.py
++++ b/setup.py
+@@ -75,6 +75,7 @@ if __name__ == "__main__":
+                 "qubes.ext.relay = qubes.ext.relay:Relay",
+                 "qubes.ext.services = qubes.ext.services:ServicesExtension",
+                 "qubes.ext.supported_features = qubes.ext.supported_features:SupportedFeaturesExtension",
++                "qubes.ext.virtio_gpu = qubes.ext.virtio_gpu:VirtioGPU",
+                 "qubes.ext.vm_config = qubes.ext.vm_config:VMConfig",
+                 "qubes.ext.windows = qubes.ext.windows:WindowsFeatures",
+             ],
+-- 
+2.43.0
+

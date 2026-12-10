@@ -1,0 +1,202 @@
+From a2550f75ee8bbfc262db80cecffc89e7fed22ade Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 13:52:59 +0000
+Subject: [PATCH 3/3] ext/virtio_gpu: turn off the software rendering default
+ with the GPU
+
+The agent in a qube turns its software-rendering service on by default.
+R4.3 agents do so in every qube, and newer ones only spare qubes with a
+display controller on PCI. The virtio GPU of a PVH qube is not on PCI,
+so the qube's login shells still get LIBGL_ALWAYS_SOFTWARE=1 from the
+GUI agent, and OpenGL programs render on llvmpipe although the qube has
+the GPU.
+
+The agent already drops its default when QubesDB says 0 for the
+service. So when QubesDB is filled for a qube whose domain has the
+template's virtio GPU, write /qubes-service/software-rendering as 0, the
+way the services extension always writes meminfo-writer. The qube's own
+service.software-rendering feature, on or off, still wins: the services
+extension writes it, and this handler writes nothing. A qube without the
+virtio-gpu feature is not looked at, and a libvirt error leaves the
+default on instead of failing the start.
+
+QubesDB is filled after the domain-spawn handlers and before the domain
+is unpaused, so qubes-sysinit in the qube sees the value on its first
+run.
+
+Unsetting service.software-rendering while the qube runs makes the
+services extension remove the key, and the 0 comes back only at the
+qube's next start: writing it back at that moment would depend on the
+order of two extensions' handlers for the same event.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/ext/virtio_gpu.py       | 23 ++++++++++
+ qubes/tests/ext_virtio_gpu.py | 84 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 107 insertions(+)
+
+diff --git a/qubes/ext/virtio_gpu.py b/qubes/ext/virtio_gpu.py
+index b7ebcf89..7b028328 100644
+--- a/qubes/ext/virtio_gpu.py
++++ b/qubes/ext/virtio_gpu.py
+@@ -40,6 +40,13 @@ has a virtio GPU. When a domain stops or fails to start, the units of the
+ qube's recorded instances are stopped, whatever the feature says by then.
+ Starts and stops of one domain ID take turns. A stop that systemd does not
+ finish within ``STOP_TIMEOUT`` seconds is finished with SIGKILL.
++
++When QubesDB is filled for a qube whose domain has the GPU, before the
++domain is unpaused, this extension writes ``/qubes-service/software-rendering``
++as ``0``. The agent in the qube turns software rendering on by default,
++sparing at most qubes with a GPU on PCI, and drops that default when QubesDB
++says ``0``. A ``service.software-rendering`` feature of the qube itself, on
++or off, wins: the services extension writes it, and this extension does not.
+ """
+ 
+ import asyncio
+@@ -49,6 +56,7 @@ import os
+ import re
+ import weakref
+ 
++import libvirt
+ import lxml.etree
+ 
+ import qubes.exc
+@@ -296,6 +304,21 @@ class VirtioGPU(qubes.ext.Extension):
+             "Started the virtio GPU XenStore filter, server and frontend"
+         )
+ 
++    @qubes.ext.handler("domain-qdb-create")
++    def on_domain_qdb_create(self, vm, event, **kwargs):
++        if not vm.features.get("virtio-gpu"):
++            return
++        if "service.software-rendering" in vm.features:
++            return
++        try:
++            gpu = has_virtio_gpu(vm)
++        except libvirt.libvirtError as err:
++            # Software rendering is only slower: the qube still starts.
++            vm.log.warning("Left software rendering on: %s", err)
++            return
++        if gpu:
++            vm.untrusted_qdb.write("/qubes-service/software-rendering", "0")
++
+     @qubes.ext.handler("domain-stopped", "domain-start-failed")
+     async def on_domain_stopped(self, vm, event, **kwargs):
+         uuid = str(vm.uuid)
+diff --git a/qubes/tests/ext_virtio_gpu.py b/qubes/tests/ext_virtio_gpu.py
+index d6274639..c0e561e7 100644
+--- a/qubes/tests/ext_virtio_gpu.py
++++ b/qubes/tests/ext_virtio_gpu.py
+@@ -18,6 +18,7 @@
+ #
+ 
+ import asyncio
++import contextlib
+ import gc
+ import os
+ import shutil
+@@ -25,7 +26,10 @@ import stat
+ import tempfile
+ import unittest.mock
+ 
++import libvirt
++
+ import qubes.exc
++import qubes.ext.services
+ import qubes.ext.virtio_gpu
+ import qubes.tests
+ import qubes.tests.vm.qubesvm
+@@ -271,6 +275,25 @@ class TC_00_VirtioGPU(
+                 result[name] = record.read()
+         return result
+ 
++    @contextlib.contextmanager
++    def untrusted_qdb(self):
++        qdb = qubes.tests.vm.qubesvm.TestQubesDB()
++        with unittest.mock.patch.object(
++            qubes.vm.qubesvm.QubesVM,
++            "untrusted_qdb",
++            new_callable=unittest.mock.PropertyMock,
++            return_value=qdb,
++        ):
++            yield qdb
++
++    def qdb_create(self, *extensions):
++        """Run the domain-qdb-create handlers of EXTENSIONS, by default this
++        extension's, in that order; return what they wrote to QubesDB"""
++        with self.untrusted_qdb() as qdb:
++            for ext in extensions or (qubes.ext.virtio_gpu.VirtioGPU(),):
++                ext.on_domain_qdb_create(self.vm, "domain-qdb-create")
++        return qdb.data
++
+     def test_000_units_only_where_template_adds_gpu(self):
+         kernel_dir = "/tmp/qubes-test/vm-kernels/dummy"
+         os.makedirs(kernel_dir, exist_ok=True)
+@@ -750,3 +773,64 @@ class TC_00_VirtioGPU(
+         self.record(32751)  # the highest domain ID
+         self.fire("domain-stopped")
+         self.assertEqual(self.systemctl.commands, [stop(32751)])
++
++    def test_110_gpu_turns_off_software_rendering(self):
++        self.opt_in()
++        self.assertEqual(
++            self.qdb_create(), {"/qubes-service/software-rendering": "0"}
++        )
++
++    def test_111_own_software_rendering_setting_wins(self):
++        self.opt_in()
++        gpu = qubes.ext.virtio_gpu.VirtioGPU()
++        services = qubes.ext.services.ServicesExtension()
++        # qvm-service --enable and --disable
++        for value, written in (("1", "1"), ("", "0")):
++            with self.subTest(value=value):
++                self.vm.features["service.software-rendering"] = value
++                self.assertEqual(self.qdb_create(), {})
++                for order in ((gpu, services), (services, gpu)):
++                    data = self.qdb_create(*order)
++                    self.assertEqual(
++                        data["/qubes-service/software-rendering"], written
++                    )
++
++    def test_112_feature_without_device_keeps_software_rendering(self):
++        self.opt_in()
++        for xml in (
++            "<domain><devices/></domain>",
++            '<domain><devices><video><model type="virtio"/></video>'
++            "</devices></domain>",
++        ):
++            with self.subTest(xml=xml):
++                self.libvirt_domain.XMLDesc.return_value = xml
++                self.assertEqual(self.qdb_create(), {})
++
++    def test_113_no_feature_reads_no_xml(self):
++        self.libvirt_domain.XMLDesc.side_effect = AssertionError("libvirt")
++        self.assertEqual(self.qdb_create(), {})
++        self.vm.features["virtio-gpu"] = ""
++        self.assertEqual(self.qdb_create(), {})
++        self.libvirt_domain.XMLDesc.assert_not_called()
++
++    def test_114_libvirt_error_keeps_software_rendering(self):
++        def xml_desc():
++            # A new error each time: a stored one would keep the qube alive
++            # through its traceback.
++            raise libvirt.libvirtError("test")
++
++        self.opt_in()
++        self.libvirt_domain.XMLDesc.side_effect = xml_desc
++        with unittest.mock.patch.object(self.vm, "log") as log:
++            self.assertEqual(self.qdb_create(), {})
++        log.warning.assert_called_once()
++
++    def test_115_qdb_create_event_reaches_handler(self):
++        # The tests above call the handler. Fire the event instead, as
++        # create_qdb_entries() does, so that its registration is tested.
++        self.opt_in()
++        # An extension attaches its handlers when first instantiated.
++        qubes.ext.virtio_gpu.VirtioGPU()
++        with self.untrusted_qdb() as qdb:
++            self.vm.fire_event("domain-qdb-create")
++        self.assertEqual(qdb.data.get("/qubes-service/software-rendering"), "0")
+-- 
+2.43.0
+
