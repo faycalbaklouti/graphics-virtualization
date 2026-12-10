@@ -1,0 +1,82 @@
+# run r5units-flow_r4, 2026-12-10T03:51:02Z
+# where: throwaway Fedora 41 KVM VM on the build host (fresh overlay of golden.qcow2), systemd as PID 1; no Xen, not dom0
+# command, as root in the VM: timeout -k 10 900 python3 /harness/flow_r4.py --units /units --core-admin /core-admin
+# units, /srv/qubes-lab/runs/lending-qubes-r5/out/units:
+#   524f637e7388c2214c2a33c605faf70794b33d9c9f564512ab47f18f4aee853a  ./qubes-virtgpu-host@.service
+#   a4ab5e9cec6d098e5f68453ef276470c5cc4335ec8375fb10c2895cc06a982c7  ./qubes-virtgpu-xenstore@.service
+#   224e9587b2f7acb63bd8bf1d4ee3b4106c3687dd9090fcac1a53a2c3ab168a6c  ./xen-vhost-frontend@.service
+#   e2d0b58386da191b62ac612d3d0eb6473a2a7a9662e6ebfcea62f79a8b348ad3  qubes-virtgpu-launch
+#   48b76d9fe7448711875415e10afc83efc3761baaa7bf9b77e033bca0fd50a1d5  qubes-virtgpu-xenstore
+#   d5b0258f13aa7e366b2807d7eae757ff5ce69be9754adf17c12ea411ed8a1ba1  qubes-virtgpu.sysusers
+# harness, /srv/qubes-lab/runs/lending-qubes-r5/receipt/build/systemd-r4:
+#   3de403aaded61b8de4acce5d1b8d5b36f516186429b2361ca53012b1f68b16bf  ./doubles/filter-ignoring-frontend
+#   7f06eb0549253ba5a85a9f95797327e222dee47923b4b31693cd514ed72d5eec  ./doubles/launch-with-doubles
+#   ed68e6c3b76ae668b5e80006f034cd8c39b426fe56e5f14dc54e4dc28aa47ca4  ./doubles/qubes-virtgpu-host
+#   a25357a8b3f16d503bf5caba3efd18e0f3407b395805dbe2ac08eff70a9ac4f3  ./doubles/xen-vhost-frontend
+#   75f8749723494520ef071866f80140592c8baedab7dc87468ddd625947313d6d  ./doubles/xenstored-double
+#   1f5def5d1663b5dc3923c7a38c6013814eea48f515cd262b1902ea1d4ef144e5  ./flow_r4.py
+#   60ff74aea4e8c52936635dbc2dcebdebd4c6d172317f0e3c4664eb1da1d90d1a  ./m6_stop.py
+#   0ddd40a40eac0633908c807ff40446c49d82f97adbf56abafd896a7e88eac446  ./probe.py
+#   a3fa81330fa97c8817f9c02b54b35a6e8cc233ba60d1b2694746611357d72fe3  ./run-container.sh
+#   d7b9ec6f017fc2d08280bb5d69d09b7cf19c251ef3cead5d7bb67991fbb1b10b  ./run-flow.sh
+# core-admin: 8c14697d35034cbb322563501029f003ff8f0d78, cbc49fc8 plus the component's two patches
+# vm on port 22524, qemu pid 3432066, disk run-r5units-flow_r4.qcow2
+# vm: systemd 256 (256.17-1.fc41), kernel 6.11.4-301.fc41.x86_64, cgroup2fs
+# qubes-virtgpu-xenstore@.service: ExecStopPost= of the launcher with doubles: ['xenstore-stopped %i']
+# qubes-virtgpu-host@.service: ExecStopPost= of the launcher with doubles: []
+# xen-vhost-frontend@.service: ExecStopPost= of the launcher with doubles: []
+# units from /units: qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service; systemd 256
+CHECK B1 the units start in qubesd's order: PASS rc [0, 0, 0] states ['active', 'active', 'active']
+  frontend: LISTEN_PID ok True fds evtchn=evtchn #3 gntdev=gntdev #3 privcmd=privcmd #3 xenbus=socket
+  frontend: /dev/xen exists False | /run holds ['qubes-virtgpu', 'qubes-virtio-gpu', 'systemd']
+  frontend: xenstore request type 2 b'backend/virtio/42/0/state\x00' -> type 2 b'1'
+  frontend: xenstore request type 4 b'backend/virtio/42\x00be\x00' -> type 4 b'OK\x00'
+  frontend: xenstore watch event type 15 b'backend/virtio/42\x00be\x00'
+  frontend: xenstore request type 2 b'/local/domain/0/backend/vbd/42\x00' -> type 16 b'EACCES\x00'
+  frontend: xenstore request type 8 b'1\x00123\x004\x00' -> type 16 b'EACCES\x00'
+  frontend: xenstore request type 11 b'/local/domain/42/device/virtio-mmio/0/state\x006' -> type 16 b'EACCES\x00'
+  frontend: xenstore request type 10 b'0\x00' -> type 16 b'EACCES\x00'
+  frontend: connected to the server
+  frontend: sent READY=1
+  server: LISTEN_PID ok True fds gntdev=gntdev #2 | uid 61657 groups qubes-virtgpu,render | W+X mapping refused | mode normal
+  server: listening, sent READY=1
+  server: accepted a connection
+  qubes-virtgpu-xenstore: refused a request of type 2 (EACCES): b'/local/domain/0/backend/vbd/42\x00'
+  qubes-virtgpu-xenstore: refused a request of type 8 (EACCES): b'1\x00123\x004\x00'
+  qubes-virtgpu-xenstore: refused a request of type 11 (EACCES): b'/local/domain/42/device/virtio-mmio/0/state\x006'
+  qubes-virtgpu-xenstore: refused a request of type 10 (EACCES): b'0\x00'
+  xenstored double received: connection #1 type 2 tx 0 b'backend/virtio/42/0/state\x00' | connection #1 type 4 tx 0 b'backend/virtio/42\x00be\x00'
+CHECK B1 refused requests get EACCES from the filter: PASS 4 of 4
+CHECK B1 refused requests never reach XenStore: PASS reached: []
+CHECK B1 allowed requests and the watch event pass: PASS requests True event True
+CHECK B1 the frontend's xenbus is a socket and it has no /dev/xen: PASS frontend: LISTEN_PID ok True fds evtchn=evtchn #3 gntdev=gntdev #3 privcmd=privcmd #3 xenbus=socket
+CHECK B1 the filter socket's directories are root's alone: PASS ['0o700 uid 0', '0o700 uid 0']
+CHECK B1 the sandboxes of the server and the frontend lack the filter socket's directory: PASS {'qubes-virtgpu-host@42.service': ['qubes-virtgpu', 'qubes-virtio-gpu', 'systemd'], 'xen-vhost-frontend@42.service': ['qubes-virtgpu', 'qubes-virtio-gpu', 'systemd']}
+CHECK B1 in the filter unit's sandbox no socket can be created and the socket directory cannot be entered: PASS rc 0 probe: AF_UNIX Address family not supported by protocol | AF_INET Address family not supported by protocol | AF_NETLINK Address family not supported by protocol | socket directory Permission denied | W+X refused | uid 65132 CapEff 0000000000000000 NoNewPrivs 1
+CHECK B1 the filter runs as a dynamic user without capabilities: PASS Uid 62624	62624	62624	62624 CapEff 0000000000000000 NoNewPrivs 1
+CHECK B1 the launcher restricted gntdev for the server and the frontend: PASS 2 RESTRICT_DOMID calls
+CHECK N1 the server is in group render and may not map W+X: PASS server: LISTEN_PID ok True fds gntdev=gntdev #2 | uid 61657 groups qubes-virtgpu,render | W+X mapping refused | mode normal
+CHECK M5 restart of the server: server gets descriptors of a new launch: PASS before [gntdev=gntdev #2] after [gntdev=gntdev #5] launches 3->7
+CHECK M5 restart of the server: frontend gets descriptors of a new launch: PASS before [evtchn=evtchn #3 gntdev=gntdev #3 privcmd=privcmd #3 xenbus=socket] after [evtchn=evtchn #7 gntdev=gntdev #7 privcmd=privcmd #7 xenbus=socket] launches 3->7
+CHECK B1 a restart of the frontend starts what it is bound to: PASS ['active', 'active', 'active']
+CHECK M5 restart of the frontend: server gets descriptors of a new launch: PASS before [gntdev=gntdev #5] after [gntdev=gntdev #10] launches 7->11
+CHECK M5 restart of the frontend: frontend gets descriptors of a new launch: PASS before [evtchn=evtchn #7 gntdev=gntdev #7 privcmd=privcmd #7 xenbus=socket] after [evtchn=evtchn #11 gntdev=gntdev #11 privcmd=privcmd #11 xenbus=socket] launches 7->11
+CHECK M5 stop, then start: server gets descriptors of a new launch: PASS before [gntdev=gntdev #10] after [gntdev=gntdev #14] launches 11->15
+CHECK M5 stop, then start: frontend gets descriptors of a new launch: PASS before [evtchn=evtchn #11 gntdev=gntdev #11 privcmd=privcmd #11 xenbus=socket] after [evtchn=evtchn #15 gntdev=gntdev #15 privcmd=privcmd #15 xenbus=socket] launches 11->15
+CHECK M4 killing the main process of qubes-virtgpu-xenstore@42.service stops the others within 15 s: PASS after 0.4 s: ['failed', 'inactive', 'inactive']
+CHECK M4 killing the main process of qubes-virtgpu-host@42.service stops the others within 15 s: PASS after 0.4 s: ['inactive', 'failed', 'inactive']
+CHECK M4 killing the main process of xen-vhost-frontend@42.service stops the others within 15 s: PASS after 0.3 s: ['inactive', 'inactive', 'failed']
+CHECK N2 the server listens when its start returns (stand-in: 1 s between bind and listen): PASS start rc 0, connect: connected
+  stop_units(vm, {42}) returned 0 after 20.3 s ''
+  qubesd log: WARNING qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service did not stop within 20 s: killing them
+CHECK M6 qubesd's stop finishes while the server postpones its stop timeout: PASS after 20.9 s, states ['inactive', 'failed', 'inactive']
+  server: SIGTERM: postponing the stop timeout, forever
+CHECK B1 no filter starts without a record (43) or for another qube on the ID (44): PASS rc 1 1, no socket directories True
+  qubes-virtgpu-launch: domain 44 is not the qube 7db78950-c467-4863-94d1-af59806384ea
+CHECK S11 the socket and its directory are gone after a stop: PASS started [0, 0, 0], socket while running True, directory after the stop False
+CHECK S11 the socket and its directory are gone after the frontend alone stopped: PASS started [0, 0, 0], socket while running True, filter inactive, directory after False
+CHECK S11 the socket and its directory are gone after a failed start: PASS start rc 1, socket seen during the start True, directory after False
+CHECK S11 the same domain ID starts again, in root's 0700 directories, and its frontend reaches XenStore: PASS rc [0, 0, 0] states ['active', 'active', 'active'] directories ['0o700 uid 0', '0o700 uid 0'] watch events 7->8
+SUMMARY pass=28 fail=0
+# exit status: 0
+# vm on port 22524 (pid 3432066) stopped

@@ -1,0 +1,81 @@
+# run r4units-flow_r5, 2026-12-10T03:48:53Z
+# where: throwaway Fedora 41 KVM VM on the build host (fresh overlay of golden.qcow2), systemd as PID 1; no Xen, not dom0
+# command, as root in the VM: timeout -k 10 900 python3 /harness/flow_r5.py --units /units --core-admin /core-admin
+# units, /srv/qubes-lab/runs/lending-qubes-r5/src/qubes-lending/units:
+#   d7ff2a83ba1e9aea7de3ecf4f1277ca78ecc44a77ca6960b07d39bd6454056f1  ./qubes-virtgpu-host@.service
+#   0476cceb2cdc07452804a676134d092d705929b28dc1c449234eb4e2fe5e63fc  ./qubes-virtgpu-xenstore@.service
+#   eac49c557536ebe5c8bd3c7837e49676f9a1e7553a3cf35299ae581ec11e25d8  ./xen-vhost-frontend@.service
+#   e2d0b58386da191b62ac612d3d0eb6473a2a7a9662e6ebfcea62f79a8b348ad3  qubes-virtgpu-launch
+#   48b76d9fe7448711875415e10afc83efc3761baaa7bf9b77e033bca0fd50a1d5  qubes-virtgpu-xenstore
+#   d5b0258f13aa7e366b2807d7eae757ff5ce69be9754adf17c12ea411ed8a1ba1  qubes-virtgpu.sysusers
+# harness, /srv/qubes-lab/runs/lending-qubes-r5/out/tests/systemd-r5:
+#   3de403aaded61b8de4acce5d1b8d5b36f516186429b2361ca53012b1f68b16bf  ./doubles/filter-ignoring-frontend
+#   30dc364de23deac4bd899a6f4054c09c903bb0594127e36369e9669c9af77ba2  ./doubles/launch-with-doubles
+#   ed68e6c3b76ae668b5e80006f034cd8c39b426fe56e5f14dc54e4dc28aa47ca4  ./doubles/qubes-virtgpu-host
+#   b423d2a33f2cf8c30d5a0c0ed7fee841a431e09d12bc3c63c7d54b6d4c489557  ./doubles/xen-vhost-frontend
+#   75f8749723494520ef071866f80140592c8baedab7dc87468ddd625947313d6d  ./doubles/xenstored-double
+#   1c169a4807f8952b364502675ad6426441da0303f6c964bdf07d7f2d8deb0c06  ./flow_r5.py
+#   60ff74aea4e8c52936635dbc2dcebdebd4c6d172317f0e3c4664eb1da1d90d1a  ./m6_stop.py
+#   0ddd40a40eac0633908c807ff40446c49d82f97adbf56abafd896a7e88eac446  ./probe.py
+#   889bce522181aaf458e3e7e48beb3523b0d21202bebef9fbd20691cf5d864ea6  ./probe_dev.py
+# core-admin: 8c14697d35034cbb322563501029f003ff8f0d78, cbc49fc8 plus the component's two patches
+# vm on port 22523, qemu pid 3380451, disk run-r4units-flow_r5.qcow2
+# vm: systemd 256 (256.17-1.fc41), kernel 6.11.4-301.fc41.x86_64, cgroup2fs
+CHECK R5-env-nodes the /dev/xen stand-ins are 0660 root:qubes char nodes of major 60, which no driver has: PASS privcmd hypercall evtchn gntdev xenbus: majors [60], 60 in /proc/devices False
+# qubes-virtgpu-xenstore@.service: ExecStopPost= of the launcher with doubles: ['xenstore-stopped %i']
+# qubes-virtgpu-host@.service: ExecStopPost= of the launcher with doubles: []
+# xen-vhost-frontend@.service: ExecStopPost= of the launcher with doubles: []
+# units from /units: qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service; systemd 256
+CHECK R5-env-closed this systemd enforces DevicePolicy=closed: root in a unit without DeviceAllow= gets EPERM: PASS probe-dev: uid 0 groups root; CapEff 000001ffffffffff NoNewPrivs 0; privcmd EPERM
+CHECK R5-env-allow DeviceAllow= lets root in that unit through: ENXIO: PASS probe-dev: uid 0 groups root; CapEff 000001ffffffffff NoNewPrivs 0; privcmd ENXIO
+CHECK R5-env-root root outside any unit is let through: ENXIO: PASS probe-dev: uid 0 groups root; CapEff 000001ffffffffff NoNewPrivs 0; privcmd ENXIO
+CHECK B1 the units start in qubesd's order: FAIL rc [1, 1, 1] states ['failed', 'activating', 'inactive']
+  xenstored double received: 
+CHECK B1 refused requests get EACCES from the filter: FAIL 0 of 4
+CHECK B1 refused requests never reach XenStore: PASS reached: []
+CHECK B1 allowed requests and the watch event pass: FAIL requests False event False
+CHECK B1 the frontend's xenbus is a socket and it has no /dev/xen: FAIL
+CHECK check_start ran to its end: FAIL FileNotFoundError: [Errno 2] No such file or directory: '/run/qubes-virtgpu-xs'
+CHECK R5-xenstore-xenbus qubes-virtgpu-xenstore@42.service's launcher opens /dev/xen/xenbus through the unit's device cgroup: PASS results ['ENXIO', 'ENXIO']
+CHECK R5-xenstore-privcmd qubes-virtgpu-xenstore@42.service's launcher opens /dev/xen/privcmd through the unit's device cgroup: FAIL results ['EPERM', 'EPERM']
+CHECK R5-xenstore-hypercall qubes-virtgpu-xenstore@42.service's launcher opens /dev/xen/hypercall through the unit's device cgroup: FAIL results none: never opened
+CHECK R5-server-gntdev qubes-virtgpu-host@42.service's launcher opens /dev/xen/gntdev through the unit's device cgroup: PASS results ['ENXIO', 'ENXIO']
+CHECK R5-server-privcmd qubes-virtgpu-host@42.service's launcher opens /dev/xen/privcmd through the unit's device cgroup: FAIL results ['EPERM', 'EPERM']
+CHECK R5-server-hypercall qubes-virtgpu-host@42.service's launcher opens /dev/xen/hypercall through the unit's device cgroup: FAIL results none: never opened
+CHECK R5-frontend-privcmd xen-vhost-frontend@42.service's launcher opens /dev/xen/privcmd through the unit's device cgroup: FAIL results none: never opened
+CHECK R5-frontend-evtchn xen-vhost-frontend@42.service's launcher opens /dev/xen/evtchn through the unit's device cgroup: FAIL results none: never opened
+CHECK R5-frontend-gntdev xen-vhost-frontend@42.service's launcher opens /dev/xen/gntdev through the unit's device cgroup: FAIL results none: never opened
+CHECK R5-frontend-hypercall xen-vhost-frontend@42.service's launcher opens /dev/xen/hypercall through the unit's device cgroup: FAIL results none: never opened
+  xencall: error: Could not obtain handle on privileged command interface: Operation not permitted
+  xencall: error: Could not obtain handle on privileged command interface: Operation not permitted
+  qubes-virtgpu-launch: (1, 'Internal error', 'xc_interface_open failed: Operation not permitted')
+  qubes-virtgpu-launch: (1, 'Internal error', 'xc_interface_open failed: Operation not permitted')
+CHECK R5-live qubes-virtgpu-xenstore@42.service's launcher gets no EPERM from xc_interface_open() (the live failure of 2026-12-10): FAIL 4 error lines of the launcher
+CHECK R5-frontend-flag xen-vhost-frontend@42.service's ExecStart= argv, as systemd parses the unit, holds --userspace-queue-notify, and the frontend was started with it: FAIL argv ['/usr/bin/xen-vhost-frontend', '--socket-path', '/run/qubes-virtgpu', '--per-domain-sockets', '--domid', '42']; the frontend never started
+CHECK R5-neg-server in qubes-virtgpu-host@'s own sandbox (no capabilities, groups qubes-virtgpu and render, not qubes) privcmd and hypercall give EACCES: PASS rc 0 probe-dev: uid 64950 groups render,qubes-virtgpu; CapEff 0000000000000000 NoNewPrivs 1; privcmd EACCES; hypercall EACCES; gntdev EACCES; evtchn EACCES; xenbus EACCES
+CHECK R5-neg-server-in-qubes control: that sandbox plus group qubes opens privcmd and hypercall (ENXIO), its device cgroup still refuses evtchn (EPERM): FAIL rc 0 probe-dev: uid 63910 groups render,qubes-virtgpu,qubes; CapEff 0000000000000000 NoNewPrivs 1; privcmd EPERM; hypercall EPERM; gntdev ENXIO; evtchn EPERM; xenbus EPERM
+CHECK R5-neg-root control: root outside any unit opens every stand-in (ENXIO): PASS probe-dev: uid 0 groups root; CapEff 000001ffffffffff NoNewPrivs 0; privcmd ENXIO; hypercall ENXIO; gntdev ENXIO; evtchn ENXIO; xenbus ENXIO
+CHECK R5-neg-filter in qubes-virtgpu-xenstore@'s own sandbox no Xen node exists (PrivateDevices=yes): PASS rc 0 probe-dev: uid 61997 groups 61997; CapEff 0000000000000000 NoNewPrivs 1; privcmd ENOENT; hypercall ENOENT; gntdev ENOENT; evtchn ENOENT; xenbus ENOENT
+CHECK M5 restart of the server: server gets descriptors of a new launch: FAIL before [] after [] launches 6->12
+CHECK M5 restart of the server: frontend gets descriptors of a new launch: FAIL before [] after [] launches 6->12
+CHECK B1 a restart of the frontend starts what it is bound to: FAIL ['failed', 'failed', 'inactive']
+CHECK M5 restart of the frontend: server gets descriptors of a new launch: FAIL before [] after [] launches 13->19
+CHECK M5 restart of the frontend: frontend gets descriptors of a new launch: FAIL before [] after [] launches 13->19
+CHECK M5 stop, then start: server gets descriptors of a new launch: FAIL before [] after [] launches 20->25
+CHECK M5 stop, then start: frontend gets descriptors of a new launch: FAIL before [] after [] launches 20->25
+CHECK M4 kill qubes-virtgpu-xenstore@42.service: FAIL the units did not start
+CHECK M4 kill qubes-virtgpu-host@42.service: FAIL the units did not start
+CHECK M4 kill xen-vhost-frontend@42.service: FAIL the units did not start
+CHECK N2 the server listens when its start returns (stand-in: 1 s between bind and listen): FAIL start rc 1, connect: FileNotFoundError: [Errno 2] No such file or directory
+  stop_units(vm, {42}) returned 0 after 0.1 s ''
+CHECK M6 qubesd's stop finishes while the server postpones its stop timeout: PASS after 1.1 s, states ['failed', 'failed', 'inactive']
+  
+CHECK B1 no filter starts without a record (43) or for another qube on the ID (44): PASS rc 1 1, no socket directories True
+  qubes-virtgpu-launch: (1, 'Internal error', 'xc_interface_open failed: Operation not permitted')
+CHECK S11 the socket and its directory are gone after a stop: FAIL started [1, 1, 1], socket while running False, directory after the stop False
+CHECK S11 the socket and its directory are gone after the frontend alone stopped: FAIL started [1, 1, 1], socket while running False, filter failed, directory after False
+CHECK S11 the socket and its directory are gone after a failed start: FAIL start rc 1, socket seen during the start False, directory after False
+CHECK S11 the same domain ID starts again, in root's 0700 directories, and its frontend reaches XenStore: FAIL rc [1, 1, 1] states ['failed', 'activating', 'inactive'] directories [] watch events 0->0
+SUMMARY pass=12 fail=31
+# exit status: 1
+# vm on port 22523 (pid 3380451) stopped

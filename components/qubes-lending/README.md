@@ -1,6 +1,6 @@
-# Qubes integration of memory lending: a per-qube virtio GPU (round 4)
+# Qubes integration of memory lending: a per-qube virtio GPU (round 5)
 
-**Outcome:** patches to qubes-core-admin and libvirt, and the units, launcher and XenStore filter that run a qube's virtio GPU, so that one qube that opts in gets a virtio GPU whose memory window the GPU server can lend memory into. Round 4 is the final round of the Qubes side. Its tests pass: 172 core-admin tests, 438 tests of the launcher and the filter, `systemd-analyze verify`, and 28 of 28 checks of the units under systemd 256. Each of 10 mutants is killed by the test named for it. **Everything ran against test doubles on a build host without Xen: nothing here ran on Xen or in Qubes.** The last independent review (Gemini, direct route) accepted round 4 with no findings.
+**Outcome:** patches to qubes-core-admin and libvirt, and the units, launcher and XenStore filter that run a qube's virtio GPU, so that one qube that opts in gets a virtio GPU whose memory window the GPU server can lend memory into. Round 4 is the final round of the code. Round 5 changes only the three units, after the first runs on the bare-metal candidate Qubes R4.3.2 ("Round 5: what changed"). Its tests pass: 172 core-admin tests, 438 tests of the launcher and the filter, `systemd-analyze verify`, and 28 of 28 checks of the units under systemd 256. Each of 10 mutants is killed by the test named for it. **Everything ran against test doubles on a build host without Xen: nothing here ran on Xen or in Qubes.** The last independent review (Gemini, direct route) accepted round 4 with no findings.
 
 This component replaces the extension of [components/gpu-lifecycle](../gpu-lifecycle/README.md), from the earlier xen-hostmem design. Both are the qubesd extension that runs the GPU server of an opted-in qube while its domain exists. gpu-lifecycle's starts the server alone, for a qube with the lab feature `lab.virtgpu`. This one also starts the XenStore filter and the frontend, binds the opt-in to the qube's UUID, and does not read `lab.virtgpu`: a test of patch `0001` checks that it selects nothing. The `0001` patch of each libvirt tree is the libvirt patch of [components/pvh-config](../pvh-config/README.md), carried.
 
@@ -25,6 +25,22 @@ The lane's handoff (`receipt.tar.xz: HANDOFF.md`) has every check with its comma
 
 Patch sums: [`patches/SHA256SUMS`](patches/SHA256SUMS), 14 patches; unit sums: [`units/SHA256SUMS`](units/SHA256SUMS), 9 files.
 
+## Round 5: what changed
+
+The first runs on the AMD GPU host booted into the candidate Qubes R4.3.2 found that no opted-in qube could start ([diagnostic runs](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). Round 5 changes only the three units. The launcher, the filter, their tests and the patches are byte-identical to round 4 ([`units-r4-to-r5.diff`](evidence/r5/units-r4-to-r5.diff)). The round-5 lane's handoff is `receipt.tar.xz: r5/HANDOFF.md`.
+
+**The launcher's devices.** Each unit runs the root launcher with `ExecStartPre=+`. The `+` lifts `User=`, the capability limits and `PrivateDevices=`, but not the unit's device cgroup (`DevicePolicy=closed` and its `DeviceAllow=` lines), which applies to every process of the unit. The launcher calls `xen.lowlevel.xc.xc()`, and libxencall opens `/dev/xen/privcmd` and then `/dev/xen/hypercall`. Round 4's units allowed neither node in the XenStore and server units, and not `hypercall` in the frontend unit. So on the candidate dom0 the launcher was refused (`EPERM`), and no opted-in qube could start. Round 5 adds five `DeviceAllow=` lines:
+
+| Unit | Added |
+|---|---|
+| `qubes-virtgpu-xenstore@.service` | `DeviceAllow=/dev/xen/privcmd rw`, `DeviceAllow=/dev/xen/hypercall rw` |
+| `qubes-virtgpu-host@.service` | `DeviceAllow=/dev/xen/privcmd rw`, `DeviceAllow=/dev/xen/hypercall rw` |
+| `xen-vhost-frontend@.service` | `DeviceAllow=/dev/xen/hypercall rw`, and `--userspace-queue-notify` at the end of `ExecStart=` |
+
+The daemons still cannot open these nodes. In R4.3.2 dom0 every `/dev/xen` node is `0660 root:qubes`, and none of the units' dynamic users is in group `qubes`; the filter and the frontend also run with `PrivateDevices=yes`.
+
+**The frontend's `--userspace-queue-notify`.** The dom0 kernel of Qubes R4.3.2 leaves `CONFIG_XEN_VIRTIO` unset, so `CONFIG_XEN_PRIVCMD_EVENTFD` is off and privcmd offers no ioeventfds. Without the flag, the frontend asks privcmd for them, and device setup fails with `EOPNOTSUPP`. With the flag, the frontend handles each queue notification itself, at the cost of one round trip through the frontend. If Qubes enables `CONFIG_XEN_PRIVCMD_EVENTFD` later, the kernel's ioeventfds could take that over; the unit's comment says so.
+
 ## Round 4: what changed
 
 The Gemini review of round 3 asked for three fixes, F1-F3, and one scheduled item, S11, was due. Only core-admin patch `0002`, the filter, the launcher, the filter's unit and the tests changed; the libvirt patches are unchanged since round 2.
@@ -36,6 +52,25 @@ The Gemini review of round 3 asked for three fixes, F1-F3, and one scheduled ite
 - **Transport round 4.** The filter's tests replay the requests of the frontend at transport round 4 (`57a04f4`) for 1 and for 8 devices.
 
 ## What was tested, and how
+
+Round 5, in a throwaway Fedora 41 KVM VM on the second build host, which runs the R4.3.2 ISO's own systemd 256.17 as PID 1 on cgroup v2. The `/dev/xen` nodes there are STAND-INS that no driver serves, `0660 root:qubes` like dom0's, and `xc` and the ioctls are test doubles (see "What this does not show"). An open that the cgroup and the file mode let through fails with `ENXIO`, a cgroup refusal gives `EPERM`, and a file-mode refusal `EACCES`.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Round 5's flow on round 4's units | exit 1: 12 pass, 31 fail; the XenStore and server launchers get `EPERM` on `privcmd`, with the journal lines of the candidate dom0 | [`r4units-flow_r5.log`](evidence/r5/r4units-flow_r5.log) |
+| Round 5's flow on round 5's units | exit 0: 48 of 48 (round 4's 28 and 20 new) | [`r5units-flow_r5.log`](evidence/r5/r5units-flow_r5.log) |
+| Round 4's own flow | 28 of 28 on round 4's units, so it cannot see the bug, and 28 of 28 on round 5's | [`r4units-flow_r4.log`](evidence/r5/r4units-flow_r4.log), [`r5units-flow_r4.log`](evidence/r5/r5units-flow_r4.log) |
+| This systemd enforces `DevicePolicy=` (`R5-env-*`, in every run) | root in a unit with `DevicePolicy=closed`: `EPERM`; with `DeviceAllow=/dev/xen/privcmd rw`: `ENXIO` | the same logs |
+| Negative control: the server's own sandbox | `privcmd` and `hypercall` refused with `EACCES`; the same sandbox in group `qubes` gets `ENXIO`, so the group is what keeps them out | [`r5units-flow_r5.log`](evidence/r5/r5units-flow_r5.log) |
+| Mutants, one per added line | 6 of 6 killed, each by its named check | `receipt.tar.xz: r5/evidence/` (`m1-xenstore-privcmd.log` to `m6-frontend-no-userspace-notify.log`) |
+| Launcher and filter tests, `pytest` | 438 passed, as in round 4 | `receipt.tar.xz: r5/evidence/units-pytest.log` |
+| `black`, `pylint` | 4 files unchanged; 10.00/10 | [`units-lint.log`](evidence/r5/units-lint.log) |
+| `systemd-analyze verify` of the three `@42` instances; `systemd-analyze security --offline` | verify exit 0 for round 4's and round 5's units; exposure 2.3, 2.5 and 2.3 before and after | [`units-verify-r4.log`](evidence/r5/units-verify-r4.log), [`units-verify-r5.log`](evidence/r5/units-verify-r5.log) |
+| What `xc_interface_open()` opens | libxencall opens `privcmd`, then `hypercall` (Xen 4.19 `tools/libs/call/linux.c:37-70`); the ISO's library holds both paths | [`xencall-source.log`](evidence/r5/xencall-source.log), [`xencall-binary.log`](evidence/r5/xencall-binary.log) |
+| Who sets the nodes' mode in R4.3.2 dom0 | only `99-qubes-misc.rules` of qubes-utils 4.3.19 | [`iso-udev-rules.log`](evidence/r5/iso-udev-rules.log) |
+| Does the frontend open `hypercall` itself? | only with `--foreign-mapping`, which `--domid` refuses (source reading) | [`frontend-hypercall-source.log`](evidence/r5/frontend-hypercall-source.log) |
+
+[`RESULTS.txt`](evidence/r5/RESULTS.txt) lists every run of round 5 with its exit status.
 
 Round 4, on the build host, with test doubles (see "What this does not show"):
 
@@ -65,7 +100,9 @@ Earlier rounds' results, the libvirt builds and tests of round 2 included, are i
 ## What this does not show
 
 - Everything ran against test doubles: the filter talked to socket pairs and to a xenstored test double, qubesd to a systemctl test double, and the units ran under systemd 256 in a container with Xen test doubles.
-- Nothing ran on Xen or in Qubes. The filter never met a real `/dev/xen/xenbus` or xenstored, qubesd never handled a real domain, and no qube drew a frame.
+- Round 5's units did not run in dom0. Their test ran in a KVM VM with Fedora 41's kernel 6.11.4, not dom0's 7.3.7, with STAND-IN `/dev/xen` nodes and test doubles for `xc` and the restricting ioctls. On the bare-metal candidate, the same five lines and the flag ran only as runtime drop-ins over the packaged units, which are older than round 5, in diagnostic runs (DIAGNOSTIC, NOT EVIDENCE). No RPM was built from round 5's units.
+- That `--userspace-queue-notify` delivers queue notifications comes from those diagnostic runs, in which `render-check --native` passed in an opted-in qube. Round 5's harness checks only that the unit passes the flag.
+- None of round 4's results ran on Xen or in Qubes. In round 4's tests the filter never met a real `/dev/xen/xenbus` or xenstored, and qubesd never handled a real domain. The packaged extension, units, launcher and filter ran on the bare-metal candidate only in the diagnostic runs.
 - The second half of F3 did not reproduce. The review expected round 3 to leave the stop's exception unretrieved; with Python 3.13.9 it does not. The missing log did reproduce, and the control above shows that the test can fail.
 - Round 4 did not rerun the libvirt checks or round 3's mutants. The libvirt patches are unchanged since round 2; several round-3 mutants edit code that round 4 rewrote.
 
@@ -78,9 +115,10 @@ All reviews ran on the direct Gemini route (`google/gemini-4-carbon`), as the le
 | 1 | `st_01a2598e` | REJECT | 14 (4 BLOCKER) | addressed in round 2 and by the gntdev restriction series | `receipt.tar.xz: evidence/reviews/review-round1.md` |
 | 2 | `st_01a25a28` | ACCEPT-WITH-FIXES | 5 (2 MAJOR: the rollback left the domain-ID lock early; the filter had no watch or transaction limits) | fixed in round 3 | `receipt.tar.xz: evidence/reviews/review-round2.md` |
 | 3 | `st_01a25af9` | ACCEPT-WITH-FIXES | 3: F1 (MAJOR) pipelined requests could deadlock dom0's XenStore thread, and two transactions could overlap; F2 (MAJOR) blocking writes to the frontend let the kernel's read buffers grow without bound; F3 (MINOR) the exception of a failed rollback stop was not retrieved | fixed in round 4, with S11 | `receipt.tar.xz: evidence/reviews/review-round3.md` |
-| 4 | `st_01a25b58` | ACCEPT | 0 | final | `receipt.tar.xz: evidence/reviews/review-round4.md` |
+| 4 | `st_01a25b58` | ACCEPT | 0 | final for the code | `receipt.tar.xz: evidence/reviews/review-round4.md` |
+| 5 | `st_01a25e28` | ACCEPT | 0 (13 points checked and found correct) | final for the units | [copy](evidence/r5/review-series-qubes-r5.md) |
 
-The copies of rounds 1, 2 and 4 differ from the originals only by the build host's name, replaced by `<build-host>`; round 3's copy is unchanged.
+The copies of rounds 1, 2 and 4 differ from the originals only by the build host's name, replaced by `<build-host>`; round 3's copy is unchanged. Round 5's copy begins with a marker line; it names no host, so nothing else is changed. Its ledger line is in `receipt.tar.xz: r5/review-ledger-excerpt.md`.
 
 ## Upstream follow-ups (found by reading, not run)
 
@@ -98,11 +136,16 @@ The filter avoids both. It keeps at most one request of the frontend outstanding
 - A frontend that legitimately had more than 16 requests waiting would be stopped. The frontend at `57a04f4` has one request in flight per connection.
 - The filter's memory per domain is bounded: at most 64 KiB of waiting requests, 256 KiB for the frontend, one read of 64 KiB and one incomplete message.
 - `ExecStopPost=` runs as root. It removes one fixed name and one directory below `/run/qubes-virtgpu-xs`, named by a domain ID that the launcher parsed as a plain decimal number.
+- Round 5: for a process that is root or has `CAP_DAC_OVERRIDE`, the device cgroup no longer blocks `privcmd` in the XenStore and server units, nor `hypercall` in all three. The only such process is the launcher, which needs them; the negative control shows that the file mode and the daemons' identities keep the daemons out.
+- Round 5: the `xc` double encodes what Xen 4.19's `xc_interface_open()` opens today. If a later Xen opens another node there, the harness would not notice; a live run would.
+- Round 5: a `DeviceAllow=` path that does not exist does not stop a unit, so a dom0 kernel without `/dev/xen/hypercall` still works, and xencall accepts its absence (`ENOENT`).
 - Round 3's open risks 3, 4 and 5 stand (handoff (`receipt.tar.xz: HANDOFF.md`), "Open risks (round 4)").
 
 ## Not published here
 
 The libvirt module that round 2 built (`art/`, binaries), the lane's build trees, containers and work trees, its draft handoff text, its check script `build/scripts/r4/final-check.sh` (its own search pattern contains a provider name that the publication scan blocks), and round 2's patch export (`patches-round2/`; the handoff lists its sums).
+
+Round 5's check script `tests/bin/finalize.sh` is left out as well: its own search pattern holds the private-key marker that the publication scan blocks. `receipt.tar.xz: r5/NOT-IN-RECEIPT.txt` names it with its SHA-256.
 
 ## Source pins
 
@@ -115,10 +158,11 @@ Read 2026-12-09 in the lane's checkouts (`receipt.tar.xz: evidence/source-pins.t
 | libvirt 10.5.0 source | the lane's tree at `777a049b1250d1ca7d04310541801913a06eed17` (committed 2026-12-09) |
 | qubes-core-libvirt | main at `7f449469129cf52cea946e9bde23bd582232e9fd` ("version 12.8.0-2", 2026-11-26); `v10.5.0-3` at `6075db6be6e742790b767891ac7233937d904a87` ("version 10.5.0-3", 2026-04-29) |
 | Frontend whose requests the filter's tests replay | xen-vhost-frontend transport round 4, `57a04f4ddb50f1b4aaddbe91ebd37243526bdb40` (not published in this pass) |
+| Units, round 5 | not committed by the round-5 lane; its [`units/SHA256SUMS`](units/SHA256SUMS) has SHA-256 `e0b78f5bb2f8687b0c99064dbd84b605390f42bd7e82fb44d58c6483e210878f` (read 2026-12-10) |
 
 ## Receipt
 
-[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the lane's handoff (`HANDOFF.md`); round 3's patches (`patches-round3/`); the build and test scripts, the systemd harness and round 3's units (`build/`); the reviews; and the other records of rounds 2 to 4, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. Round 5's records are under `r5/`: the round-5 lane's handoff, its harness and mutants, the logs that `evidence/r5/` does not hold, and `r5/NOT-IN-RECEIPT.txt`, which lists the files published elsewhere or left out. Round 4's units are under `units-round4/`. For rounds 1 to 4 it holds the lane's handoff (`HANDOFF.md`); round 3's patches (`patches-round3/`); the build and test scripts, the systemd harness and round 3's units (`build/`); the reviews; and the other records of rounds 2 to 4, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
 
 ```sh
 sha256sum -c SHA256SUMS

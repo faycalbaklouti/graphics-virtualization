@@ -1,0 +1,20 @@
+# iso-udev-rules: 2026-12-10T03:29:58Z, build host, source and package reading (no runtime)
+# command: cd /srv/qubes-lab/runs/lending-qubes-r5/iso && echo 'ISO: Qubes-R4.3.2-x86_64.iso sha256 '$(sha256sum /srv/qubes-lab/iso/Qubes-R4.3.2-x86_64.iso | cut -c1-64) && echo 'packages of the ISO that ship udev rules (filelists.xml): '$(wc -l < rules-pkgs.txt)', rules files extracted: '$(find rules -name '*.rules' | wc -l) && echo '--- every rules line naming a /dev/xen node:' && grep -rn -E 'xen/|privcmd|hypercall|gntdev|gntalloc|evtchn|xenbus' rules | sed 's#^rules/##' && echo '--- 99-qubes-misc.rules in full:' && cat rules/qubes-utils-*/usr/lib/udev/rules.d/99-qubes-misc.rules
+ISO: Qubes-R4.3.2-x86_64.iso sha256 13bc750b4635939acf68e37994c57e200e2a0035e6ad43fc917d239fdc726776
+packages of the ISO that ship udev rules (filelists.xml): 32, rules files extracted: 94
+--- every rules line naming a /dev/xen node:
+qubes-utils-4.3.19-1.fc41.x86_64/usr/lib/udev/rules.d/99-qubes-misc.rules:2:KERNEL=="xen/evtchn", MODE="0660", GROUP="qubes"
+qubes-utils-4.3.19-1.fc41.x86_64/usr/lib/udev/rules.d/99-qubes-misc.rules:3:KERNEL=="xen/gntdev", MODE="0660", GROUP="qubes"
+qubes-utils-4.3.19-1.fc41.x86_64/usr/lib/udev/rules.d/99-qubes-misc.rules:4:KERNEL=="xen/gntalloc", MODE="0660", GROUP="qubes"
+qubes-utils-4.3.19-1.fc41.x86_64/usr/lib/udev/rules.d/99-qubes-misc.rules:5:KERNEL=="xen/privcmd", MODE="0660", GROUP="qubes"
+qubes-utils-4.3.19-1.fc41.x86_64/usr/lib/udev/rules.d/99-qubes-misc.rules:6:KERNEL=="xen/xenbus", MODE="0660", GROUP="qubes"
+qubes-utils-4.3.19-1.fc41.x86_64/usr/lib/udev/rules.d/99-qubes-misc.rules:7:KERNEL=="xen/hypercall", MODE="0660", GROUP="qubes"
+--- 99-qubes-misc.rules in full:
+# Setup permissions to allow libvchan connections as normal user
+KERNEL=="xen/evtchn", MODE="0660", GROUP="qubes"
+KERNEL=="xen/gntdev", MODE="0660", GROUP="qubes"
+KERNEL=="xen/gntalloc", MODE="0660", GROUP="qubes"
+KERNEL=="xen/privcmd", MODE="0660", GROUP="qubes"
+KERNEL=="xen/xenbus", MODE="0660", GROUP="qubes"
+KERNEL=="xen/hypercall", MODE="0660", GROUP="qubes"
+# exit status: 0

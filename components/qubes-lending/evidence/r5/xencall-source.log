@@ -1,0 +1,51 @@
+# xencall-source: 2026-12-10T03:30:32Z, build host, source and package reading (no runtime)
+# command: cd /srv/qubes-lab/tcb/xen-4.19 && git describe --tags && git log -1 --format='%H %cs' && echo '--- tools/libs/call/linux.c:37-70' && sed -n '37,70p' tools/libs/call/linux.c && echo '--- pyxc error path' && grep -n -E 'xc_interface_open failed|xc_interface_open\(0,0,0\)' tools/python/xen/lowlevel/xc/xc.c && echo '--- Qubes patches touching libxencall, libxenforeignmemory, libxendevicemodel or pyxc (none expected):' && (grep -l -E '^\+\+\+ .*(libs/call/|libs/foreignmemory/|libs/devicemodel/|lowlevel/xc/)' /srv/qubes-lab/repos/qubes-vmm-xen/*.patch || echo none)
+qubes-r4.3-base-15-g354efbc9
+354efbc9a201ec934dfbb47ff34b8b29f7533055 2026-12-03
+--- tools/libs/call/linux.c:37-70
+int osdep_xencall_open(xencall_handle *xcall)
+{
+    int fd;
+
+    /*
+     * Prefer the newer interface.
+     */
+    fd = open("/dev/xen/privcmd", O_RDWR|O_CLOEXEC);
+
+    if ( fd == -1 && ( errno == ENOENT || errno == ENXIO || errno == ENODEV ))
+    {
+        /* Fallback to /proc/xen/privcmd */
+        fd = open("/proc/xen/privcmd", O_RDWR|O_CLOEXEC);
+    }
+
+    if ( fd == -1 )
+    {
+        PERROR("Could not obtain handle on privileged command interface");
+        return -1;
+    }
+
+    xcall->fd = fd;
+
+    /*
+     * Try the same for the hypercall buffer device.
+     */
+    fd = open("/dev/xen/hypercall", O_RDWR|O_CLOEXEC);
+    if ( fd == -1 && errno != ENOENT )
+    {
+        PERROR("Error on trying to open hypercall buffer device");
+        return -1;
+    }
+    xcall->buf_fd = fd;
+
+--- pyxc error path
+71:                 "xc_interface_open failed: %s",
+1752:    xc_handle = xc_interface_open(0,0,0);
+1784:    xc_handle = xc_interface_open(0,0,0);
+1813:    xc_handle = xc_interface_open(0,0,0);
+1835:    xc_handle = xc_interface_open(0,0,0);
+1865:    xc_handle = xc_interface_open(0,0,0);
+1901:    xc_handle = xc_interface_open(0,0,0);
+2474:    if ((self->xc_handle = xc_interface_open(0,0,0)) == 0) {
+--- Qubes patches touching libxencall, libxenforeignmemory, libxendevicemodel or pyxc (none expected):
+none
+# exit status: 0

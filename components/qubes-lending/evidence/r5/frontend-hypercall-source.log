@@ -1,0 +1,33 @@
+# frontend-hypercall-source: 2026-12-10T03:49:21Z, build host, source and package reading (no runtime)
+# command: cd /srv/qubes-lab/runs/lending-qubes-r5/upstream && echo 'QubesOS/rust-vmm-xen virtio-pvh '$(git -C qubes-rust-vmm-xen rev-parse HEAD)', QubesOS/xen-vhost-frontend xenbus '$(git -C qubes-xen-vhost-frontend rev-parse HEAD) && echo 'transport frontend series (backup set A): '$(ls /srv/qubes-lab/runs/lending-qubes-r5/backup/transport/patches/frontend/*.patch | wc -l)' patches; '$(cd /srv/qubes-lab/runs/lending-qubes-r5/backup/transport/patches/frontend && sha256sum -c --quiet SHA256SUMS 2>&1 | head -3; echo SHA256SUMS rc=${PIPESTATUS[0]}) && echo 'patch 0001 of rust-vmm-xen applies to private.rs blob 8667ccf; this fork has '$(git -C qubes-rust-vmm-xen rev-parse HEAD:xen-ioctls/src/private.rs | cut -c1-12) && echo '--- the only opener of /dev/xen/hypercall (xen-ioctls/src/private.rs):' && grep -n -E 'HYPERCALL_BUFFER_FILE' qubes-rust-vmm-xen/xen-ioctls/src/private.rs && grep -rn 'BounceBuffer::new' qubes-rust-vmm-xen/xen-ioctls/src && echo '--- frontend after the 43 patches (git am onto 3c14c57b, HEAD '$(git -C fe-final rev-parse --short HEAD)'):' && grep -rn -E 'get_dom_size|xc_domain_info|xc_physinfo|xc_domain_getinfolist' fe-final/src && sed -n '412,416p' fe-final/src/mmio.rs && grep -n -A8 'fn foreign_mappings_are_refused_in_single_domain_mode' fe-final/src/device.rs && echo '--- the unit runs: '$(grep '^ExecStart=' /srv/qubes-lab/runs/lending-qubes-r5/out/units/xen-vhost-frontend@.service)
+QubesOS/rust-vmm-xen virtio-pvh 008c3b6f42c5dd341bb44757dead0739f5f43b42, QubesOS/xen-vhost-frontend xenbus 3c14c57b16212d9c722d40b24cc9ad788ed2be03
+transport frontend series (backup set A): 43 patches; SHA256SUMS rc=0
+patch 0001 of rust-vmm-xen applies to private.rs blob 8667ccf; this fork has 8667ccf58658
+--- the only opener of /dev/xen/hypercall (xen-ioctls/src/private.rs):
+101:pub const HYPERCALL_BUFFER_FILE: &str = "/dev/xen/hypercall";
+121:            .open(HYPERCALL_BUFFER_FILE)?;
+124:        // SAFETY: `fd is a valid HYPERCALL_BUFFER_FILE descriptor
+qubes-rust-vmm-xen/xen-ioctls/src/domctl/domctl.rs:19:    let bouncebuffer = BounceBuffer::new(std::mem::size_of::<XenDomctl>())?;
+qubes-rust-vmm-xen/xen-ioctls/src/sysctl/sysctl.rs:18:    let bouncebuffer = BounceBuffer::new(std::mem::size_of::<XenSysctl>())?;
+qubes-rust-vmm-xen/xen-ioctls/src/sysctl/sysctl.rs:66:        BounceBuffer::new(std::mem::size_of::<XenDomctlGetDomainInfo>() * max_domain as usize)?;
+--- frontend after the 43 patches (git am onto 3c14c57b, HEAD e424011):
+fe-final/src/mmio.rs:43:use xen_ioctls::xc_domain_info;
+fe-final/src/mmio.rs:81:fn get_dom_size(domid: u16) -> Result<usize> {
+fe-final/src/mmio.rs:82:    let info = xc_domain_info(domid, 1);
+fe-final/src/mmio.rs:415:            mmio.map_foreign_region(domid, get_dom_size(domid)?)?;
+        // Foreign memory must be mapped in advance as it takes considerable amount of time to do
+        // it, and doing it later times out the guest kernel.
+        if foreign_mapping {
+            mmio.map_foreign_region(domid, get_dom_size(domid)?)?;
+        }
+460:    fn foreign_mappings_are_refused_in_single_domain_mode() {
+461-        let args = [
+462-            "xen-vhost-frontend",
+463-            "--socket-path",
+464-            "/run/vhost",
+465-            "--domid",
+466-            "5",
+467-            "--foreign-mapping",
+468-        ];
+--- the unit runs: ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i --userspace-queue-notify
+# exit status: 0

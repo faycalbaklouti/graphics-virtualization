@@ -19,8 +19,10 @@ Type=notify
 # As root: check that domain %i is the qube that qubesd started this
 # instance for, and hand over the grant device, restricted to domain %i.
 # Like every process of the unit, the launcher runs in its cgroup and mount
-# namespace: hence DeviceAllow= of the grant device, and the notification
-# socket and qubesd's record bound into the private /run.
+# namespace: hence DeviceAllow= of the grant device and of the privileged
+# command and hypercall buffer devices, which xen.lowlevel.xc opens for the
+# domain check, and the notification socket and qubesd's record bound into
+# the private /run.
 ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server %i
 ExecStart=/usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render
 TimeoutStartSec=30
@@ -54,12 +56,16 @@ NoNewPrivileges=yes
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 # No device but the AMD render node (70-qubes-virtgpu-render.rules), the
-# grant device, which only the launcher opens (the server, a dynamic user
-# without capabilities, cannot open the root-owned node), and the pseudo
-# devices that DevicePolicy=closed keeps.
+# Xen devices that only the launcher opens, and the pseudo devices that
+# DevicePolicy=closed keeps. The server cannot open the Xen nodes: they are
+# root's and group qubes' only (0660, 99-qubes-misc.rules of qubes-utils),
+# and the server's dynamic user has no capabilities and is not in group
+# qubes.
 DevicePolicy=closed
 DeviceAllow=/dev/dri/qubes-virtgpu-render rw
 DeviceAllow=/dev/xen/gntdev rw
+DeviceAllow=/dev/xen/privcmd rw
+DeviceAllow=/dev/xen/hypercall rw
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

@@ -1,0 +1,128 @@
+diff -u units/SHA256SUMS ../../out/units/SHA256SUMS
+--- units/SHA256SUMS	2026-12-09 17:47:36.000000000 +0000
++++ ../../out/units/SHA256SUMS	2026-12-10 03:48:25.000000000 +0000
+@@ -1,9 +1,9 @@
+ c88a8f56922e00109be85068083a84fde80448090acaa853767892bab7a8912e  70-qubes-virtgpu-render.rules
+-d7ff2a83ba1e9aea7de3ecf4f1277ca78ecc44a77ca6960b07d39bd6454056f1  qubes-virtgpu-host@.service
++524f637e7388c2214c2a33c605faf70794b33d9c9f564512ab47f18f4aee853a  qubes-virtgpu-host@.service
+ e2d0b58386da191b62ac612d3d0eb6473a2a7a9662e6ebfcea62f79a8b348ad3  qubes-virtgpu-launch
+ 48b76d9fe7448711875415e10afc83efc3761baaa7bf9b77e033bca0fd50a1d5  qubes-virtgpu-xenstore
+-0476cceb2cdc07452804a676134d092d705929b28dc1c449234eb4e2fe5e63fc  qubes-virtgpu-xenstore@.service
++a4ab5e9cec6d098e5f68453ef276470c5cc4335ec8375fb10c2895cc06a982c7  qubes-virtgpu-xenstore@.service
+ d5b0258f13aa7e366b2807d7eae757ff5ce69be9754adf17c12ea411ed8a1ba1  qubes-virtgpu.sysusers
+ d402876773cf66819d7c7a788e435b14d7d758e3552dd997f458bc5ca1d702f5  test_qubes_virtgpu_launch.py
+ c2e6791be223493f182e2d2c721b794feac2c914253653d1e4acbdd7635cc99c  test_qubes_virtgpu_xenstore.py
+-eac49c557536ebe5c8bd3c7837e49676f9a1e7553a3cf35299ae581ec11e25d8  xen-vhost-frontend@.service
++224e9587b2f7acb63bd8bf1d4ee3b4106c3687dd9090fcac1a53a2c3ab168a6c  xen-vhost-frontend@.service
+diff -u units/qubes-virtgpu-host@.service ../../out/units/qubes-virtgpu-host@.service
+--- units/qubes-virtgpu-host@.service	2026-12-09 17:47:36.000000000 +0000
++++ ../../out/units/qubes-virtgpu-host@.service	2026-12-10 03:25:14.000000000 +0000
+@@ -19,8 +19,10 @@
+ # As root: check that domain %i is the qube that qubesd started this
+ # instance for, and hand over the grant device, restricted to domain %i.
+ # Like every process of the unit, the launcher runs in its cgroup and mount
+-# namespace: hence DeviceAllow= of the grant device, and the notification
+-# socket and qubesd's record bound into the private /run.
++# namespace: hence DeviceAllow= of the grant device and of the privileged
++# command and hypercall buffer devices, which xen.lowlevel.xc opens for the
++# domain check, and the notification socket and qubesd's record bound into
++# the private /run.
+ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server %i
+ ExecStart=/usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render
+ TimeoutStartSec=30
+@@ -54,12 +56,16 @@
+ PrivateNetwork=yes
+ RestrictAddressFamilies=AF_UNIX
+ # No device but the AMD render node (70-qubes-virtgpu-render.rules), the
+-# grant device, which only the launcher opens (the server, a dynamic user
+-# without capabilities, cannot open the root-owned node), and the pseudo
+-# devices that DevicePolicy=closed keeps.
++# Xen devices that only the launcher opens, and the pseudo devices that
++# DevicePolicy=closed keeps. The server cannot open the Xen nodes: they are
++# root's and group qubes' only (0660, 99-qubes-misc.rules of qubes-utils),
++# and the server's dynamic user has no capabilities and is not in group
++# qubes.
+ DevicePolicy=closed
+ DeviceAllow=/dev/dri/qubes-virtgpu-render rw
+ DeviceAllow=/dev/xen/gntdev rw
++DeviceAllow=/dev/xen/privcmd rw
++DeviceAllow=/dev/xen/hypercall rw
+ ProtectSystem=strict
+ ProtectHome=yes
+ PrivateTmp=yes
+diff -u units/qubes-virtgpu-xenstore@.service ../../out/units/qubes-virtgpu-xenstore@.service
+--- units/qubes-virtgpu-xenstore@.service	2026-12-09 17:47:36.000000000 +0000
++++ ../../out/units/qubes-virtgpu-xenstore@.service	2026-12-10 03:25:14.000000000 +0000
+@@ -18,7 +18,9 @@
+ # /run/qubes-virtgpu-xs/%i/sock, in a directory that only root may enter.
+ # The socket listens before the filter runs, so the frontend's connection
+ # waits in its backlog. Like every process of the unit, the launcher runs in
+-# its cgroup: hence DeviceAllow= of the XenStore device.
++# its cgroup: hence DeviceAllow= of the XenStore device, and of the
++# privileged command and hypercall buffer devices, which xen.lowlevel.xc
++# opens for the domain check.
+ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch xenstore %i
+ ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore %i
+ # As root, after the unit stopped and after a failed start: remove the socket
+@@ -54,6 +56,12 @@
+ PrivateDevices=yes
+ DevicePolicy=closed
+ DeviceAllow=/dev/xen/xenbus rw
++# For the launcher's domain check only. The filter cannot open these nodes
++# or xenbus: PrivateDevices= hides them, and they are root's and group
++# qubes' only (0660, 99-qubes-misc.rules of qubes-utils), while the
++# filter's dynamic user has no capabilities and is not in group qubes.
++DeviceAllow=/dev/xen/privcmd rw
++DeviceAllow=/dev/xen/hypercall rw
+ ProtectSystem=strict
+ ProtectHome=yes
+ PrivateTmp=yes
+diff -u units/xen-vhost-frontend@.service ../../out/units/xen-vhost-frontend@.service
+--- units/xen-vhost-frontend@.service	2026-12-09 17:47:36.000000000 +0000
++++ ../../out/units/xen-vhost-frontend@.service	2026-12-10 03:48:11.000000000 +0000
+@@ -23,12 +23,22 @@
+ # instance for, open privcmd, evtchn and gntdev, restrict each to domain %i,
+ # connect to the XenStore filter of domain %i, and store all four for the
+ # frontend. Like every process of the unit, the launcher runs in its cgroup
+-# and mount namespace: hence DeviceAllow= of these devices, and the
+-# notification socket and qubesd's record bound into the private /run. The
++# and mount namespace: hence DeviceAllow= of these devices and of the
++# hypercall buffer device, which xen.lowlevel.xc opens for the domain
++# check, and the notification socket and qubesd's record bound into the
++# private /run. The
+ # filter's socket is in no sandbox: the launcher connects to it from the
+ # mount namespace of the service manager.
+ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend %i
+-ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i
++# --userspace-queue-notify: the frontend takes the guest's queue
++# notifications from its IOREQ server and kicks the queues itself, instead
++# of asking privcmd for kernel ioeventfds (IOCTL_PRIVCMD_IOEVENTFD). Qubes'
++# dom0 kernel leaves CONFIG_XEN_VIRTIO unset, so CONFIG_XEN_PRIVCMD_EVENTFD
++# is off and that ioctl fails with EOPNOTSUPP. The cost is one round-trip
++# through this daemon per queue notification. If Qubes enables
++# CONFIG_XEN_VIRTIO and CONFIG_XEN_PRIVCMD_EVENTFD, the kernel's ioeventfds
++# could take over and save that round-trip.
++ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i --userspace-queue-notify
+ TimeoutStartSec=30
+ TimeoutStopSec=10
+ Restart=no
+@@ -55,14 +65,16 @@
+ PrivateNetwork=yes
+ RestrictAddressFamilies=AF_UNIX
+ # The frontend's /dev holds only the pseudo devices: PrivateDevices= does
+-# not apply to the launcher (ExecStartPre=+), which opens these nodes.
+-# Without capabilities, the frontend could not open the root-owned nodes
+-# either.
++# not apply to the launcher (ExecStartPre=+), which opens these nodes. The
++# frontend could not open them either: they are root's and group qubes'
++# only (0660, 99-qubes-misc.rules of qubes-utils), and its dynamic user has
++# no capabilities and is not in group qubes.
+ PrivateDevices=yes
+ DevicePolicy=closed
+ DeviceAllow=/dev/xen/privcmd rw
+ DeviceAllow=/dev/xen/evtchn rw
+ DeviceAllow=/dev/xen/gntdev rw
++DeviceAllow=/dev/xen/hypercall rw
+ ProtectSystem=strict
+ ProtectHome=yes
+ PrivateTmp=yes

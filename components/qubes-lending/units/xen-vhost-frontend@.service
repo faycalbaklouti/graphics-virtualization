@@ -23,12 +23,22 @@ Type=notify
 # instance for, open privcmd, evtchn and gntdev, restrict each to domain %i,
 # connect to the XenStore filter of domain %i, and store all four for the
 # frontend. Like every process of the unit, the launcher runs in its cgroup
-# and mount namespace: hence DeviceAllow= of these devices, and the
-# notification socket and qubesd's record bound into the private /run. The
+# and mount namespace: hence DeviceAllow= of these devices and of the
+# hypercall buffer device, which xen.lowlevel.xc opens for the domain
+# check, and the notification socket and qubesd's record bound into the
+# private /run. The
 # filter's socket is in no sandbox: the launcher connects to it from the
 # mount namespace of the service manager.
 ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend %i
-ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i
+# --userspace-queue-notify: the frontend takes the guest's queue
+# notifications from its IOREQ server and kicks the queues itself, instead
+# of asking privcmd for kernel ioeventfds (IOCTL_PRIVCMD_IOEVENTFD). Qubes'
+# dom0 kernel leaves CONFIG_XEN_VIRTIO unset, so CONFIG_XEN_PRIVCMD_EVENTFD
+# is off and that ioctl fails with EOPNOTSUPP. The cost is one round-trip
+# through this daemon per queue notification. If Qubes enables
+# CONFIG_XEN_VIRTIO and CONFIG_XEN_PRIVCMD_EVENTFD, the kernel's ioeventfds
+# could take over and save that round-trip.
+ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i --userspace-queue-notify
 TimeoutStartSec=30
 TimeoutStopSec=10
 Restart=no
@@ -55,14 +65,16 @@ NoNewPrivileges=yes
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 # The frontend's /dev holds only the pseudo devices: PrivateDevices= does
-# not apply to the launcher (ExecStartPre=+), which opens these nodes.
-# Without capabilities, the frontend could not open the root-owned nodes
-# either.
+# not apply to the launcher (ExecStartPre=+), which opens these nodes. The
+# frontend could not open them either: they are root's and group qubes'
+# only (0660, 99-qubes-misc.rules of qubes-utils), and its dynamic user has
+# no capabilities and is not in group qubes.
 PrivateDevices=yes
 DevicePolicy=closed
 DeviceAllow=/dev/xen/privcmd rw
 DeviceAllow=/dev/xen/evtchn rw
 DeviceAllow=/dev/xen/gntdev rw
+DeviceAllow=/dev/xen/hypercall rw
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

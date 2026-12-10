@@ -18,7 +18,9 @@ Type=exec
 # /run/qubes-virtgpu-xs/%i/sock, in a directory that only root may enter.
 # The socket listens before the filter runs, so the frontend's connection
 # waits in its backlog. Like every process of the unit, the launcher runs in
-# its cgroup: hence DeviceAllow= of the XenStore device.
+# its cgroup: hence DeviceAllow= of the XenStore device, and of the
+# privileged command and hypercall buffer devices, which xen.lowlevel.xc
+# opens for the domain check.
 ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch xenstore %i
 ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore %i
 # As root, after the unit stopped and after a failed start: remove the socket
@@ -54,6 +56,12 @@ RestrictAddressFamilies=none
 PrivateDevices=yes
 DevicePolicy=closed
 DeviceAllow=/dev/xen/xenbus rw
+# For the launcher's domain check only. The filter cannot open these nodes
+# or xenbus: PrivateDevices= hides them, and they are root's and group
+# qubes' only (0660, 99-qubes-misc.rules of qubes-utils), while the
+# filter's dynamic user has no capabilities and is not in group qubes.
+DeviceAllow=/dev/xen/privcmd rw
+DeviceAllow=/dev/xen/hypercall rw
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

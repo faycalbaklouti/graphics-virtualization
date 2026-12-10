@@ -1,0 +1,15 @@
+# units-verify-r4: 2026-12-10T03:59:17Z, throwaway Fedora 41 KVM VM, systemd 256 (256.17-1.fc41)
+# command: set -e
+mkdir -p /usr/libexec/qubes-virtgpu
+cp /units-r4/qubes-virtgpu-launch /units-r4/qubes-virtgpu-xenstore /usr/libexec/qubes-virtgpu/
+for b in qubes-virtgpu-host xen-vhost-frontend; do printf '#!/bin/sh\n# STAND-IN executable for systemd-analyze verify\n' > /usr/bin/$b; chmod +x /usr/bin/$b; done
+cd /tmp && for t in qubes-virtgpu-xenstore qubes-virtgpu-host xen-vhost-frontend; do cp /units-r4/$t@.service /etc/systemd/system/; done
+systemd-sysusers /units-r4/qubes-virtgpu.sysusers
+systemd-analyze verify qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service; echo verify=$?
+for u in qubes-virtgpu-xenstore@42.service qubes-virtgpu-host@42.service xen-vhost-frontend@42.service; do systemd-analyze security --offline=yes --no-pager $u 2>/dev/null | tail -1; done
+Creating group 'qubes-virtgpu' with GID 992.
+verify=0
+→ Overall exposure level for qubes-virtgpu-xenstore@42.service: 2.3 OK :-)
+→ Overall exposure level for qubes-virtgpu-host@42.service: 2.5 OK :-)
+→ Overall exposure level for xen-vhost-frontend@42.service: 2.3 OK :-)
+# exit status: 0
