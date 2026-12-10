@@ -1,0 +1,129 @@
+DIAGNOSTIC, NOT EVIDENCE (vk-export: patched RADV in gpu-diag2, patched server) 2026-12-10T06:30:09Z boot_id=d0b5cd55-a5ad-4200-9e82-6a10eb6583f3
+marker_age_s=36
+== staged files
+libvulkan_radeon.so: OK
+radeon_icd.vk-export.json: OK
+qubes-virtgpu-host: OK
+== preconditions
+installed: qubes-virtgpu-dom0-0^20261209.2203-1.virtgpulab1.fc41.x86_64
+live-diag4 step 2 drop-ins present (revert them with live-diag4's scripts/08-revert.sh afterwards)
+== server override: runtime drop-in /run/systemd/system/qubes-virtgpu-host@.service.d/91-vk-export.conf
+BindReadOnlyPaths=/run/systemd/notify:/run/systemd/notify:rbind /run/qubes-virtio-gpu/99:/run/qubes-virtio-gpu/99:rbind /run/vk-export/qubes-virtgpu-host:/usr/bin/qubes-virtgpu-host:rbind
+== start gpu-diag2
+qvm-start exit=0
+xid=45
+qubes-virtgpu-xenstore@45: active
+qubes-virtgpu-host@45: active
+xen-vhost-frontend@45: active
+server MainPID=72157 exe_sha256=3f19584df7d417b6b49d1f663308f7bac68c7b5247f78f827905c1af1c8b924a
+server_exe_sha256_matches=yes
+== stage the patched RADV and vk-nonce-present in gpu-diag2
+libvulkan_radeon.so: in-qube 87af9694c8d657aa9106e968f078fc2a4b34cf2687116c7664a58ec5a7c0606b dom0 87af9694c8d657aa9106e968f078fc2a4b34cf2687116c7664a58ec5a7c0606b
+radeon_icd.vk-export.json: in-qube 4f71b327711327198b6bc85075119436ecd313b0bb1e3c31f74229956e394402 dom0 4f71b327711327198b6bc85075119436ecd313b0bb1e3c31f74229956e394402
+vk-nonce-present: in-qube 066cb3fe8c6c11ae7e82c9d06332178e2f9925b3a0706fc7bd3e1eadf6325c99 dom0 066cb3fe8c6c11ae7e82c9d06332178e2f9925b3a0706fc7bd3e1eadf6325c99
+unresolved libraries: 0
+nonces: N1=143091399 N2=3055880737
++ (dom0) timeout 300 qvm-run --no-autostart -p gpu-diag2 'cd /tmp/vk-export && VK_ICD_FILENAMES=/tmp/vk-export/radeon_icd.vk-export.json MESA_VK_WSI_DEBUG=sw timeout 120 ./vk-nonce-present 143091399 3055880737 2>&1; echo CLIENT_EXIT=$?'
+06:30:18.991 < vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+06:30:18.995 < DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+06:30:18.999 < DRIVER id=3 name="radv" info="Mesa 26.2.8 (git-26b7104b6f)" conformance=<ipv4-masked>
+06:30:19.003 < vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+06:30:19.018 < vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+06:30:19.023 < WINDOW id=0x00e00000 width=256 height=128
+06:30:19.039 < vk-nonce-present: the window shows the image of nonce 143091399, 5.9 ms after the GPU finished
+06:30:19.043 < PRESENTED nonce=143091399
+06:30:19.046 > ACK (1)
+06:30:19.054 < vk-nonce-present: the window shows the image of nonce 3055880737, 6.2 ms after the GPU finished
+06:30:19.057 < PRESENTED nonce=3055880737
+06:30:19.060 > ACK (2)
+06:30:19.064 < CLIENT_EXIT=0
+06:30:19.079 < QVM_RUN_EXIT=0
+read loop ended: acks=2
+== qube dmesg: drm, virtio and gpu lines since the qube started
+[    0.000000] Linux version 7.4.0-rc4-next-20261127-virtgpu-guest (lab@guest-kernel) (gcc (GCC) 14.3.1 20251022 (Red Hat 14.3.1-4), GNU ld version 2.43.1-14.fc41) #1 SMP PREEMPT_DYNAMIC Fri Nov 27 19:09:10 UTC 2026
+[    0.000000] Command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.143334] Kernel command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.393606] ACPI: Device type drm_connector added to lookup list
+[    0.604701] xenbus_probe_frontend: Device with no driver: device/virtio-mmio/0
+[    2.300000] systemd[1]: modprobe@drm.service - Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
+[    3.283328] virtio-mmio virtio-mmio.0.auto: Using dom0 as backend
+[    3.283760] [drm] Host memory window: 0x100000000 +0x40000000
+[    3.283777] [drm] features: +virgl -edid +resource_blob +host_visible
+[    3.283779] [drm] features: +context_init -blob_alignment
+[    3.283806] [drm] features: -blob_ctx_id_fix -blob_guest_shareable
+[    3.284597] [drm] KMS disabled
+[    3.284659] [drm] number of cap sets: 1
+[    3.286220] [drm] cap set 0: id 6, max-version 0, max-size 592
+[    3.292183] [drm] Initialized virtio_gpu 0.1.0 for virtio-mmio.0.auto on minor 0
+dmesg_capture_exit=0
+dmesg_lines_captured=507
+== journal of the three units since the start (filtered)
+2026-12-10T06:30:11.131706+00:00 dom0 systemd[1]: Starting qubes-virtgpu-xenstore@45.service - XenStore filter for the virtio device frontend of Xen domain 45...
+2026-12-10T06:30:11.218419+00:00 dom0 systemd[1]: Started qubes-virtgpu-xenstore@45.service - XenStore filter for the virtio device frontend of Xen domain 45.
+2026-12-10T06:30:11.230855+00:00 dom0 systemd[1]: Starting qubes-virtgpu-host@45.service - virtio-GPU server for Xen domain 45...
+2026-12-10T06:30:11.332167+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:11Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_submit_fence:1173: [1|ring count]: Invalid ring_idx value: 10 (must be in [0, 9] range)
+2026-12-10T06:30:11.332167+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:11.332912+00:00 dom0 systemd[1]: Started qubes-virtgpu-host@45.service - virtio-GPU server for Xen domain 45.
+2026-12-10T06:30:11.345302+00:00 dom0 systemd[1]: Starting xen-vhost-frontend@45.service - virtio device frontend for Xen domain 45...
+2026-12-10T06:30:11.460436+00:00 dom0 xen-vhost-frontend[72172]: Connecting to gpu device backend over /run/qubes-virtgpu/45/gpu.sock0 socket..
+2026-12-10T06:30:11.460794+00:00 dom0 xen-vhost-frontend[72172]: Host side of domain 45 ready
+2026-12-10T06:30:11.460874+00:00 dom0 systemd[1]: Started xen-vhost-frontend@45.service - virtio device frontend for Xen domain 45.
+2026-12-10T06:30:11.491834+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:15.054303+00:00 dom0 xen-vhost-frontend[72172]: Created device 45 / 0
+2026-12-10T06:30:17.382337+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.382727+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.382727+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.840796+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.841587+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.841821+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.984881+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.985495+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:17.985575+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.150871+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.150941+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.153208+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.351202+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.351288+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.351346+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.608507+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.608914+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.608914+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.715924+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.716025+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.716091+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.840568+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.840670+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.840813+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:18.986567+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:18Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_create_ctx:762: [3|Err(data provided is not nul terminated)]: amdgpu_cs_ctx_create2(prio=512) failed (Permission denied)
+2026-12-10T06:30:18.986567+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:18.986995+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:18Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_create_ctx:762: [3|Err(data provided is not nul terminated)]: amdgpu_cs_ctx_create2(prio=1023) failed (Permission denied)
+2026-12-10T06:30:18.986995+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:19.006215+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:19Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T06:30:19.006215+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:19.008665+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:19Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T06:30:19.008665+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:19.011474+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:19Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T06:30:19.011474+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:19.014079+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:19Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T06:30:19.014079+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:19.016052+00:00 dom0 qubes-virtgpu-host[72157]: [2026-12-10T06:30:19Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T06:30:19.016052+00:00 dom0 qubes-virtgpu-host[72157]:     
+2026-12-10T06:30:19.061649+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:19.061728+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:19.061761+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:19.247832+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:19.247832+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+2026-12-10T06:30:19.247950+00:00 dom0 xen-vhost-frontend[72172]: Invalidate Ioreq type is Not implemented
+journal_capture_exit=0
+journal_lines_captured=56
+== revert
+qvm-shutdown exit=0
+BindReadOnlyPaths=/run/systemd/notify:/run/systemd/notify:rbind /run/qubes-virtio-gpu/99:/run/qubes-virtio-gpu/99:rbind
+qube state: Halted
+== verdicts
+VERDICT driver_is_the_patched_radv PASS
+VERDICT client_window_and_both_nonces_presented PASS
+VERDICT server_exported_every_blob_it_needed FAIL (5 export errors, 56 journal lines)
+VERDICT guest_blob_create_and_map_answered_ok PASS (0 error responses, 15 dmesg lines)
+VERDICT server_runs_the_patched_binary PASS
+END 06:30:27 transcript /run/vk-export-run-20261210T063009Z/transcript.txt failed_verdicts=1

@@ -1,0 +1,65 @@
+DIAGNOSTIC, NOT EVIDENCE (live-diag3 step 4: render-check --native once in gpu-diag2) 2026-12-10T03:39:14Z boot_id=d0b5cd55-a5ad-4200-9e82-6a10eb6583f3
+marker_age_s=12
+state: gpu-diag2|Running xid=6
+dom0 copy: /run/diag3/render-check sha256=71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e size=40904
++ copy into the qube as /tmp/diag3/render-check
+copy exit=0
+in-qube sha256=71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e
+SHA256_OK in the qube
+== in the qube before the run
+tmpfs /tmp
+crw-rw-rw-. 1 root render 226, 128 Dec 10 03:37 /dev/dri/renderD128
+run_epoch=1796873955 (03:39:15)
++ (root, in the qube) timeout 120 /tmp/diag3/render-check --native /dev/dri/renderD128 --write-rgba /tmp/diag3/native.rgba
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+RENDER_CHECK_EXIT=0
+qvm-run exit=0
+end_epoch=1796873955 (03:39:15)
+== RGBA file in the qube
+size=8
+8e56467a23ff16f4059b738417081abf48600e4d0d9958217178f2d5d4ca93f8  /tmp/diag3/native.rgba
+== qube dmesg after the run: drm, virtio and gpu lines (last 30)
+[    0.000000] Linux version 7.4.0-rc4-next-20261127-virtgpu-guest (lab@guest-kernel) (gcc (GCC) 14.3.1 20251022 (Red Hat 14.3.1-4), GNU ld version 2.43.1-14.fc41) #1 SMP PREEMPT_DYNAMIC Fri Nov 27 19:09:10 UTC 2026
+[    0.000000] Command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.143105] Kernel command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.592410] ACPI: Device type drm_connector added to lookup list
+[    0.788540] xenbus_probe_frontend: Device with no driver: device/virtio-mmio/0
+[    2.470312] systemd[1]: modprobe@drm.service - Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
+[    3.411575] virtio-mmio virtio-mmio.0.auto: Using dom0 as backend
+[    3.411996] [drm] Host memory window: 0x100000000 +0x40000000
+[    3.412014] [drm] features: +virgl -edid +resource_blob +host_visible
+[    3.412015] [drm] features: +context_init -blob_alignment
+[    3.412054] [drm] features: -blob_ctx_id_fix -blob_guest_shareable
+[    3.412811] [drm] KMS disabled
+[    3.413156] [drm] number of cap sets: 1
+[    3.415419] [drm] cap set 0: id 6, max-version 0, max-size 592
+[    3.429072] [drm] Initialized virtio_gpu 0.1.0 for virtio-mmio.0.auto on minor 0
+== journal of the window since run_epoch: the three units, without audit lines
+journal lines: 18
+2026-12-10T03:39:15.180644+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.181377+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.181377+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.317788+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.317887+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.317955+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.472314+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.472391+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.472419+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.710147+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.710238+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.710383+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.855179+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.855296+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:15.855377+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:16.002825+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:16.002924+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:39:16.002995+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+== unit states after the run
+qubes-virtgpu-xenstore@6: active Result=success ExecMainStatus=0 
+qubes-virtgpu-host@6: active Result=success ExecMainStatus=0 
+xen-vhost-frontend@6: active Result=success ExecMainStatus=0 
+== dom0 kernel log since run_epoch, without audit lines
+END 03:39:18

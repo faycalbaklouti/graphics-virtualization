@@ -1,0 +1,19 @@
+# Published copy of the orchestrator's live record live/vk-ck3-20261210T0651Z/records/summary.txt (sha256 eb1147f5a4ddd5937ad5a7edbe254385a5d48b61c1faff02038b9e79f9fd89af): copy as written; the Vulkan conformance version, which looks like an IPv4 address, replaced by `<ipv4-masked>` (1); nothing else is changed.
+server_rust_log=warn,rutabaga_gfx::virgl_renderer=debug
+06:53:35.952 < DRIVER id=3 name="radv" info="Mesa 26.2.8 (git-26b7104b6f)" conformance=<ipv4-masked>
+06:53:35.975 < WINDOW id=0x00e00000 width=256 height=128
+06:53:35.992 < PRESENTED nonce=1601257640
+06:53:36.007 < PRESENTED nonce=1561292379
+06:53:36.014 < CLIENT_EXIT=0
+VERDICT driver_is_the_patched_radv PASS
+VERDICT client_window_and_both_nonces_presented PASS
+VERDICT server_exported_every_blob_it_needed FAIL (5 export errors, 1301 journal lines)
+VERDICT guest_blob_create_and_map_answered_ok PASS (0 error responses, 15 dmesg lines)
+VERDICT server_runs_the_patched_binary PASS
+CK3 EXPORT_FAILURE res_id=21 blob_id=6 blob_size=131072 blob_flags=0x0 mappable=no shareable=no gem_heap=0x6 gem_flags=0xc2 [NO_CPU_ACCESS,VM_ALWAYS_VALID,EXPLICIT_SYNC] gem_size=131072
+CK3 EXPORT_FAILURE res_id=24 blob_id=9 blob_size=131072 blob_flags=0x0 mappable=no shareable=no gem_heap=0x6 gem_flags=0xc2 [NO_CPU_ACCESS,VM_ALWAYS_VALID,EXPLICIT_SYNC] gem_size=131072
+CK3 EXPORT_FAILURE res_id=27 blob_id=12 blob_size=131072 blob_flags=0x0 mappable=no shareable=no gem_heap=0x6 gem_flags=0xc2 [NO_CPU_ACCESS,VM_ALWAYS_VALID,EXPLICIT_SYNC] gem_size=131072
+CK3 EXPORT_FAILURE res_id=30 blob_id=15 blob_size=131072 blob_flags=0x0 mappable=no shareable=no gem_heap=0x6 gem_flags=0xc2 [NO_CPU_ACCESS,VM_ALWAYS_VALID,EXPLICIT_SYNC] gem_size=131072
+CK3 EXPORT_FAILURE res_id=32 blob_id=17 blob_size=131072 blob_flags=0x0 mappable=no shareable=no gem_heap=0x6 gem_flags=0xc2 [NO_CPU_ACCESS,VM_ALWAYS_VALID,EXPLICIT_SYNC] gem_size=131072
+CK3 SUMMARY gem_new_lines=22 get_blob_lines=37 export_failures=5 unattributed=0 vm_always_valid=5 mappable_or_shareable=0 server_export_refusals=0
+CK3 RESULT all 5 failed exports were rutabaga's export at creation of blobs that are neither mappable nor shareable

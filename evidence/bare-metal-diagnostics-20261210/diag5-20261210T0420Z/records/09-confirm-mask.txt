@@ -1,0 +1,74 @@
+DIAGNOSTIC, NOT EVIDENCE (live-diag5: confirm the window's lender, test the runtime mask) 2026-12-10T05:20:04Z
+== A: a qube whose frontend was stopped after start (diag5-borrower)
+diag5-borrower                              21   400     4     r-----    1224.1
+0 r-- 1122.8;1 --- 1.5;2 -b- 59.0;3 -b- 40.8;
+0 r-- 1125.8;1 --- 1.5;2 -b- 59.1;3 -b- 40.9;
+[2026-12-10 05:19:28] [ 1192.169867] watchdog: BUG: soft lockup - CPU#0 stuck for 1013s! [rcu_exp_gp_kthr:18]
+[2026-12-10 05:19:28] [ 1192.169869] CPU#0 Utilization every 4000ms during lockup:
+[2026-12-10 05:19:28] [ 1192.169878] Tainted: [L]=SOFTLOCKUP
+[2026-12-10 05:19:56] [ 1220.169866] watchdog: BUG: soft lockup - CPU#0 stuck for 1039s! [rcu_exp_gp_kthr:18]
+[2026-12-10 05:19:56] [ 1220.169868] CPU#0 Utilization every 4000ms during lockup:
+[2026-12-10 05:19:56] [ 1220.169877] Tainted: [L]=SOFTLOCKUP
+== shut the S09b qubes down (kept)
+qvm-shutdown: error: Failed to shut down: diag5-borrower
++ qvm-kill diag5-borrower
+exit=0
+qvm-shutdown: error: Failed to shut down: diag5-throwaway-1
++ qvm-kill diag5-throwaway-1
+exit=0
+qvm-shutdown: error: Failed to shut down: diag5-throwaway-2
++ qvm-kill diag5-throwaway-2
+exit=0
+qvm-shutdown: error: Failed to shut down: diag5-throwaway-3
++ qvm-kill diag5-throwaway-3
+exit=0
+qvm-shutdown: error: Failed to shut down: diag5-throwaway-4
++ qvm-kill diag5-throwaway-4
+exit=0
+qvm-shutdown: error: Failed to shut down: diag5-throwaway-5
++ qvm-kill diag5-throwaway-5
+exit=0
+diag5-borrower|Halted diag5-throwaway-1|Halted diag5-throwaway-2|Halted diag5-throwaway-3|Halted diag5-throwaway-4|Halted diag5-throwaway-5|Halted 
+== B: diag5-throwaway-1 started as packaged: who holds its window when the probe opens it
++ qvm-start diag5-throwaway-1
+exit=0
+xid=26 frontend=active host=active xenstore=active
+lend sessions (fd to anon_inode:[privcmd-lend]):
+pid=30197 comm=xen-vhost-front unit=xen-vhost-frontend@14.service fd=19 anon_inode:[privcmd-lend]
+pid=50798 comm=xen-vhost-front unit=xen-vhost-frontend@26.service fd=19 anon_inode:[privcmd-lend]
++ printf 'restrict 26\nopen 26 0x100000 262144\n' | /run/diag5/bin/lend-probe
+RESTRICT dom=26 result=ok
+OPEN dom=26 first_gfn=0x100000 nr=262144 result=error errno=EEXIST
+exit=0
++ qvm-shutdown --wait --timeout 60 diag5-throwaway-1
+exit=0
+== C: the same start with xen-vhost-frontend@.service masked for this boot (undo: unmask --runtime)
++ systemctl mask --runtime xen-vhost-frontend@.service
+Created symlink '/run/systemd/system/xen-vhost-frontend@.service' → '/dev/null'.
+exit=0
++ qvm-start diag5-throwaway-1
+Error: Failed to start xen-vhost-frontend@27.service: Failed to start xen-vhost-frontend@27.service: Unit xen-vhost-frontend@27.service is masked.
+exit=1
+Can't get domid of domain name 'diag5-throwaway-1', maybe this domain does not exist.
+Failed to retrieve unit state: Unit name xen-vhost-frontend@.service is neither a valid invocation ID nor unit name.
+Failed to retrieve unit state: Unit name qubes-virtgpu-host@.service is neither a valid invocation ID nor unit name.
+Failed to retrieve unit state: Unit name qubes-virtgpu-xenstore@.service is neither a valid invocation ID nor unit name.
+xid= state=Halted frontend= host= xenstore=
+shm_base=xenstore-read: couldn't read path /local/domain/0/backend/virtio//0/shm_base shm_size=xenstore-read: couldn't read path /local/domain/0/backend/virtio//0/shm_size
+lend sessions:
+pid=30197 comm=xen-vhost-front unit=xen-vhost-frontend@14.service fd=19 anon_inode:[privcmd-lend]
+diag5-throwaway-1: Failed to start xen-vhost-frontend@28.service: Failed to start xen-vhost-frontend@28.service: Unit xen-vhost-frontend@28.service is masked.
+qvm-run 1 exit=255
+diag5-throwaway-1: Failed to start xen-vhost-frontend@29.service: Failed to start xen-vhost-frontend@29.service: Unit xen-vhost-frontend@29.service is masked.
+qvm-run 2 exit=255
+diag5-throwaway-1: Failed to start xen-vhost-frontend@30.service: Failed to start xen-vhost-frontend@30.service: Unit xen-vhost-frontend@30.service is masked.
+qvm-run 3 exit=255
++ printf 'restrict \nopen  0x100000 262144\n' | /run/diag5/bin/lend-probe
+USAGE reason="restrict DOMID"
+exit=2
+diag5-throwaway-1: Failed to start xen-vhost-frontend@31.service: Failed to start xen-vhost-frontend@31.service: Unit xen-vhost-frontend@31.service is masked.
+qvm-run 4 exit=255
+diag5-throwaway-1: Failed to start xen-vhost-frontend@32.service: Failed to start xen-vhost-frontend@32.service: Unit xen-vhost-frontend@32.service is masked.
+qvm-run 5 exit=255
+mask left in place for the probe-lender cases: masked-runtime
+END 05:28:40

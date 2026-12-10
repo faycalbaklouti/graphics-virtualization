@@ -1,0 +1,195 @@
+DIAGNOSTIC, NOT EVIDENCE (live-diag3 step 3: fresh start of gpu-diag2, frontend with --userspace-queue-notify) 2026-12-10T03:37:40Z boot_id=d0b5cd55-a5ad-4200-9e82-6a10eb6583f3
+marker_age_s=40
+state before: gpu-diag2|Halted
+== runtime drop-ins in force
+/run/systemd/system/qubes-virtgpu-host@.service.d/90-diag.conf:DeviceAllow=/dev/xen/privcmd rw
+/run/systemd/system/qubes-virtgpu-host@.service.d/90-diag.conf:DeviceAllow=/dev/xen/hypercall rw
+/run/systemd/system/qubes-virtgpu-xenstore@.service.d/90-diag.conf:DeviceAllow=/dev/xen/privcmd rw
+/run/systemd/system/qubes-virtgpu-xenstore@.service.d/90-diag.conf:DeviceAllow=/dev/xen/hypercall rw
+/run/systemd/system/xen-vhost-frontend@.service.d/90-diag.conf:DeviceAllow=/dev/xen/hypercall rw
+/run/systemd/system/xen-vhost-frontend@.service.d/90-diag.conf:ExecStart=
+/run/systemd/system/xen-vhost-frontend@.service.d/90-diag.conf:ExecStart=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid %i --userspace-queue-notify
+start_epoch=1796873860 (03:37:40)
++ qvm-start gpu-diag2
+qvm-start exit=0 at 03:37:46
+state after: gpu-diag2|Running xid=6 at 03:37:57
+== XenStore: last watcher snapshot that showed a state 3
+cat: /run/diag3/xs-state3.txt: No such file or directory
+== XenStore: last watcher snapshot that showed a state 4
+## 03:37:56.453 xid=6
+# /local/domain/0/backend/virtio/6
+/local/domain/0/backend/virtio/6/0 = ""
+/local/domain/0/backend/virtio/6/0/frontend = "/local/domain/6/device/virtio-mmio/0"
+/local/domain/0/backend/virtio/6/0/frontend-id = "6"
+/local/domain/0/backend/virtio/6/0/online = "1"
+/local/domain/0/backend/virtio/6/0/state = "4"
+/local/domain/0/backend/virtio/6/0/irq = "0"
+/local/domain/0/backend/virtio/6/0/base = "0xfc007000"
+/local/domain/0/backend/virtio/6/0/size = "0x1000"
+/local/domain/0/backend/virtio/6/0/shm_base = "0x100000000"
+/local/domain/0/backend/virtio/6/0/shm_size = "0x40000000"
+/local/domain/0/backend/virtio/6/0/type = "virtio,device16"
+/local/domain/0/backend/virtio/6/0/transport = "mmio"
+/local/domain/0/backend/virtio/6/0/grant_usage = "1"
+# /local/domain/6/device/virtio-mmio
+/local/domain/6/device/virtio-mmio/0 = ""
+/local/domain/6/device/virtio-mmio/0/backend = "/local/domain/0/backend/virtio/6/0"
+/local/domain/6/device/virtio-mmio/0/backend-id = "0"
+/local/domain/6/device/virtio-mmio/0/state = "4"
+/local/domain/6/device/virtio-mmio/0/event-channel = "26"
+== XenStore: last watcher snapshot
+## 03:37:56.453 xid=6
+# /local/domain/0/backend/virtio/6
+/local/domain/0/backend/virtio/6/0 = ""
+/local/domain/0/backend/virtio/6/0/frontend = "/local/domain/6/device/virtio-mmio/0"
+/local/domain/0/backend/virtio/6/0/frontend-id = "6"
+/local/domain/0/backend/virtio/6/0/online = "1"
+/local/domain/0/backend/virtio/6/0/state = "4"
+/local/domain/0/backend/virtio/6/0/irq = "0"
+/local/domain/0/backend/virtio/6/0/base = "0xfc007000"
+/local/domain/0/backend/virtio/6/0/size = "0x1000"
+/local/domain/0/backend/virtio/6/0/shm_base = "0x100000000"
+/local/domain/0/backend/virtio/6/0/shm_size = "0x40000000"
+/local/domain/0/backend/virtio/6/0/type = "virtio,device16"
+/local/domain/0/backend/virtio/6/0/transport = "mmio"
+/local/domain/0/backend/virtio/6/0/grant_usage = "1"
+# /local/domain/6/device/virtio-mmio
+/local/domain/6/device/virtio-mmio/0 = ""
+/local/domain/6/device/virtio-mmio/0/backend = "/local/domain/0/backend/virtio/6/0"
+/local/domain/6/device/virtio-mmio/0/backend-id = "0"
+/local/domain/6/device/virtio-mmio/0/state = "4"
+/local/domain/6/device/virtio-mmio/0/event-channel = "26"
+== unit instances of this start: qubes-virtgpu-host@6.service qubes-virtgpu-xenstore@6.service xen-vhost-frontend@6.service
+--- status qubes-virtgpu-host@6.service
+● qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6
+     Loaded: loaded (/usr/lib/systemd/system/qubes-virtgpu-host@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+             /run/systemd/system/qubes-virtgpu-host@.service.d
+             └─90-diag.conf
+     Active: active (running) since Thu 2026-12-10 03:37:41 UTC; 15s ago
+ Invocation: 0316af1ce66643cf9fd89b844cacdcae
+    Process: 14395 ExecStartPre=/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server 6 (code=exited, status=0/SUCCESS)
+   Main PID: 14397 (qubes-virtgpu-h)
+      Tasks: 12 (limit: 4647)
+   FD Store: 1 (limit: 1)
+     Memory: 1.5M (peak: 5.9M)
+        CPU: 102ms
+     CGroup: /system.slice/system-qubes\x2dvirtgpu\x2dhost.slice/qubes-virtgpu-host@6.service
+             └─14397 /usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/6/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render
+MainPID=14397
+Result=success
+ExecMainStatus=0
+ExecStart={ path=/usr/bin/qubes-virtgpu-host ; argv[]=/usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/6/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render ; ignore_errors=no ; start_time=[Thu 2026-12-10 03:37:41 UTC] ; stop_time=[n/a] ; pid=14397 ; code=(null) ; status=0/0 }
+--- status qubes-virtgpu-xenstore@6.service
+● qubes-virtgpu-xenstore@6.service - XenStore filter for the virtio device frontend of Xen domain 6
+     Loaded: loaded (/usr/lib/systemd/system/qubes-virtgpu-xenstore@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+             /run/systemd/system/qubes-virtgpu-xenstore@.service.d
+             └─90-diag.conf
+     Active: active (running) since Thu 2026-12-10 03:37:41 UTC; 15s ago
+ Invocation: 62e0ee6a7b684bf7aaf1b375d44fdcc7
+    Process: 14382 ExecStartPre=/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch xenstore 6 (code=exited, status=0/SUCCESS)
+   Main PID: 14393 (qubes-virtgpu-x)
+      Tasks: 1 (limit: 4647)
+   FD Store: 2 (limit: 2)
+     Memory: 6M (peak: 6.6M)
+        CPU: 92ms
+     CGroup: /system.slice/system-qubes\x2dvirtgpu\x2dxenstore.slice/qubes-virtgpu-xenstore@6.service
+             └─14393 /usr/bin/python3 /usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore 6
+MainPID=14393
+Result=success
+ExecMainStatus=0
+ExecStart={ path=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore ; argv[]=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore 6 ; ignore_errors=no ; start_time=[Thu 2026-12-10 03:37:41 UTC] ; stop_time=[n/a] ; pid=14393 ; code=(null) ; status=0/0 }
+--- status xen-vhost-frontend@6.service
+● xen-vhost-frontend@6.service - virtio device frontend for Xen domain 6
+     Loaded: loaded (/usr/lib/systemd/system/xen-vhost-frontend@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+             /run/systemd/system/xen-vhost-frontend@.service.d
+             └─90-diag.conf
+     Active: active (running) since Thu 2026-12-10 03:37:41 UTC; 15s ago
+ Invocation: 68a45342d2b64fedbedc755a84c065c0
+    Process: 14409 ExecStartPre=/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch frontend 6 (code=exited, status=0/SUCCESS)
+   Main PID: 14411 (xen-vhost-front)
+      Tasks: 8 (limit: 4647)
+   FD Store: 4 (limit: 4)
+     Memory: 1.2M (peak: 5.9M)
+        CPU: 102ms
+     CGroup: /system.slice/system-xen\x2dvhost\x2dfrontend.slice/xen-vhost-frontend@6.service
+             └─14411 /usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid 6 --userspace-queue-notify
+MainPID=14411
+Result=success
+ExecMainStatus=0
+ExecStart={ path=/usr/bin/xen-vhost-frontend ; argv[]=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid 6 --userspace-queue-notify ; ignore_errors=no ; start_time=[Thu 2026-12-10 03:37:41 UTC] ; stop_time=[n/a] ; pid=14411 ; code=(null) ; status=0/0 }
+frontend argv (pid 14411): /usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid 6 --userspace-queue-notify 
+== journal since the start: the three units and qubesd, without audit lines
+journal lines: 25
+2026-12-10T03:37:40.267425+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Starting qube gpu-diag2
+2026-12-10T03:37:41.238556+00:00 dom0 systemd[1]: Starting qubes-virtgpu-xenstore@6.service - XenStore filter for the virtio device frontend of Xen domain 6...
+2026-12-10T03:37:41.324079+00:00 dom0 systemd[1]: Started qubes-virtgpu-xenstore@6.service - XenStore filter for the virtio device frontend of Xen domain 6.
+2026-12-10T03:37:41.341847+00:00 dom0 systemd[1]: Starting qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6...
+2026-12-10T03:37:41.453119+00:00 dom0 qubes-virtgpu-host[14397]: [2026-12-10T03:37:41Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_submit_fence:1173: [1|ring count]: Invalid ring_idx value: 10 (must be in [0, 9] range)
+2026-12-10T03:37:41.453119+00:00 dom0 qubes-virtgpu-host[14397]:     
+2026-12-10T03:37:41.453776+00:00 dom0 systemd[1]: Started qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6.
+2026-12-10T03:37:41.467400+00:00 dom0 systemd[1]: Starting xen-vhost-frontend@6.service - virtio device frontend for Xen domain 6...
+2026-12-10T03:37:41.593242+00:00 dom0 xen-vhost-frontend[14411]: Connecting to gpu device backend over /run/qubes-virtgpu/6/gpu.sock0 socket..
+2026-12-10T03:37:41.593673+00:00 dom0 xen-vhost-frontend[14411]: Host side of domain 6 ready
+2026-12-10T03:37:41.593486+00:00 dom0 systemd[1]: Started xen-vhost-frontend@6.service - virtio device frontend for Xen domain 6.
+2026-12-10T03:37:41.594719+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Started the virtio GPU XenStore filter, server and frontend
+2026-12-10T03:37:41.594950+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Setting Qubes DB info for the qube
+2026-12-10T03:37:41.594950+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Starting Qubes DB
+2026-12-10T03:37:41.605090+00:00 dom0 runuser[14418]: pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+2026-12-10T03:37:41.610135+00:00 dom0 runuser[14418]: pam_unix(runuser:session): session closed for user user
+2026-12-10T03:37:41.613878+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Activating qube
+2026-12-10T03:37:41.624650+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:37:41.625453+00:00 dom0 runuser[14421]: pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+2026-12-10T03:37:45.306032+00:00 dom0 xen-vhost-frontend[14411]: Created device 6 / 0
+2026-12-10T03:37:46.898425+00:00 dom0 runuser[14421]: pam_unix(runuser:session): session closed for user user
+2026-12-10T03:37:46.910919+00:00 dom0 qubesd[2008]: WARNING: protocol error for call b'admin.vm.device.webcam.Attached'+b'' (b'dom0' → b'gpu-diag2') with payload of 0 bytes
+2026-12-10T03:37:47.836467+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:37:47.836859+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:37:47.836859+00:00 dom0 xen-vhost-frontend[14411]: Invalidate Ioreq type is Not implemented
+== dom0 kernel log since the start, without audit lines
+2026-12-10T03:37:41.212849+00:00 dom0 kernel: loop0: detected capacity change from 0 to 1355120
+2026-12-10T03:37:42.819770+00:00 dom0 kernel: xen-blkback: backend/vbd/6/51712: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+2026-12-10T03:37:42.822862+00:00 dom0 kernel: xen-blkback: backend/vbd/6/51728: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+2026-12-10T03:37:42.825807+00:00 dom0 kernel: xen-blkback: backend/vbd/6/51744: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+2026-12-10T03:37:42.828779+00:00 dom0 kernel: xen-blkback: backend/vbd/6/51760: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+== in the qube (root)
++ uname -r
+7.4.0-rc4-next-20261127-virtgpu-guest
++ lspci -nn
++ ls -l /dev/dri
+total 0
+drwxr-xr-x. 2 root root         80 Dec 10 03:37 by-path
+crw-rw----+ 1 root video  226,   0 Dec 10 03:37 card0
+crw-rw-rw-. 1 root render 226, 128 Dec 10 03:37 renderD128
++ ls -l /sys/bus/virtio/devices
+total 0
+lrwxrwxrwx. 1 root root 0 Dec 10 03:37 virtio0 -> ../../../devices/virtio-mmio-0/virtio-mmio.0.auto/virtio0
++ dmesg: drm and virtio lines
+[    0.000000] Command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.143105] Kernel command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.592410] ACPI: Device type drm_connector added to lookup list
+[    0.788540] xenbus_probe_frontend: Device with no driver: device/virtio-mmio/0
+[    2.470312] systemd[1]: modprobe@drm.service - Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
+[    3.411575] virtio-mmio virtio-mmio.0.auto: Using dom0 as backend
+[    3.411996] [drm] Host memory window: 0x100000000 +0x40000000
+[    3.412014] [drm] features: +virgl -edid +resource_blob +host_visible
+[    3.412015] [drm] features: +context_init -blob_alignment
+[    3.412054] [drm] features: -blob_ctx_id_fix -blob_guest_shareable
+[    3.412811] [drm] KMS disabled
+[    3.413156] [drm] number of cap sets: 1
+[    3.415419] [drm] cap set 0: id 6, max-version 0, max-size 592
+[    3.429072] [drm] Initialized virtio_gpu 0.1.0 for virtio-mmio.0.auto on minor 0
++ cat /sys/class/drm/*/device/uevent
+# /sys/class/drm/card0/device/uevent
+DRIVER=virtio-mmio
+MODALIAS=platform:virtio-mmio
+# /sys/class/drm/renderD128/device/uevent
+DRIVER=virtio-mmio
+MODALIAS=platform:virtio-mmio
+qvm-run exit=0
+END 03:37:57

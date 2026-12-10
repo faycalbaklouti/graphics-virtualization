@@ -1,0 +1,98 @@
+DIAGNOSTIC, NOT EVIDENCE (live-diag4 step 4: vk-nonce-present once in gpu-diag2) 2026-12-10T04:06:53Z boot_id=d0b5cd55-a5ad-4200-9e82-6a10eb6583f3
+marker_age_s=22
+state: gpu-diag2|Running xid=7
+in-qube sha256 OK before the run: 066cb3fe8c6c11ae7e82c9d06332178e2f9925b3a0706fc7bd3e1eadf6325c99
+nonces: N1=94442574 N2=1725632833
+== dom0 windows of gpu-diag2 before the run
+  windows of gpu-diag2 in _NET_CLIENT_LIST: 0 of 2
+run_epoch=1796875614 (04:06:54)
++ (dom0) timeout 300 qvm-run --no-autostart -p gpu-diag2 'cd /tmp/diag4 && MESA_VK_WSI_DEBUG=sw timeout 120 ./vk-nonce-present 94442574 1725632833 2>&1; echo CLIENT_EXIT=$?'
+04:06:54.325 < could not connect vdrm
+04:06:54.328 < Error opening virtio-gpu device for Asahi native context
+04:06:54.332 < vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+04:06:54.335 < vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+04:06:54.339 < DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+04:06:54.343 < DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=<ipv4-masked>
+04:06:54.346 < vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+04:06:54.367 < MESA: error: failed to map handle: Invalid argument
+04:06:54.370 < vk-nonce-present: vkCreateSwapchainKHR(a->device, &ci, NULL, &a->swapchain): VkResult (-5)
+04:06:54.373 < CLIENT_EXIT=1
+04:06:54.384 < QVM_RUN_EXIT=0
+read loop ended: status=1 (1 = end of output, above 128 = 170 s without a line) acks=0
+coprocess exit=0
+end_epoch=1796875614 (04:06:54)
+== dom0 windows of gpu-diag2 after the client ended
+  windows of gpu-diag2 in _NET_CLIENT_LIST: 0 of 2
+== qube dmesg after the run: drm, virtio and gpu lines (last 20)
+[    2.307927] systemd[1]: modprobe@drm.service - Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
+[    3.283211] virtio-mmio virtio-mmio.0.auto: Using dom0 as backend
+[    3.283723] [drm] Host memory window: 0x100000000 +0x40000000
+[    3.283741] [drm] features: +virgl -edid +resource_blob +host_visible
+[    3.283743] [drm] features: +context_init -blob_alignment
+[    3.283770] [drm] features: -blob_ctx_id_fix -blob_guest_shareable
+[    3.284381] [drm] KMS disabled
+[    3.284454] [drm] number of cap sets: 1
+[    3.285688] [drm] cap set 0: id 6, max-version 0, max-size 592
+[    3.301161] [drm] Initialized virtio_gpu 0.1.0 for virtio-mmio.0.auto on minor 0
+[  556.480805] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1205 (command 0x10c)
+[  556.480840] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1203 (command 0x208)
+[  556.480874] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x202)
+[  556.480905] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x207)
+[  556.480941] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1205 (command 0x10c)
+[  556.480975] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x202)
+[  556.482150] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x207)
+[  556.482185] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x203)
+[  556.482215] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x207)
+[  556.482245] [drm:virtio_gpu_dequeue_ctrl_func [virtio_gpu]] *ERROR* response 0x1200 (command 0x203)
+== journal of the window since run_epoch: the three units (filtered)
+journal lines: 41
+2026-12-10T04:06:54.055553+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:54.056024+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:54.056024+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:54.318383+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_create_ctx:762: [3|Err(data provided is not nul terminated)]: amdgpu_cs_ctx_create2(prio=512) failed (Permission denied)
+2026-12-10T04:06:54.318383+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.318819+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_create_ctx:762: [3|Err(data provided is not nul terminated)]: amdgpu_cs_ctx_create2(prio=1023) failed (Permission denied)
+2026-12-10T04:06:54.318819+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.363249+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T04:06:54.363249+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.363601+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_get_object_from_res_id:201: [3|Err(data provided is not nul terminated)]: Couldn't find res_id: 20 [amdgpu_ccmd_bo_va_op]
+2026-12-10T04:06:54.363601+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.363601+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_bo_va_op:600: [3|Err(data provided is not nul terminated)]: amdgpu_bo_va_op_raw failed: op: 1 res_id: 20 offset: 0x0 size: 0x20000 va: ffff800100020000 r=0
+2026-12-10T04:06:54.363601+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.363685+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: drm_context_submit_cmd_dispatch:125: BO_VA_OP: dispatch failed: -22 (Invalid argument)
+2026-12-10T04:06:54.363685+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.363685+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: drm_context_submit_cmd:211: dispatch failed: -22 (3)
+2026-12-10T04:06:54.363685+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.363901+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_export_opaque_handle:301: [3|Err(data provided is not nul terminated)]: failed to get dmabuf fd: Operation not permitted
+2026-12-10T04:06:54.363901+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_get_object_from_res_id:201: [3|Err(data provided is not nul terminated)]: Couldn't find res_id: 21 [amdgpu_ccmd_bo_va_op]
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_bo_va_op:600: [3|Err(data provided is not nul terminated)]: amdgpu_bo_va_op_raw failed: op: 1 res_id: 21 offset: 0x0 size: 0x20000 va: ffff800100040000 r=0
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: drm_context_submit_cmd_dispatch:125: BO_VA_OP: dispatch failed: -22 (Invalid argument)
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: drm_context_submit_cmd:211: dispatch failed: -22 (3)
+2026-12-10T04:06:54.364580+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_get_object_from_res_id:201: [3|Err(data provided is not nul terminated)]: Couldn't find res_id: 20 [amdgpu_ccmd_bo_va_op]
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_ccmd_bo_va_op:600: [3|Err(data provided is not nul terminated)]: amdgpu_bo_va_op_raw failed: op: 2 res_id: 20 offset: 0x0 size: 0x20000 va: ffff800100020000 r=0
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: drm_context_submit_cmd_dispatch:125: BO_VA_OP: dispatch failed: -22 (Invalid argument)
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]: [2026-12-10T04:06:54Z ERROR rutabaga_gfx::virgl_renderer] drm: drm_context_submit_cmd:211: dispatch failed: -22 (3)
+2026-12-10T04:06:54.364849+00:00 dom0 qubes-virtgpu-host[19197]:     
+2026-12-10T04:06:54.366842+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:54.366991+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:54.367081+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:56.630385+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:56.630782+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+2026-12-10T04:06:56.630782+00:00 dom0 xen-vhost-frontend[19211]: Invalidate Ioreq type is Not implemented
+== unit states after the run
+qubes-virtgpu-xenstore@7: active Result=success ExecMainStatus=0 
+qubes-virtgpu-host@7: active Result=success ExecMainStatus=0 
+xen-vhost-frontend@7: active Result=success ExecMainStatus=0 
+== qubes-guid log of gpu-diag2 (last 25 lines, cut to 150)
+Icon size: 128x128
+== dom0 kernel log since run_epoch (filtered)
+-- No entries --
+END 04:06:56

@@ -1,0 +1,197 @@
+# Published copy of the orchestrator's live record live/diag2-20261210T0308Z/records/04-start-1.txt (sha256 14bb884cdd413db81332598f80fc3100653ef7a7443faff9e5654f10511d465b): copy as written; 22 lines replaced by `[audit line removed]` (kernel audit records, among them ssh session records with the client's address and host-key fingerprints); nothing else is changed.
+DIAGNOSTIC, NOT EVIDENCE (live-diag2 step 4: start gpu-diag2) 2026-12-10T03:15:18Z boot_id=d0b5cd55-a5ad-4200-9e82-6a10eb6583f3
+state before: gpu-diag2|Halted
+== runtime drop-ins in force
+/run/systemd/system/qubes-virtgpu-host@.service.d/90-diag.conf:DeviceAllow=/dev/xen/privcmd rw
+/run/systemd/system/qubes-virtgpu-host@.service.d/90-diag.conf:DeviceAllow=/dev/xen/hypercall rw
+/run/systemd/system/qubes-virtgpu-xenstore@.service.d/90-diag.conf:DeviceAllow=/dev/xen/privcmd rw
+/run/systemd/system/qubes-virtgpu-xenstore@.service.d/90-diag.conf:DeviceAllow=/dev/xen/hypercall rw
+/run/systemd/system/xen-vhost-frontend@.service.d/90-diag.conf:DeviceAllow=/dev/xen/hypercall rw
+start_epoch=1796872518 (03:15:18)
++ qvm-start gpu-diag2
+qvm-start exit=0 at 03:15:25
+state after: gpu-diag2|Running xid=4
+== xl list
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  4080     8     r-----     116.7
+gpu-diag2                                    4  3984     2     -b----       6.8
+== XenStore under the qube's virtio device: last watcher snapshot, 40 lines per path
+cat: /run/diag2/xs-last.txt: No such file or directory
+== XenStore now
+## 03:15:28.792 xid=4
+# /local/domain/0/backend/virtio/4
+/local/domain/0/backend/virtio/4/0 = ""
+/local/domain/0/backend/virtio/4/0/frontend = "/local/domain/4/device/virtio-mmio/0"
+/local/domain/0/backend/virtio/4/0/frontend-id = "4"
+/local/domain/0/backend/virtio/4/0/online = "1"
+/local/domain/0/backend/virtio/4/0/state = "2"
+/local/domain/0/backend/virtio/4/0/irq = "0"
+/local/domain/0/backend/virtio/4/0/base = "0xfc007000"
+/local/domain/0/backend/virtio/4/0/size = "0x1000"
+/local/domain/0/backend/virtio/4/0/shm_base = "0x100000000"
+/local/domain/0/backend/virtio/4/0/shm_size = "0x40000000"
+/local/domain/0/backend/virtio/4/0/type = "virtio,device16"
+/local/domain/0/backend/virtio/4/0/transport = "mmio"
+/local/domain/0/backend/virtio/4/0/grant_usage = "1"
+# /local/domain/4/device/virtio
+xenstore-ls: xs_directory (/local/domain/4/device/virtio): No such file or directory
+# /libxl/4/device/virtio
+xenstore-ls: xs_directory (/libxl/4/device/virtio): No such file or directory
+== unit instances of this start: qubes-virtgpu-host@4.service qubes-virtgpu-xenstore@4.service xen-vhost-frontend@4.service
+--- status qubes-virtgpu-host@4.service
+○ qubes-virtgpu-host@4.service - virtio-GPU server for Xen domain 4
+     Loaded: loaded (/usr/lib/systemd/system/qubes-virtgpu-host@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+             /run/systemd/system/qubes-virtgpu-host@.service.d
+             └─90-diag.conf
+     Active: inactive (dead)
+   FD Store: 0 (limit: 1)
+MainPID=0
+Result=success
+ExecMainStatus=0
+ExecStart={ path=/usr/bin/qubes-virtgpu-host ; argv[]=/usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/4/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+--- status qubes-virtgpu-xenstore@4.service
+○ qubes-virtgpu-xenstore@4.service - XenStore filter for the virtio device frontend of Xen domain 4
+     Loaded: loaded (/usr/lib/systemd/system/qubes-virtgpu-xenstore@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+             /run/systemd/system/qubes-virtgpu-xenstore@.service.d
+             └─90-diag.conf
+     Active: inactive (dead)
+   FD Store: 0 (limit: 2)
+MainPID=0
+Result=success
+ExecMainStatus=0
+ExecStart={ path=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore ; argv[]=/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore 4 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+--- status xen-vhost-frontend@4.service
+○ xen-vhost-frontend@4.service - virtio device frontend for Xen domain 4
+     Loaded: loaded (/usr/lib/systemd/system/xen-vhost-frontend@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+             /run/systemd/system/xen-vhost-frontend@.service.d
+             └─90-diag.conf
+     Active: inactive (dead)
+   FD Store: 0 (limit: 4)
+MainPID=0
+Result=success
+ExecMainStatus=0
+ExecStart={ path=/usr/bin/xen-vhost-frontend ; argv[]=/usr/bin/xen-vhost-frontend --socket-path /run/qubes-virtgpu --per-domain-sockets --domid 4 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+== server process: unit=qubes-virtgpu-host@4 MainPID=0
+== journal since the start: the three units and qubesd
+2026-12-10T03:15:18.916546+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Starting qube gpu-diag2
+2026-12-10T03:15:19.860174+00:00 dom0 systemd[1]: Starting qubes-virtgpu-xenstore@4.service - XenStore filter for the virtio device frontend of Xen domain 4...
+2026-12-10T03:15:19.949541+00:00 dom0 systemd[1]: Started qubes-virtgpu-xenstore@4.service - XenStore filter for the virtio device frontend of Xen domain 4.
+2026-12-10T03:15:19.962355+00:00 dom0 systemd[1]: Starting qubes-virtgpu-host@4.service - virtio-GPU server for Xen domain 4...
+2026-12-10T03:15:20.070553+00:00 dom0 qubes-virtgpu-host[9003]: [2026-12-10T03:15:20Z ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_submit_fence:1173: [1|ring count]: Invalid ring_idx value: 10 (must be in [0, 9] range)
+2026-12-10T03:15:20.070553+00:00 dom0 qubes-virtgpu-host[9003]:     
+2026-12-10T03:15:20.071153+00:00 dom0 systemd[1]: Started qubes-virtgpu-host@4.service - virtio-GPU server for Xen domain 4.
+2026-12-10T03:15:20.083980+00:00 dom0 systemd[1]: Starting xen-vhost-frontend@4.service - virtio device frontend for Xen domain 4...
+2026-12-10T03:15:20.200620+00:00 dom0 xen-vhost-frontend[9017]: Connecting to gpu device backend over /run/qubes-virtgpu/4/gpu.sock0 socket..
+2026-12-10T03:15:20.201110+00:00 dom0 xen-vhost-frontend[9017]: Host side of domain 4 ready
+2026-12-10T03:15:20.200955+00:00 dom0 systemd[1]: Started xen-vhost-frontend@4.service - virtio device frontend for Xen domain 4.
+2026-12-10T03:15:20.202775+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Started the virtio GPU XenStore filter, server and frontend
+2026-12-10T03:15:20.203035+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Setting Qubes DB info for the qube
+2026-12-10T03:15:20.203035+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Starting Qubes DB
+2026-12-10T03:15:20.212981+00:00 dom0 runuser[9024]: pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+2026-12-10T03:15:20.226682+00:00 dom0 runuser[9024]: pam_unix(runuser:session): session closed for user user
+2026-12-10T03:15:20.230806+00:00 dom0 qubesd[2008]: INFO: vm.gpu-diag2: Activating qube
+2026-12-10T03:15:20.241108+00:00 dom0 xen-vhost-frontend[9017]: Invalidate Ioreq type is Not implemented
+2026-12-10T03:15:20.242114+00:00 dom0 runuser[9027]: pam_unix(runuser:session): session opened for user user(uid=1000) by (uid=0)
+2026-12-10T03:15:23.928575+00:00 dom0 xen-vhost-frontend[9017]: Failed to remove the ioeventfds of device 0: Xen foreign memory failure: Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+2026-12-10T03:15:23.932122+00:00 dom0 systemd[1]: qubes-virtgpu-host@4.service: Deactivated successfully.
+2026-12-10T03:15:23.934025+00:00 dom0 xen-vhost-frontend[9017]: Failed to set up device 4 / 0: Xen foreign memory failure: Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+2026-12-10T03:15:23.938221+00:00 dom0 systemd[1]: Stopping xen-vhost-frontend@4.service - virtio device frontend for Xen domain 4...
+2026-12-10T03:15:23.940728+00:00 dom0 systemd[1]: xen-vhost-frontend@4.service: Deactivated successfully.
+2026-12-10T03:15:23.941007+00:00 dom0 systemd[1]: Stopped xen-vhost-frontend@4.service - virtio device frontend for Xen domain 4.
+2026-12-10T03:15:23.949290+00:00 dom0 systemd[1]: Stopping qubes-virtgpu-xenstore@4.service - XenStore filter for the virtio device frontend of Xen domain 4...
+2026-12-10T03:15:23.999797+00:00 dom0 systemd[1]: qubes-virtgpu-xenstore@4.service: Deactivated successfully.
+2026-12-10T03:15:24.000081+00:00 dom0 systemd[1]: Stopped qubes-virtgpu-xenstore@4.service - XenStore filter for the virtio device frontend of Xen domain 4.
+2026-12-10T03:15:25.550074+00:00 dom0 runuser[9027]: pam_unix(runuser:session): session closed for user user
+2026-12-10T03:15:25.575119+00:00 dom0 qubesd[2008]: WARNING: protocol error for call b'admin.vm.device.webcam.Attached'+b'' (b'dom0' → b'gpu-diag2') with payload of 0 bytes
+== dom0 kernel log since the start
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+2026-12-10T03:15:19.837751+00:00 dom0 kernel: loop0: detected capacity change from 0 to 1355120
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+2026-12-10T03:15:21.451763+00:00 dom0 kernel: xen-blkback: backend/vbd/4/51712: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+2026-12-10T03:15:21.453759+00:00 dom0 kernel: xen-blkback: backend/vbd/4/51728: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+2026-12-10T03:15:21.455745+00:00 dom0 kernel: xen-blkback: backend/vbd/4/51744: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+2026-12-10T03:15:21.457747+00:00 dom0 kernel: xen-blkback: backend/vbd/4/51760: using 2 queues, protocol 1 (x86_64-abi) persistent grants
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+[audit line removed]
+== xl dmesg tail
+(XEN)  underload_balance_tolerance: 0
+(XEN)  overload_balance_tolerance: -3
+(XEN)  runqueues arrangement: socket
+(XEN)  cap enforcement granularity: 10ms
+(XEN) load tracking window length 1073741824 ns
+(XEN) Adding cpu 0 to runqueue 0
+(XEN)  First cpu on runqueue, activating
+(XEN) Adding cpu 2 to runqueue 0
+(XEN) Adding cpu 4 to runqueue 0
+(XEN) Adding cpu 6 to runqueue 0
+(XEN) Adding cpu 8 to runqueue 1
+(XEN)  First cpu on runqueue, activating
+(XEN) Adding cpu 10 to runqueue 1
+(XEN) Adding cpu 12 to runqueue 1
+(XEN) Adding cpu 14 to runqueue 1
+(XEN) mcheck_poll: Machine check polling timer started.
+(XEN) xenoprof: Initialization failed. AMD processor family 26 is not supported
+(XEN) NX (Execute Disable) protection active
+(XEN) d0 has maximum 1720 PIRQs
+(XEN) *** Building a PV Dom0 ***
+(XEN)  Xen  kernel: 64-bit, lsb
+(XEN)  Dom0 kernel: 64-bit, lsb, paddr 0x200000 -> 0x4600000
+(XEN) PHYSICAL MEMORY ARRANGEMENT:
+(XEN)  Dom0 alloc.:   0000000f98000000->0000000fa0000000 (956712 pages to be allocated)
+(XEN)  Init. ramdisk: 0000000fcf728000->0000000fdddff344
+(XEN) VIRTUAL MEMORY ARRANGEMENT:
+(XEN)  Loaded kernel: ffffffff80200000->ffffffff84600000
+(XEN)  Phys-Mach map: 0000008000000000->0000008000800000
+(XEN)  Start info:    ffffffff84600000->ffffffff846004b8
+(XEN)  Page tables:   ffffffff84601000->ffffffff84628000
+(XEN)  Boot stack:    ffffffff84628000->ffffffff84629000
+(XEN)  TOTAL:         ffffffff80000000->ffffffff84800000
+(XEN)  ENTRY ADDRESS: ffffffff8346e480
+(XEN) Dom0 has maximum 8 VCPUs
+(XEN) Initial low memory virq threshold set at 0x4000 pages.
+(XEN) Scrubbing Free RAM in background
+(XEN) Std. Loglevel: Errors, warnings and info
+(XEN) Guest Loglevel: Nothing (Rate-limited: Errors and warnings)
+(XEN) *** Serial input to DOM0 (type 'CTRL-a' three times to switch input)
+(XEN) Freed 688kB init memory
+== in the qube (root)
++ uname -r
+7.4.0-rc4-next-20261127-virtgpu-guest
++ lspci -nn
++ ls -l /dev/dri
+ls: cannot access '/dev/dri': No such file or directory
++ ls -l /sys/bus/virtio/devices
+total 0
++ dmesg virtio_gpu and drm
+[    0.000000] Command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.143544] Kernel command line: systemd.machine_id=9aa5e1ee922b4380931ae1be39d52c11 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 clocksource=tsc xen_privcmd.unrestricted xen_scrub_pages=0 virtio_gpu.modeset=1 swiotlb=2048 selinux=1 security=selinux
+[    0.595492] ACPI: Device type drm_connector added to lookup list
+[    2.509247] systemd[1]: modprobe@drm.service - Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
++ cat /sys/kernel/debug/dri/*/name
+cat: '/sys/kernel/debug/dri/*/name': No such file or directory
+qvm-run exit=1
+END 03:15:29
