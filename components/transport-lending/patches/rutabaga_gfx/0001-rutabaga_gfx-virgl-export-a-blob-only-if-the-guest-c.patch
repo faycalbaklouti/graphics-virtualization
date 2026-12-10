@@ -1,0 +1,67 @@
+From 879ea6c3da271e78585d0ba522f7daf4323588be Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 06:52:24 +0000
+Subject: [PATCH] rutabaga_gfx: virgl: export a blob only if the guest can map
+ or share it
+
+create_blob() exported the object of every virgl blob to keep a handle
+in the resource, and dropped the error. Only Rutabaga::export_blob()
+reads that handle, and a VMM calls it to map or share a blob. A blob
+created without RUTABAGA_BLOB_FLAG_USE_MAPPABLE, _USE_SHAREABLE or
+_USE_CROSS_DEVICE never needs it.
+
+Exporting such a blob anyway held one descriptor for the blob's whole
+life. It also failed, with an error in the log, for each object that the
+driver cannot export: amdgpu never exports an object created with
+AMDGPU_GEM_CREATE_VM_ALWAYS_VALID, which RADV uses for its memory
+without CPU access.
+
+Export at creation only the blobs that the guest can map or share.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/virgl_renderer.rs | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/virgl_renderer.rs b/src/virgl_renderer.rs
+index 4c195b4..b96d01e 100644
+--- a/src/virgl_renderer.rs
++++ b/src/virgl_renderer.rs
+@@ -64,6 +64,9 @@ use crate::rutabaga_utils::RutabagaIovec;
+ use crate::rutabaga_utils::RutabagaResult;
+ use crate::rutabaga_utils::Transfer3D;
+ use crate::rutabaga_utils::VirglRendererFlags;
++use crate::rutabaga_utils::RUTABAGA_BLOB_FLAG_USE_CROSS_DEVICE;
++use crate::rutabaga_utils::RUTABAGA_BLOB_FLAG_USE_MAPPABLE;
++use crate::rutabaga_utils::RUTABAGA_BLOB_FLAG_USE_SHAREABLE;
+ use crate::rutabaga_utils::RUTABAGA_FLAG_FENCE;
+ use crate::rutabaga_utils::RUTABAGA_FLAG_INFO_RING_IDX;
+ use crate::rutabaga_utils::RUTABAGA_MAP_ACCESS_RW;
+@@ -867,11 +870,23 @@ impl RutabagaComponent for VirglRenderer {
+         let ret = unsafe { virgl_renderer_resource_create_blob(&resource_create_args) };
+         ret_to_res(ret)?;
+ 
++        // Only a blob that the guest can map or share needs a handle. Exporting another one
++        // holds a descriptor for nothing, and fails for an object that the driver cannot
++        // export, such as an amdgpu object created with AMDGPU_GEM_CREATE_VM_ALWAYS_VALID.
++        let map_or_share = RUTABAGA_BLOB_FLAG_USE_MAPPABLE
++            | RUTABAGA_BLOB_FLAG_USE_SHAREABLE
++            | RUTABAGA_BLOB_FLAG_USE_CROSS_DEVICE;
++        let handle = if resource_create_blob.blob_flags & map_or_share != 0 {
++            self.export_blob(resource_id).ok()
++        } else {
++            None
++        };
++
+         // TODO(b/244591751): assign vulkan_info to support opaque_fd mapping via Vulkano when
+         // sandboxing (hence external_blob) is enabled.
+         Ok(RutabagaResource {
+             resource_id,
+-            handle: self.export_blob(resource_id).ok(),
++            handle,
+             blob: true,
+             blob_mem: resource_create_blob.blob_mem,
+             blob_flags: resource_create_blob.blob_flags,
+-- 
+2.43.0
+

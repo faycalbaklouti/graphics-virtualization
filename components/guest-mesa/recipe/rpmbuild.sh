@@ -8,6 +8,7 @@ rpmkeys --checksig "$srpm"
 sha256sum "$srpm"
 rm -rf "$top/SPECS" "$top/SOURCES"
 rpm -i --define "_topdir $top" "$srpm"
+cp /recipe/0001-radv-amdgpu-keep-CPU-visible-BOs-exportable-with-vir.patch "$top/SOURCES/"
 spec=$top/SPECS/mesa.spec
 cp "$spec" "$top/mesa.spec.fedora"
 python3 /recipe/edit-spec.py "$spec"

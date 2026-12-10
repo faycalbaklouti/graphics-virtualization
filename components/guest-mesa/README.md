@@ -2,6 +2,8 @@
 
 **Outcome:** a recipe that rebuilds Fedora 44's own Mesa source package with one meson option added, `-Damdgpu-virtio=true`, the AMD virtio-GPU native-context backend of radeonsi and RADV. Fedora 44 is the release of the Fedora template on the Qubes R4.3.2 ISO. The 13 rebuilt RPMs install over Fedora's Mesa, and their driver libraries contain the backend's code, which Fedora's build lacks. They have **not** run on a virtio GPU, in a qube or on Xen: no frame was drawn with them.
 
+**Vulkan export fix (release `amdvirtio2`).** The recipe now also carries one RADV patch, so that a Vulkan client in a GPU qube can create its swapchain. The section "The Vulkan export fix" below has the cause, the change and the results.
+
 ## The change
 
 Two patches to the `mesa.spec` inside Fedora's signed `mesa-26.2.8-1.fc44.src.rpm`, applied by [`recipe/edit-spec.py`](recipe/edit-spec.py) (they are `git format-patch` exports of the same edits, not Fedora dist-git commits):
@@ -29,6 +31,30 @@ The same libraries in the round-3 rebuild ([`evidence/r3/build-ids.txt`](evidenc
 | `/usr/lib64/libgallium-26.2.8.so` | `3d8515208307ba2e639f92300c6d6d5ec3ae2968` | `eaaa3a667363bb5eb8b1523e3f641e10e34a45c2673d53db8457fd930e37670c` |
 | `/usr/lib64/dri/radeonsi_dri.so` | `cce96e20477d94ca566778ecddc52e10392eb7b0` | `1014b5d0a8c7125b46e6ebe6b391b33cca0164a561d1e2f0a0bb5f13bf4c58c8` |
 
+## The Vulkan export fix (release `amdvirtio2`)
+
+**What broke.** In a GPU qube, RADV could not create a swapchain: `vkCreateSwapchainKHR` failed with `VK_ERROR_MEMORY_MAP_FAILED` ([diag4](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). RADV makes ordinary memory "local" (`AMDGPU_GEM_CREATE_VM_ALWAYS_VALID`), because the host says it may. amdgpu refuses to export such a buffer as a dma-buf, and the GPU server exported every host blob as soon as it created it, so the swapchain's buffers were refused. radeonsi does not make such buffers, which is why OpenGL worked.
+
+**The change.** With virtio, RADV no longer makes a buffer with CPU access VM_ALWAYS_VALID. Instead it keeps such a buffer in its global BO list for the buffer's whole life, so that every submission lists it and the kernel validates it. Buffers without CPU access stay local. This restores the rule that Mesa had before `df1224c8b2e5`, plus the residency part that today's RADV needs. The server side, which exports only what the guest can map or share, is in [transport-lending](../transport-lending/README.md#the-vulkan-export-fix-server-0050-and-0051-rutabaga_gfx). Neither side fixes the swapchain alone.
+
+- [`recipe/0001-radv-amdgpu-keep-CPU-visible-BOs-exportable-with-vir.patch`](recipe/0001-radv-amdgpu-keep-CPU-visible-BOs-exportable-with-vir.patch): the RADV patch on Mesa 26.2.8, carried as `Patch10`.
+- [`recipe/edit-spec.py`](recipe/edit-spec.py) adds `Patch10`, sets the release suffix to `.amdvirtio2`, so that the template's `amdvirtio1` packages update, and adds a changelog line. [`recipe/rpmbuild.sh`](recipe/rpmbuild.sh) copies the patch into `SOURCES`. The two spec patches above describe the first two edits only.
+- [`patches/mesa-main/`](patches/mesa-main/): the same change on Mesa main `3e7dee3e6895`, for upstream.
+- [`upstream-note-capability-bit.md`](upstream-note-capability-bit.md): a design for upstream, in which a host capability bit decides whether RADV demotes CPU-visible memory, instead of the unconditional virtio rule.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Offline placement check: the real `radv_amdgpu_bo.c` object linked with stand-ins for the `ac_drm_*` calls (test doubles, no GPU, no virtio device), with `-Werror`, ASan and UBSan | 11 checks: unpatched 26.2.8 fails 7, round 1 fails 1 (`virtio_make_resident_false_keeps_it_in_the_global_list`), round 2 fails none, from source and as built | [`offline-bo-flags-variants.log`](evidence/vk-export/offline-bo-flags-variants.log) |
+| One-line mutants of round 2's code | 9 of 9 killed, each by its named check | [`offline-bo-flags-mutants.log`](evidence/vk-export/offline-bo-flags-mutants.log) |
+| Mesa main `3e7dee3e6895`, `-Damd-options=virtio` | `radv_amdgpu_bo.c` builds with 0 warnings; the same check gives the same results | [`mesa-main-check.log`](evidence/vk-export/mesa-main-check.log) |
+| RADV rebuild from the patched 26.2.8 tree | `BUILD_RADV_OK`; 0 of the build's 41 warnings come from `radv_amdgpu_bo.c`; the library reports `Mesa 26.2.8 (git-0492928ea8)` | `receipt.tar.xz: vk-export/out-r2/logs/build-radv-26.2.8.log` |
+| The recipe on Fedora's signed SRPM, `rpmbuild -bp` only | the patch applies with `--fuzz=0`, exit 0 | [`recipe-prep.log`](evidence/vk-export/recipe-prep.log) |
+| Exports | `git am` of each patch on a fresh clone of its base gives the round-2 tree; the base's tree differs | [`verify-exports.log`](evidence/vk-export/verify-exports.log) |
+| Round 1 to round 2 | the change that the round-1 review asked for: a demoted buffer stays listed for its whole life | [`mesa-26.2.8-round1-to-round2.diff`](evidence/vk-export/mesa-26.2.8-round1-to-round2.diff), [`mesa-main-round1-to-round2.diff`](evidence/vk-export/mesa-main-round1-to-round2.diff) |
+| On the bare-metal candidate Qubes R4.3.2, round 1's RADV and round 1's server as diagnostic builds | the client created its swapchain, opened its 256x128 window and presented both nonces; the server still logged 5 failed exports (DIAGNOSTIC, NOT EVIDENCE) | [vk and ck3](../../evidence/bare-metal-diagnostics-20261210/README.md) |
+
+**Reviews.** Gemini, direct route (`google/gemini-4-carbon`): round 1 (`st_01a25e68`) gave ACCEPT-WITH-FIXES with 2 MAJOR and 2 MINOR findings, handled in round 2. Round 2 (`st_01a25ee4`) gave ACCEPT-WITH-FIXES with no blocker: 1 MAJOR (the GPU tests, checkpoint 4's live run and `rpmbuild -ba` have not run) and 3 MINOR, which concern the server and rutabaga_gfx ([transport-lending, "Known issues"](../transport-lending/README.md#known-issues)). Copies: [round 1](../transport-lending/evidence/reviews/review-series-vk-export.md), [round 2](../transport-lending/evidence/reviews/review-series-vk-export-r2.md). Fable: incomplete (reviews of this subject were stopped by the provider's safeguards, and they are not retried). The vk-export lane's handoffs are `receipt.tar.xz: vk-export/out/HANDOFF.md` (round 1) and `receipt.tar.xz: vk-export/out-r2/HANDOFF.md` (round 2).
+
 ## Results
 
 | Check | Result | Evidence |
@@ -48,7 +74,8 @@ The release-order verdicts are also rows of the guest round-2 matrix in [`qa/vk-
 
 ## What this does not show
 
-- No virtio GPU, qube or Xen run: the libraries were not loaded against a native-context device.
+- The Vulkan export fix: no `amdvirtio2` package has been built (`rpmbuild -ba` has not run), signed or installed. [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) still lists the round-3 `amdvirtio1` packages, and the scripts in [`verify/`](verify/) still expect `amdvirtio1`; they have not run on `amdvirtio2`. Round 2's RADV has not run on a GPU: the bare-metal diagnostic runs used round 1's.
+- The `amdvirtio1` libraries met a native-context device only in the bare-metal diagnostic runs (DIAGNOSTIC, NOT EVIDENCE): radeonsi drew `render-check`'s image in diag3, and RADV selected the device in diag4 but failed at the swapchain ([records](../../evidence/bare-metal-diagnostics-20261210/README.md)). No acceptance test has used them.
 - The RPMs here are unsigned; whether a Qubes template accepts unsigned local RPMs depends on its dnf configuration.
 - The round-3 RPMs have the same NEVRs as round 1's, so dnf does not replace round 1's packages where they are already installed: such a template needs `dnf reinstall` of the 13 names, or a fresh install. The round-3 RPMs are not yet signed or in the final repository.
 - A later Fedora Mesa (`26.2.8-2.fc44`, `26.2.9-1.fc44`) still replaces these packages on a template update, unless the template holds them with a version lock or `excludepkgs=mesa-*`. The derived release helps only when the rebuild is made from that newer SRPM.
@@ -78,3 +105,6 @@ Round 3 rebuilt the SRPM and the RPMs with `r43-vm/r3/run-mesa-r3.sh` and `rpmbu
 | Source package | Fedora 44 `mesa-26.2.8-1.fc44.src.rpm`, SHA-256 `e9e1232c61a1ffd2e1d20f3742eb8878f7e6e28ba8c4e428f222eb3390164b86`, signature checked against Fedora 44's key (downloaded 2026-12-09) |
 | Build image | Fedora 44 `registry.fedoraproject.org/fedora@sha256:fda4ca1ebd3e2a3eee136d17aa711198bb38c33283c23cdba0c5ec55a39a38c1` plus Mesa's build dependencies ([`recipe/Containerfile`](recipe/Containerfile)) |
 | Spec commits | `455d9637c16b2680e6f215b1f9dfd93d15a2b568` (0001) and `69647beb56d87c5ce4fa1a23d9e5712a54152214` (0002) on `5ee6a9f0d52a6fd451dbdf48b700fd81ddcb2ea6`, Fedora's spec imported from the SRPM, in the guest lane's `work/mesa-spec`; not pushed |
+| RADV patch (Vulkan export fix, round 2) | `0492928ea8f44693f26ccf4e6c17a888a97f3764` on `0d09467d13ffcf8904682e57201520742e904971` (the Mesa 26.2.8 release tarball as one commit) in the vk-export lane's Mesa clone; not pushed |
+| The same change on Mesa main | `c68a383c120b585b6fc3b8ad87f0d14547910d10` on Mesa main `3e7dee3e689579830bdcd1d5d530f36881fbe3c7` (read 2026-12-10) |
+| Recipe change | `5c75b84e07319daae9289879340c0c8f7ed3e9fa` on `74e48e9a8d2bbd2a22b32005b0154413dc60b122`, this directory's `recipe/` as published, in the vk-export lane's recipe clone (`receipt.tar.xz: vk-export/recipe-lane-log.txt`); not pushed |

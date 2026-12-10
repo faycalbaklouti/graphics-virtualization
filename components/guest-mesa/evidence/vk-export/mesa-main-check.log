@@ -1,0 +1,70 @@
++ podman run --rm --name vkx-r2-main-build --network=none --cpus 8 --memory 16g -v /srv/qubes-lab/runs/lending-vk-export:/srv/qubes-lab/runs/lending-vk-export localhost/lending-vk-export-r2-asan:f44 bash /srv/qubes-lab/runs/lending-vk-export/work-r2/main-build-b.sh
+== source: c68a383 radv/amdgpu: keep CPU-visible BOs exportable with virtio
+targets src/amd/vulkan/libvulkan_radeon.so.p/winsys_amdgpu_radv_amdgpu_bo.c.o src/util/libmesa_util.a src/c11/impl/libmesa_util_c11.a
+[139/141] Compiling C object src/amd/vulkan/libvulkan_radeon.so.p/winsys_amdgpu_radv_amdgpu_bo.c.o
+[140/141] Compiling C object src/util/libmesa_util.a.p/meson-generated_.._format_u_format_table.c.o
+[141/141] Linking static target src/util/libmesa_util.a
+warnings from radv_amdgpu_bo.c: 0
+MAIN_OBJECT_OK
+exit=0
++ podman run --rm --name vkx-r2-main-offline --network=none --cpus 4 --memory 8g -v /srv/qubes-lab/runs/lending-vk-export:/srv/qubes-lab/runs/lending-vk-export -e TREE=/srv/qubes-lab/runs/lending-vk-export/work-r2/mesa-main -e BUILD=/srv/qubes-lab/runs/lending-vk-export/work-r2/build-main -e ROUND1=2464523be2c5f775748edaded6c9a286d7a4f6f8 localhost/lending-vk-export-r2-asan:f44 python3 /srv/qubes-lab/runs/lending-vk-export/out-r2/offline/offline_r2.py variants
+tree /srv/qubes-lab/runs/lending-vk-export/work-r2/mesa-main at c68a383c120b585b6fc3b8ad87f0d14547910d10
+compiler gcc; extra flags -Werror -fno-lto -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer; link -fno-lto -fsanitize=address,undefined -Wl,--wrap=realloc
+== unpatched (work-r2/build-main-harness/unpatched.o): exit 7
+CHECK virtio_cpu_visible_bo_is_not_vm_always_valid FAIL
+CHECK virtio_cpu_visible_bo_is_in_the_global_list FAIL
+CHECK virtio_make_resident_does_not_list_it_twice FAIL
+CHECK virtio_destroy_takes_it_off_the_global_list FAIL
+CHECK virtio_bo_without_cpu_access_stays_vm_always_valid PASS
+CHECK virtio_shareable_bo_is_neither_local_nor_listed PASS
+CHECK virtio_make_resident_false_keeps_it_in_the_global_list FAIL
+CHECK virtio_make_resident_still_lists_and_unlists_other_bos PASS
+CHECK bare_metal_cpu_visible_bo_stays_vm_always_valid PASS
+CHECK virtio_failed_global_list_add_fails_the_create FAIL
+CHECK virtio_failed_global_list_add_releases_the_bo FAIL
+SUMMARY failed=7
+VARIANT unpatched failed=virtio_cpu_visible_bo_is_in_the_global_list,virtio_cpu_visible_bo_is_not_vm_always_valid,virtio_destroy_takes_it_off_the_global_list,virtio_failed_global_list_add_fails_the_create,virtio_failed_global_list_add_releases_the_bo,virtio_make_resident_does_not_list_it_twice,virtio_make_resident_false_keeps_it_in_the_global_list expected=virtio_cpu_visible_bo_is_in_the_global_list,virtio_cpu_visible_bo_is_not_vm_always_valid,virtio_destroy_takes_it_off_the_global_list,virtio_failed_global_list_add_fails_the_create,virtio_failed_global_list_add_releases_the_bo,virtio_make_resident_does_not_list_it_twice,virtio_make_resident_false_keeps_it_in_the_global_list OK
+== round1 (work-r2/build-main-harness/round1.o): exit 1
+CHECK virtio_cpu_visible_bo_is_not_vm_always_valid PASS
+CHECK virtio_cpu_visible_bo_is_in_the_global_list PASS
+CHECK virtio_make_resident_does_not_list_it_twice PASS
+CHECK virtio_destroy_takes_it_off_the_global_list PASS
+CHECK virtio_bo_without_cpu_access_stays_vm_always_valid PASS
+CHECK virtio_shareable_bo_is_neither_local_nor_listed PASS
+CHECK virtio_make_resident_false_keeps_it_in_the_global_list FAIL
+CHECK virtio_make_resident_still_lists_and_unlists_other_bos PASS
+CHECK bare_metal_cpu_visible_bo_stays_vm_always_valid PASS
+CHECK virtio_failed_global_list_add_fails_the_create PASS
+CHECK virtio_failed_global_list_add_releases_the_bo PASS
+SUMMARY failed=1
+VARIANT round1 failed=virtio_make_resident_false_keeps_it_in_the_global_list expected=virtio_make_resident_false_keeps_it_in_the_global_list OK
+== round2-source (work-r2/build-main-harness/round2-source.o): exit 0
+CHECK virtio_cpu_visible_bo_is_not_vm_always_valid PASS
+CHECK virtio_cpu_visible_bo_is_in_the_global_list PASS
+CHECK virtio_make_resident_does_not_list_it_twice PASS
+CHECK virtio_destroy_takes_it_off_the_global_list PASS
+CHECK virtio_bo_without_cpu_access_stays_vm_always_valid PASS
+CHECK virtio_shareable_bo_is_neither_local_nor_listed PASS
+CHECK virtio_make_resident_false_keeps_it_in_the_global_list PASS
+CHECK virtio_make_resident_still_lists_and_unlists_other_bos PASS
+CHECK bare_metal_cpu_visible_bo_stays_vm_always_valid PASS
+CHECK virtio_failed_global_list_add_fails_the_create PASS
+CHECK virtio_failed_global_list_add_releases_the_bo PASS
+SUMMARY failed=0
+VARIANT round2-source failed=- expected=- OK
+== round2-built (work-r2/build-main/src/amd/vulkan/libvulkan_radeon.so.p/winsys_amdgpu_radv_amdgpu_bo.c.o): exit 0
+CHECK virtio_cpu_visible_bo_is_not_vm_always_valid PASS
+CHECK virtio_cpu_visible_bo_is_in_the_global_list PASS
+CHECK virtio_make_resident_does_not_list_it_twice PASS
+CHECK virtio_destroy_takes_it_off_the_global_list PASS
+CHECK virtio_bo_without_cpu_access_stays_vm_always_valid PASS
+CHECK virtio_shareable_bo_is_neither_local_nor_listed PASS
+CHECK virtio_make_resident_false_keeps_it_in_the_global_list PASS
+CHECK virtio_make_resident_still_lists_and_unlists_other_bos PASS
+CHECK bare_metal_cpu_visible_bo_stays_vm_always_valid PASS
+CHECK virtio_failed_global_list_add_fails_the_create PASS
+CHECK virtio_failed_global_list_add_releases_the_bo PASS
+SUMMARY failed=0
+VARIANT round2-built failed=- expected=- OK
+VARIANTS mismatches=0 of 4
+exit=0

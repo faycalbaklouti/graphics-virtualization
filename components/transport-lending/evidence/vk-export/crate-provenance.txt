@@ -1,0 +1,18 @@
+rutabaga_gfx 0.1.85: the published crate against the vk-export lane's base commit 2f704d14 (publish-6-prep, 2026-12-10)
+
+$ curl -fsSL -o rutabaga_gfx-0.1.85.crate https://static.crates.io/crates/rutabaga_gfx/rutabaga_gfx-0.1.85.crate
+exit=0
+crate sha256: 52e4747a81e5e40e8f4b0d74bab0cadf675c9a470a3d75bad5989cd7c3a64fbe
+Cargo.lock checksum that server patch 0051 removes: 52e4747a81e5e40e8f4b0d74bab0cadf675c9a470a3d75bad5989cd7c3a64fbe
+CHECK crate-sha256-equals-lock-checksum PASS
+upstream commit in the crate's .cargo_vcs_info.json: 0090af0cad5d360a93a4521b5b61c9d8bc38c6a6
+files in the crate: 127; files in 2f704d14: 127
+only in the crate: Cargo.lock 
+only in 2f704d14: .cargo-ok 
+files in both with another mode or content: 0
+CHECK common-files-identical PASS
+
+$ git am 0001-rutabaga_gfx-virgl-export-a-blob-only-if-the-guest-c.patch   (on the crate's own files)
+exit=0
+against the lane's tip 879ea6c3: only in the patched crate: Cargo.lock only in 879ea6c3: .cargo-ok files in both with another mode or content: 0
+CHECK patched-crate-equals-lane-tip-except-packaging-files PASS

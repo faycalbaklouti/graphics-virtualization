@@ -1,0 +1,90 @@
+From 3256f8c8d59a6c4c2384b3826985741049b6645d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 06:52:26 +0000
+Subject: [PATCH 51/51] Take rutabaga_gfx that exports only blobs the guest can
+ map or share
+
+rutabaga_gfx 0.1.85 exports the object of every virgl blob when it
+creates the blob, and drops the error. amdgpu cannot export an object
+created with AMDGPU_GEM_CREATE_VM_ALWAYS_VALID, which RADV uses for its
+memory without CPU access, so virglrenderer logged "failed to get dmabuf
+fd" for each such blob. rutabaga also kept a dma-buf of every other blob,
+although the server takes one only for a blob that the guest can map or
+share.
+
+Take rutabaga_gfx from ../rutabaga_gfx, with the change that exports a
+virgl blob at creation only if the guest can map or share it, until that
+is released. The test of a blob that amdgpu cannot export now also
+checks that nothing tried to export it. The servers that the tests start
+log errors whatever RUST_LOG the caller has.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.lock                           | 2 --
+ Cargo.toml                           | 3 +++
+ vhost-device-gpu/tests/vhost_user.rs | 8 +++++++-
+ 3 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index a28acb6..e6f3807 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -591,8 +591,6 @@ dependencies = [
+ [[package]]
+ name = "rutabaga_gfx"
+ version = "0.1.85"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "52e4747a81e5e40e8f4b0d74bab0cadf675c9a470a3d75bad5989cd7c3a64fbe"
+ dependencies = [
+  "cfg-if",
+  "libc",
+diff --git a/Cargo.toml b/Cargo.toml
+index fb39e2d..a1b000e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -19,6 +19,9 @@ vmm-sys-util = "0.15"
+ vhost = { path = "../server-vhost/vhost" }
+ vhost-user-backend = { path = "../server-vhost/vhost-user-backend" }
+ vm-memory = { path = "../vm-memory" }
++# rutabaga_gfx that exports a virgl blob at creation only if the guest can map or share it,
++# until that is released.
++rutabaga_gfx = { path = "../rutabaga_gfx" }
+ 
+ [workspace.lints.rust]
+ unsafe_op_in_unsafe_fn = "deny"
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index bc97e44..154935a 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -459,6 +459,8 @@ impl FrontendDouble {
+             // Where a cross-domain context finds the compositor's socket.
+             .env("XDG_RUNTIME_DIR", dir.path())
+             .env("WAYLAND_DISPLAY", WAYLAND_DISPLAY)
++            // The tests read error lines from the log, whatever RUST_LOG the caller has.
++            .env("RUST_LOG", "error")
+             .stdin(Stdio::null())
+             // Log lines end up on standard output once virglrenderer runs.
+             .stdout(log.try_clone().unwrap())
+@@ -1868,7 +1870,8 @@ fn a_host_blob_must_declare_its_objects_size_on_the_gpu() {
+ 
+ /// A host blob that the guest can neither map nor share needs no export of its object: the blob
+ /// of a buffer object that amdgpu cannot export (VM_ALWAYS_VALID, as RADV allocates memory
+-/// without CPU access) is created, and RESOURCE_MAP_BLOB refuses it.
++/// without CPU access) is created without any attempt to export its object, and
++/// RESOURCE_MAP_BLOB refuses it.
+ #[test]
+ #[ignore = "needs the AMD GPU's render node"]
+ fn a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu() {
+@@ -1888,6 +1891,9 @@ fn a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu
+     );
+     let created = frontend.command(&host_blob_with_flags(1, 2, 7, 0x1000, 0), HDR_LEN);
+     assert_eq!(created, OK_NODATA, "{}", frontend.log());
++    // amdgpu refuses to export the object, and virglrenderer logs the failure.
++    let log = frontend.log();
++    assert!(!log.contains("failed to get dmabuf fd"), "{log}");
+     let refused = frontend.command(&map_blob(2, 0), MAP_INFO_LEN);
+     assert_eq!(refused, ERR_INVALID_PARAMETER, "{}", frontend.log());
+ }
+-- 
+2.43.0
+

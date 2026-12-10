@@ -1,0 +1,14 @@
++ podman run --rm --name vkx-r2-ck3-release --cpus 8 --memory 16g --network=none -v /srv/qubes-lab/runs/lending-vk-export/work-r2:/w -v /srv/qubes-lab/runs/lending-vk-export/work/srv/server-vhost:/w/srv/server-vhost:ro -v /srv/qubes-lab/runs/lending-vk-export/work/srv/vm-memory:/w/srv/vm-memory:ro -v /srv/qubes-lab/runs/lending-vk-export/work/srv/virgl-prefix:/w/srv/virgl-prefix:ro -v /srv/qubes-lab/runs/lending-vk-export/work/cargo-home:/w/cargo-home -v /srv/qubes-lab/runs/lending-vk-export/out-r2/scripts:/s:ro localhost/lending-vk-export-srvbuild:f41 bash /s/srvbuild.sh release /w/srv/server
+== release /w/srv/server (rustc 1.91.1 (ed61e7d7e 2025-11-07) (Fedora 1.91.1-1.fc41))
+   Compiling rutabaga_gfx v0.1.85 (/w/srv/rutabaga_gfx)
+   Compiling qubes-virtgpu-host v0.2.0 (/w/srv/server/vhost-device-gpu)
+    Finished `release` profile [optimized] target(s) in 21.31s
+8b4ec79f9e7f923ed154357231c5f270b28d1dbcba807e90d87be8ae9f2dc50d  /w/srv/target-server/release/qubes-virtgpu-host
+ 0x0000000000000001 (NEEDED)             Shared library: [libvirglrenderer.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]
+ 0x000000000000001d (RUNPATH)            Library runpath: [/usr/lib64/qubes-virtgpu]
+    Build ID: 02a6e5d35d68174ec242c9bb36b1e7605763d159
+SRVBUILD_DONE release
+exit=0

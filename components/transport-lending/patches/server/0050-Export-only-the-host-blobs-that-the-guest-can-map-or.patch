@@ -1,0 +1,297 @@
+From a52c1fc5f359d280abefab506d1700d48fa43db6 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 05:01:21 +0000
+Subject: [PATCH 50/51] Export only the host blobs that the guest can map or
+ share
+
+resource_create_blob exported the object of every host blob, and refused
+the blob when the renderer could not export its object. amdgpu never
+exports an object created with AMDGPU_GEM_CREATE_VM_ALWAYS_VALID, and
+RADV allocates its memory without CPU access that way, so the server
+refused each of those blobs: RADV could not create a swapchain image.
+
+Only a blob that the guest can map (USE_MAPPABLE) or share
+(USE_SHAREABLE, USE_CROSS_DEVICE) needs its object exported, so export
+only those. RESOURCE_MAP_BLOB now refuses a blob that the guest did not
+create with USE_MAPPABLE: the server exported the object of no other
+blob that is not shareable, and did not check its size.
+
+A test without a GPU maps cross-domain blobs in system memory: only the
+one created with USE_MAPPABLE is mapped. The tests of amdgpu blobs need
+the AMD GPU's render node. A blob of an object that amdgpu cannot export
+is created but not mapped. Blobs of an exportable object created without
+USE_MAPPABLE, with no flag or with USE_SHAREABLE only, are not mapped.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/src/renderer.rs     |  24 +++--
+ vhost-device-gpu/tests/vhost_user.rs | 152 ++++++++++++++++++++++++++-
+ 2 files changed, 169 insertions(+), 7 deletions(-)
+
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index f7c96e3..4f77ed1 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -252,6 +252,8 @@ struct VirtioGpuResource {
+     id: u32,
+     size: u64,
+     blob_mem: u32,
++    /// Whether the guest created the blob with VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE.
++    use_mappable: bool,
+     /// The guest pages that the blob counts against the device's MAX_GUEST_PAGES.
+     pages: u64,
+     /// The export of a host blob that is not shareable: rutabaga gives it away once.
+@@ -835,12 +837,17 @@ impl Renderer {
+             None,
+         )?;
+ 
+-        // The server maps a host blob with its declared size: it must be its object's. The host
+-        // blobs of the capsets that the server offers all export their objects. Rutabaga gives
+-        // the export of a blob that is not shareable away once, so it is kept for
+-        // RESOURCE_MAP_BLOB.
++        // The server maps a host blob with its declared size: it must be its object's. Only a
++        // blob that the guest can map or share needs its object exported, and the renderer may
++        // be unable to export the others: amdgpu never exports an object created with
++        // AMDGPU_GEM_CREATE_VM_ALWAYS_VALID, which RADV uses for memory without CPU access.
++        // Rutabaga gives the export of a blob that is not shareable away once, so it is kept
++        // for RESOURCE_MAP_BLOB.
++        let share = VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE | VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE;
+         let mut export = None;
+-        if blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D {
++        if blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D
++            && blob_flags & (VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE | share) != 0
++        {
+             let exported = match self.rutabaga.export_blob(resource_id) {
+                 Ok(exported) if has_size(&exported, size) => exported,
+                 result => {
+@@ -851,7 +858,6 @@ impl Renderer {
+                     return Err(ErrInvalidParameter);
+                 }
+             };
+-            let share = VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE | VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE;
+             if blob_flags & share == 0 {
+                 export = Some(exported);
+             }
+@@ -861,6 +867,7 @@ impl Renderer {
+             id: resource_id,
+             size,
+             blob_mem,
++            use_mappable: blob_flags & VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE != 0,
+             pages,
+             export,
+             mapping: None,
+@@ -887,6 +894,11 @@ impl Renderer {
+         if resource.mapping.is_some() {
+             return Err(ErrInvalidParameter);
+         }
++        // The guest maps only a blob that it created with USE_MAPPABLE. The server exported
++        // the object of no other blob that is not shareable, and checked its size.
++        if !resource.use_mappable {
++            return Err(ErrInvalidParameter);
++        }
+ 
+         // A blob without map_info has no rights, so it is refused as one that cannot be read.
+         let map_info = self.rutabaga.map_info(resource_id).unwrap_or(0);
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index ee0fc77..bc97e44 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -140,8 +140,11 @@ const WAYLAND_DISPLAY: &str = "wayland-test";
+ 
+ /// rutabaga's cross-domain commands and channel type, from its cross_domain_protocol.rs.
+ const CROSS_DOMAIN_CMD_INIT: u8 = 1;
++const CROSS_DOMAIN_CMD_GET_IMAGE_REQUIREMENTS: u8 = 2;
+ const CROSS_DOMAIN_CMD_POLL: u8 = 3;
+ const CROSS_DOMAIN_CHANNEL_TYPE_WAYLAND: u32 = 1;
++/// DRM_FORMAT_XRGB8888, the fourcc "XR24".
++const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258;
+ 
+ /// The amdgpu native context's command that queries the kernel driver, and the query whether
+ /// the GPU works.
+@@ -655,6 +658,27 @@ impl FrontendDouble {
+         assert_eq!(self.command(&attach, HDR_LEN), OK_NODATA, "{}", self.log());
+     }
+ 
++    /// Asks the cross-domain context `ctx`, initialized with its query ring on GUEST_PAGE, for the
++    /// memory of an XRGB8888 image of 64x64 pixels. Returns the blob id and the size from the
++    /// CrossDomainImageRequirements that rutabaga writes to the ring: strides, offsets and the
++    /// modifier, then the size at byte 40 and the blob id at byte 48.
++    fn cross_domain_image(&mut self, ctx: u32) -> (u64, u64) {
++        let fields = [64, 64, DRM_FORMAT_XRGB8888, 0]
++            .map(u32::to_le_bytes)
++            .concat();
++        let query = cross_domain_cmd(CROSS_DOMAIN_CMD_GET_IMAGE_REQUIREMENTS, &fields);
++        assert_eq!(
++            self.command(&submit(ctx, &query), HDR_LEN),
++            OK_NODATA,
++            "{}",
++            self.log()
++        );
++        let reqs = self.mem.read(GUEST_PAGE, 64);
++        let size = u64::from_le_bytes(reqs[40..48].try_into().unwrap());
++        let blob_id = u32::from_le_bytes(reqs[48..52].try_into().unwrap());
++        (u64::from(blob_id), size)
++    }
++
+     /// Maps the shared memory of a native context, resource `resource`, at the start of the
+     /// host-visible region, and returns the file that the server sent with its SHMEM_MAP.
+     fn map_shmem(&mut self, resource: u32) -> File {
+@@ -1749,6 +1773,11 @@ fn map_blob_without_room_for_its_answer_maps_nothing_on_the_gpu() {
+ /// Mesa's amdgpu driver allocates one: amdgpu_ccmd_gem_new_req is vdrm_ccmd_req (cmd, len, seqno,
+ /// rsp_off), then blob_id, then alloc_size, phys_alignment, preferred_heap, a pad and flags.
+ fn gem_new(blob_id: u64, size: u64) -> [u8; 56] {
++    gem_new_with(blob_id, size, AMDGPU_GEM_DOMAIN_GTT, 0)
++}
++
++/// AMDGPU_CCMD_GEM_NEW of the object `blob_id` of `size` bytes in `heap`, with `flags`.
++fn gem_new_with(blob_id: u64, size: u64, heap: u32, flags: u64) -> [u8; 56] {
+     let mut gem = [0u8; 56];
+     gem[0..4].copy_from_slice(&AMDGPU_CCMD_GEM_NEW.to_le_bytes());
+     gem[4..8].copy_from_slice(&56u32.to_le_bytes());
+@@ -1756,7 +1785,8 @@ fn gem_new(blob_id: u64, size: u64) -> [u8; 56] {
+     gem[16..24].copy_from_slice(&blob_id.to_le_bytes());
+     gem[24..32].copy_from_slice(&size.to_le_bytes());
+     gem[32..40].copy_from_slice(&0x1000u64.to_le_bytes());
+-    gem[40..44].copy_from_slice(&AMDGPU_GEM_DOMAIN_GTT.to_le_bytes());
++    gem[40..44].copy_from_slice(&heap.to_le_bytes());
++    gem[48..56].copy_from_slice(&flags.to_le_bytes());
+     gem
+ }
+ 
+@@ -1764,6 +1794,18 @@ fn gem_new(blob_id: u64, size: u64) -> [u8; 56] {
+ /// context `ctx_id`, as Mesa's amdgpu driver creates one for a buffer object.
+ fn host_blob(ctx_id: u32, resource_id: u32, blob_id: u64, size: u64) -> Vec<u8> {
+     let flags = VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE | VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE;
++    host_blob_with_flags(ctx_id, resource_id, blob_id, size, flags)
++}
++
++/// A host blob `resource_id` of `size` bytes with `flags` for the object `blob_id` of context
++/// `ctx_id`.
++fn host_blob_with_flags(
++    ctx_id: u32,
++    resource_id: u32,
++    blob_id: u64,
++    size: u64,
++    flags: u32,
++) -> Vec<u8> {
+     let blob = virtio_gpu_resource_create_blob {
+         resource_id: resource_id.into(),
+         blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D.into(),
+@@ -1824,6 +1866,114 @@ fn a_host_blob_must_declare_its_objects_size_on_the_gpu() {
+     assert_eq!(refused, ERR_INVALID_PARAMETER, "{}", frontend.log());
+ }
+ 
++/// A host blob that the guest can neither map nor share needs no export of its object: the blob
++/// of a buffer object that amdgpu cannot export (VM_ALWAYS_VALID, as RADV allocates memory
++/// without CPU access) is created, and RESOURCE_MAP_BLOB refuses it.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu() {
++    const AMDGPU_GEM_DOMAIN_VRAM: u32 = 0x4;
++    const AMDGPU_GEM_CREATE_NO_CPU_ACCESS: u64 = 1 << 1;
++    const AMDGPU_GEM_CREATE_VM_ALWAYS_VALID: u64 = 1 << 6;
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    frontend.native_context(1, 1);
++    let flags = AMDGPU_GEM_CREATE_NO_CPU_ACCESS | AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
++    let submit = submit(1, &gem_new_with(7, 0x1000, AMDGPU_GEM_DOMAIN_VRAM, flags));
++    assert_eq!(
++        frontend.command(&submit, HDR_LEN),
++        OK_NODATA,
++        "{}",
++        frontend.log()
++    );
++    let created = frontend.command(&host_blob_with_flags(1, 2, 7, 0x1000, 0), HDR_LEN);
++    assert_eq!(created, OK_NODATA, "{}", frontend.log());
++    let refused = frontend.command(&map_blob(2, 0), MAP_INFO_LEN);
++    assert_eq!(refused, ERR_INVALID_PARAMETER, "{}", frontend.log());
++}
++
++/// RESOURCE_MAP_BLOB of the host blob of an amdgpu object that the renderer can export, created
++/// with `blob_flags` that lack USE_MAPPABLE: the server refuses it.
++fn assert_host_blob_without_use_mappable_is_not_mapped(blob_flags: u32) {
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    frontend.native_context(1, 1);
++    let submit = submit(1, &gem_new(8, 0x1000));
++    assert_eq!(
++        frontend.command(&submit, HDR_LEN),
++        OK_NODATA,
++        "{}",
++        frontend.log()
++    );
++    let blob = host_blob_with_flags(1, 2, 8, 0x1000, blob_flags);
++    assert_eq!(
++        frontend.command(&blob, HDR_LEN),
++        OK_NODATA,
++        "{}",
++        frontend.log()
++    );
++    let refused = frontend.command(&map_blob(2, 0), MAP_INFO_LEN);
++    assert_eq!(refused, ERR_INVALID_PARAMETER, "{}", frontend.log());
++}
++
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn an_exportable_host_blob_without_flags_is_not_mapped_on_the_gpu() {
++    assert_host_blob_without_use_mappable_is_not_mapped(0);
++}
++
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn a_shareable_host_blob_without_use_mappable_is_not_mapped_on_the_gpu() {
++    assert_host_blob_without_use_mappable_is_not_mapped(VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE);
++}
++
++/// RESOURCE_MAP_BLOB maps a host blob only if the guest created it with USE_MAPPABLE, though the
++/// server can export the object of each one here: rutabaga's cross-domain context allocates them
++/// from system memory, so this needs no GPU.
++#[test]
++fn a_host_blob_is_mapped_only_if_the_guest_created_it_mappable() {
++    let mut frontend = FrontendDouble::start(&["--capset", "cross-domain"]);
++    frontend.activate();
++    frontend.cross_domain_context(1, 1);
++    // CROSS_DOMAIN_CMD_INIT with the query ring and no channel.
++    let init = [1, 0, 0].map(u32::to_le_bytes).concat();
++    let init = submit(1, &cross_domain_cmd(CROSS_DOMAIN_CMD_INIT, &init));
++    assert_eq!(
++        frontend.command(&init, HDR_LEN),
++        OK_NODATA,
++        "{}",
++        frontend.log()
++    );
++    let flags = [
++        0,
++        VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE,
++        VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
++    ];
++    for (resource, blob_flags) in (2..).zip(flags) {
++        let (blob_id, size) = frontend.cross_domain_image(1);
++        let blob = host_blob_with_flags(1, resource, blob_id, size, blob_flags);
++        assert_eq!(
++            frontend.command(&blob, HDR_LEN),
++            OK_NODATA,
++            "{}",
++            frontend.log()
++        );
++    }
++    for resource in [2, 3] {
++        let refused = frontend.command(&map_blob(resource, 0), MAP_INFO_LEN);
++        assert_eq!(
++            refused,
++            ERR_INVALID_PARAMETER,
++            "resource {resource}\n{}",
++            frontend.log()
++        );
++    }
++    frontend.send(&map_blob(4, 0), MAP_INFO_LEN);
++    frontend.channel.answer();
++    assert_eq!(frontend.response().0, OK_MAP_INFO, "{}", frontend.log());
++}
++
+ /// A host blob takes no guest memory: a native context's shared memory that names a guest page
+ /// is refused, and ATTACH_BACKING of a guest page to a context's shared memory is refused.
+ #[test]
+-- 
+2.43.0
+

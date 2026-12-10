@@ -1,0 +1,60 @@
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+index c842034..a6baa12 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+@@ -608,16 +608,16 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
+       request.flags |= AMDGPU_GEM_CREATE_CPU_GTT_USWC;
+    if (!(flags & RADEON_FLAG_IMPLICIT_SYNC))
+       request.flags |= AMDGPU_GEM_CREATE_EXPLICIT_SYNC;
+-   bool use_global_list = false;
+    if ((initial_domain & RADEON_DOMAIN_VRAM_GTT) && (flags & RADEON_FLAG_NO_INTERPROCESS_SHARING) &&
+        (ws->always_valid_bos || (flags & RADEON_FLAG_PREFER_LOCAL_BO))) {
+       /* With virtio, CPU access to a BO can need the host to export it as a dma-buf: a VMM
+        * whose GPU device runs in another process, or Xen, maps host blobs into the guest
+        * from a dma-buf. amdgpu never exports a VM_ALWAYS_VALID BO, so keep such a BO in
+-       * the global BO list instead, which makes every submission validate it.
++       * the global BO list for its whole life instead, which makes every submission
++       * validate it.
+        */
+       if (ws->info.is_virtio && !(flags & RADEON_FLAG_NO_CPU_ACCESS)) {
+-         use_global_list = true;
++         bo->always_in_global_list = true;
+       } else {
+          bo->base.is_local = true;
+          request.flags |= AMDGPU_GEM_CREATE_VM_ALWAYS_VALID;
+@@ -701,7 +701,7 @@ radv_amdgpu_winsys_bo_create(struct radeon_winsys *_ws, uint64_t size, unsigned
+    if (initial_domain & RADEON_DOMAIN_GTT)
+       p_atomic_add(&ws->alloc_tracker->allocated_gtt, align64(bo->base.size, ws->info.gart_page_size));
+ 
+-   if (use_global_list) {
++   if (bo->always_in_global_list) {
+       result = radv_amdgpu_global_bo_list_add(ws, bo);
+       if (result != VK_SUCCESS) {
+          radv_amdgpu_winsys_bo_destroy(_ws, &bo->base);
+@@ -1235,8 +1235,10 @@ radv_amdgpu_winsys_bo_make_resident(struct radeon_winsys *_ws, struct radeon_win
+    if (bo->base.is_local)
+       return VK_SUCCESS;
+ 
+-   /* Nor twice if it is already there for its whole life (see radv_amdgpu_winsys_bo_create). */
+-   if (resident && bo->base.use_global_list)
++   /* Nor add or remove a BO that is in the global list for its whole life (see
++    * radv_amdgpu_winsys_bo_create).
++    */
++   if (bo->always_in_global_list)
+       return VK_SUCCESS;
+ 
+    /* Do not add the BO twice to the global list if the allbos debug
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
+index 5458cf0..e3c77a4 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
+@@ -37,6 +37,9 @@ struct radv_amdgpu_winsys_bo {
+    void *cpu_map;
+ 
+    bool emulate_sparse_residency;
++
++   /* In the global BO list from creation to destruction (see radv_amdgpu_winsys_bo_create). */
++   bool always_in_global_list;
+ };
+ 
+ static inline struct radv_amdgpu_winsys_bo *

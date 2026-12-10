@@ -1,0 +1,189 @@
+   Compiling rutabaga_gfx v0.1.85 (/w/srv/rutabaga_gfx)
+   Compiling qubes-virtgpu-host v0.2.0 (/w/srv/server/vhost-device-gpu)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.19s
+     Running unittests src/lib.rs (/w/srv/target-server/debug/deps/qubes_virtgpu_host-48ba520315a171f1)
+
+running 75 tests
+test device::tests::a_command_whose_fence_names_a_ring_it_cannot_have_does_not_run ... ok
+test device::tests::a_command_whose_fence_id_is_out_of_range_does_not_run ... ok
+test device::tests::a_command_whose_room_cannot_be_mapped_does_not_run ... ok
+test device::tests::a_command_without_room_for_its_response_does_not_run ... ok
+test device::tests::a_request_with_flags_the_server_does_not_know_does_not_run ... ok
+test device::tests::a_guest_that_never_stops_sending_cannot_grow_the_pending_fences ... ok
+test device::tests::a_guest_that_recreates_contexts_does_not_grow_the_completed_fences ... ok
+test device::tests::a_request_that_cannot_be_mapped_gets_an_error ... ok
+test device::tests::a_reset_closes_the_backend_request_channel ... ok
+test device::tests::a_reset_after_the_worker_ended_ends_the_session ... ok
+test device::tests::a_resource_is_attached_to_at_most_16_contexts ... ok
+test device::tests::a_stopped_control_queue_forgets_the_commands_that_wait_for_fences ... ok
+test device::tests::a_stopped_ring_gets_no_more_requests ... ok
+test device::tests::a_worker_that_the_server_stopped_ends_no_session ... ok
+test device::tests::a_turn_handles_at_most_one_queue_of_requests ... ok
+test device::tests::grants_are_mapped_through_the_grant_device_from_the_service_manager ... ok
+test device::tests::only_a_request_without_an_answer_loses_the_frontend ... ok
+test device::tests::only_cursor_commands_run_on_the_cursor_queue ... ok
+test device::tests::the_frontend_has_a_deadline_for_its_answers ... ok
+test device::tests::the_host_visible_region_has_the_configured_size ... ok
+test device::tests::the_host_visible_region_is_the_qubes_window_by_default ... ok
+test device::tests::the_session_ends_because_the_worker_ended_whichever_end_comes_first ... ok
+test device::tests::backend_requests_wait_for_the_frontends_answer ... ok
+test device::tests::with_the_grant_device_only_grants_are_mapped ... ok
+test device::tests::without_the_grant_device_the_frontends_files_are_mapped ... ok
+test listen_fds::tests::names_of_the_passed_file_descriptors ... ok
+test protocol::tests::a_capset_is_encoded_whole_or_not_at_all ... ok
+test device::tests::a_guest_has_at_most_1024_contexts ... ok
+test device::tests::a_worker_that_ends_while_a_reset_waits_ends_the_reset_and_the_session ... ok
+test protocol::tests::plane_info_is_written ... ok
+test device::tests::a_reset_after_the_worker_stopped_ends_the_session_instead_of_waiting ... ok
+test protocol::tests::requests_that_carry_what_they_declare_are_decoded ... ok
+test protocol::tests::a_response_that_does_not_fit_writes_nothing ... ok
+test device::tests::a_reset_forgets_the_guest_memory_and_the_features ... ok
+test device::tests::what_a_request_declares_beyond_what_it_carries_allocates_nothing ... ok
+test device::tests::requests_that_carry_more_than_their_maximum_are_refused ... ok
+test protocol::tests::test_gpu_command_debug ... ok
+test protocol::tests::test_gpu_response_display ... ok
+test protocol::tests::test_gpu_response_encode ... ok
+test protocol::tests::test_invalid_command_type_display ... ok
+test protocol::tests::test_invalid_type_error ... ok
+test protocol::tests::test_io_error ... ok
+test protocol::tests::test_virtio_gpu_config ... ok
+test protocol::tests::test_virtio_gpu_ctx_create_debug ... ok
+test render_node::tests::native_contexts_render_only_on_amdgpu ... ignored, needs the build host's DRM devices: renderD128 (amdgpu) and card0 (ast)
+test render_node::tests::a_device_without_a_drm_driver_has_no_driver_name ... ok
+test renderer::tests::a_blob_that_the_frontend_did_not_unmap_stays ... ok
+test render_node::tests::a_render_node_that_fails_to_open_for_another_reason_is_an_error ... ok
+test renderer::tests::a_fence_from_before_a_reset_retires_no_fence_after_it ... ok
+test renderer::tests::a_blob_is_mapped_once_and_unmapped_once ... ok
+test renderer::tests::a_fence_from_before_a_reset_retires_nothing_when_the_generation_wraps ... ok
+test renderer::tests::a_global_fence_completes_once_created ... ignored, needs the AMD GPU's render node
+test renderer::tests::a_reset_forgets_every_context_resource_and_fence ... ok
+test renderer::tests::blobs_with_unsupported_flags_are_refused ... ok
+test renderer::tests::contexts_get_only_an_offered_capset ... ok
+test renderer::tests::mappings_get_the_least_rights_that_their_blob_allows ... ok
+test renderer::tests::a_fence_that_completes_after_its_ring_stopped_returns_nothing ... ok
+test render_node::tests::only_the_cgroup_and_the_permission_bits_close_a_render_node ... ok
+test renderer::tests::mappings_must_fit_the_host_visible_region ... ok
+test renderer::tests::mappings_start_on_a_page_boundary ... ok
+test renderer::tests::native_contexts_get_no_host_channel ... ok
+test renderer::tests::the_native_only_virglrenderer_refuses_global_fences ... ignored, needs the AMD GPU's render node
+test renderer::tests::mappings_must_fit_the_configured_region ... ok
+test renderer::tests::the_renderer_offers_exactly_the_configured_capsets ... ok
+test tests::a_capset_must_be_chosen ... ok
+test tests::a_gpu_device_goes_with_native_contexts ... ok
+test tests::a_gpu_device_that_amdgpu_does_not_drive_is_refused ... ok
+test render_node::tests::the_gpu_device_must_be_the_only_render_node_that_opens ... ok
+test tests::capset_ids_name_only_enabled_capsets ... ok
+test tests::virglrenderer_must_be_native_only ... ok
+test tests::the_host_visible_size_is_a_positive_number_of_pages ... ok
+test renderer::tests::unref_unmaps_a_mapped_blob_before_releasing_it ... ok
+test device::tests::submit_3d_with_a_global_fence_never_reaches_the_renderer ... ok
+test protocol::tests::test_device_error ... ok
+test protocol::tests::a_request_that_declares_more_than_it_carries_is_refused_without_allocating ... ok
+
+test result: ok. 72 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running unittests src/main.rs (/w/srv/target-server/debug/deps/qubes_virtgpu_host-859c44986a05a046)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/frontend.rs (/w/srv/target-server/debug/deps/frontend-150e581c55ab2133)
+
+running 2 tests
+test a_blob_with_a_guest_handle_gets_an_error_response ... ok
+test query_cross_domain_without_a_backend_request_channel ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/grant_device.rs (/w/srv/target-server/debug/deps/grant_device-9783a2e2e775984b)
+
+running 1 test
+test a_grant_mapping_that_fails_leaves_nothing_mapped ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/guest_backing.rs (/w/srv/target-server/debug/deps/guest_backing-698fcd252f98d42a)
+
+running 6 tests
+test released_guest_buffer_is_detached_from_every_context ... ok
+test detached_backing_is_released_when_its_context_detaches ... ok
+test attached_backing_stays_mapped_after_its_last_context ... ok
+test backing_seen_by_a_context_is_not_replaced ... ok
+test detached_backing_is_released_when_its_context_is_destroyed ... ok
+test detached_backing_stays_mapped_while_a_context_may_use_it ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/memory_entries.rs (/w/srv/target-server/debug/deps/memory_entries-c2a332f0502769ca)
+
+running 13 tests
+test a_guest_blob_larger_than_its_maximum_is_refused ... ok
+test each_guest_blob_counts_whole_pages ... ok
+test a_blob_entry_longer_than_the_blob_is_refused ... ok
+test a_blob_id_in_use_is_refused_before_its_entries_are_mapped ... ok
+test an_entry_whose_pages_cannot_be_mapped_is_refused ... ok
+test an_attached_entry_longer_than_the_resource_is_refused ... ok
+test a_long_entry_is_refused_before_anything_is_allocated_for_its_pages ... ok
+test entries_of_no_bytes_are_refused ... ok
+test guest_blobs_beyond_the_devices_total_are_refused ... ok
+test blob_entries_longer_together_than_the_blob_are_refused ... ok
+test entries_that_fill_the_resource_exactly_are_accepted ... ok
+test entries_that_map_more_pages_than_their_blob_are_refused ... ok
+test entries_whose_lengths_overflow_together_are_refused ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/startup.rs (/w/srv/target-server/debug/deps/startup-d17bdff88cea2cdb)
+
+running 7 tests
+test refuses_to_start_when_native_contexts_cannot_start ... ignored, needs unprivileged user namespaces (unshare -Urm) and the AMD GPU's render node
+test takes_the_grant_device_that_systemd_passes ... ok
+test refuses_to_start_without_a_capset ... ok
+test ready_through_an_abstract_notification_socket ... ok
+test ready_once_the_socket_accepts_connections ... ok
+test refuses_passed_file_descriptors_without_the_grant_device ... ok
+test a_server_that_cannot_listen_is_never_ready ... ok
+
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/vhost_user.rs (/w/srv/target-server/debug/deps/vhost_user-4b7e69b7f00607d6)
+
+running 28 tests
+test a_frontend_that_never_answers_ends_the_session ... ignored, needs the AMD GPU's render node
+test a_guest_has_at_most_65536_resources_on_the_gpu ... ignored, needs the AMD GPU's render node
+test a_host_blob_must_declare_its_objects_size_on_the_gpu ... ignored, needs the AMD GPU's render node
+test a_host_blob_takes_no_guest_memory_on_the_gpu ... ignored, needs the AMD GPU's render node
+test a_host_blob_that_is_neither_mappable_nor_shareable_is_not_exported_on_the_gpu ... ignored, needs the AMD GPU's render node
+test a_capset_without_room_for_it_gets_an_error_that_fits ... ok
+test a_capset_that_does_not_fit_leaves_the_rest_of_the_room_as_it_was ... ok
+test a_reset_releases_every_blob_and_the_gpu_answers_after_it ... ignored, needs the AMD GPU's render node
+test a_request_whose_fence_is_refused_returns_at_once_with_an_error ... ok
+test a_shareable_host_blob_without_use_mappable_is_not_mapped_on_the_gpu ... ignored, needs the AMD GPU's render node
+test a_host_blob_is_mapped_only_if_the_guest_created_it_mappable ... ok
+test a_cursor_command_with_a_fence_returns_at_once_on_the_cursor_queue ... ok
+test an_exportable_host_blob_without_flags_is_not_mapped_on_the_gpu ... ignored, needs the AMD GPU's render node
+test after_a_reset_the_guest_starts_over_on_the_same_connection ... ok
+test map_blob_without_room_for_its_answer_maps_nothing_on_the_gpu ... ignored, needs the AMD GPU's render node
+test submit_3d_with_a_global_fence_gets_an_error_on_the_gpu ... ignored, needs the AMD GPU's render node
+test submit_3d_with_a_global_fence_leaves_no_effect_on_the_gpu ... ignored, needs the AMD GPU's render node
+test submit_3d_with_a_ring_fence_returns_once_the_renderer_signals_it_on_the_gpu ... ignored, needs the AMD GPU's render node
+test the_server_answers_the_frontend_while_a_request_waits ... ignored, needs the AMD GPU's render node
+test a_malformed_request_gets_an_error_or_no_response_and_the_server_goes_on ... ok
+test three_hundred_requests_with_global_fences_all_return_on_the_gpu ... ignored, needs the AMD GPU's render node
+test cursor_commands_return_while_a_control_command_in_the_same_descriptor_waits ... ok
+test a_fence_that_completes_after_its_ring_restarted_returns_nothing_to_the_new_ring ... ok
+test three_hundred_requests_with_global_fences_all_return ... ok
+test a_server_whose_worker_ended_ends_the_session ... ok
+test after_a_reset_the_server_keeps_no_mapping_of_the_guests_grants ... ok
+test a_guest_that_keeps_its_queue_full_cannot_hold_off_a_stop_or_a_reset ... ok
+test a_request_that_declares_more_than_it_carries_gets_an_error_and_the_server_goes_on ... ok
+
+test result: ok. 14 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+   Doc-tests qubes_virtgpu_host
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

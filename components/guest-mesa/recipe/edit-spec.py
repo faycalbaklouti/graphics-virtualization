@@ -8,11 +8,15 @@ import sys
 path = sys.argv[1]
 spec = open(path).read()
 edits = [
-    ("Release:        %autorelease\n", "Release:        %{autorelease}.amdvirtio1\n"),
+    ("Release:        %autorelease\n", "Release:        %{autorelease}.amdvirtio2\n"),
+    ("Source1:        Mesa-MLAA-License-Clarification-Email.txt\n",
+     "Source1:        Mesa-MLAA-License-Clarification-Email.txt\n"
+     "Patch10:        0001-radv-amdgpu-keep-CPU-visible-BOs-exportable-with-vir.patch\n"),
     ("%meson \\\n  -Dplatforms=x11,wayland \\\n", "%meson \\\n  -Damdgpu-virtio=true \\\n  -Dplatforms=x11,wayland \\\n"),
     ("%changelog\n", "%changelog\n"
-     "* Wed Dec 09 2026 sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com> - %{version}-%{release}\n"
-     "- Rebuild with -Damdgpu-virtio=true, the AMD virtio-GPU native-context backend of radeonsi and RADV\n\n"),
+     "* Thu Dec 10 2026 sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com> - %{version}-%{release}\n"
+     "- Rebuild with -Damdgpu-virtio=true, the AMD virtio-GPU native-context backend of radeonsi and RADV\n"
+     "- Keep RADV's CPU-visible buffers exportable with virtio, so that a VMM can map them\n\n"),
 ]
 for old, new in edits:
     if spec.count(old) != 1:
