@@ -24,7 +24,7 @@ graphics-virtualization/
 | What is still missing for a working GPU in a qube | `docs/xen-integration.md` | what worked in the private Xen lab and how it was assisted, what is still missing, dom0 warnings |
 | Change, rebuild or re-verify a patch or the guest kernel | `components/` | `components/AGENTS.md` |
 | Run or add a harness | `qa/` | `qa/AGENTS.md` |
-| Cite a result | `evidence/*.txt`, `components/*/evidence/`, `components/*/*.log`, `qa/kvm/evidence/<RUN_ID>/`, `qa/xen-native/evidence/<RUN_ID>/` | quote the file's own scope lines |
+| Cite a result | `evidence/*.txt`, `components/*/evidence/`, `components/*/*.log`, `qa/kvm/evidence/<RUN_ID>/`, `qa/xen-native/evidence/<RUN_ID>/`, `evidence/bare-metal-diagnostics-20261210/` (DIAGNOSTIC, NOT EVIDENCE) | quote the file's own scope lines |
 | Raw logs behind a result | `components/*/receipt.tar.xz`, `components/pvh-config/iso-release-logs.tar.xz`, `evidence/*.tar.xz` | binary archives; component receipts are optional for review |
 
 ## CODE MAP
@@ -65,6 +65,7 @@ Refs: identifier matches in other tracked files, excluding `.log` and `.txt` evi
 - Nothing may change a qube's devices by default: every GPU path is an explicit per-qube opt-in.
 - Do not edit captured evidence or logs; record a new run, or a visible correction next to the old one.
 - Treat dated protocol drafts (shareable guest blobs) as versioned ABIs, not interchangeable numeric flags.
+- Never cite the bare-metal diagnostic runs (`evidence/bare-metal-diagnostics-20261210/`) as acceptance evidence for S01-S12, and never publish their records without the scrub that their README describes.
 
 ## UNIQUE STYLES
 - Plain English, one idea per sentence, exact numbers (`0 differ` of 32768 pixels, `197 pass`, `87 fail`).
@@ -92,5 +93,6 @@ qa/kvm/tests/harness-negative.sh   # offline control-flow test with fake ssh and
 - Keep builds, containers and large outputs on the designated build host, not in a development qube's temporary filesystem.
 - `/srv/qubes-lab/...` paths in the READMEs are on the build host, not in this checkout.
 - Evidence comes from different labs: the private R4.3.2 lab at ISO baseline (Xen 4.19.5-2), the AWS nested lab (Xen 4.19.6-6), or a rented AMD GPU host (KVM Track 3, and Xen 4.20 with Debian as dom0 in `qa/xen-native`). File names do not tell (`qubes-uuid-selection.txt` is from the private lab), so quote the file's header.
+- The bare-metal diagnostic runs in `evidence/bare-metal-diagnostics-20261210/` ran on the rented AMD GPU host booted into the candidate Qubes R4.3.2; their records are labelled DIAGNOSTIC, NOT EVIDENCE.
 - `qa/render/render-check` is a build output (gitignored).
 - No repo-wide test command: each harness runs where its README says.
