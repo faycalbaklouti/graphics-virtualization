@@ -1,0 +1,625 @@
+From 1912392972a10fd545e569d7d2092fc2575a0f12 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:26:04 +0000
+Subject: [PATCH 1300/1308] xen/public: memory lending interface
+
+Memory that cannot be pinned, such as GPU memory which the driver
+migrates or pages of a shared file, cannot be shared with grants: the
+grantee decides when a grant mapping goes away.  Lending lets a domain
+map frames of its own into a translated domain such that it can revoke
+them at any time, and learn about the next access to a revoked frame.
+
+Define the interface, reusing existing mechanisms:
+
+- XEN_DMOP_IOREQ_SERVER_LENDING, in the former pad[0] of
+  XEN_DMOP_create_ioreq_server, creates a memory lending IOREQ Server.
+- XEN_DMOP_IO_RANGE_LEND registers and removes the server's lending
+  window, a range of borrower frames.
+- XENMAPSPACE_lend with XENMEM_add_to_physmap_batch lends frames, with
+  XEN_LEND_F_* flags in the batch's extra field.
+- XEN_DMOP_lend_revoke revokes frames.
+- IOREQ_TYPE_FAULT forwards accesses to absent frames of a window, with
+  the replies IOREQ_FAULT_{INVALID,RETRY,FAIL}.
+
+The layouts of struct xen_dm_op_create_ioreq_server and of union
+xen_add_to_physmap_batch_extra do not change.  Add the compat check for
+struct xen_dm_op_lend_revoke and build time checks of the layouts which
+kernels copy.  docs/designs/memory-lending.md describes the interface,
+the lifetimes and the revoke ordering.
+
+Nothing implements the new values yet: the flag, the range type, the
+map space and the operation are refused as before.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/designs/memory-lending.md | 275 +++++++++++++++++++++++++++++++++
+ xen/arch/x86/hvm/dm.c          |  15 ++
+ xen/common/ioreq.c             |   2 +-
+ xen/common/memory.c            |   5 +
+ xen/include/public/hvm/dm_op.h |  91 ++++++++++-
+ xen/include/public/hvm/ioreq.h |  20 +++
+ xen/include/public/memory.h    |  36 +++++
+ xen/include/xlat.lst           |   1 +
+ 8 files changed, 443 insertions(+), 2 deletions(-)
+ create mode 100644 docs/designs/memory-lending.md
+
+diff --git a/docs/designs/memory-lending.md b/docs/designs/memory-lending.md
+new file mode 100644
+index 0000000000..75a7251dc4
+--- /dev/null
++++ b/docs/designs/memory-lending.md
+@@ -0,0 +1,275 @@
++# Memory lending
++
++Status: draft, x86 HAP only.  The numbers used by the interface are
++proposals and are not allocated upstream.
++
++## Purpose
++
++Some memory cannot be pinned: GPU memory that the driver migrates between
++VRAM and system RAM, or pages of a shared file that the kernel writes back
++and reclaims.  The owner of such memory can only promise access until it
++asks for the memory back, and it must get it back in bounded time without
++the help of anyone it lent it to.  Linux implements this contract with MMU
++notifiers; KVM honours it by removing the stage-2 mapping when the notifier
++fires and faulting the memory back in on the next access.
++
++Grant mappings cannot honour it: the grantee decides when a grant mapping
++goes away.  Memory lending lets a domain (the *lender*) map its own frames
++into a translated domain (the *borrower*) so that the lender can revoke them
++at any time, synchronously, and learns about the next access to a revoked
++frame so that it can supply the frame again.
++
++## Objects
++
++A *memory lending server* is an IOREQ Server created with
++`XEN_DMOP_IOREQ_SERVER_LENDING`.  Its emulator is the lender and its target
++the borrower.  It never handles port I/O, MMIO, PCI config space or
++broadcast requests.  It carries at most one *lending window*: a range of
++borrower frames, registered with `XEN_DMOP_map_io_range_to_ioreq_server` of
++type `XEN_DMOP_IO_RANGE_LEND`.
++
++Every frame of a window holds one of seven p2m types:
++
++| Type | Value | Hardware access | Meaning |
++|---|---|---|---|
++| `p2m_lent_absent` | 18 | none | nothing lent at this frame |
++| `p2m_lent_ro` | 16 | read | lender frame, read-only, write-back |
++| `p2m_lent_rw` | 17 | read and write | lender frame, writable, write-back |
++| `p2m_lent_ro_wc` | 19 | read | lender frame, read-only, write-combining |
++| `p2m_lent_rw_wc` | 20 | read and write | lender frame, writable, write-combining |
++| `p2m_lent_ro_uc` | 21 | read | lender frame, read-only, uncachable |
++| `p2m_lent_rw_uc` | 22 | read and write | lender frame, writable, uncachable |
++
++None of them is ever executable.  The values fit both the 6-bit EPT
++`sa_p2mt` field and the 7-bit software type field of NPT entries.  The
++seven types are special (`P2M_SPECIAL_TYPES`) and belong to none of the
++RAM, hole, changeable, pageable, sharable or read-only type sets.
++
++A window has a small object of its own: its range, a boot-unique
++incarnation number, a lock, a state, a revoke epoch and a progress cursor.
++There is no per-frame side table.  Whether a lent frame is RAM or MMIO is
++derived from the frame itself (see "Lending a frame").
++
++## Life cycle
++
++1. The lender creates the server with `XEN_DMOP_create_ioreq_server` and
++   `XEN_DMOP_IOREQ_SERVER_LENDING`.  The server must be unbuffered.
++2. The lender's kernel acquires the server's ioreq page with
++   `XENMEM_acquire_resource`.  Only one acquisition succeeds, so the
++   kernel can claim the page before user space sees the server.  An
++   acquisition which fails after Xen found the page, for example because
++   the frame could not be copied out, does not count and can be retried.
++   A size query reports one frame for a lending server.
++   `XEN_DMOP_get_ioreq_server_info` is refused for a lending server.  The
++   acquisition fails until every vCPU of the borrower exists, and it puts
++   every vCPU's event channel port into the page.
++3. The lender binds every port.
++4. The lender registers the window with `XEN_DMOP_IO_RANGE_LEND`.  Xen
++   checks that the range is at most 1GiB, below the borrower's physical
++   address width, entirely unpopulated, outside every range of every IOREQ
++   Server and outside every MMIO range Xen emulates itself, that the
++   borrower's vCPU 0 exists (a revocation asks for its TLB flush through
++   it), and that the borrower has neither a window nor an incompatible mode
++   (see "Exclusions").  It then allocates the window's leaf page tables and
++   writes `p2m_lent_absent` into every frame.  From the moment the range is
++   checked, no other path may change a p2m entry inside it.
++5. The lender enables the server with `XEN_DMOP_set_ioreq_server_state`.
++   Enabling fails until the page has been acquired and every vCPU's port
++   is bound to the lender, so that a fault request always reaches it.
++6. The lender lends frames with `XENMEM_add_to_physmap_batch` and
++   `XENMAPSPACE_lend`, revokes them with `XEN_DMOP_lend_revoke`, and answers
++   `IOREQ_TYPE_FAULT` requests.
++7. The lender unmaps the window (`XEN_DMOP_unmap_io_range_from_ioreq_server`
++   with `XEN_DMOP_IO_RANGE_LEND`), which revokes every lent frame and
++   returns the range to its unpopulated state, and destroys the server.
++
++Once the borrower is dying, the operations which would set something up
++(creating a lending server, acquiring its page, enabling or disabling it,
++mapping the window and lending) fail with `-ESRCH` before any server is
++looked up.  The operations which take something away (unmapping the
++window, revoking and destroying a server) keep working until Xen's own
++teardown of the borrower (see "Teardown") has revoked and flushed
++everything lent into it and dropped every reference; only then do they
++fail with `-ESRCH`.  `-ESRCH` from them therefore means that nothing lent
++into the borrower can be reached any more, and the lender may treat it as
++a completed revocation.
++
++## Lending a frame
++
++`XENMAPSPACE_lend` installs a lender frame into a borrower frame that holds
++`p2m_lent_absent`.  It never replaces an entry.  The caller must be the
++emulator of the lending server that owns the window, and a borrower
++cannot lend into its own window.
++
++* A PV lender names a machine frame; a translated lender names a frame of
++  its own physmap, which must be ordinary RAM (`p2m_ram_rw`) or, for the
++  hardware domain only, direct MMIO.
++* If the frame is a page owned by the lender, it is lent as RAM.  Xen takes
++  a general reference to the page, and for a writable frame of a PV lender
++  also a `PGT_writable_page` type reference, before the entry becomes
++  visible.  Special pages (shared info, grant table and ioreq pages) are
++  refused.
++* Any other frame is lent as MMIO.  In this version only the hardware
++  domain may do that, for frames inside its I/O memory permissions that are
++  neither RAM nor read-only MMIO.  No reference is taken.
++* The two cases are told apart again when a frame is revoked: a lent frame
++  is RAM if and only if it is a valid page owned by the lender.  This cannot
++  change while Xen holds the reference.
++* The lender chooses the frame's memory type in the borrower: write-back,
++  write-combining or uncachable for RAM, write-combining or uncachable for
++  MMIO.  RAM that the lender maps write-combining, such as a TTM
++  write-combining buffer, must be lent write-combining: lent write-back,
++  the borrower's cached accesses would not be coherent with the lender's.
++  The type is part of the entry's p2m type, so every path that recomputes
++  a leaf keeps it.  On EPT the leaf's EMT is the type; the guest's PAT is
++  ignored (IPAT) for write-back and uncachable, and honoured for
++  write-combining, where it can only make the frame uncachable.  On NPT
++  the leaf selects the type's entry of Xen's PAT: 0 for write-back, 4
++  (`_PAGE_WC`) for write-combining, 3 (`_PAGE_UC`) for uncachable.
++
++## Revocation
++
++Revocation runs under the window lock and in chunks of at most 256 frames.
++For each chunk:
++
++1. Under the borrower's p2m lock, every lent entry in the chunk is replaced
++   by `p2m_lent_absent`.  Each replaced entry was present, so the p2m code
++   records that a flush is needed; Xen checks that it did.
++2. Still under the p2m lock, `p2m_tlb_flush_sync()` invalidates every cached
++   translation of the borrower's p2m: on EPT every CPU invalidates the EPT
++   context before its next VM entry and CPUs running the borrower are
++   interrupted and waited for; on NPT the flush IPI waits for every CPU in
++   the borrower's dirty mask.  The deferred flush at p2m unlock is not
++   relied on.
++3. Only then are the references taken when the frames were lent dropped.
++4. The chunk is complete.  The window lock is released after the last
++   chunk, so a revocation of an already absent frame waits for any
++   concurrent revocation of the same frame to finish.
++
++Revocation allocates nothing: the leaf tables were allocated when the window
++was registered and no operation that could free them is allowed while the
++window exists.  It never fails for a valid range.  If an entry could not be
++cleared, the references of that frame are kept, the borrower is crashed and
++an error is returned, so that the lender knows not to reuse the memory.
++
++Each chunk increments the window's revoke epoch.  `XEN_DMOP_lend_revoke`
++returns the epoch of its last chunk.
++
++Lock order: domain's IOREQ Server lock, window lock, borrower p2m lock.
++
++## Faults
++
++An access to a window frame that the hardware refuses arrives in
++`hvm_hap_nested_page_fault()` and is handled there before mem_access and MMIO
++emulation are considered:
++
++* a read or write through a linear address is sent to the lending server as
++  `IOREQ_TYPE_FAULT` (address, direction; size 0, count 1).  The vCPU waits
++  in the ordinary IOREQ completion path.  The reply `IOREQ_FAULT_RETRY`
++  re-executes the instruction in hardware without emulating anything, as
++  long as the window is open: picked up after the window began closing, or
++  followed by a fault after the window went, it crashes the borrower too,
++  so that a retry never ends in MMIO emulation (the record of a retry ends
++  with the vCPU's next nested page fault inside the window; others, such as
++  those of an interrupt handler run first, leave it).  Any other reply,
++  including
++  `IOREQ_FAULT_FAIL` and a reply left at `IOREQ_FAULT_INVALID` (0),
++  crashes the borrower;
++* an instruction fetch, a fault during a page-table walk or a fault without
++  a linear address crashes the borrower without a request;
++* a fault while the window is not open or the server is not enabled crashes
++  the borrower.
++
++No exception is ever injected into the borrower for a lent frame.  Crashing
++the borrower is the equivalent of a VMM ending a guest whose memory backing
++failed.
++
++Accesses that Xen makes on the borrower's behalf never produce a fault
++request.  A lent frame is absent to them:
++
++* `get_page_from_gfn()` and every other GFN lookup report the lent type with
++  `INVALID_MFN`, so hypercall buffers, grant operations, foreign mappings by
++  any domain and resource acquisitions cannot reach a lent frame;
++* emulation that would touch a window frame returns
++  `X86EMUL_UNHANDLEABLE` without sending an MMIO request;
++* a software page-table walk through a window frame crashes the borrower;
++* `HVMOP_get_mem_type` reports `HVMMEM_mmio_dm` for every window frame;
++* lent types carry no IOMMU permissions.
++
++## Teardown
++
++Unmapping the window, destroying the server, and the death of either domain
++all use the same teardown pass: the window is fenced (no new lending, no new
++fault requests), every lent frame is revoked as above, the range is returned
++to its unpopulated state, and only then is the window object released.  The
++pass may be preempted and continues where it stopped.
++
++* The pass runs from `arch_domain_teardown()` of the borrower and of the
++  lender, before any IOREQ Server or p2m teardown can free anything.
++* Unmapping the window and destroying a lending server complete every
++  fault request still in flight with `IOREQ_FAULT_FAIL` and wake the
++  waiting vCPUs.  Destroying is then preempted until no vCPU which can run
++  still has a request pending, and only then frees the ioreq page and the
++  per-vCPU records.  A vCPU of a crashed, shut down, paused or dying
++  borrower is not waited for: should it run again, it finds its reply, or
++  no server and its own failed request.  Unmapping frees neither, so it
++  does not wait.
++* When the lender dies the borrower's lending server stays until the
++  borrower is destroyed, as for any IOREQ Server whose emulator died, but
++  its window is gone and fault requests in flight have been failed.
++* A borrower can destroy its own lender only after the FLASK policy or
++  labels changed, as the XSM check refuses such a borrower when the window
++  is set up.  The pass then runs on a vCPU of the borrower: it pauses the
++  borrower's other vCPUs
++  but never the current one, and only tries the borrower's IOREQ Server
++  lock, restarting the destroy while another CPU holds it.
++
++A revocation for a window that no longer exists cannot be told apart from a
++revocation for a window that never existed by the window alone: the lender
++learns that a borrower is gone from `-ESRCH`, which revoking, unmapping
++and destroying return only once Xen has torn the borrower's window down
++itself.
++
++## Exclusions
++
++A window is refused for a borrower that is not HAP-enabled, was created
++with nested virtualization, altp2m or the IOMMU enabled, is a memory sharing
++fork, has log-dirty mode, memory sharing or paging enabled, is dying, or is
++the control or hardware domain.  Nested virtualization, altp2m and the IOMMU
++cannot be enabled later, so neither altp2m views nor device assignment can
++ever reach a window.  The XSM check also refuses a borrower which could
++pause its lender while the lender pauses it: one which is the lender's
++device model (dummy policy), or which holds any domain, domain2, hvm or
++shadow permission over the lender (FLASK).  Changing the FLASK policy or
++labels, or a domain's target, after a window was set up is not checked
++again.  A window may not overlap MMIO which
++Xen emulates for the borrower: the VGA hole, the HPET, the IO-APICs, and the
++local APIC page at its default address and wherever a vCPU has moved it.
++While a window exists:
++
++* every p2m update overlapping it is refused, except those made by the
++  lending code: population, exchange, decrease_reservation, add_to_physmap
++  of any space (grant table and shared info frames included), foreign
++  mappings, acquire_resource destinations, MMIO and identity mappings,
++  memory sharing (forks included) and superpage updates.  The EPT and NPT
++  set_entry hooks refuse them too, for code which calls them directly;
++* other IOREQ Servers cannot register MMIO ranges overlapping it;
++* enabling log-dirty mode, memory sharing or paging is refused.  These
++  checks are not atomic with the window's own checks: a race can leave such
++  a mode enabled next to a window, but it can then neither read a lent frame
++  nor change an entry of the window.
++
++## Limits
++
++* One window per borrower and per server, at most 1GiB.
++* Revocation in chunks of at most 256 frames.
++* Leaf tables for the window come out of the borrower's paging pool: one
++  page per 2MiB of window plus the upper levels.  Registration fails with
++  `-ENOMEM` if the pool is too small.
++
++## Not covered
++
++* Arm, shadow paging, nested virtualization and altp2m.
++* Lending MMIO by a domain other than the hardware domain: that needs an
++  extension of the I/O memory permission model.
++* Live migration and save/restore of a borrower.
+diff --git a/xen/arch/x86/hvm/dm.c b/xen/arch/x86/hvm/dm.c
+index 58915ad0dc..a2942f7741 100644
+--- a/xen/arch/x86/hvm/dm.c
++++ b/xen/arch/x86/hvm/dm.c
+@@ -648,6 +648,21 @@ CHECK_dm_op_remote_shutdown;
+ CHECK_dm_op_relocate_memory;
+ CHECK_dm_op_pin_memory_cacheattr;
+ CHECK_dm_op_nr_vcpus;
++CHECK_dm_op_lend_revoke;
++
++/* Layouts that kernels implementing memory lending copy byte for byte. */
++static void __init __maybe_unused build_assertions(void)
++{
++    BUILD_BUG_ON(sizeof(struct xen_dm_op_create_ioreq_server) != 6);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_create_ioreq_server, flags) != 1);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_create_ioreq_server, pad) != 2);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_create_ioreq_server, id) != 4);
++    BUILD_BUG_ON(sizeof(struct xen_dm_op_lend_revoke) != 24);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_lend_revoke, pad) != 2);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_lend_revoke, nr) != 4);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_lend_revoke, first_gfn) != 8);
++    BUILD_BUG_ON(offsetof(struct xen_dm_op_lend_revoke, epoch) != 16);
++}
+ 
+ int compat_dm_op(
+     domid_t domid, unsigned int nr_bufs, XEN_GUEST_HANDLE_PARAM(void) bufs)
+diff --git a/xen/common/ioreq.c b/xen/common/ioreq.c
+index f5fd30ce12..e0873c4a31 100644
+--- a/xen/common/ioreq.c
++++ b/xen/common/ioreq.c
+@@ -1350,7 +1350,7 @@ int ioreq_server_dm_op(struct xen_dm_op *op, struct domain *d, bool *const_op)
+         *const_op = false;
+ 
+         rc = -EINVAL;
+-        if ( data->pad[0] || data->pad[1] || data->pad[2] )
++        if ( data->flags || data->pad[0] || data->pad[1] )
+             break;
+ 
+         rc = ioreq_server_create(d, data->handle_bufioreq,
+diff --git a/xen/common/memory.c b/xen/common/memory.c
+index 3cfe8c46d9..027fdac9fb 100644
+--- a/xen/common/memory.c
++++ b/xen/common/memory.c
+@@ -960,6 +960,11 @@ static int xenmem_add_to_physmap_batch(struct domain *d,
+ {
+     union add_to_physmap_extra extra = {};
+ 
++    /* The compat translation copies the union as 16 bits (res0). */
++    BUILD_BUG_ON(sizeof(xatpb->u) != sizeof(uint16_t));
++    BUILD_BUG_ON(offsetof(struct xen_add_to_physmap_batch, u.lend_flags) !=
++                 offsetof(struct xen_add_to_physmap_batch, u.res0));
++
+     /*
+      * In some configurations, (!HVM, COVERAGE), the xenmem_add_to_physmap_one()
+      * call doesn't succumb to dead-code-elimination. Duplicate the short-circut
+diff --git a/xen/include/public/hvm/dm_op.h b/xen/include/public/hvm/dm_op.h
+index fa98551914..af999ad68e 100644
+--- a/xen/include/public/hvm/dm_op.h
++++ b/xen/include/public/hvm/dm_op.h
+@@ -44,13 +44,51 @@ typedef uint16_t ioservid_t;
+  * hvm_op.h. If the value is HVM_IOREQSRV_BUFIOREQ_OFF then  the buffered
+  * ioreq ring will not be allocated and hence all emulation requests to
+  * this server will be synchronous.
++ *
++ * If <flags> contains XEN_DMOP_IOREQ_SERVER_LENDING the server is a memory
++ * lending server (see docs/designs/memory-lending.md).  It must be
++ * unbuffered.  It never receives port I/O, MMIO, PCI config space or
++ * broadcast requests; it carries at most one lending window, registered
++ * with XEN_DMOP_IO_RANGE_LEND, and receives IOREQ_TYPE_FAULT requests for
++ * it.  XEN_DMOP_get_ioreq_server_info is refused for it, and only one
++ * acquisition of its ioreq page with XENMEM_acquire_resource succeeds: one
++ * which fails, for example because the frame could not be copied out, can
++ * be retried.  A size query reports one frame for it, and destroying it
++ * fails with -EBUSY while an acquisition of its page is under way.
++ *
++ * A lending server is set up in this order:
++ *  1. create it;
++ *  2. acquire its ioreq page (XENMEM_resource_ioreq_server_frame_ioreq(0)),
++ *     which puts every vCPU's event channel port into the vp_eport field of
++ *     its slot.  This fails with -EBUSY until every vCPU of the domain
++ *     exists;
++ *  3. bind every vp_eport;
++ *  4. register the window with XEN_DMOP_map_io_range_to_ioreq_server and
++ *     XEN_DMOP_IO_RANGE_LEND;
++ *  5. enable it with XEN_DMOP_set_ioreq_server_state.  This fails with
++ *     -EBUSY until the page has been acquired and every vp_eport is bound,
++ *     so that a fault request always reaches the emulator.
++ *
++ * Once the target domain is dying, creating a lending server, acquiring the
++ * ioreq page of a lending server, enabling or disabling a lending server and
++ * mapping a XEN_DMOP_IO_RANGE_LEND range fail with -ESRCH.  Xen then tears
++ * the window down itself.  Until it has done so, unmapping a
++ * XEN_DMOP_IO_RANGE_LEND range, XEN_DMOP_lend_revoke and
++ * XEN_DMOP_destroy_ioreq_server work as usual; afterwards they fail with
++ * -ESRCH (destroy for a lending server, or for a server which is gone from
++ * a domain which had a lending window), which then means that nothing lent
++ * into the domain can be reached.  Servers which do not lend see the usual
++ * results.
+  */
+ #define XEN_DMOP_create_ioreq_server 1
+ 
+ struct xen_dm_op_create_ioreq_server {
+     /* IN - should server handle buffered ioreqs */
+     uint8_t handle_bufioreq;
+-    uint8_t pad[3];
++    /* IN - XEN_DMOP_IOREQ_SERVER_* */
++    uint8_t flags;
++#define XEN_DMOP_IOREQ_SERVER_LENDING (1u << 0)
++    uint8_t pad[2];
+     /* OUT - server id */
+     ioservid_t id;
+ };
+@@ -114,6 +152,20 @@ typedef struct xen_dm_op_get_ioreq_server_info xen_dm_op_get_ioreq_server_info_t
+  *
+  * NOTE: unless an emulation request falls entirely within a range mapped
+  * by a secondary emulator, it will not be passed to that emulator.
++ *
++ * A fourth type, XEN_DMOP_IO_RANGE_LEND, is valid only for a memory lending
++ * server (XEN_DMOP_IOREQ_SERVER_LENDING), and only for that type.  <start>
++ * and <end> (inclusive) are then guest frame numbers, not addresses, naming
++ * the server's lending window.  The window must be unpopulated, at most 1GiB
++ * large and below the domain's physical address width, and it may overlap
++ * neither a range of any IOREQ Server nor an MMIO range emulated by Xen.  A
++ * server carries at most one window and a domain at most one window.
++ * Mapping the window replaces every frame in it by an absent lent entry;
++ * accesses to such frames are sent to the server as IOREQ_TYPE_FAULT
++ * requests.  Unmapping the window revokes every frame lent into it, with the
++ * ordering of XEN_DMOP_lend_revoke, and returns the range to its former
++ * unpopulated state.  Both operations may be preempted; the continuation is
++ * handled by Xen.
+  */
+ #define XEN_DMOP_map_io_range_to_ioreq_server 3
+ #define XEN_DMOP_unmap_io_range_from_ioreq_server 4
+@@ -127,6 +179,7 @@ struct xen_dm_op_ioreq_server_range {
+ # define XEN_DMOP_IO_RANGE_PORT   0 /* I/O port range */
+ # define XEN_DMOP_IO_RANGE_MEMORY 1 /* MMIO range */
+ # define XEN_DMOP_IO_RANGE_PCI    2 /* PCI segment/bus/dev/func range */
++# define XEN_DMOP_IO_RANGE_LEND   3 /* Lending window (frame numbers) */
+     /* IN - inclusive start and end of range */
+     uint64_aligned_t start, end;
+ };
+@@ -444,6 +497,41 @@ struct xen_dm_op_nr_vcpus {
+ };
+ typedef struct xen_dm_op_nr_vcpus xen_dm_op_nr_vcpus_t;
+ 
++/*
++ * XEN_DMOP_lend_revoke: Revoke frames lent into the lending window of
++ *                       memory lending server <id>.
++ *
++ * Every frame lent into [<first_gfn>, <first_gfn> + <nr>) is replaced by an
++ * absent entry.  The range must lie inside the window.  Frames that are
++ * already absent are skipped, so the operation is idempotent.  The work is
++ * done in chunks of at most 256 frames.  For each chunk the entries are
++ * cleared, then every cached translation of them is invalidated on all CPUs,
++ * and only then are the references to the frames dropped.  The hypercall
++ * returns after the last chunk has completed.  <first_gfn> and <nr> are
++ * updated as chunks complete, so that a preempted call continues where it
++ * stopped.  <epoch> returns the window's revoke epoch of the last chunk, the
++ * value recorded in the TRC_MEM_LEND_* trace records.
++ *
++ * Only the server's emulator may revoke.  Apart from the XSM check made for
++ * every XEN_DMOP call, no lending-specific permission check is made, so that
++ * revocation of an existing window cannot be refused.
++ */
++#define XEN_DMOP_lend_revoke 21
++
++struct xen_dm_op_lend_revoke {
++    /* IN - server id */
++    ioservid_t id;
++    /* IN - must be zero */
++    uint16_t pad;
++    /* IN/OUT - number of frames left to revoke */
++    uint32_t nr;
++    /* IN/OUT - next frame to revoke */
++    uint64_aligned_t first_gfn;
++    /* OUT - revoke epoch of the last chunk */
++    uint64_aligned_t epoch;
++};
++typedef struct xen_dm_op_lend_revoke xen_dm_op_lend_revoke_t;
++
+ struct xen_dm_op {
+     uint32_t op;
+     uint32_t pad;
+@@ -468,6 +556,7 @@ struct xen_dm_op {
+         xen_dm_op_relocate_memory_t relocate_memory;
+         xen_dm_op_pin_memory_cacheattr_t pin_memory_cacheattr;
+         xen_dm_op_nr_vcpus_t nr_vcpus;
++        xen_dm_op_lend_revoke_t lend_revoke;
+     } u;
+ };
+ 
+diff --git a/xen/include/public/hvm/ioreq.h b/xen/include/public/hvm/ioreq.h
+index 7a6bc760d0..5e76ae7250 100644
+--- a/xen/include/public/hvm/ioreq.h
++++ b/xen/include/public/hvm/ioreq.h
+@@ -20,6 +20,26 @@
+ #define IOREQ_TYPE_PCI_CONFIG   2
+ #define IOREQ_TYPE_TIMEOFFSET   7
+ #define IOREQ_TYPE_INVALIDATE   8 /* mapcache */
++#define IOREQ_TYPE_FAULT        9 /* memory lending fault */
++
++/*
++ * IOREQ_TYPE_FAULT is sent to a memory lending server (see
++ * XEN_DMOP_IOREQ_SERVER_LENDING in hvm/dm_op.h) when the target reads or
++ * writes a frame of the server's lending window that is absent, or writes a
++ * frame lent read-only.  <addr> is the faulting guest physical address,
++ * <dir> the access (IOREQ_READ or IOREQ_WRITE), <size> is 0, <count> 1,
++ * <data_is_ptr> and <df> 0.  The vCPU waits until the server answers by
++ * writing one of the IOREQ_FAULT_* values to <data>:
++ *  - IOREQ_FAULT_RETRY: the access is executed again by the hardware.
++ *    Nothing is emulated and the instruction pointer does not move.
++ *  - IOREQ_FAULT_FAIL, IOREQ_FAULT_INVALID or any other value: the target is
++ *    crashed.  A reply that is lost or left zero therefore fails closed.
++ * Instruction fetches and page-table walks that fault in a lending window
++ * are not forwarded; they crash the target.
++ */
++#define IOREQ_FAULT_INVALID     0
++#define IOREQ_FAULT_RETRY       1
++#define IOREQ_FAULT_FAIL        2
+ 
+ /*
+  * VMExit dispatcher should cooperate with instruction decoder to
+diff --git a/xen/include/public/memory.h b/xen/include/public/memory.h
+index c522241e14..c57f8f77e3 100644
+--- a/xen/include/public/memory.h
++++ b/xen/include/public/memory.h
+@@ -217,6 +217,8 @@ DEFINE_XEN_GUEST_HANDLE(xen_machphys_mapping_t);
+                                       Stage-2 using the Normal Memory
+                                       Inner/Outer Write-Back Cacheable
+                                       memory attribute. */
++#define XENMAPSPACE_lend         6 /* frame lent by the caller, x86 only,
++                                    * XENMEM_add_to_physmap_batch only. */
+ /* ` } */
+ 
+ /*
+@@ -261,6 +263,7 @@ struct xen_add_to_physmap_batch {
+ #else
+     union xen_add_to_physmap_batch_extra {
+         domid_t foreign_domid; /* gmfn_foreign */
++        uint16_t lend_flags;   /* lend, XEN_LEND_F_* */
+         uint16_t res0;  /* All the other spaces. Should be 0 */
+     } u;
+ #endif
+@@ -279,6 +282,39 @@ struct xen_add_to_physmap_batch {
+ typedef struct xen_add_to_physmap_batch xen_add_to_physmap_batch_t;
+ DEFINE_XEN_GUEST_HANDLE(xen_add_to_physmap_batch_t);
+ 
++/*
++ * XENMAPSPACE_lend: lend frames of the calling domain (the lender) to the
++ * translated domain <domid> (the borrower), revocably.
++ *
++ * <gpfns> name frames inside the lending window of a memory lending IOREQ
++ * Server for <domid> (XEN_DMOP_IOREQ_SERVER_LENDING in hvm/dm_op.h), and the
++ * caller must be that server's emulator.  <idxs> name frames of the lender:
++ * MFNs if the lender is PV, GFNs of its own physmap if it is translated.  A
++ * frame owned by the lender is lent as RAM, and Xen holds a reference to it,
++ * plus a writable type reference for a writable frame of a PV lender, until
++ * it is revoked.  Any other frame is lent as MMIO, which only the hardware
++ * domain may do, and only for frames it may access that are neither RAM nor
++ * read-only MMIO.  A borrower frame must be absent: a lent frame is never
++ * replaced.  Lent frames are never executable, and they are absent to the
++ * borrower's hypercalls, to grant operations, to foreign mappings and to the
++ * IOMMU.  Frames are taken back with XEN_DMOP_lend_revoke.
++ *
++ * XEN_LEND_F_CACHE_* is the frame's memory type in the borrower: RAM may be
++ * lent write-back (the default), write-combining or uncachable, MMIO only
++ * write-combining or uncachable.  Lend a frame with the type its other
++ * mappings use, e.g. a write-combining TTM buffer write-combining.  The
++ * borrower's PAT can make a write-combining frame uncachable, but nothing it
++ * does makes a frame lent write-combining or uncachable cacheable.  On Intel
++ * the borrower's PAT is ignored for write-back and uncachable frames.
++ *
++ * Once the borrower is dying, every frame fails with -ESRCH.
++ */
++#define XEN_LEND_F_WRITABLE     (1u << 0)  /* else read-only */
++#define XEN_LEND_F_CACHE_MASK   (3u << 1)  /* 3 is rejected */
++#define XEN_LEND_F_CACHE_WB     (0u << 1)
++#define XEN_LEND_F_CACHE_WC     (1u << 1)
++#define XEN_LEND_F_CACHE_UC     (2u << 1)
++
+ #if __XEN_INTERFACE_VERSION__ < 0x00040400
+ #define XENMEM_add_to_physmap_range XENMEM_add_to_physmap_batch
+ #define xen_add_to_physmap_range xen_add_to_physmap_batch
+diff --git a/xen/include/xlat.lst b/xen/include/xlat.lst
+index 2046b36c04..b077a90c95 100644
+--- a/xen/include/xlat.lst
++++ b/xen/include/xlat.lst
+@@ -106,6 +106,7 @@
+ ?	dm_op_inject_event		hvm/dm_op.h
+ ?	dm_op_inject_msi		hvm/dm_op.h
+ ?	dm_op_ioreq_server_range	hvm/dm_op.h
++?	dm_op_lend_revoke		hvm/dm_op.h
+ ?	dm_op_map_mem_type_to_ioreq_server hvm/dm_op.h
+ ?	dm_op_modified_memory		hvm/dm_op.h
+ ?	dm_op_nr_vcpus			hvm/dm_op.h
+-- 
+2.47.3
+

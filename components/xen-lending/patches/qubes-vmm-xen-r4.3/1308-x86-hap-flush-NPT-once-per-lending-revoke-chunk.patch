@@ -1,0 +1,159 @@
+From 95f8e88846a64f233420ca2ef748cbd0676ced90 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:29:51 +0000
+Subject: [PATCH 1308/1308] x86/hap: flush NPT once per lending revoke chunk
+
+[ Xen 4.19 backport adaptation for the memory-lending series (Qubes R4.3
+qubes-vmm-xen v4.19.6-7); there is no upstream commit. ]
+
+Later Xen defers every NPT flush while the p2m lock is held:
+hap_write_p2m_entry_post() only sets p2m->need_flush, and
+p2m_tlb_flush_sync() or p2m_unlock() run hap_p2m_tlb_flush().  The
+series' lend_revoke_chunk() relies on that.  It clears up to 256 lent
+entries with the p2m lock held, checks that a flush is pending, and
+flushes once with p2m_tlb_flush_sync() before the lock is dropped and
+before any reference is put.
+
+Xen 4.19's NPT flushes as each present entry is replaced and has no
+tlb_flush hook.  The backport of "x86/mm: revoke frames lent into a
+lending window" therefore flushed every cleared entry and then the chunk:
+up to 257 flushes of the borrower's dirty CPUs per 256 frames.
+
+Carry the deferral for the revoke only:
+- lend_revoke_chunk() sets p2m->lend.revoking while it clears lent
+  entries, with the p2m lock held;
+- hap_write_p2m_entry_post() then sets need_flush instead of flushing an
+  entry which held a lent frame; every other NPT change is still flushed
+  at once;
+- NPT gets hap_p2m_tlb_flush() as its tlb_flush hook, as in later Xen.
+
+lend_revoke_chunk() is then the upstream code again: the check that a
+flush is pending applies to NPT as to EPT, and p2m_tlb_flush_sync()
+flushes once per chunk, before the lock is dropped and before any
+reference is put.  A flush left pending by an entry whose update failed
+is run by p2m_unlock(), as in later Xen.  Nothing else sets need_flush on
+NPT, so the hook runs for nothing else.  All of it is compiled only with
+CONFIG_MEM_LENDING.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen/arch/x86/include/asm/p2m.h |  5 +++++
+ xen/arch/x86/mm/hap/hap.c      | 31 +++++++++++++++++++++++++++++++
+ xen/arch/x86/mm/mem_lending.c  | 14 ++++----------
+ 3 files changed, 40 insertions(+), 10 deletions(-)
+
+diff --git a/xen/arch/x86/include/asm/p2m.h b/xen/arch/x86/include/asm/p2m.h
+index b16d49bc09..f2d6ae3ac4 100644
+--- a/xen/arch/x86/include/asm/p2m.h
++++ b/xen/arch/x86/include/asm/p2m.h
+@@ -444,6 +444,11 @@ struct p2m_domain {
+         unsigned long first_gfn;
+         unsigned long nr;
+         bool updating;
++        /*
++         * Xen 4.19 backport: set by lend_revoke_chunk() while it clears lent
++         * entries, which NPT then flushes once per chunk.
++         */
++        bool revoking;
+     } lend;
+ #endif
+ 
+diff --git a/xen/arch/x86/mm/hap/hap.c b/xen/arch/x86/mm/hap/hap.c
+index d2011fde24..8b7896c437 100644
+--- a/xen/arch/x86/mm/hap/hap.c
++++ b/xen/arch/x86/mm/hap/hap.c
+@@ -806,12 +806,43 @@ hap_write_p2m_entry_post(struct p2m_domain *p2m, unsigned int oflags)
+     struct domain *d = p2m->domain;
+ 
+     if ( oflags & _PAGE_PRESENT )
++    {
++#ifdef CONFIG_MEM_LENDING
++        /*
++         * Xen 4.19 backport: a lending revoke clears its lent entries with
++         * the p2m lock held, then flushes once for the whole chunk, before
++         * the lock is dropped and before any reference is put
++         * (lend_revoke_chunk()).  Only those entries wait for that flush;
++         * every other change is flushed here, at once.
++         */
++        if ( p2m->lend.revoking &&
++             p2m_is_lent_frame(p2m_flags_to_type(oflags)) )
++        {
++            p2m->need_flush = true;
++            return;
++        }
++#endif
+         guest_flush_tlb_mask(d, d->dirty_cpumask);
++    }
++}
++
++#ifdef CONFIG_MEM_LENDING
++/* Runs the flush that hap_write_p2m_entry_post() left pending. */
++static void cf_check
++hap_p2m_tlb_flush(struct p2m_domain *p2m)
++{
++    const struct domain *d = p2m->domain;
++
++    guest_flush_tlb_mask(d, d->dirty_cpumask);
+ }
++#endif
+ 
+ void hap_p2m_init(struct p2m_domain *p2m)
+ {
+     p2m->write_p2m_entry_post = hap_write_p2m_entry_post;
++#ifdef CONFIG_MEM_LENDING
++    p2m->tlb_flush = hap_p2m_tlb_flush;
++#endif
+ }
+ 
+ static unsigned long cf_check hap_gva_to_gfn_real_mode(
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index 208aaeea65..218048b5e3 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -297,6 +297,7 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+ 
+     p2m_lock(p2m);
+     p2m->lend.updating = true;
++    p2m->lend.revoking = true;
+ 
+     for ( i = 0; i < nr; i++ )
+     {
+@@ -323,6 +324,7 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+         last = gfn + i;
+     }
+ 
++    p2m->lend.revoking = false;
+     p2m->lend.updating = false;
+ 
+     if ( cleared )
+@@ -333,13 +335,8 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+      * Lent entries are always present (they cannot have their access
+      * changed), so clearing one must have asked for a flush.  Without that
+      * flush the frames cannot be released.
+-     *
+-     * Xen 4.19: only a p2m with a tlb_flush hook (EPT) defers its flushes.
+-     * HAP's NPT p2m has none: hap_write_p2m_entry_post() flushes as each
+-     * present entry is replaced and never sets need_flush.  It is flushed
+-     * below the way p2m_tlb_flush_sync() flushes NPT in later Xen versions.
+      */
+-    if ( cleared && p2m->tlb_flush && unlikely(!p2m->need_flush) )
++    if ( cleared && unlikely(!p2m->need_flush) )
+     {
+         ASSERT_UNREACHABLE();
+         cleared = 0;
+@@ -348,10 +345,7 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+ 
+     if ( cleared )
+     {
+-        if ( p2m->tlb_flush )
+-            p2m_tlb_flush_sync(p2m);
+-        else
+-            guest_flush_tlb_mask(p2m->domain, p2m->domain->dirty_cpumask);
++        p2m_tlb_flush_sync(p2m);
+         TRACE_TIME(TRC_MEM_LEND_FLUSH_DONE, (uint32_t)w->id,
+                    LEND_TRC64(*epoch));
+     }
+-- 
+2.47.3
+

@@ -1,0 +1,378 @@
+From d989cb222160bd4b14e1983b5534f151fcac3b7a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:27:43 +0000
+Subject: [PATCH 1305/1308] x86/mm: lend frames with XENMAPSPACE_lend
+
+Implement XENMAPSPACE_lend for XENMEM_add_to_physmap_batch: install a
+frame of the caller into a frame of a lending window of the target.
+
+The caller must be the emulator of the lending server owning the window,
+and the window must be open.  A frame is only installed into an entry
+holding p2m_lent_absent; an existing entry is never replaced.  Lent
+entries are always readable, never executable, and writable with
+XEN_LEND_F_WRITABLE.
+
+The caller names a frame of its own: an MFN if it is PV, a GFN if it is
+translated.  There is no per-frame bookkeeping; what a frame is follows
+from the frame itself:
+
+- A page owned by the lender is RAM.  A general reference is taken, and
+  for a writable frame of a PV lender a PGT_writable_page type reference
+  as well, so that the lender's type system knows about the writable
+  mapping.  Special pages, and for a translated lender anything but
+  ordinary RAM (grant, foreign or shared frames), are refused.
+- Anything else is MMIO, which only the hardware domain may lend in this
+  version: a frame without page_info or owned by DOMID_IO, not RAM
+  according to the memory map, not read-only MMIO, inside the lender's
+  I/O memory permissions, mapped with full access if the lender is
+  translated, and permitted by xsm_iomem_mapping() as a mapping added
+  to the target.  No reference is taken.
+
+When a frame is revoked, it is RAM if and only if it is a page owned by
+the lender, which cannot change while the reference is held, so the
+references to drop follow without a side table.
+
+The lend flags choose the memory type.  RAM may be lent write-back,
+write-combining or uncachable, so that a frame the lender maps
+write-combining, such as a TTM write-combining buffer, is not cached
+in the borrower; MMIO is never lent write-back.
+
+Once the borrower is dying, every frame fails with -ESRCH before
+anything is looked up.
+
+XENMEM_add_to_physmap refuses XENMAPSPACE_lend, which needs the flags of
+the batched form.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen/arch/x86/mm/mem_lending.c | 189 +++++++++++++++++++++++++++++++++-
+ xen/arch/x86/mm/p2m.c         |   5 +
+ xen/common/memory.c           |   8 ++
+ xen/include/xen/mem_lending.h |  11 ++
+ xen/include/xen/mm.h          |   3 +
+ 5 files changed, 212 insertions(+), 4 deletions(-)
+
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index a61eb66483..42140e3849 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -11,6 +11,7 @@
+ 
+ #include <xen/event.h>
+ #include <xen/hypercall.h>
++#include <xen/iocap.h>
+ #include <xen/ioreq.h>
+ #include <xen/iommu.h>
+ #include <xen/list.h>
+@@ -231,6 +232,14 @@ static int lend_window_fill(struct lend_window *w)
+     return 0;
+ }
+ 
++static void lend_put_page(struct page_info *page, bool typed)
++{
++    if ( typed )
++        put_page_and_type(page);
++    else
++        put_page(page);
++}
++
+ /*
+  * Drop what lending a frame took.  A lent frame is RAM if and only if it is a
+  * page owned by the lender, which cannot change while the reference is held.
+@@ -247,10 +256,7 @@ static void lend_put_frame(const struct lend_window *w, mfn_t mfn, bool rw)
+     if ( page_get_owner(page) != w->lender )
+         return;
+ 
+-    if ( rw && !paging_mode_translate(w->lender) )
+-        put_page_and_type(page);
+-    else
+-        put_page(page);
++    lend_put_page(page, rw && !paging_mode_translate(w->lender));
+ }
+ 
+ /*
+@@ -468,6 +474,181 @@ static int lend_window_teardown(struct lend_window *w,
+     return 0;
+ }
+ 
++/*
++ * Look up the lender's frame idx: an MFN if the lender is PV, a GFN of its
++ * own if it is translated.  A page owned by the lender is RAM.  It is
++ * referenced, with a writable type reference as well for a writable frame of
++ * a PV lender, and returned in *page.  Anything else is MMIO, which only the
++ * hardware domain may lend in this version, for frames it may access that
++ * are neither RAM nor read-only MMIO; *page is NULL then.
++ */
++static int lend_get_frame(struct domain *ld, struct domain *d,
++                          unsigned long idx, bool rw, mfn_t *mfn,
++                          struct page_info **page)
++{
++    struct page_info *pg;
++    p2m_access_t a;
++    p2m_type_t t;
++
++    *page = NULL;
++
++    if ( paging_mode_translate(ld) )
++    {
++        pg = get_page_from_gfn(ld, idx, &t, P2M_ALLOC);
++        if ( pg )
++        {
++            /* Only ordinary RAM: no grant, foreign or shared frames. */
++            if ( t != p2m_ram_rw || page_get_owner(pg) != ld ||
++                 is_special_page(pg) )
++            {
++                put_page(pg);
++                return -EINVAL;
++            }
++
++            *mfn = page_to_mfn(pg);
++            *page = pg;
++
++            return 0;
++        }
++
++        /* MMIO mapped into the lender's own physmap, with full access. */
++        *mfn = get_gfn_type_access(p2m_get_hostp2m(ld), idx, &t, &a, 0, NULL);
++        put_gfn(ld, idx);
++        if ( t != p2m_mmio_direct )
++            return -EINVAL;
++        if ( a != p2m_access_rw && a != p2m_access_rwx )
++            return -EPERM;
++    }
++    else
++    {
++        *mfn = _mfn(idx);
++        pg = mfn_valid(*mfn) ? mfn_to_page(*mfn) : NULL;
++
++        if ( pg && get_page(pg, ld) )
++        {
++            if ( is_special_page(pg) ||
++                 (rw && !get_page_type(pg, PGT_writable_page)) )
++            {
++                put_page(pg);
++                return -EINVAL;
++            }
++
++            *page = pg;
++
++            return 0;
++        }
++    }
++
++    /* MMIO: a frame with no page_info or a page of DOMID_IO. */
++    if ( !is_hardware_domain(ld) )
++        return -EPERM;
++
++    if ( (mfn_valid(*mfn) && page_get_owner(mfn_to_page(*mfn)) != dom_io) ||
++         page_is_ram_type(mfn_x(*mfn), RAM_TYPE_CONVENTIONAL |
++                                       RAM_TYPE_UNUSABLE | RAM_TYPE_ACPI) ||
++         rangeset_contains_singleton(mmio_ro_ranges, mfn_x(*mfn)) ||
++         !iomem_access_permitted(ld, mfn_x(*mfn), mfn_x(*mfn)) )
++        return -EPERM;
++
++    return xsm_iomem_mapping(XSM_DM_PRIV, d, mfn_x(*mfn), mfn_x(*mfn), true);
++}
++
++int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
++                    gfn_t gfn)
++{
++    struct domain *currd = current->domain;
++    struct p2m_domain *p2m = p2m_get_hostp2m(d);
++    unsigned int cache = MASK_EXTR(flags, XEN_LEND_F_CACHE_MASK);
++    bool rw = flags & XEN_LEND_F_WRITABLE;
++    bool typed = rw && !paging_mode_translate(currd);
++    struct page_info *page;
++    struct lend_window *w;
++    p2m_access_t a;
++    p2m_type_t t, lt;
++    mfn_t mfn;
++    int rc;
++
++    /* A borrower cannot lend into its own window. */
++    if ( d == currd )
++        return -EPERM;
++
++    /* Xen revokes everything lent to a dying borrower itself. */
++    if ( d->is_dying )
++        return -ESRCH;
++
++    if ( (flags & ~(XEN_LEND_F_WRITABLE | XEN_LEND_F_CACHE_MASK)) ||
++         cache > MASK_EXTR(XEN_LEND_F_CACHE_UC, XEN_LEND_F_CACHE_MASK) )
++        return -EINVAL;
++
++    rc = xsm_mem_lending(XSM_DM_PRIV, d);
++    if ( rc )
++        return rc;
++
++    rc = lend_get_frame(currd, d, idx, rw, &mfn, &page);
++    if ( rc )
++        return rc;
++
++    /* RAM is lent with any memory type, MMIO never write-back. */
++    rc = -EINVAL;
++    lt = p2m_lent_type(flags, page);
++    if ( lt == p2m_invalid )
++        goto put;
++
++    rspin_lock(&d->ioreq_server.lock);
++
++    w = d->arch.hvm.lend;
++
++    rc = -ENOENT;
++    if ( !w )
++        goto unlock;
++
++    /* Only the emulator of the window's lending server may lend. */
++    rc = -EPERM;
++    if ( w->lender != currd )
++        goto unlock;
++
++    rc = -EINVAL;
++    if ( gfn_x(gfn) - w->first_gfn >= w->nr )
++        goto unlock;
++
++    spin_lock(&w->lock);
++
++    rc = -EBUSY;
++    if ( w->state == LEND_OPEN )
++    {
++        p2m_lock(p2m);
++
++        /* Install into an absent frame only, never replace an entry. */
++        p2m->get_entry(p2m, gfn, &t, &a, 0, NULL, NULL);
++        rc = -EEXIST;
++        if ( t == p2m_lent_absent )
++        {
++            p2m->lend.updating = true;
++            rc = p2m_set_entry(p2m, gfn, mfn, PAGE_ORDER_4K,
++                               lt,
++                               p2m_access_rwx);
++            p2m->lend.updating = false;
++        }
++
++        p2m_unlock(p2m);
++    }
++
++    /* On success the references belong to the entry until revocation. */
++    if ( !rc )
++        page = NULL;
++
++    spin_unlock(&w->lock);
++
++ unlock:
++    rspin_unlock(&d->ioreq_server.lock);
++
++ put:
++    if ( page )
++        lend_put_page(page, typed);
++
++    return rc;
++}
++
+ int mem_lending_window_map(struct ioreq_server *s, uint64_t first_gfn,
+                            uint64_t last_gfn)
+ {
+diff --git a/xen/arch/x86/mm/p2m.c b/xen/arch/x86/mm/p2m.c
+index de4f549e8f..082a9dfe35 100644
+--- a/xen/arch/x86/mm/p2m.c
++++ b/xen/arch/x86/mm/p2m.c
+@@ -13,6 +13,7 @@
+ 
+ #include <xen/iommu.h>
+ #include <xen/mem_access.h>
++#include <xen/mem_lending.h>
+ #include <xen/vm_event.h>
+ #include <xen/event.h>
+ #include <xen/grant_table.h>
+@@ -2037,6 +2038,10 @@ int xenmem_add_to_physmap_one(
+ 
+     ASSERT(!p2m_locked_by_me(p2m_get_hostp2m(d)));
+ 
++    /* Lending is the only way into a lending window. */
++    if ( space == XENMAPSPACE_lend )
++        return mem_lending_map(d, extra.lend_flags, idx, gfn);
++
+     switch ( space )
+     {
+     case XENMAPSPACE_shared_info:
+diff --git a/xen/common/memory.c b/xen/common/memory.c
+index 25c27725f7..600f3fc863 100644
+--- a/xen/common/memory.c
++++ b/xen/common/memory.c
+@@ -868,6 +868,10 @@ int xenmem_add_to_physmap(struct domain *d, struct xen_add_to_physmap *xatp,
+     if ( xatp->space == XENMAPSPACE_gmfn_foreign )
+         extra.foreign_domid = DOMID_INVALID;
+ 
++    /* Lending needs the flags of XENMEM_add_to_physmap_batch. */
++    if ( xatp->space == XENMAPSPACE_lend )
++        return -EOPNOTSUPP;
++
+     if ( xatp->space != XENMAPSPACE_gmfn_range )
+         return xenmem_add_to_physmap_one(d, xatp->space, extra,
+                                          xatp->idx, _gfn(xatp->gpfn));
+@@ -998,6 +1002,10 @@ static int xenmem_add_to_physmap_batch(struct domain *d,
+     case XENMAPSPACE_gmfn_foreign:
+         extra.foreign_domid = xatpb->u.foreign_domid;
+         break;
++
++    case XENMAPSPACE_lend:
++        extra.lend_flags = xatpb->u.lend_flags;
++        break;
+     }
+ 
+     while ( xatpb->size > extent )
+diff --git a/xen/include/xen/mem_lending.h b/xen/include/xen/mem_lending.h
+index f300b277f0..0d8191c13e 100644
+--- a/xen/include/xen/mem_lending.h
++++ b/xen/include/xen/mem_lending.h
+@@ -8,6 +8,7 @@
+ #define XEN_MEM_LENDING_H
+ 
+ #include <xen/errno.h>
++#include <xen/mm-frame.h>
+ #include <xen/types.h>
+ 
+ struct domain;
+@@ -31,6 +32,10 @@ int mem_lending_domain_teardown(struct domain *d);
+ bool mem_lending_torn_down(const struct domain *d);
+ bool mem_lending_had_window(const struct domain *d);
+ 
++/* XENMAPSPACE_lend: lend the caller's frame idx at gfn of d. */
++int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
++                    gfn_t gfn);
++
+ #else /* !CONFIG_MEM_LENDING */
+ 
+ static inline int mem_lending_window_map(struct ioreq_server *s,
+@@ -86,6 +91,12 @@ static inline bool mem_lending_had_window(const struct domain *d)
+     return false;
+ }
+ 
++static inline int mem_lending_map(struct domain *d, unsigned int flags,
++                                  unsigned long idx, gfn_t gfn)
++{
++    return -EOPNOTSUPP;
++}
++
+ #endif /* CONFIG_MEM_LENDING */
+ 
+ #endif /* XEN_MEM_LENDING_H */
+diff --git a/xen/include/xen/mm.h b/xen/include/xen/mm.h
+index 7561297a75..67f3aa35d8 100644
+--- a/xen/include/xen/mm.h
++++ b/xen/include/xen/mm.h
+@@ -551,6 +551,9 @@ union add_to_physmap_extra {
+ 
+     /* XENMAPSPACE_gmfn_foreign */
+     domid_t foreign_domid;
++
++    /* XENMAPSPACE_lend: XEN_LEND_F_* */
++    uint16_t lend_flags;
+ };
+ 
+ int xenmem_add_to_physmap_one(struct domain *d, unsigned int space,
+-- 
+2.47.3
+

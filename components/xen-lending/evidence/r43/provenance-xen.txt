@@ -1,0 +1,26 @@
+# publish-9 provenance check, Xen R4.3 backport: components/xen-lending/patches/qubes-vmm-xen-r4.3
+# The SHA-256 of each published file is compared with (1) the lane's handoff table, (2) the lane's series-sha256.txt,
+# and (3) build trace: rpmbuild's log, via the lane's package check.
+# Inputs: the off-host copy of the lane's directory, taken 2026-12-09 23:15 UTC (setA.tar.zst, sha256 8ed1e5e3a19ec10e3d8b3a1f7525dafcc74e1b4df3c1f34ab7455514895b5ab1).
+# The published SHA256SUMS is byte for byte the lane's series-sha256.txt.
+# Handoff: HANDOFF.md sha256 f1b3db0d4a768b259686974acdbc080491371873231a22f9a4e20328ad2dfc76 (section "Round 2", "Exported patches"); series-sha256.txt sha256 f68d74d5b4ee41907a44e9fbaab15a9048cca346a6d068bf16c59ec7b1cb7fcb.
+# Trace: the lane's evidence/r2/rpm/package-contents-check.txt (published as evidence/r43/package-contents-check.txt),
+# whose lines name each file at its line in rpmbuild's log and whose check says: the spec's patch files equal patches/ (cmp): yes.
+
+file | sha256 | handoff | series-sha256.txt | build trace
+1300-xen-public-memory-lending-interface.patch | 3e52218d2c7118f0cdd7c354f0fb66ed4379e96b480cf029f38199fc90798ba2 | equal | equal | rpmbuild log line 176
+1301-xsm-add-a-mem_lending-hook.patch | 567fdab15477d9fdd7f1f9682efe1a6b6b88e2f09af857bcf593d0352a07e9c3 | equal | equal | rpmbuild log line 178
+1302-x86-p2m-introduce-memory-lending-types.patch | 56e4f7ce49ec4d3037e97ae7fa68c3545afe207c5e6a12cd540a8eb4098ed4a1 | equal | equal | rpmbuild log line 180
+1303-x86-hvm-memory-lending-servers-and-lending-windows.patch | a3573408dd542b00335506ae059027e403c33d4aa676ecf023d2360d5bde92fb | equal | equal | rpmbuild log line 182
+1304-x86-mm-revoke-frames-lent-into-a-lending-window.patch | 65864c569e30b0cb1492b7fdee1a93ec59577d97ec839f7d248af565547b9d2a | equal | equal | rpmbuild log line 185
+1305-x86-mm-lend-frames-with-XENMAPSPACE_lend.patch | 8f1e2d896567e72d9fc80c26a177b4243fa097300fd95ebc2e17e37633475222 | equal | equal | rpmbuild log line 187
+1306-x86-hvm-forward-faults-on-lending-windows-to-the-len.patch | d87e1661a7b35380b4f13f75ae8ff4078dc19492bc39cde8b08936de977f03fc | equal | equal | rpmbuild log line 189
+1307-xen-trace-trace-memory-lending.patch | dfa44b081793d780e5de023b25a5e5b147baaf74f3ce5645bbe1b5f8c2c49865 | equal | equal | rpmbuild log line 190
+1308-x86-hap-flush-NPT-once-per-lending-revoke-chunk.patch | e9ee0f1a7958b39d8c5f16488c3395bfbc74486c79603abc6dc0cb6b47845e7b | equal | equal | rpmbuild log line 193
+1310-tools-libxl-Fail-domain-creation-when-adding-a-virti.patch | e3de0ef71d7faccaea946b5fa4c6174fd2a11c51fc1d3d2f95ba2a3bd3f7b9f6 | equal | equal | rpmbuild log line 194
+1311-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch | 106b9d9ebdf39f6bac7026d696c13cc9a3b040c19cb453ba73c0278d2b1c6284 | equal | equal | rpmbuild log line 196
+1312-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch | 3ea49f88939485afbfcbbffedd5328cc334132de57d6f847c0e715483ef363a8 | equal | equal | rpmbuild log line 199
+RESULT 12 of 12 files equal the handoff table and series-sha256.txt, and appear in the trace
+
+negative control: 1303-x86-hvm-memory-lending-servers-and-lending-windows.patch with one byte changed (the second-to-last): sha256 0895c21afb2a8a14b783a4e597b5e845eee1e7d4ed5c30240ff44fa99bb25dd0
+  handoff differs, series-sha256.txt differs -> the comparison fails, as it should

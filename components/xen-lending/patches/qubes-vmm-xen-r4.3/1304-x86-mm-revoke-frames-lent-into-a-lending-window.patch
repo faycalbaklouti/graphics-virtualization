@@ -1,0 +1,426 @@
+From 22ff5da6bf624ca340642dbb7b88c89b6f70bf2a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:27:43 +0000
+Subject: [PATCH 1304/1308] x86/mm: revoke frames lent into a lending window
+
+A lender must be able to take a frame back at any time, without the
+borrower's help, and reuse it as soon as the revocation returns.  That
+is only safe once no CPU can reach the frame through a translation
+cached before the entry was cleared (XSA-535).
+
+Add XEN_DMOP_lend_revoke, and make window teardown use the same path.
+Revocation works in chunks of at most 256 frames, each under the
+window's lock:
+
+ 1. every lent entry in the chunk is replaced by p2m_lent_absent;
+ 2. still under the p2m lock, p2m_tlb_flush_sync() invalidates every
+    cached translation of the borrower's p2m, rather than leaving the
+    flush to p2m_unlock();
+ 3. only then are the references taken when the frames were lent
+    dropped.
+
+A revocation of a frame which is already absent takes the same lock,
+so it cannot return while another CPU's revocation of that frame has
+not completed.  Revocation allocates nothing: the window's leaf tables
+exist for as long as the window does.  It is idempotent and only fails
+if an entry could not be cleared, which cannot happen; the frame then
+keeps its reference and the borrower is crashed.  Clearing a lent
+entry, which is always present, must request a flush; if it did not,
+the frames are not released.  To keep lent entries present,
+XENMEM_access_op refuses to change their access.
+
+XEN_DMOP_lend_revoke updates first_gfn and nr as chunks complete, so a
+preempted call continues where it stopped, and returns the window's
+revoke epoch.  Revoking frames of a window which has been torn down
+succeeds without doing anything.  Once the borrower is dying it fails
+with -ESRCH instead, before the server is looked up.  Teardown revokes the whole window
+before the range is released, keeping its progress in the window.
+
+[ Backport to Xen 4.19.6 (Qubes R4.3 qubes-vmm-xen v4.19.6-7) of commit
+788620051fa2 of the memory-lending series on Xen staging 2886b63d36d2.
+Xen 4.19's HAP NPT p2m does not defer TLB flushes:
+hap_write_p2m_entry_post() flushes as each present entry is replaced,
+never sets need_flush, and the NPT p2m has no tlb_flush hook (later Xen
+defers NPT flushes and runs them with hap_p2m_tlb_flush()). The check
+that clearing a lent entry asked for a flush therefore applies to a p2m
+with a tlb_flush hook (EPT), and an NPT chunk is flushed with
+guest_flush_tlb_mask(d, d->dirty_cpumask), the body of the later
+hap_p2m_tlb_flush(), still under the p2m lock and before any reference
+is dropped. Without this adaptation every revocation on NPT fails with
+-EIO and keeps its frames (ASSERT_UNREACHABLE() in debug builds). ]
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen/arch/x86/hvm/dm.c         |   1 +
+ xen/arch/x86/mm/mem_access.c  |   5 +-
+ xen/arch/x86/mm/mem_lending.c | 194 ++++++++++++++++++++++++++++++++++
+ xen/common/ioreq.c            |  53 ++++++++++
+ xen/include/xen/mem_lending.h |   9 ++
+ 5 files changed, 261 insertions(+), 1 deletion(-)
+
+diff --git a/xen/arch/x86/hvm/dm.c b/xen/arch/x86/hvm/dm.c
+index a2942f7741..a96ace801d 100644
+--- a/xen/arch/x86/hvm/dm.c
++++ b/xen/arch/x86/hvm/dm.c
+@@ -349,6 +349,7 @@ int dm_op(const struct dmop_args *op_args)
+         [XEN_DMOP_relocate_memory]                  = sizeof(struct xen_dm_op_relocate_memory),
+         [XEN_DMOP_pin_memory_cacheattr]             = sizeof(struct xen_dm_op_pin_memory_cacheattr),
+         [XEN_DMOP_nr_vcpus]                         = sizeof(struct xen_dm_op_nr_vcpus),
++        [XEN_DMOP_lend_revoke]                      = sizeof(struct xen_dm_op_lend_revoke),
+     };
+ 
+     rc = rcu_lock_remote_domain_by_id(op_args->domid, &d);
+diff --git a/xen/arch/x86/mm/mem_access.c b/xen/arch/x86/mm/mem_access.c
+index 60a0cce68a..6e4f31cac8 100644
+--- a/xen/arch/x86/mm/mem_access.c
++++ b/xen/arch/x86/mm/mem_access.c
+@@ -290,7 +290,10 @@ static int set_mem_access(struct domain *d, struct p2m_domain *p2m,
+         mfn_t mfn = p2m_get_gfn_type_access(p2m, gfn, &t, &_a,
+                                             P2M_ALLOC, NULL, false);
+ 
+-        rc = p2m->set_entry(p2m, gfn, mfn, PAGE_ORDER_4K, t, a, -1);
++        /* Lent frames are only changed by the lending code. */
++        rc = p2m_is_lent(t) ? -EBUSY
++                            : p2m->set_entry(p2m, gfn, mfn, PAGE_ORDER_4K,
++                                             t, a, -1);
+     }
+ 
+     return rc;
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index c93f6c3072..a61eb66483 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -40,6 +40,9 @@
+ /* Frames written with one hold of the p2m lock while filling a window. */
+ #define LEND_FILL_BATCH 512
+ 
++/* Frames revoked between two flushes. */
++#define LEND_CHUNK 256
++
+ enum lend_state {
+     LEND_FILLING,       /* frames are being set to p2m_lent_absent */
+     LEND_OPEN,          /* frames may be lent and faults are forwarded */
+@@ -66,6 +69,12 @@ struct lend_window {
+     spinlock_t lock;            /* serialises state changes of the frames */
+     enum lend_state state;
+     unsigned long filled;       /* frames which hold a lending type */
++    unsigned long revoked;      /* teardown: frames revoked so far */
++    uint64_t epoch;             /* revoke epoch */
++
++    /* Frames of the current revoke chunk, released after the flush. */
++    mfn_t retire_mfn[LEND_CHUNK];
++    DECLARE_BITMAP(retire_rw, LEND_CHUNK);
+ };
+ 
+ static LIST_HEAD(lend_windows);
+@@ -222,6 +231,121 @@ static int lend_window_fill(struct lend_window *w)
+     return 0;
+ }
+ 
++/*
++ * Drop what lending a frame took.  A lent frame is RAM if and only if it is a
++ * page owned by the lender, which cannot change while the reference is held.
++ * Nothing was taken for MMIO.
++ */
++static void lend_put_frame(const struct lend_window *w, mfn_t mfn, bool rw)
++{
++    struct page_info *page;
++
++    if ( !mfn_valid(mfn) )
++        return;
++
++    page = mfn_to_page(mfn);
++    if ( page_get_owner(page) != w->lender )
++        return;
++
++    if ( rw && !paging_mode_translate(w->lender) )
++        put_page_and_type(page);
++    else
++        put_page(page);
++}
++
++/*
++ * Revoke the lent frames in [gfn, gfn + nr), at most LEND_CHUNK of them,
++ * with the window lock held:
++ *  1. replace every lent entry by p2m_lent_absent,
++ *  2. invalidate every cached translation of the borrower's p2m on all CPUs,
++ *     before the p2m lock is dropped,
++ *  3. only then drop the references taken when the frames were lent.
++ * Frames already absent are skipped.  Nothing is allocated.  If an entry
++ * cannot be cleared, which cannot happen as long as the window exists, its
++ * frame keeps its reference, the borrower is crashed and -EIO is returned.
++ */
++static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
++                             unsigned int nr, uint64_t *epoch)
++{
++    struct p2m_domain *p2m = p2m_get_hostp2m(w->borrower);
++    unsigned int i, cleared = 0;
++    int rc = 0;
++
++    ASSERT(spin_is_locked(&w->lock));
++    ASSERT(nr <= LEND_CHUNK);
++
++    *epoch = ++w->epoch;
++
++    p2m_lock(p2m);
++    p2m->lend.updating = true;
++
++    for ( i = 0; i < nr; i++ )
++    {
++        p2m_access_t a;
++        p2m_type_t t;
++        mfn_t mfn = p2m->get_entry(p2m, _gfn(gfn + i), &t, &a, 0, NULL, NULL);
++
++        if ( !p2m_is_lent_frame(t) )
++            continue;
++
++        if ( p2m_set_entry(p2m, _gfn(gfn + i), INVALID_MFN, PAGE_ORDER_4K,
++                           p2m_lent_absent, p2m->default_access) )
++        {
++            rc = -EIO;
++            continue;
++        }
++
++        w->retire_mfn[cleared] = mfn;
++        if ( p2m_is_lent_rw(t) )
++            __set_bit(cleared, w->retire_rw);
++        else
++            __clear_bit(cleared, w->retire_rw);
++        cleared++;
++    }
++
++    p2m->lend.updating = false;
++
++    /*
++     * Lent entries are always present (they cannot have their access
++     * changed), so clearing one must have asked for a flush.  Without that
++     * flush the frames cannot be released.
++     *
++     * Xen 4.19: only a p2m with a tlb_flush hook (EPT) defers its flushes.
++     * HAP's NPT p2m has none: hap_write_p2m_entry_post() flushes as each
++     * present entry is replaced and never sets need_flush.  It is flushed
++     * below the way p2m_tlb_flush_sync() flushes NPT in later Xen versions.
++     */
++    if ( cleared && p2m->tlb_flush && unlikely(!p2m->need_flush) )
++    {
++        ASSERT_UNREACHABLE();
++        cleared = 0;
++        rc = -EIO;
++    }
++
++    if ( cleared )
++    {
++        if ( p2m->tlb_flush )
++            p2m_tlb_flush_sync(p2m);
++        else
++            guest_flush_tlb_mask(p2m->domain, p2m->domain->dirty_cpumask);
++    }
++
++    p2m_unlock(p2m);
++
++    for ( i = 0; i < cleared; i++ )
++        lend_put_frame(w, w->retire_mfn[i], test_bit(i, w->retire_rw));
++
++    if ( rc )
++    {
++        printk(XENLOG_G_ERR
++               "%pd: lending window %#lx: revoking gfns %#lx-%#lx failed\n",
++               w->borrower, w->first_gfn, gfn, gfn + nr - 1);
++        domain_crash(w->borrower);
++    }
++
++    return rc;
++}
++
+ /*
+  * Wait until no vCPU of the borrower d may still look at a window which is
+  * no longer published.  d is the current domain when it destroys its own
+@@ -268,9 +392,33 @@ static int lend_window_teardown(struct lend_window *w,
+ 
+     /* Fence: nothing can be lent into the window from now on. */
+     spin_lock(&w->lock);
++    /* Nothing can have been lent while the window was being filled. */
++    if ( w->state == LEND_FILLING )
++        w->revoked = w->filled;
+     w->state = LEND_CLOSING;
+     spin_unlock(&w->lock);
+ 
++    /* Revoke everything lent into the window, keeping track of progress. */
++    while ( w->revoked < w->filled )
++    {
++        unsigned int nr = min(w->filled - w->revoked, (unsigned long)LEND_CHUNK);
++        uint64_t epoch;
++        int rc;
++
++        spin_lock(&w->lock);
++        rc = lend_revoke_chunk(w, w->first_gfn + w->revoked, nr, &epoch);
++        spin_unlock(&w->lock);
++
++        /* Without revocation the range must not be released. */
++        if ( rc )
++            return rc;
++
++        w->revoked += nr;
++
++        if ( w->revoked < w->filled && hypercall_preempt_check() )
++            return -ERESTART;
++    }
++
+     /*
+      * Return the range to unpopulated space.  Superpage entries replace the
+      * window's leaf tables, which go back to the paging pool.
+@@ -425,6 +573,52 @@ int mem_lending_window_unmap(struct ioreq_server *s, uint64_t first_gfn,
+     return lend_window_teardown(w, LEND_CLOSE_UNMAP);
+ }
+ 
++int mem_lending_revoke(struct ioreq_server *s, uint64_t *first_gfn,
++                       uint32_t *nr, uint64_t *epoch)
++{
++    struct lend_window *w = s->lend;
++    int rc = 0;
++
++    /* Once the window is gone, nothing is lent any more. */
++    if ( !w )
++    {
++        *nr = 0;
++        *epoch = 0;
++        return 0;
++    }
++
++    if ( *first_gfn < w->first_gfn || *first_gfn - w->first_gfn > w->nr ||
++         *nr > w->nr - (*first_gfn - w->first_gfn) )
++        return -EINVAL;
++
++    *epoch = w->epoch;
++
++    while ( *nr )
++    {
++        unsigned int chunk = min_t(uint32_t, *nr, LEND_CHUNK);
++        uint64_t e;
++
++        spin_lock(&w->lock);
++        rc = lend_revoke_chunk(w, *first_gfn, chunk, &e);
++        spin_unlock(&w->lock);
++
++        if ( rc )
++            break;
++
++        *first_gfn += chunk;
++        *nr -= chunk;
++        *epoch = e;
++
++        if ( *nr && hypercall_preempt_check() )
++        {
++            rc = -ERESTART;
++            break;
++        }
++    }
++
++    return rc;
++}
++
+ int mem_lending_server_destroy(struct ioreq_server *s)
+ {
+     return s->lend ? lend_window_teardown(s->lend, LEND_CLOSE_DESTROY) : 0;
+diff --git a/xen/common/ioreq.c b/xen/common/ioreq.c
+index a920d44ab2..ee28f45d21 100644
+--- a/xen/common/ioreq.c
++++ b/xen/common/ioreq.c
+@@ -1229,6 +1229,44 @@ static int ioreq_server_set_state(struct domain *d, ioservid_t id,
+     return rc;
+ }
+ 
++static int ioreq_server_lend_revoke(struct domain *d,
++                                    struct xen_dm_op_lend_revoke *data)
++{
++    struct ioreq_server *s;
++    int rc;
++
++    rspin_lock(&d->ioreq_server.lock);
++
++    /*
++     * Xen revokes everything lent into a dying domain itself.  Until it has
++     * done so, revoke as usual: -ESRCH means that nothing is reachable.
++     */
++    rc = -ESRCH;
++    if ( mem_lending_torn_down(d) )
++        goto out;
++
++    s = get_ioreq_server(d, data->id);
++
++    rc = -ENOENT;
++    if ( !s )
++        goto out;
++
++    rc = -EPERM;
++    if ( s->emulator != current->domain )
++        goto out;
++
++    rc = -EINVAL;
++    if ( !s->lending )
++        goto out;
++
++    rc = mem_lending_revoke(s, &data->first_gfn, &data->nr, &data->epoch);
++
++ out:
++    rspin_unlock(&d->ioreq_server.lock);
++
++    return rc;
++}
++
+ int ioreq_server_add_vcpu_all(struct domain *d, struct vcpu *v)
+ {
+     struct ioreq_server *s;
+@@ -1661,6 +1699,21 @@ int ioreq_server_dm_op(struct xen_dm_op *op, struct domain *d, bool *const_op)
+         break;
+     }
+ 
++    case XEN_DMOP_lend_revoke:
++    {
++        struct xen_dm_op_lend_revoke *data = &op->u.lend_revoke;
++
++        /* first_gfn, nr and epoch are copied back, also on preemption. */
++        *const_op = false;
++
++        rc = -EINVAL;
++        if ( data->pad )
++            break;
++
++        rc = ioreq_server_lend_revoke(d, data);
++        break;
++    }
++
+     default:
+         rc = -EOPNOTSUPP;
+         break;
+diff --git a/xen/include/xen/mem_lending.h b/xen/include/xen/mem_lending.h
+index 903902ab55..f300b277f0 100644
+--- a/xen/include/xen/mem_lending.h
++++ b/xen/include/xen/mem_lending.h
+@@ -21,6 +21,8 @@ int mem_lending_window_map(struct ioreq_server *s, uint64_t first_gfn,
+ int mem_lending_window_unmap(struct ioreq_server *s, uint64_t first_gfn,
+                              uint64_t last_gfn);
+ int mem_lending_server_destroy(struct ioreq_server *s);
++int mem_lending_revoke(struct ioreq_server *s, uint64_t *first_gfn,
++                       uint32_t *nr, uint64_t *epoch);
+ bool mem_lending_overlaps(const struct domain *d, unsigned long first_gfn,
+                           unsigned long last_gfn);
+ 
+@@ -50,6 +52,13 @@ static inline int mem_lending_server_destroy(struct ioreq_server *s)
+     return 0;
+ }
+ 
++static inline int mem_lending_revoke(struct ioreq_server *s,
++                                     uint64_t *first_gfn, uint32_t *nr,
++                                     uint64_t *epoch)
++{
++    return -EOPNOTSUPP;
++}
++
+ static inline bool mem_lending_overlaps(const struct domain *d,
+                                         unsigned long first_gfn,
+                                         unsigned long last_gfn)
+-- 
+2.47.3
+

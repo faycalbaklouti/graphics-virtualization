@@ -1,0 +1,75 @@
+# publish-9: Xen virtgpulab2 (the final bundle) against virtgpulab3 (update r8), from the two signed bundles
+# on the second build host: virtgpu-lab-inputs-final-20261209T225738Z.tar (sha256 f123de85c96d019c2e61ed3aa35f68143c233af69024bbc177c52640243ec816)
+# and virtgpu-lab-inputs-r8-20261210T134002Z.tar (sha256 efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115).
+# Command: bash tools/pkgcheck9.sh (receipt.tar.xz: r43/tools/pkgcheck9.sh, r43/tools/elfcmp.py); these are its
+# Xen lines, in order; the full output is receipt.tar.xz: r43/pkgcheck9.out.
+# The orchestrator's record of the virtgpulab3 rebuild (its note on the final R4.3 bundle, recorded 2026-12-10 by
+# the r43-update lane and the orchestrator), as given to this pass:
+#   step 1c, around 06:20 UTC, rebuilt Xen with CONFIG_TRACEBUFFER=y for the acceptance harness's xentrace checks
+#   (S05-S10); Qubes' R4.3 Xen config disables it and the lending code does not need it, so it is recorded as a lab
+#   deviation; same qubes-vmm-xen base 33b319846be1 and backport head 6044524eb54b as r43-xen round 2; only that
+#   symbol changed (plus what it selects); dist tag virtgpulab3; new build ID 70f66f72714ccc0eee18e502dd4445450da07ba3,
+#   replacing 9162e709...cdc4; the orchestrator's check of update r5 counted 14 Xen subpackages moving to virtgpulab3
+#   and nothing else from Xen changing.
+# The lines below test that record against the two signed bundles: the shipped configs differ only in
+# CONFIG_TRACEBUFFER, and the Xen subpackages of each bundle all carry one release.
+
+MATCH final-bundle f123de85c96d019c2e61ed3aa35f68143c233af69024bbc177c52640243ec816
+MATCH r8-bundle efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115
+RPMS v2 14: python3-xen python3-xen-debuginfo xen xen-debuginfo xen-debugsource xen-devel xen-doc xen-hypervisor xen-hypervisor-debug xen-libs xen-libs-debuginfo xen-licenses xen-runtime xen-runtime-debuginfo 
+NEVRA v2 xen-hypervisor-2001:4.19.6-7.virtgpulab2.fc41.x86_64
+NEVRA v3 xen-hypervisor-2001:4.19.6-7.virtgpulab3.fc41.x86_64
+CONFIGDIFF release-config exit=1 changed-lines=2
+CONFIGLINE release-config -# CONFIG_TRACEBUFFER is not set
+CONFIGLINE release-config +CONFIG_TRACEBUFFER=y
+CONFIGDIFF debug-config exit=0 changed-lines=0
+TRACEBUFFER v2 release: # CONFIG_TRACEBUFFER is not set | debug: CONFIG_TRACEBUFFER=y | MEM_LENDING release: CONFIG_MEM_LENDING=y
+TRACEBUFFER v3 release: CONFIG_TRACEBUFFER=y | debug: CONFIG_TRACEBUFFER=y | MEM_LENDING release: CONFIG_MEM_LENDING=y
+BUILDID v2 xen.gz 9162e7093139c5d784228022ffe2928ccb5edcc4 xen-syms 9162e7093139c5d784228022ffe2928ccb5edcc4 debug-xen-syms 101a79f5c215573013b6e23e20514b39b721dbb3
+BUILDID v3 xen.gz 70f66f72714ccc0eee18e502dd4445450da07ba3 xen-syms 70f66f72714ccc0eee18e502dd4445450da07ba3 debug-xen-syms 4b5040262e9b21206258afe30ad392fb39dcadbd
+MATCH v2-xen.gz-vs-r43-xen-handoff bf5acc115865320ec06d07358085b49159645588b1023ad07cd005d427bfd0dd
+MATCH v2-xen-syms-vs-r43-xen-handoff 4031b93be114844964ff7cd23c396d2b1407b9c5806a8e44d21d4e5f4fc12a70
+MATCH v2-libxenlight-vs-r43-xen-handoff 915ee12d7364b63634bdb1700c47c2920559980f738ee98dc2ea14cf3e99c9e4
+MATCH v3-xen.gz-buildid-vs-s01-expect 70f66f72714ccc0eee18e502dd4445450da07ba3
+DEBUG-XEN-SYMS SECTIONS a=23 b=23 same=21 differ=2 only_a=0 only_b=0
+DEBUG-XEN-SYMS SECTION-DIFFERS .note.gnu.build-id size 36 36 addr 0xffff82d0403d5798 0xffff82d0403d5798
+DEBUG-XEN-SYMS SECTION-DIFFERS .rodata size 370536 370536 addr 0xffff82d04037b000 0xffff82d04037b000
+DEBUG-XEN-SYMS FUNCTIONS a=4672 b=4672 same=4672 differ=0 only_a=0 only_b=0
+RELEASE-XEN-SYMS SECTIONS a=23 b=23 same=3 differ=20 only_a=0 only_b=0
+RELEASE-XEN-SYMS FUNCTIONS a=4837 b=4857 same=140 differ=4691 only_a=6 only_b=26
+LIB libxenlight.so.4.19.0 SECTIONS a=31 b=31 same=28 differ=3 only_a=0 only_b=0
+LIB libxenlight.so.4.19.0 SECTION-DIFFERS .gnu_debugdata size 22684 22756 addr 0x0 0x0
+LIB libxenlight.so.4.19.0 SECTION-DIFFERS .gnu_debuglink size 68 68 addr 0x0 0x0
+LIB libxenlight.so.4.19.0 SECTION-DIFFERS .note.gnu.build-id size 36 36 addr 0x2e8 0x2e8
+LIB libxenctrl.so.4.19.0 SECTIONS a=31 b=31 same=28 differ=3 only_a=0 only_b=0
+LIB libxenctrl.so.4.19.0 SECTION-DIFFERS .gnu_debugdata size 6036 6024 addr 0x0 0x0
+LIB libxenctrl.so.4.19.0 SECTION-DIFFERS .gnu_debuglink size 64 64 addr 0x0 0x0
+LIB libxenctrl.so.4.19.0 SECTION-DIFFERS .note.gnu.build-id size 36 36 addr 0x2e8 0x2e8
+LIB libxenguest.so.4.19.0 SECTIONS a=31 b=31 same=28 differ=3 only_a=0 only_b=0
+LIB libxenguest.so.4.19.0 SECTION-DIFFERS .gnu_debugdata size 4564 4564 addr 0x0 0x0
+LIB libxenguest.so.4.19.0 SECTION-DIFFERS .gnu_debuglink size 68 68 addr 0x0 0x0
+LIB libxenguest.so.4.19.0 SECTION-DIFFERS .note.gnu.build-id size 36 36 addr 0x2e8 0x2e8
+DEBUGSOURCE files v2=340 v3=340 diff-exit=0 differing=0
+
+# The debug hypervisor's .rodata, the only data section that differs, and the configs (run in /srv/qubes-lab/runs/lending-publish-9/v23):
+$ objcopy -O binary --only-section=.rodata v2/root/usr/lib/debug/xen-syms-4.19.6~debug v2-debug-rodata.bin && objcopy -O binary --only-section=.rodata v3/root/usr/lib/debug/xen-syms-4.19.6~debug v3-debug-rodata.bin && cmp -l v2-debug-rodata.bin v3-debug-rodata.bin | wc -l
+13
+# exit=0
+$ diff <(strings -n 4 v2-debug-rodata.bin) <(strings -n 4 v3-debug-rodata.bin)
+2420,2421c2420,2421
+< Wed Dec  9 15:16:25 UTC 2026
+< 15:16:25
+---
+> Thu Dec 10 07:11:45 UTC 2026
+> 07:11:45
+# exit=1
+$ grep -E '^(# )?CONFIG_MEM_LENDING[ =]' v3/root/boot/xen-4.19.6~debug.config
+CONFIG_MEM_LENDING=y
+# exit=0
+$ for v in v2 v3; do printf '%s: ' $v; for r in $v/*.rpm; do case $(basename $r) in kernel-latest*) ;; *) rpm -qp --nosignature --qf '%{RELEASE}\n' $r ;; esac; done | sort | uniq -c | tr -s ' ' | tr '\n' ';'; echo; done
+v2:  14 7.virtgpulab2.fc41;
+v3:  14 7.virtgpulab3.fc41;
+# exit=0
+$ git -C /srv/qubes-lab/runs/lending-publish-9/bases/qubes-vmm-xen show v4.19.6-7:config | grep -n TRACEBUFFER
+108:# CONFIG_TRACEBUFFER is not set
+# exit=0

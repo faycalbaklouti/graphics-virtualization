@@ -1,0 +1,194 @@
+From 0ec657dbbc3122745ead3c32b3b319baa38f6b93 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:26:27 +0000
+Subject: [PATCH 1301/1308] xsm: add a mem_lending hook
+
+Memory lending maps frames of the lender into the borrower.  It is
+controlled by the borrower's device model, like a DMOP, but a policy may
+want to let a domain emulate devices for another one without letting it
+lend memory to it.
+
+Add xsm_mem_lending(), called with the borrower.  The dummy policy
+requires device model privilege over the borrower (XSM_DM_PRIV), the same
+as xsm_dm_op().  FLASK checks the new hvm:lend permission, which the
+example policy grants wherever it grants hvm:dm.  Both refuse a borrower
+which could pause its lender while the lender pauses it: under the dummy
+policy one which is the lender's device model, under FLASK one which
+holds any domain, domain2, hvm or shadow permission over the lender (the
+policy is asked directly, so that no AVC entry changes).
+
+The hook is meant for the operations which create a lending server,
+register a lending window and lend frames.  Revocation and teardown are
+deliberately not subject to it, so that a policy change can never prevent
+a lender from taking its memory back.
+
+[ Backport to Xen 4.19.6 (Qubes R4.3 qubes-vmm-xen v4.19.6-7) of commit
+7446cc64764a of the memory-lending series on Xen staging 2886b63d36d2.
+Xen 4.19 has no xsm/hooks.h X-macro list: the hook is re-expressed in
+4.19's style as an explicit struct xsm_ops field and static inline
+wrapper in xsm.h, a cf_check dummy in dummy.h, and entries in the dummy
+and FLASK ops tables. As dm_op in 4.19, it is not under
+CONFIG_IOREQ_SERVER. xen.if keeps 4.19's one-line permission sets.
+Round 3 of the series adds two refusals here; they apply to 4.19 unchanged: the dummy policy refuses a borrower which is the lender's device model, and FLASK refuses a borrower holding any domain, domain2, hvm or shadow permission over the lender (domain_target_sid() and security_compute_av() are the same in 4.19). ]
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ tools/flask/policy/modules/xen.if   |  4 ++--
+ xen/include/xsm/dummy.h             | 13 ++++++++++++
+ xen/include/xsm/xsm.h               |  6 ++++++
+ xen/xsm/dummy.c                     |  1 +
+ xen/xsm/flask/hooks.c               | 31 +++++++++++++++++++++++++++++
+ xen/xsm/flask/policy/access_vectors |  5 +++++
+ 6 files changed, 58 insertions(+), 2 deletions(-)
+
+diff --git a/tools/flask/policy/modules/xen.if b/tools/flask/policy/modules/xen.if
+index c9f85545a4..dc1cc8e0b2 100644
+--- a/tools/flask/policy/modules/xen.if
++++ b/tools/flask/policy/modules/xen.if
+@@ -60,7 +60,7 @@ define(`create_domain_common', `
+ 	allow $1 $2:mmu { map_read map_write adjust memorymap physmap pinpage mmuext_op updatemp };
+ 	allow $1 $2:grant setup;
+ 	allow $1 $2:hvm { getparam hvmctl sethvmc
+-			setparam altp2mhvm altp2mhvm_op dm };
++			setparam altp2mhvm altp2mhvm_op dm lend };
+ ')
+ 
+ # xen_build_domain(target)
+@@ -161,7 +161,7 @@ define(`device_model', `
+ 
+ 	allow $1 $2_target:domain { getdomaininfo shutdown };
+ 	allow $1 $2_target:mmu { map_read map_write adjust physmap target_hack };
+-	allow $1 $2_target:hvm { getparam setparam hvmctl dm };
++	allow $1 $2_target:hvm { getparam setparam hvmctl dm lend };
+ 	allow $1 $2_target:domain2 resource_map;
+ ')
+ 
+diff --git a/xen/include/xsm/dummy.h b/xen/include/xsm/dummy.h
+index fbc06919c8..743ff8080c 100644
+--- a/xen/include/xsm/dummy.h
++++ b/xen/include/xsm/dummy.h
+@@ -720,6 +720,19 @@ static XSM_INLINE int cf_check xsm_dm_op(XSM_DEFAULT_ARG struct domain *d)
+     return xsm_default_action(action, current->domain, d);
+ }
+ 
++/*
++ * Lending memory of the current domain to d.  Not to a borrower which is the
++ * lender's device model: it could pause the lender while the lender pauses
++ * it.
++ */
++static XSM_INLINE int cf_check xsm_mem_lending(XSM_DEFAULT_ARG struct domain *d)
++{
++    XSM_ASSERT_ACTION(XSM_DM_PRIV);
++    if ( d->target == current->domain )
++        return -EPERM;
++    return xsm_default_action(action, current->domain, d);
++}
++
+ #ifdef CONFIG_ARGO
+ static XSM_INLINE int cf_check xsm_argo_enable(const struct domain *d)
+ {
+diff --git a/xen/include/xsm/xsm.h b/xen/include/xsm/xsm.h
+index 193f68c88e..1a8ee0b1d1 100644
+--- a/xen/include/xsm/xsm.h
++++ b/xen/include/xsm/xsm.h
+@@ -178,6 +178,7 @@ struct xsm_ops {
+     int (*pmu_op)(struct domain *d, unsigned int op);
+ #endif
+     int (*dm_op)(struct domain *d);
++    int (*mem_lending)(struct domain *d);
+     int (*xen_version)(uint32_t cmd);
+     int (*domain_resource_map)(struct domain *d);
+ #ifdef CONFIG_ARGO
+@@ -663,6 +664,11 @@ static inline int xsm_dm_op(xsm_default_t def, struct domain *d)
+     return alternative_call(xsm_ops.dm_op, d);
+ }
+ 
++static inline int xsm_mem_lending(xsm_default_t def, struct domain *d)
++{
++    return alternative_call(xsm_ops.mem_lending, d);
++}
++
+ static inline int xsm_xen_version(xsm_default_t def, uint32_t op)
+ {
+     return alternative_call(xsm_ops.xen_version, op);
+diff --git a/xen/xsm/dummy.c b/xen/xsm/dummy.c
+index 6cc38673d7..743eb0af34 100644
+--- a/xen/xsm/dummy.c
++++ b/xen/xsm/dummy.c
+@@ -125,6 +125,7 @@ static const struct xsm_ops __initconst_cf_clobber dummy_ops = {
+     .pmu_op                        = xsm_pmu_op,
+ #endif
+     .dm_op                         = xsm_dm_op,
++    .mem_lending                   = xsm_mem_lending,
+     .xen_version                   = xsm_xen_version,
+     .domain_resource_map           = xsm_domain_resource_map,
+ #ifdef CONFIG_ARGO
+diff --git a/xen/xsm/flask/hooks.c b/xen/xsm/flask/hooks.c
+index fe8104e6ce..018f87d972 100644
+--- a/xen/xsm/flask/hooks.c
++++ b/xen/xsm/flask/hooks.c
+@@ -1842,6 +1842,36 @@ static int cf_check flask_dm_op(struct domain *d)
+     return current_has_perm(d, SECCLASS_HVM, HVM__DM);
+ }
+ 
++/*
++ * Not to a borrower which holds any domain, domain2, hvm or shadow
++ * permission over the lender (through the lender's target SID when the
++ * borrower is its device model): many of them let the borrower pause the
++ * lender, which could happen while the lender pauses the borrower.  The
++ * policy is asked directly, so that no AVC entry changes and nothing is
++ * logged; an error refuses too.
++ */
++static int cf_check flask_mem_lending(struct domain *d)
++{
++    static const uint16_t classes[] = {
++        SECCLASS_DOMAIN, SECCLASS_DOMAIN2, SECCLASS_HVM, SECCLASS_SHADOW,
++    };
++    uint32_t bsid = domain_sid(d);
++    uint32_t lsid = domain_target_sid(d, current->domain);
++    unsigned int i;
++    int rc = current_has_perm(d, SECCLASS_HVM, HVM__LEND);
++
++    for ( i = 0; !rc && i < ARRAY_SIZE(classes); i++ )
++    {
++        struct av_decision avd;
++
++        if ( security_compute_av(bsid, lsid, classes[i], 0, &avd) ||
++             avd.allowed )
++            rc = -EPERM;
++    }
++
++    return rc;
++}
++
+ static int cf_check flask_xen_version(uint32_t op)
+ {
+     uint32_t dsid = domain_sid(current->domain);
+@@ -2028,6 +2058,7 @@ static const struct xsm_ops __initconst_cf_clobber flask_ops = {
+     .pmu_op = flask_pmu_op,
+ #endif
+     .dm_op = flask_dm_op,
++    .mem_lending = flask_mem_lending,
+     .xen_version = flask_xen_version,
+     .domain_resource_map = flask_domain_resource_map,
+ #ifdef CONFIG_ARGO
+diff --git a/xen/xsm/flask/policy/access_vectors b/xen/xsm/flask/policy/access_vectors
+index 78fe37583b..8700c0a5d2 100644
+--- a/xen/xsm/flask/policy/access_vectors
++++ b/xen/xsm/flask/policy/access_vectors
+@@ -291,6 +291,11 @@ class hvm
+     altp2mhvm_op
+ # DMOP
+     dm
++# XEN_DMOP_create_ioreq_server with XEN_DMOP_IOREQ_SERVER_LENDING,
++# XEN_DMOP_map_io_range_to_ioreq_server with XEN_DMOP_IO_RANGE_LEND and
++# XENMEM_add_to_physmap_batch with XENMAPSPACE_lend: lend memory of the
++# source domain to the target domain
++    lend
+ }
+ 
+ # Class event describes event channels.  Interdomain event channels have their
+-- 
+2.47.3
+

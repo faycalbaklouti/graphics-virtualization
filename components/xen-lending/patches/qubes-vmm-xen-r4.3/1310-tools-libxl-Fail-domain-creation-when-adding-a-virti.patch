@@ -1,0 +1,42 @@
+From 942d4b0d73556ed74b42e38cc8f6d3b2c75b9ccc Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 06:56:21 +0000
+Subject: [PATCH 1310/1312] tools/libxl: Fail domain creation when adding a
+ virtio device fails
+
+domcreate_launch_dm() ignores the return value of libxl__device_add()
+for virtio devices.  If a device cannot be added, for example because
+no device ID can be allocated or the xenstore transaction fails, the
+domain is still created without the device, and the caller is told
+that creation succeeded.
+
+Check the return value, as for the vkb devices just below.
+
+Fixes: 43ba5202e2ee ("libxl: add support for generic virtio device")
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ tools/libs/light/libxl_create.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/tools/libs/light/libxl_create.c b/tools/libs/light/libxl_create.c
+index a3a1e99ace..eb50a915ea 100644
+--- a/tools/libs/light/libxl_create.c
++++ b/tools/libs/light/libxl_create.c
+@@ -1864,9 +1864,11 @@ static void domcreate_launch_dm(libxl__egc *egc, libxl__multidev *multidev,
+         libxl__device_add(gc, domid, &libxl__pvcallsif_devtype,
+                           &d_config->pvcallsifs[i]);
+ 
+-    for (i = 0; i < d_config->num_virtios; i++)
+-        libxl__device_add(gc, domid, &libxl__virtio_devtype,
+-                          &d_config->virtios[i]);
++    for (i = 0; i < d_config->num_virtios; i++) {
++        ret = libxl__device_add(gc, domid, &libxl__virtio_devtype,
++                                &d_config->virtios[i]);
++        if (ret) goto error_out;
++    }
+ 
+     if (d_config->num_vkbs) {
+         for (i = 0; i < d_config->num_vkbs; i++) {
+-- 
+2.47.3
+

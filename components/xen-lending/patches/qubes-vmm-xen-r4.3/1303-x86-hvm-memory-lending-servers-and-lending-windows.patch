@@ -1,0 +1,1656 @@
+From bbd91ced8a93d4ceab2a4d7da1a193e67347b98d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:26:40 +0000
+Subject: [PATCH 1303/1308] x86/hvm: memory lending servers and lending windows
+
+Add the objects that frames will be lent through.
+
+A memory lending server is an IOREQ Server created with
+XEN_DMOP_IOREQ_SERVER_LENDING.  It is unbuffered, and it is invisible to
+everything except its own life cycle:
+
+- ioreq_server_select() and ioreq_broadcast() skip it, so it never
+  receives port I/O, MMIO, PCI config space, mapcache invalidation or
+  time offset requests;
+- XEN_DMOP_get_ioreq_server_info, XEN_DMOP_map_mem_type_to_ioreq_server
+  and every range type other than XEN_DMOP_IO_RANGE_LEND are refused;
+- only the first acquisition of its ioreq page succeeds, so that the
+  lender's kernel can claim the page before user space can see the
+  server, and only once every vCPU of the domain exists.  The page
+  carries all the vCPUs' ports from then on;
+- it can only be enabled once its page has been acquired and every
+  vCPU's port is bound to the emulator, so that a request always reaches
+  the lender.
+
+XEN_DMOP_IO_RANGE_LEND registers the server's lending window, a range of
+at most 1GiB of unpopulated, translated frames below the guest's
+physical address width, overlapping no MMIO range of any IOREQ Server
+and no MMIO range Xen emulates (the local APIC page also at its default
+address).  The borrower must use HAP and may not
+be the control or hardware domain, dying or a memory sharing fork, have
+been created with the IOMMU, nested virtualization or altp2m enabled, or
+have log-dirty mode, memory sharing or paging enabled.  A domain and a
+server have at most one window each.
+Every frame of the window is written as p2m_lent_absent at 4k, which
+also allocates the window's leaf page tables; this is preemptible.
+
+While a window exists only the lending code may change p2m entries
+inside it: p2m_set_entry() refuses everything else for the whole range,
+the EPT and NPT set_entry hooks refuse it again for code which calls
+them directly (memory sharing forks, mem_access), and the physmap paths
+which do work before reaching p2m_set_entry() (p2m_add_page(),
+p2m_remove_page(), set_typed_p2m_entry(), p2m_add_foreign() and
+xenmem_add_to_physmap_one()) refuse it up front.  Other servers cannot
+register MMIO ranges overlapping it.  Enabling log-dirty mode, memory
+sharing and paging is refused.  These checks are not atomic with the
+window's own: a race can leave such a mode enabled next to a window, but
+it can then neither read a lent frame nor change an entry of the window.
+Device assignment and altp2m need the IOMMU and altp2m to be enabled
+when the domain is created, so they never reach a borrower.
+
+Unmapping the window, destroying the server and the death of either
+domain tear the window down: it is fenced, the range is returned to
+unpopulated space and its leaf tables to the paging pool, and the
+window is freed after a pause of the borrower has made sure that no
+vCPU still looks at it (only its other vCPUs when the borrower itself
+destroys its lender, possible only after a FLASK policy or label change;
+its IOREQ Server lock is then only tried, and the destroy restarts while
+it is busy).
+arch_domain_teardown() does this for windows
+lent into and by the dying domain, before its IOREQ Servers, event
+channels and p2m are torn down.  Registration checks that the borrower
+is not dying under the lock that this search takes, so that no window
+can appear after it.  Once the borrower is dying, creating a lending
+server, acquiring the page of a lending server, enabling it and mapping
+a lending window fail with -ESRCH: Xen tears the window down itself.
+Until it has, unmapping the window and destroying the server work as
+usual; afterwards they fail with -ESRCH, as does destroying a server
+which is gone from a domain which had a lending window.  Ordinary IOREQ
+Servers see the results of a stock Xen.  Nothing can be lent yet; a
+later patch revokes lent frames first.
+
+The VGA and HPET base addresses move to headers so that the window can
+be checked against them.
+
+[ Backport to Xen 4.19.6 (Qubes R4.3 qubes-vmm-xen v4.19.6-7) of commit
+8e99f83a80f9 of the memory-lending series on Xen staging 2886b63d36d2.
+Xen 4.19 keeps the HVM options in arch/x86/Kconfig and has no
+hvm/Kconfig: MEM_LENDING is placed after MEM_SHARING there, with
+`depends on HVM && IOREQ_SERVER` for staging's `if HVM` block plus
+`depends on IOREQ_SERVER`. Context-only conflicts: the include lists of
+domain.c and hvm.c, stdvga.c, asm/hvm/io.h (4.19's vPCI MSI structures
+stay) and mm/Makefile (4.19's CONFIG_MEM_ACCESS line stays). ]
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen/arch/x86/Kconfig                  |  14 +
+ xen/arch/x86/domain.c                 |   7 +-
+ xen/arch/x86/hvm/emulate.c            |   5 +
+ xen/arch/x86/hvm/hpet.c               |   1 -
+ xen/arch/x86/hvm/hvm.c                |   1 +
+ xen/arch/x86/hvm/stdvga.c             |   2 -
+ xen/arch/x86/include/asm/hvm/domain.h |   9 +
+ xen/arch/x86/include/asm/hvm/io.h     |   3 +
+ xen/arch/x86/include/asm/hvm/vpt.h    |   2 +
+ xen/arch/x86/include/asm/p2m.h        |  38 ++
+ xen/arch/x86/mm/Makefile              |   1 +
+ xen/arch/x86/mm/mem_lending.c         | 521 ++++++++++++++++++++++++++
+ xen/arch/x86/mm/mem_sharing.c         |   4 +
+ xen/arch/x86/mm/p2m-ept.c             |   4 +
+ xen/arch/x86/mm/p2m-pt.c              |   4 +
+ xen/arch/x86/mm/p2m.c                 |  42 ++-
+ xen/arch/x86/mm/paging.c              |   5 +
+ xen/common/ioreq.c                    | 238 +++++++++++-
+ xen/common/memory.c                   |  30 +-
+ xen/common/vm_event.c                 |   6 +
+ xen/include/xen/ioreq.h               |  19 +
+ xen/include/xen/mem_lending.h         |  82 ++++
+ 22 files changed, 1022 insertions(+), 16 deletions(-)
+ create mode 100644 xen/arch/x86/mm/mem_lending.c
+ create mode 100644 xen/include/xen/mem_lending.h
+
+diff --git a/xen/arch/x86/Kconfig b/xen/arch/x86/Kconfig
+index 8bdf6c9adc..e7400ba4e6 100644
+--- a/xen/arch/x86/Kconfig
++++ b/xen/arch/x86/Kconfig
+@@ -341,6 +341,20 @@ config MEM_SHARING
+ 	bool "Xen memory sharing support (UNSUPPORTED)" if UNSUPPORTED
+ 	depends on HVM
+ 
++config MEM_LENDING
++	bool "Memory lending"
++	depends on HVM && IOREQ_SERVER
++	default y
++	help
++	  Memory lending lets a domain lend frames of its own to an HVM or PVH
++	  guest for which it is a device model, such that it can take them
++	  back at any time and is told about the guest's next access to a
++	  frame taken back.  It allows memory which cannot be pinned, such as
++	  GPU memory, to be shared with a guest.  See
++	  docs/designs/memory-lending.md.
++
++	  This feature is experimental.
++
+ config REQUIRE_NX
+ 	bool "Require NX (No eXecute) support"
+ 	help
+diff --git a/xen/arch/x86/domain.c b/xen/arch/x86/domain.c
+index fb413d4ab2..28b22a0b3a 100644
+--- a/xen/arch/x86/domain.c
++++ b/xen/arch/x86/domain.c
+@@ -14,6 +14,7 @@
+ #include <xen/init.h>
+ #include <xen/lib.h>
+ #include <xen/errno.h>
++#include <xen/mem_lending.h>
+ #include <xen/sched.h>
+ #include <xen/domain.h>
+ #include <xen/smp.h>
+@@ -924,7 +925,11 @@ int arch_domain_create(struct domain *d,
+ 
+ int arch_domain_teardown(struct domain *d)
+ {
+-    return 0;
++    /*
++     * Lending windows go first, while the IOREQ Servers, event channels and
++     * p2m of both domains are still intact.
++     */
++    return mem_lending_domain_teardown(d);
+ }
+ 
+ void arch_domain_destroy(struct domain *d)
+diff --git a/xen/arch/x86/hvm/emulate.c b/xen/arch/x86/hvm/emulate.c
+index 77328c3b41..f63c3782c3 100644
+--- a/xen/arch/x86/hvm/emulate.c
++++ b/xen/arch/x86/hvm/emulate.c
+@@ -13,6 +13,7 @@
+ #include <xen/iocap.h>
+ #include <xen/ioreq.h>
+ #include <xen/lib.h>
++#include <xen/mem_lending.h>
+ #include <xen/sched.h>
+ #include <xen/paging.h>
+ #include <xen/trace.h>
+@@ -199,6 +200,10 @@ static bool hvmemul_lent_range(struct domain *d, paddr_t first, paddr_t last)
+     unsigned long gfn;
+     p2m_type_t t;
+ 
++    /* Lending types only exist inside a lending window. */
++    if ( !mem_lending_has_window(d) )
++        return false;
++
+     for ( gfn = paddr_to_pfn(first); gfn <= paddr_to_pfn(last); gfn++ )
+     {
+         get_gfn_query_unlocked(d, gfn, &t);
+diff --git a/xen/arch/x86/hvm/hpet.c b/xen/arch/x86/hvm/hpet.c
+index e317ec1f5f..b52159c7ee 100644
+--- a/xen/arch/x86/hvm/hpet.c
++++ b/xen/arch/x86/hvm/hpet.c
+@@ -22,7 +22,6 @@
+ #define vhpet_domain(x) (container_of(x, struct pl_time, vhpet)->domain)
+ #define vhpet_vcpu(x)   (pt_global_vcpu_target(vhpet_domain(x)))
+ 
+-#define HPET_BASE_ADDRESS   0xfed00000ULL
+ #define HPET_MMAP_SIZE      1024
+ #define S_TO_NS  1000000000ULL           /* 1s  = 10^9  ns */
+ #define S_TO_FS  1000000000000000ULL     /* 1s  = 10^15 fs */
+diff --git a/xen/arch/x86/hvm/hvm.c b/xen/arch/x86/hvm/hvm.c
+index 1d34f996e4..e1c712e48a 100644
+--- a/xen/arch/x86/hvm/hvm.c
++++ b/xen/arch/x86/hvm/hvm.c
+@@ -21,6 +21,7 @@
+ #include <xen/guest_access.h>
+ #include <xen/event.h>
+ #include <xen/cpu.h>
++#include <xen/mem_lending.h>
+ #include <xen/wait.h>
+ #include <xen/mem_access.h>
+ #include <xen/rangeset.h>
+diff --git a/xen/arch/x86/hvm/stdvga.c b/xen/arch/x86/hvm/stdvga.c
+index c3c43f59ee..0592ffc1ef 100644
+--- a/xen/arch/x86/hvm/stdvga.c
++++ b/xen/arch/x86/hvm/stdvga.c
+@@ -34,8 +34,6 @@
+ #include <xen/numa.h>
+ #include <xen/paging.h>
+ 
+-#define VGA_MEM_BASE 0xa0000
+-#define VGA_MEM_SIZE 0x20000
+ 
+ static int cf_check stdvga_mem_read(
+     const struct hvm_io_handler *handler, uint64_t addr, uint32_t size,
+diff --git a/xen/arch/x86/include/asm/hvm/domain.h b/xen/arch/x86/include/asm/hvm/domain.h
+index 1b2c59b18b..fcb2eaa9d6 100644
+--- a/xen/arch/x86/include/asm/hvm/domain.h
++++ b/xen/arch/x86/include/asm/hvm/domain.h
+@@ -147,6 +147,15 @@ struct hvm_domain {
+         struct svm_domain svm;
+     };
+ 
++#ifdef CONFIG_MEM_LENDING
++    /* The domain's lending window, if it has one. */
++    struct lend_window *lend;
++    /* The dying domain's lending windows have all been torn down. */
++    bool lend_torn_down;
++    /* A lending window was registered for the domain at some point. */
++    bool lend_had_window;
++#endif
++
+ #ifdef CONFIG_MEM_SHARING
+     struct mem_sharing_domain mem_sharing;
+ #endif
+diff --git a/xen/arch/x86/include/asm/hvm/io.h b/xen/arch/x86/include/asm/hvm/io.h
+index 377c59a5c4..c577eb60df 100644
+--- a/xen/arch/x86/include/asm/hvm/io.h
++++ b/xen/arch/x86/include/asm/hvm/io.h
+@@ -110,6 +110,9 @@ struct vpci_arch_msix_entry {
+     int pirq;
+ };
+ 
++#define VGA_MEM_BASE 0xa0000
++#define VGA_MEM_SIZE 0x20000
++
+ void stdvga_init(struct domain *d);
+ 
+ extern void hvm_dpci_msi_eoi(struct domain *d, int vector);
+diff --git a/xen/arch/x86/include/asm/hvm/vpt.h b/xen/arch/x86/include/asm/hvm/vpt.h
+index 0b92b28625..8fbe9cd229 100644
+--- a/xen/arch/x86/include/asm/hvm/vpt.h
++++ b/xen/arch/x86/include/asm/hvm/vpt.h
+@@ -77,6 +77,8 @@ struct hpet_registers {
+     uint64_t comparator64[HPET_TIMER_NUM]; /* 64 bit running comparator */
+ };
+ 
++#define HPET_BASE_ADDRESS   0xfed00000ULL
++
+ typedef struct HPETState {
+     struct hpet_registers hpet;
+     uint64_t stime_freq;
+diff --git a/xen/arch/x86/include/asm/p2m.h b/xen/arch/x86/include/asm/p2m.h
+index 46ca072341..b16d49bc09 100644
+--- a/xen/arch/x86/include/asm/p2m.h
++++ b/xen/arch/x86/include/asm/p2m.h
+@@ -244,6 +244,31 @@ static inline p2m_type_t p2m_lent_type(unsigned int flags, bool ram)
+     return p2m_invalid;
+ }
+ 
++/*
++ * Does [gfn, gfn + nr) overlap the lending window of p2m?  Callers hold the
++ * p2m lock.
++ */
++#ifdef CONFIG_MEM_LENDING
++#define p2m_lend_overlaps(p2m, gfn, count) ({                       \
++    const struct p2m_domain *p2m_ = (p2m);                          \
++    unsigned long first_ = ACCESS_ONCE(p2m_->lend.first_gfn);       \
++    unsigned long nr_ = ACCESS_ONCE(p2m_->lend.nr);                 \
++                                                                    \
++    nr_ && (gfn) < first_ + nr_ && (gfn) + (count) > first_;        \
++})
++
++/*
++ * Only the lending code may change entries of a lending window: it sets
++ * lend.updating while it holds the p2m lock.  Needs mm-locks.h.
++ */
++#define p2m_lend_write_refused(p2m, gfn, count)                         \
++    (p2m_lend_overlaps(p2m, gfn, count) &&                              \
++     !(p2m_locked_by_me(p2m) && (p2m)->lend.updating))
++#else
++#define p2m_lend_overlaps(p2m, gfn, count) ((void)(p2m), false)
++#define p2m_lend_write_refused(p2m, gfn, count) ((void)(p2m), false)
++#endif
++
+ #define p2m_is_any_ram(_t)  (p2m_to_mask(_t) &                   \
+                              (P2M_RAM_TYPES | P2M_GRANT_TYPES |  \
+                               p2m_to_mask(p2m_map_foreign)))
+@@ -409,6 +434,19 @@ struct p2m_domain {
+      */
+     bool               defer_nested_flush;
+ 
++#ifdef CONFIG_MEM_LENDING
++    /*
++     * Host p2m only: the domain's lending window.  Entries inside it may
++     * only be changed by the lending code, which sets 'updating' while it
++     * does.  Protected by the p2m lock.
++     */
++    struct {
++        unsigned long first_gfn;
++        unsigned long nr;
++        bool updating;
++    } lend;
++#endif
++
+     /*
+      * Nested p2ms only: nested p2m base value that this p2m shadows.
+      * This can be cleared to P2M_BASE_EADDR under the per-p2m lock but
+diff --git a/xen/arch/x86/mm/Makefile b/xen/arch/x86/mm/Makefile
+index 0803ac9297..67a17fde28 100644
+--- a/xen/arch/x86/mm/Makefile
++++ b/xen/arch/x86/mm/Makefile
+@@ -5,6 +5,7 @@ obj-$(CONFIG_HVM) += altp2m.o
+ obj-$(CONFIG_HVM) += guest_walk_2.o guest_walk_3.o guest_walk_4.o
+ obj-$(CONFIG_SHADOW_PAGING) += guest_walk_4.o
+ obj-$(CONFIG_MEM_ACCESS) += mem_access.o
++obj-$(CONFIG_MEM_LENDING) += mem_lending.o
+ obj-$(CONFIG_MEM_PAGING) += mem_paging.o
+ obj-$(CONFIG_MEM_SHARING) += mem_sharing.o
+ obj-$(CONFIG_HVM) += nested.o
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+new file mode 100644
+index 0000000000..c93f6c3072
+--- /dev/null
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -0,0 +1,521 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Memory lending: frames of a domain (the lender) lent to a translated domain
++ * (the borrower) through the lending window of a memory lending IOREQ Server.
++ * See docs/designs/memory-lending.md.
++ *
++ * Lock order: the borrower's IOREQ Server lock, then a window's lock, then
++ * the borrower's p2m lock.  lend_lock only protects the list of windows and
++ * nests inside the IOREQ Server lock.
++ */
++
++#include <xen/event.h>
++#include <xen/hypercall.h>
++#include <xen/ioreq.h>
++#include <xen/iommu.h>
++#include <xen/list.h>
++#include <xen/mem_lending.h>
++#include <xen/sched.h>
++#include <xen/spinlock.h>
++#include <xen/vm_event.h>
++#include <xen/xmalloc.h>
++#include <xsm/xsm.h>
++
++#include <asm/hpet.h>
++#include <asm/hvm/io.h>
++#include <asm/hvm/nestedhvm.h>
++#include <asm/hvm/vioapic.h>
++#include <asm/hvm/vlapic.h>
++#include <asm/hvm/vpt.h>
++#include <asm/mem_paging.h>
++#include <asm/mem_sharing.h>
++#include <asm/p2m.h>
++#include <asm/paging.h>
++
++#include "mm-locks.h"
++
++/* A window is at most 1GiB large. */
++#define LEND_MAX_FRAMES (1UL << (30 - PAGE_SHIFT))
++
++/* Frames written with one hold of the p2m lock while filling a window. */
++#define LEND_FILL_BATCH 512
++
++enum lend_state {
++    LEND_FILLING,       /* frames are being set to p2m_lent_absent */
++    LEND_OPEN,          /* frames may be lent and faults are forwarded */
++    LEND_CLOSING,       /* being torn down: nothing new may happen */
++};
++
++/* Why a window was torn down. */
++enum lend_close_reason {
++    LEND_CLOSE_UNMAP,
++    LEND_CLOSE_DESTROY,
++    LEND_CLOSE_BORROWER,
++    LEND_CLOSE_LENDER,
++    LEND_CLOSE_FAILED,
++};
++
++struct lend_window {
++    struct list_head list;      /* on lend_windows, under lend_lock */
++    struct ioreq_server *s;     /* the lending server owning the window */
++    struct domain *borrower;    /* s->target */
++    struct domain *lender;      /* s->emulator */
++    uint64_t id;                /* incarnation, never reused */
++    unsigned long first_gfn;
++    unsigned long nr;
++    spinlock_t lock;            /* serialises state changes of the frames */
++    enum lend_state state;
++    unsigned long filled;       /* frames which hold a lending type */
++};
++
++static LIST_HEAD(lend_windows);
++static DEFINE_SPINLOCK(lend_lock);
++static uint64_t lend_next_id;
++
++bool mem_lending_has_window(const struct domain *d)
++{
++    return is_hvm_domain(d) && ACCESS_ONCE(d->arch.hvm.lend);
++}
++
++/* Caller holds d's IOREQ Server lock. */
++bool mem_lending_overlaps(const struct domain *d, unsigned long first_gfn,
++                          unsigned long last_gfn)
++{
++    const struct lend_window *w = d->arch.hvm.lend;
++
++    return w && first_gfn < w->first_gfn + w->nr && last_gfn >= w->first_gfn;
++}
++
++/*
++ * Has Xen torn down every window lent into the dying domain d?  Until then
++ * the lender's revoke, unmap and destroy do their usual work, so that -ESRCH
++ * from them means that nothing lent into d is reachable any more.  Caller
++ * holds d's IOREQ Server lock.
++ */
++bool mem_lending_torn_down(const struct domain *d)
++{
++    return d->arch.hvm.lend_torn_down;
++}
++
++/*
++ * Was a lending window ever registered for d?  Caller holds d's IOREQ
++ * Server lock.
++ */
++bool mem_lending_had_window(const struct domain *d)
++{
++    return d->arch.hvm.lend_had_window;
++}
++
++/*
++ * Modes of the borrower which cannot coexist with a window.  HAP, nested
++ * virtualization, altp2m and the IOMMU are fixed when the domain is created.
++ */
++static int lend_borrower_check(struct domain *d)
++{
++    if ( is_control_domain(d) || is_hardware_domain(d) )
++        return -EPERM;
++
++    /* A revocation asks for its TLB flush through vCPU 0. */
++    if ( !d->vcpu || !d->vcpu[0] )
++        return -EBUSY;
++
++    if ( !hap_enabled(d) || nestedhvm_enabled(d) || is_iommu_enabled(d) ||
++         d->arch.hvm.params[HVM_PARAM_ALTP2M] != XEN_ALTP2M_disabled )
++        return -EOPNOTSUPP;
++
++    if ( paging_mode_log_dirty(d) || mem_sharing_enabled(d) ||
++         mem_sharing_is_fork(d) || mem_paging_enabled(d) )
++        return -EBUSY;
++
++    return 0;
++}
++
++/* Does [start, end] overlap an MMIO range emulated by Xen for d? */
++static bool lend_overlaps_internal_mmio(struct domain *d, paddr_t start,
++                                        paddr_t end)
++{
++    struct vcpu *v;
++    unsigned int i;
++
++#define OVERLAPS(base, size) ((base) <= end && (base) + (size) - 1 >= start)
++
++    if ( has_vvga(d) && OVERLAPS(VGA_MEM_BASE, VGA_MEM_SIZE) )
++        return true;
++
++    if ( has_vhpet(d) && OVERLAPS(HPET_BASE_ADDRESS, HPET_MMAP_SIZE) )
++        return true;
++
++    if ( has_vioapic(d) )
++        for ( i = 0; i < d->arch.hvm.nr_vioapics; i++ )
++            if ( OVERLAPS(domain_vioapic(d, i)->base_address,
++                          VIOAPIC_MEM_LENGTH) )
++                return true;
++
++    /*
++     * The xAPIC page: where each vCPU has it now, and its default place, to
++     * which a vCPU may move it back at any time.
++     */
++    if ( has_vlapic(d) )
++    {
++        if ( OVERLAPS(APIC_DEFAULT_PHYS_BASE, PAGE_SIZE) )
++            return true;
++
++        for_each_vcpu ( d, v )
++            if ( OVERLAPS(vlapic_base_address(vcpu_vlapic(v)), PAGE_SIZE) )
++                return true;
++    }
++
++#undef OVERLAPS
++
++    return false;
++}
++
++/* Write p2m_lent_absent into the window, allocating its leaf tables. */
++static int lend_window_fill(struct lend_window *w)
++{
++    struct p2m_domain *p2m = p2m_get_hostp2m(w->borrower);
++    int rc = 0;
++
++    while ( w->filled < w->nr )
++    {
++        unsigned long end = min(w->nr, w->filled + LEND_FILL_BATCH);
++
++        p2m_lock(p2m);
++        p2m->lend.updating = true;
++
++        for ( ; w->filled < end; w->filled++ )
++        {
++            gfn_t gfn = _gfn(w->first_gfn + w->filled);
++            p2m_access_t a;
++            p2m_type_t t;
++            mfn_t mfn = p2m->get_entry(p2m, gfn, &t, &a, 0, NULL, NULL);
++
++            /* Only unpopulated space can be part of a window. */
++            if ( !mfn_eq(mfn, INVALID_MFN) ||
++                 (t != p2m_invalid && t != p2m_mmio_dm) )
++            {
++                rc = -EBUSY;
++                break;
++            }
++
++            /* A 4k entry also allocates the leaf table it lives in. */
++            rc = p2m_set_entry(p2m, gfn, INVALID_MFN, PAGE_ORDER_4K,
++                               p2m_lent_absent, p2m->default_access);
++            if ( rc )
++                break;
++        }
++
++        p2m->lend.updating = false;
++        p2m_unlock(p2m);
++
++        if ( rc )
++            return rc;
++
++        if ( w->filled < w->nr && hypercall_preempt_check() )
++            return -ERESTART;
++    }
++
++    spin_lock(&w->lock);
++    w->state = LEND_OPEN;
++    spin_unlock(&w->lock);
++
++    return 0;
++}
++
++/*
++ * Wait until no vCPU of the borrower d may still look at a window which is
++ * no longer published.  d is the current domain when it destroys its own
++ * lender (XEN_DOMCTL_destroydomain; possible only after a FLASK policy or
++ * label change, as the XSM check refuses such a borrower): this vCPU does not
++ * look at the window then, and the others are paused one by one.  The domctl
++ * holds d's hypercall_deadlock_mutex (domctl_lock_acquire()), which is what
++ * domain_pause_except_self() would take, so none of them can be pausing this
++ * one.
++ */
++static void lend_borrower_sync(struct domain *d)
++{
++    struct vcpu *v, *curr = current;
++
++    if ( curr->domain != d )
++    {
++        domain_pause(d);
++        domain_unpause(d);
++        return;
++    }
++
++    ASSERT(spin_is_locked(&d->hypercall_deadlock_mutex));
++
++    for_each_vcpu ( d, v )
++        if ( v != curr )
++            vcpu_pause(v);
++    for_each_vcpu ( d, v )
++        if ( v != curr )
++            vcpu_unpause(v);
++}
++
++/*
++ * Tear a window down and free it.  Afterwards the window's range is
++ * unpopulated again, and no frame lent into it can be reached by the
++ * borrower through any cached translation.  Called with the borrower's
++ * IOREQ Server lock held.
++ */
++static int lend_window_teardown(struct lend_window *w,
++                                enum lend_close_reason reason)
++{
++    struct domain *d = w->borrower;
++    struct p2m_domain *p2m = p2m_get_hostp2m(d);
++    unsigned long gfn = w->first_gfn, left = w->filled;
++
++    /* Fence: nothing can be lent into the window from now on. */
++    spin_lock(&w->lock);
++    w->state = LEND_CLOSING;
++    spin_unlock(&w->lock);
++
++    /*
++     * Return the range to unpopulated space.  Superpage entries replace the
++     * window's leaf tables, which go back to the paging pool.
++     */
++    p2m_lock(p2m);
++    p2m->lend.updating = true;
++    while ( left )
++    {
++        unsigned int order = PAGE_ORDER_4K;
++        int rc;
++
++        if ( !(gfn & ((1UL << PAGE_ORDER_1G) - 1)) &&
++             left >= (1UL << PAGE_ORDER_1G) )
++            order = PAGE_ORDER_1G;
++        else if ( !(gfn & ((1UL << PAGE_ORDER_2M) - 1)) &&
++                  left >= (1UL << PAGE_ORDER_2M) )
++            order = PAGE_ORDER_2M;
++
++        rc = p2m_set_entry(p2m, _gfn(gfn), INVALID_MFN, order, p2m_invalid,
++                           p2m->default_access);
++        if ( rc )
++            printk(XENLOG_G_ERR
++                   "%pd: lending window gfn %#lx order %u not released: %d\n",
++                   d, gfn, order, rc);
++
++        gfn += 1UL << order;
++        left -= 1UL << order;
++    }
++    p2m->lend.updating = false;
++    p2m->lend.first_gfn = 0;
++    p2m->lend.nr = 0;
++    p2m_unlock(p2m);
++
++    spin_lock(&lend_lock);
++    list_del(&w->list);
++    spin_unlock(&lend_lock);
++
++    w->s->lend = NULL;
++    write_atomic(&d->arch.hvm.lend, NULL);
++
++    /* Wait for vCPUs of the borrower which may still look at the window. */
++    if ( !d->is_dying )
++        lend_borrower_sync(d);
++
++    xfree(w);
++
++    return 0;
++}
++
++int mem_lending_window_map(struct ioreq_server *s, uint64_t first_gfn,
++                           uint64_t last_gfn)
++{
++    struct domain *d = s->target;
++    struct p2m_domain *p2m = p2m_get_hostp2m(d);
++    struct lend_window *w = s->lend;
++    unsigned int paddr_bits;
++    int rc;
++
++    if ( w )
++    {
++        /* Only a preempted registration of the same range may continue. */
++        if ( w->state != LEND_FILLING || first_gfn != w->first_gfn ||
++             last_gfn != w->first_gfn + w->nr - 1 )
++            return -EEXIST;
++
++        rc = lend_window_fill(w);
++        goto out;
++    }
++
++    if ( first_gfn > last_gfn || last_gfn - first_gfn >= LEND_MAX_FRAMES )
++        return -EINVAL;
++
++    paddr_bits = min(domain_max_paddr_bits(d),
++                     (unsigned int)d->arch.cpuid->extd.maxphysaddr);
++    if ( last_gfn >> (paddr_bits - PAGE_SHIFT) )
++        return -EINVAL;
++
++    rc = lend_borrower_check(d);
++    if ( rc )
++        return rc;
++
++    rc = xsm_mem_lending(XSM_DM_PRIV, d);
++    if ( rc )
++        return rc;
++
++    if ( d->arch.hvm.lend )
++        return -EEXIST;
++
++    if ( ioreq_server_mmio_overlaps(d, pfn_to_paddr(first_gfn),
++                                    pfn_to_paddr(last_gfn) | ~PAGE_MASK) ||
++         lend_overlaps_internal_mmio(d, pfn_to_paddr(first_gfn),
++                                     pfn_to_paddr(last_gfn) | ~PAGE_MASK) )
++        return -EBUSY;
++
++    w = xzalloc(struct lend_window);
++    if ( !w )
++        return -ENOMEM;
++
++    w->s = s;
++    w->borrower = d;
++    w->lender = s->emulator;
++    w->first_gfn = first_gfn;
++    w->nr = last_gfn - first_gfn + 1;
++    spin_lock_init(&w->lock);
++    w->state = LEND_FILLING;
++
++    spin_lock(&lend_lock);
++    /*
++     * Teardown of a dying borrower looks for its windows under lend_lock:
++     * a window registered after that would never be torn down.
++     */
++    if ( d->is_dying )
++    {
++        spin_unlock(&lend_lock);
++        xfree(w);
++        return -ESRCH;
++    }
++    w->id = ++lend_next_id;
++    list_add_tail(&w->list, &lend_windows);
++    spin_unlock(&lend_lock);
++
++    /* From now on only the lending code may change the range. */
++    p2m_lock(p2m);
++    p2m->lend.first_gfn = w->first_gfn;
++    p2m->lend.nr = w->nr;
++    p2m_unlock(p2m);
++
++    s->lend = w;
++    write_atomic(&d->arch.hvm.lend, w);
++    d->arch.hvm.lend_had_window = true;
++
++    rc = lend_window_fill(w);
++
++ out:
++    if ( rc && rc != -ERESTART )
++        lend_window_teardown(w, LEND_CLOSE_FAILED);
++
++    return rc;
++}
++
++int mem_lending_window_unmap(struct ioreq_server *s, uint64_t first_gfn,
++                             uint64_t last_gfn)
++{
++    struct lend_window *w = s->lend;
++
++    if ( !w )
++        return -ENOENT;
++
++    if ( first_gfn != w->first_gfn || last_gfn != w->first_gfn + w->nr - 1 )
++        return -EINVAL;
++
++    return lend_window_teardown(w, LEND_CLOSE_UNMAP);
++}
++
++int mem_lending_server_destroy(struct ioreq_server *s)
++{
++    return s->lend ? lend_window_teardown(s->lend, LEND_CLOSE_DESTROY) : 0;
++}
++
++/* A window lent into d or lent by d whose borrower is b; under lend_lock. */
++static struct lend_window *lend_find(const struct domain *d,
++                                     const struct domain *b)
++{
++    struct lend_window *w;
++
++    list_for_each_entry ( w, &lend_windows, list )
++        if ( (w->borrower == d || w->lender == d) && (!b || w->borrower == b) )
++            return w;
++
++    return NULL;
++}
++
++/*
++ * Called when d dies, before its IOREQ Servers, event channels or p2m are
++ * torn down: tear down every window lent into d or lent by d.
++ */
++int mem_lending_domain_teardown(struct domain *d)
++{
++    for ( ; ; )
++    {
++        struct lend_window *w;
++        struct domain *b;
++        int rc = 0;
++
++        spin_lock(&lend_lock);
++        w = lend_find(d, NULL);
++        b = w ? w->borrower : NULL;
++        if ( b )
++            get_knownalive_domain(b);
++        spin_unlock(&lend_lock);
++
++        if ( !b )
++            break;
++
++        /*
++         * Windows of b only go away under b's IOREQ Server lock.  b is the
++         * current domain when it destroys its own lender (only after a FLASK
++         * policy or label change): the lock is only tried then, as a CPU
++         * holding it may be waiting for this vCPU to pause.
++         */
++        if ( b != current->domain )
++            rspin_lock(&b->ioreq_server.lock);
++        else if ( !rspin_trylock(&b->ioreq_server.lock) )
++        {
++            put_domain(b);
++            return -ERESTART;
++        }
++
++        spin_lock(&lend_lock);
++        w = lend_find(d, b);
++        spin_unlock(&lend_lock);
++
++        if ( w && w->borrower == d )
++        {
++            rc = lend_window_teardown(w, LEND_CLOSE_BORROWER);
++
++            /*
++             * d's window is gone, and none can be lent into d any more: say
++             * so before the lock is dropped, so that the lender's unmap or
++             * revoke gets -ESRCH from now on.
++             */
++            if ( !rc && d->is_dying == DOMDYING_dying )
++                d->arch.hvm.lend_torn_down = true;
++        }
++        else if ( w )
++            rc = lend_window_teardown(w, LEND_CLOSE_LENDER);
++
++        rspin_unlock(&b->ioreq_server.lock);
++        put_domain(b);
++
++        if ( rc )
++            return rc;
++    }
++
++    /*
++     * Nothing is lent into d any more, and nothing can be: d is dying.  Not
++     * after a failed domain_create() (DOMDYING_dead): d's IOREQ Server lock
++     * may not even be initialised then.
++     */
++    if ( is_hvm_domain(d) && d->is_dying == DOMDYING_dying )
++    {
++        rspin_lock(&d->ioreq_server.lock);
++        d->arch.hvm.lend_torn_down = true;
++        rspin_unlock(&d->ioreq_server.lock);
++    }
++
++    return 0;
++}
+diff --git a/xen/arch/x86/mm/mem_sharing.c b/xen/arch/x86/mm/mem_sharing.c
+index da28266ef0..112f703598 100644
+--- a/xen/arch/x86/mm/mem_sharing.c
++++ b/xen/arch/x86/mm/mem_sharing.c
+@@ -14,6 +14,7 @@
+ #include <xen/spinlock.h>
+ #include <xen/rwlock.h>
+ #include <xen/mm.h>
++#include <xen/mem_lending.h>
+ #include <xen/grant_table.h>
+ #include <xen/sched.h>
+ #include <xen/rcupdate.h>
+@@ -1513,6 +1514,9 @@ static inline int mem_sharing_control(struct domain *d, bool enable,
+         if ( unlikely(is_iommu_enabled(d) &&
+                       !(flags & XENMEM_FORK_WITH_IOMMU_ALLOWED)) )
+             return -EXDEV;
++
++        if ( unlikely(mem_lending_has_window(d)) )
++            return -EBUSY;
+     }
+ 
+     d->arch.hvm.mem_sharing.enabled = enable;
+diff --git a/xen/arch/x86/mm/p2m-ept.c b/xen/arch/x86/mm/p2m-ept.c
+index 75bb2d3c2d..f9437dfa39 100644
+--- a/xen/arch/x86/mm/p2m-ept.c
++++ b/xen/arch/x86/mm/p2m-ept.c
+@@ -842,6 +842,10 @@ ept_set_entry(struct p2m_domain *p2m, gfn_t gfn_, mfn_t mfn,
+ 
+     ASSERT(ept);
+ 
++    /* Only the lending code may change entries of a lending window. */
++    if ( unlikely(p2m_lend_write_refused(p2m, gfn, 1UL << order)) )
++        return -EBUSY;
++
+     /*
+      * the caller must make sure:
+      * 1. passing valid gfn and mfn at order boundary.
+diff --git a/xen/arch/x86/mm/p2m-pt.c b/xen/arch/x86/mm/p2m-pt.c
+index aef7b1a711..fd0a92b5bc 100644
+--- a/xen/arch/x86/mm/p2m-pt.c
++++ b/xen/arch/x86/mm/p2m-pt.c
+@@ -615,6 +615,10 @@ p2m_pt_set_entry(struct p2m_domain *p2m, gfn_t gfn_, mfn_t mfn,
+     if ( !sve )
+         return -EOPNOTSUPP;
+ 
++    /* Only the lending code may change entries of a lending window. */
++    if ( unlikely(p2m_lend_write_refused(p2m, gfn, 1UL << page_order)) )
++        return -EBUSY;
++
+     if ( tb_init_done )
+     {
+         struct {
+diff --git a/xen/arch/x86/mm/p2m.c b/xen/arch/x86/mm/p2m.c
+index c54977fcd8..de4f549e8f 100644
+--- a/xen/arch/x86/mm/p2m.c
++++ b/xen/arch/x86/mm/p2m.c
+@@ -420,6 +420,14 @@ int p2m_set_entry(struct p2m_domain *p2m, gfn_t gfn, mfn_t mfn,
+ 
+     ASSERT(gfn_locked_by_me(p2m, gfn));
+ 
++    /*
++     * Only the lending code may change entries of a lending window.  The
++     * set_entry hooks check again for their direct callers; checking the
++     * whole range here keeps a refused update from being half done.
++     */
++    if ( unlikely(p2m_lend_write_refused(p2m, gfn_x(gfn), todo)) )
++        return -EBUSY;
++
+     while ( todo )
+     {
+         unsigned long fn_mask = (!mfn_eq(mfn, INVALID_MFN) ? mfn_x(mfn) : 0) |
+@@ -602,7 +610,8 @@ p2m_remove_page(struct domain *d, gfn_t gfn, mfn_t mfn,
+     }
+ 
+     gfn_lock(p2m, gfn, page_order);
+-    rc = p2m_remove_entry(p2m, gfn, mfn, page_order);
++    rc = p2m_lend_overlaps(p2m, gfn_x(gfn), 1UL << page_order)
++         ? -EBUSY : p2m_remove_entry(p2m, gfn, mfn, page_order);
+     gfn_unlock(p2m, gfn, page_order);
+ 
+     return rc;
+@@ -639,6 +648,13 @@ p2m_add_page(struct domain *d, gfn_t gfn, mfn_t mfn,
+ 
+     p2m_lock(p2m);
+ 
++    /* Nothing can be added to a lending window this way. */
++    if ( p2m_lend_overlaps(p2m, gfn_x(gfn), 1UL << page_order) )
++    {
++        p2m_unlock(p2m);
++        return -EBUSY;
++    }
++
+     P2M_DEBUG("adding gfn=%#lx mfn=%#lx\n", gfn_x(gfn), mfn_x(mfn));
+ 
+     /* First, remove m->p mappings for existing p->m mappings */
+@@ -1059,6 +1075,14 @@ static int set_typed_p2m_entry(struct domain *d, unsigned long gfn_l,
+     }
+ 
+     gfn_lock(p2m, gfn, order);
++
++    /* Nothing can be mapped into a lending window this way. */
++    if ( p2m_lend_overlaps(p2m, gfn_l, 1UL << order) )
++    {
++        gfn_unlock(p2m, gfn, order);
++        return -EBUSY;
++    }
++
+     omfn = p2m->get_entry(p2m, gfn, &ot, &a, 0, &cur_order, NULL);
+     if ( cur_order < order )
+     {
+@@ -1931,6 +1955,14 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+ 
+     /* Remove previously mapped page if it is present. */
+     prev_mfn = get_gfn_unshare(tdom, gpfn, &p2mt_prev);
++
++    /* Nothing goes into a lending window; checked with the p2m lock held. */
++    if ( p2m_lend_overlaps(p2m_get_hostp2m(tdom), gpfn, 1) )
++    {
++        rc = -EBUSY;
++        goto put_both;
++    }
++
+     if ( p2m_is_shared(p2mt_prev) )
+     {
+         rc = -ENOMEM;
+@@ -2064,6 +2096,14 @@ int xenmem_add_to_physmap_one(
+      * FIXME: remove a shared p2m entry directly, without unsharing first.
+      */
+     prev_mfn = get_gfn_unshare(d, gfn_x(gfn), &p2mt);
++
++    /* Nothing goes into a lending window; checked with the p2m lock held. */
++    if ( p2m_lend_overlaps(p2m_get_hostp2m(d), gfn_x(gfn), 1) )
++    {
++        rc = -EBUSY;
++        goto put_all;
++    }
++
+     if ( p2m_is_shared(p2mt) )
+     {
+         rc = -ENOMEM;
+diff --git a/xen/arch/x86/mm/paging.c b/xen/arch/x86/mm/paging.c
+index beb7b88e67..4de6443294 100644
+--- a/xen/arch/x86/mm/paging.c
++++ b/xen/arch/x86/mm/paging.c
+@@ -10,6 +10,7 @@
+ #include <xen/init.h>
+ #include <xen/guest_access.h>
+ #include <xen/hypercall.h>
++#include <xen/mem_lending.h>
+ #include <asm/paging.h>
+ #include <asm/shadow.h>
+ #include <asm/p2m.h>
+@@ -217,6 +218,10 @@ static int paging_log_dirty_enable(struct domain *d)
+     if ( paging_mode_log_dirty(d) )
+         return -EINVAL;
+ 
++    /* Lent frames are not the domain's memory; they cannot be tracked. */
++    if ( mem_lending_has_window(d) )
++        return -EBUSY;
++
+     domain_pause(d);
+     ret = d->arch.paging.log_dirty.ops->enable(d);
+     domain_unpause(d);
+diff --git a/xen/common/ioreq.c b/xen/common/ioreq.c
+index e0873c4a31..a920d44ab2 100644
+--- a/xen/common/ioreq.c
++++ b/xen/common/ioreq.c
+@@ -23,9 +23,11 @@
+ #include <xen/ioreq.h>
+ #include <xen/irq.h>
+ #include <xen/lib.h>
++#include <xen/mem_lending.h>
+ #include <xen/paging.h>
+ #include <xen/sched.h>
+ #include <xen/trace.h>
++#include <xsm/xsm.h>
+ 
+ #include <asm/guest_atomics.h>
+ #include <asm/ioreq.h>
+@@ -358,6 +360,23 @@ static void ioreq_server_update_evtchn(struct ioreq_server *s,
+     }
+ }
+ 
++/* Is the vCPU's port bound to the server's emulator? */
++static bool ioreq_server_evtchn_bound(const struct ioreq_server *s,
++                                      const struct ioreq_vcpu *sv)
++{
++    struct domain *d = s->target;
++    const struct evtchn *chn;
++    bool bound;
++
++    read_lock(&d->event_lock);
++    chn = evtchn_from_port(d, sv->ioreq_evtchn);
++    bound = chn->state == ECS_INTERDOMAIN &&
++            chn->u.interdomain.remote_dom == s->emulator;
++    read_unlock(&d->event_lock);
++
++    return bound;
++}
++
+ static int ioreq_server_add_vcpu(struct ioreq_server *s,
+                                  struct vcpu *v)
+ {
+@@ -641,7 +660,7 @@ static void ioreq_server_deinit(struct ioreq_server *s)
+ }
+ 
+ static int ioreq_server_create(struct domain *d, int bufioreq_handling,
+-                               ioservid_t *id)
++                               unsigned int flags, ioservid_t *id)
+ {
+     struct ioreq_server *s;
+     unsigned int i;
+@@ -653,13 +672,44 @@ static int ioreq_server_create(struct domain *d, int bufioreq_handling,
+     if ( bufioreq_handling > HVM_IOREQSRV_BUFIOREQ_ATOMIC )
+         return -EINVAL;
+ 
++    if ( flags & ~XEN_DMOP_IOREQ_SERVER_LENDING )
++        return -EINVAL;
++
++    if ( flags & XEN_DMOP_IOREQ_SERVER_LENDING )
++    {
++        if ( !IS_ENABLED(CONFIG_MEM_LENDING) )
++            return -EOPNOTSUPP;
++
++        /* Xen tears a dying domain's servers down itself. */
++        if ( d->is_dying )
++            return -ESRCH;
++
++        if ( bufioreq_handling != HVM_IOREQSRV_BUFIOREQ_OFF )
++            return -EINVAL;
++
++        rc = xsm_mem_lending(XSM_DM_PRIV, d);
++        if ( rc )
++            return rc;
++    }
++
+     s = xzalloc(struct ioreq_server);
+     if ( !s )
+         return -ENOMEM;
+ 
++    /* Before the server becomes visible to anything else. */
++    s->lending = flags & XEN_DMOP_IOREQ_SERVER_LENDING;
++
+     domain_pause(d);
+     rspin_lock(&d->ioreq_server.lock);
+ 
++    /*
++     * Xen destroys a dying domain's servers under this lock: a lending
++     * server created after that would never be destroyed.
++     */
++    rc = -ESRCH;
++    if ( s->lending && d->is_dying )
++        goto fail;
++
+     for ( i = 0; i < MAX_NR_IOREQ_SERVERS; i++ )
+     {
+         if ( !GET_IOREQ_SERVER(d, i) )
+@@ -708,6 +758,16 @@ static int ioreq_server_destroy(struct domain *d, ioservid_t id)
+ 
+     s = get_ioreq_server(d, id);
+ 
++    /*
++     * Once Xen has torn down what was lent into a dying domain, -ESRCH says
++     * so: for a lending server, and for a server which is gone from a domain
++     * which had a lending window.  Other servers see the usual results.
++     */
++    rc = -ESRCH;
++    if ( mem_lending_torn_down(d) &&
++         (s ? ioreq_server_lending(s) : mem_lending_had_window(d)) )
++        goto out;
++
+     rc = -ENOENT;
+     if ( !s )
+         goto out;
+@@ -716,6 +776,18 @@ static int ioreq_server_destroy(struct domain *d, ioservid_t id)
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    /* An acquisition under way has to end on this server, not a new one. */
++    rc = -EBUSY;
++    if ( ioreq_server_lending(s) && s->lend_acquiring )
++        goto out;
++
++    if ( ioreq_server_lending(s) )
++    {
++        rc = mem_lending_server_destroy(s);
++        if ( rc )
++            goto out;
++    }
++
+     domain_pause(d);
+ 
+     arch_ioreq_server_destroy(s);
+@@ -761,6 +833,11 @@ static int ioreq_server_get_info(struct domain *d, ioservid_t id,
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    /* A lending server's page is only reachable through acquire_resource. */
++    rc = -EOPNOTSUPP;
++    if ( s->lending )
++        goto out;
++
+     if ( ioreq_gfn || bufioreq_gfn )
+     {
+         rc = arch_ioreq_server_map_pages(s);
+@@ -808,6 +885,29 @@ int ioreq_server_get_frame(struct domain *d, ioservid_t id,
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    /* Nothing is set up for a dying domain's lending server any more. */
++    rc = -ESRCH;
++    if ( ioreq_server_lending(s) && d->is_dying )
++        goto out;
++
++    /*
++     * Only one acquisition of a lending server's page succeeds, and only
++     * once every vCPU exists: the page then carries all their ports.  The
++     * page is claimed here, and acquired once the frame has reached the
++     * caller (ioreq_server_lend_acquired()).
++     */
++    rc = -EBUSY;
++    if ( ioreq_server_lending(s) && (s->lend_acquired || s->lend_acquiring) )
++        goto out;
++    if ( ioreq_server_lending(s) )
++    {
++        unsigned int i;
++
++        for ( i = 0; i < d->max_vcpus; i++ )
++            if ( !d->vcpu[i] )
++                goto out;
++    }
++
+     rc = ioreq_server_alloc_pages(s);
+     if ( rc )
+         goto out;
+@@ -826,6 +926,24 @@ int ioreq_server_get_frame(struct domain *d, ioservid_t id,
+     case XENMEM_resource_ioreq_server_frame_ioreq(0):
+         *mfn = page_to_mfn(s->ioreq.page);
+         rc = 0;
++
++        if ( ioreq_server_lending(s) )
++        {
++            shared_iopage_t *iop = s->ioreq.va;
++            const struct ioreq_vcpu *sv;
++
++            /*
++             * The lender binds the ports before enabling the server.  The
++             * server is disabled, so no request can be using a slot.
++             */
++            spin_lock(&s->lock);
++            list_for_each_entry ( sv, &s->ioreq_vcpu_list, list_entry )
++                iop->vcpu_ioreq[sv->vcpu->vcpu_id].vp_eport =
++                    sv->ioreq_evtchn;
++            spin_unlock(&s->lock);
++
++            s->lend_acquiring = true;
++        }
+         break;
+ 
+     default:
+@@ -839,6 +957,41 @@ int ioreq_server_get_frame(struct domain *d, ioservid_t id,
+     return rc;
+ }
+ 
++/* Is id a lending server of d? */
++bool ioreq_server_is_lending(struct domain *d, ioservid_t id)
++{
++    const struct ioreq_server *s;
++    bool lending;
++
++    rspin_lock(&d->ioreq_server.lock);
++    s = get_ioreq_server(d, id);
++    lending = s && s->lending;
++    rspin_unlock(&d->ioreq_server.lock);
++
++    return lending;
++}
++
++/*
++ * End of an acquisition of a lending server's page claimed by
++ * ioreq_server_get_frame(): done tells whether the frame reached the caller.
++ * Only then is the page acquired; otherwise it can be claimed again.
++ */
++void ioreq_server_lend_acquired(struct domain *d, ioservid_t id, bool done)
++{
++    struct ioreq_server *s;
++
++    rspin_lock(&d->ioreq_server.lock);
++
++    s = get_ioreq_server(d, id);
++    if ( s && s->lend_acquiring )
++    {
++        s->lend_acquiring = false;
++        s->lend_acquired = done;
++    }
++
++    rspin_unlock(&d->ioreq_server.lock);
++}
++
+ static int ioreq_server_map_io_range(struct domain *d, ioservid_t id,
+                                      uint32_t type, uint64_t start,
+                                      uint64_t end)
+@@ -850,6 +1003,10 @@ static int ioreq_server_map_io_range(struct domain *d, ioservid_t id,
+     if ( start > end )
+         return -EINVAL;
+ 
++    /* Xen tears the window of a dying domain down itself. */
++    if ( type == XEN_DMOP_IO_RANGE_LEND && d->is_dying )
++        return -ESRCH;
++
+     rspin_lock(&d->ioreq_server.lock);
+ 
+     s = get_ioreq_server(d, id);
+@@ -862,6 +1019,19 @@ static int ioreq_server_map_io_range(struct domain *d, ioservid_t id,
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    /* A lending server carries its lending window and nothing else. */
++    if ( s->lending || type == XEN_DMOP_IO_RANGE_LEND )
++    {
++        rc = (s->lending && type == XEN_DMOP_IO_RANGE_LEND)
++             ? mem_lending_window_map(s, start, end) : -EINVAL;
++        goto out;
++    }
++
++    rc = -EBUSY;
++    if ( type == XEN_DMOP_IO_RANGE_MEMORY &&
++         mem_lending_overlaps(d, paddr_to_pfn(start), paddr_to_pfn(end)) )
++        goto out;
++
+     switch ( type )
+     {
+     case XEN_DMOP_IO_RANGE_PORT:
+@@ -904,6 +1074,11 @@ static int ioreq_server_unmap_io_range(struct domain *d, ioservid_t id,
+ 
+     rspin_lock(&d->ioreq_server.lock);
+ 
++    /* Xen has torn down what was lent into the dying domain. */
++    rc = -ESRCH;
++    if ( type == XEN_DMOP_IO_RANGE_LEND && mem_lending_torn_down(d) )
++        goto out;
++
+     s = get_ioreq_server(d, id);
+ 
+     rc = -ENOENT;
+@@ -914,6 +1089,13 @@ static int ioreq_server_unmap_io_range(struct domain *d, ioservid_t id,
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    if ( s->lending || type == XEN_DMOP_IO_RANGE_LEND )
++    {
++        rc = (s->lending && type == XEN_DMOP_IO_RANGE_LEND)
++             ? mem_lending_window_unmap(s, start, end) : -EINVAL;
++        goto out;
++    }
++
+     switch ( type )
+     {
+     case XEN_DMOP_IO_RANGE_PORT:
+@@ -975,6 +1157,10 @@ int ioreq_server_map_mem_type(struct domain *d, ioservid_t id,
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    rc = -EOPNOTSUPP;
++    if ( s->lending )
++        goto out;
++
+     rc = arch_ioreq_server_map_mem_type(d, s, flags);
+ 
+  out:
+@@ -1004,6 +1190,29 @@ static int ioreq_server_set_state(struct domain *d, ioservid_t id,
+     if ( s->emulator != current->domain )
+         goto out;
+ 
++    /* Nothing is set up for a dying domain's lending server any more. */
++    rc = -ESRCH;
++    if ( ioreq_server_lending(s) && d->is_dying )
++        goto out;
++
++    /*
++     * A lending server can only be enabled once its page has been acquired
++     * and the port of every vCPU is bound to the emulator: a fault request
++     * must always reach the lender.
++     */
++    if ( ioreq_server_lending(s) && enabled )
++    {
++        const struct ioreq_vcpu *sv;
++
++        rc = -EBUSY;
++        if ( !s->lend_acquired )
++            goto out;
++
++        list_for_each_entry ( sv, &s->ioreq_vcpu_list, list_entry )
++            if ( !ioreq_server_evtchn_bound(s, sv) )
++                goto out;
++    }
++
+     domain_pause(d);
+ 
+     if ( enabled )
+@@ -1112,7 +1321,8 @@ struct ioreq_server *ioreq_server_select(struct domain *d,
+     {
+         struct rangeset *r;
+ 
+-        if ( !s->enabled )
++        /* Lending servers only receive IOREQ_TYPE_FAULT. */
++        if ( !s->enabled || s->lending )
+             continue;
+ 
+         r = s->range[type];
+@@ -1153,6 +1363,23 @@ struct ioreq_server *ioreq_server_select(struct domain *d,
+     return NULL;
+ }
+ 
++/*
++ * Does [start, end] overlap an MMIO range of any IOREQ Server of d?  Caller
++ * holds d's IOREQ Server lock.
++ */
++bool ioreq_server_mmio_overlaps(struct domain *d, paddr_t start, paddr_t end)
++{
++    const struct ioreq_server *s;
++    unsigned int id;
++
++    FOR_EACH_IOREQ_SERVER(d, id, s)
++        if ( rangeset_overlaps_range(s->range[XEN_DMOP_IO_RANGE_MEMORY],
++                                     start, end) )
++            return true;
++
++    return false;
++}
++
+ static int ioreq_send_buffered(struct ioreq_server *s, ioreq_t *p)
+ {
+     struct domain *d = current->domain;
+@@ -1318,7 +1545,8 @@ unsigned int ioreq_broadcast(ioreq_t *p, bool buffered)
+ 
+     FOR_EACH_IOREQ_SERVER(d, id, s)
+     {
+-        if ( !s->enabled ||
++        /* Lending servers only receive IOREQ_TYPE_FAULT. */
++        if ( !s->enabled || s->lending ||
+              (buffered && s->bufioreq_handling == HVM_IOREQSRV_BUFIOREQ_OFF) )
+             continue;
+ 
+@@ -1350,10 +1578,10 @@ int ioreq_server_dm_op(struct xen_dm_op *op, struct domain *d, bool *const_op)
+         *const_op = false;
+ 
+         rc = -EINVAL;
+-        if ( data->flags || data->pad[0] || data->pad[1] )
++        if ( data->pad[0] || data->pad[1] )
+             break;
+ 
+-        rc = ioreq_server_create(d, data->handle_bufioreq,
++        rc = ioreq_server_create(d, data->handle_bufioreq, data->flags,
+                                  &data->id);
+         break;
+     }
+diff --git a/xen/common/memory.c b/xen/common/memory.c
+index 027fdac9fb..25c27725f7 100644
+--- a/xen/common/memory.c
++++ b/xen/common/memory.c
+@@ -1132,14 +1132,21 @@ static long xatp_permission_check(struct domain *d, unsigned int space)
+     return xsm_add_to_physmap(XSM_TARGET, current->domain, d);
+ }
+ 
+-static unsigned int ioreq_server_max_frames(const struct domain *d)
++static unsigned int ioreq_server_max_frames(struct domain *d, unsigned int id)
+ {
+     unsigned int nr = 0;
+ 
+ #ifdef CONFIG_IOREQ_SERVER
+-    if ( is_hvm_domain(d) )
+-        /* One frame for the buf-ioreq ring, and one frame per 128 vcpus. */
+-        nr = 1 + DIV_ROUND_UP(d->max_vcpus * sizeof(struct ioreq), PAGE_SIZE);
++    if ( !is_hvm_domain(d) )
++        return 0;
++
++    /* A lending server has a single frame, its ioreq page. */
++    if ( IS_ENABLED(CONFIG_MEM_LENDING) && id == (ioservid_t)id &&
++         ioreq_server_is_lending(d, id) )
++        return 1;
++
++    /* One frame for the buf-ioreq ring, and one frame per 128 vcpus. */
++    nr = 1 + DIV_ROUND_UP(d->max_vcpus * sizeof(struct ioreq), PAGE_SIZE);
+ #endif
+ 
+     return nr;
+@@ -1152,7 +1159,7 @@ static unsigned int ioreq_server_max_frames(const struct domain *d)
+  * property of the domain), and describe the full resource (i.e. mapping the
+  * result of this call will be the entire resource).
+  */
+-static unsigned int resource_max_frames(const struct domain *d,
++static unsigned int resource_max_frames(struct domain *d,
+                                         unsigned int type, unsigned int id)
+ {
+     switch ( type )
+@@ -1161,7 +1168,7 @@ static unsigned int resource_max_frames(const struct domain *d,
+         return gnttab_resource_max_frames(d, id);
+ 
+     case XENMEM_resource_ioreq_server:
+-        return ioreq_server_max_frames(d);
++        return ioreq_server_max_frames(d, id);
+ 
+     case XENMEM_resource_vmtrace_buf:
+         return d->vmtrace_size >> PAGE_SHIFT;
+@@ -1194,7 +1201,12 @@ static int acquire_ioreq_server(struct domain *d,
+ 
+         rc = ioreq_server_get_frame(d, id, frame + i, &mfn);
+         if ( rc )
++        {
++            /* Give back a lending server's page claimed for this call. */
++            if ( i )
++                ioreq_server_lend_acquired(d, id, false);
+             return rc;
++        }
+ 
+         mfn_list[i] = mfn_x(mfn);
+     }
+@@ -1371,6 +1383,12 @@ static int acquire_resource(
+             }
+         }
+ 
++#ifdef CONFIG_IOREQ_SERVER
++        /* A lending server's page is acquired once it has got through. */
++        if ( xmar.type == XENMEM_resource_ioreq_server )
++            ioreq_server_lend_acquired(d, xmar.id, !rc);
++#endif
++
+         if ( rc )
+             goto out;
+ 
+diff --git a/xen/common/vm_event.c b/xen/common/vm_event.c
+index 7aea0a78b2..3311ff5a24 100644
+--- a/xen/common/vm_event.c
++++ b/xen/common/vm_event.c
+@@ -25,6 +25,7 @@
+ #include <xen/wait.h>
+ #include <xen/vm_event.h>
+ #include <xen/mem_access.h>
++#include <xen/mem_lending.h>
+ #include <asm/p2m.h>
+ #include <asm/monitor.h>
+ #include <asm/vm_event.h>
+@@ -661,6 +662,11 @@ int vm_event_domctl(struct domain *d, struct xen_domctl_vm_event_op *vec)
+             if ( p2m_pod_active(d) )
+                 break;
+ 
++            /* Disallow paging while frames are lent to the guest */
++            rc = -EBUSY;
++            if ( mem_lending_has_window(d) )
++                break;
++
+             /* domain_pause() not required here, see XSA-99 */
+             rc = vm_event_enable(d, vec, &d->vm_event_paging, _VPF_mem_paging,
+                                  HVM_PARAM_PAGING_RING_PFN,
+diff --git a/xen/include/xen/ioreq.h b/xen/include/xen/ioreq.h
+index cd399adf17..15c838bccb 100644
+--- a/xen/include/xen/ioreq.h
++++ b/xen/include/xen/ioreq.h
+@@ -39,6 +39,8 @@ struct ioreq_vcpu {
+ #define NR_IO_RANGE_TYPES (XEN_DMOP_IO_RANGE_PCI + 1)
+ #define MAX_NR_IO_RANGES  256
+ 
++struct lend_window;
++
+ struct ioreq_server {
+     struct domain          *target, *emulator;
+ 
+@@ -55,8 +57,22 @@ struct ioreq_server {
+     struct rangeset        *range[NR_IO_RANGE_TYPES];
+     bool                   enabled;
+     uint8_t                bufioreq_handling;
++    /* Memory lending server (XEN_DMOP_IOREQ_SERVER_LENDING) */
++    bool                   lending;
++    /* The ioreq page of the lending server has been acquired. */
++    bool                   lend_acquired;
++    /* An acquisition of that page is under way. */
++    bool                   lend_acquiring;
++    /* Lending window, see docs/designs/memory-lending.md */
++    struct lend_window     *lend;
+ };
+ 
++/* Is s a lending server?  Never when memory lending is compiled out. */
++static inline bool ioreq_server_lending(const struct ioreq_server *s)
++{
++    return IS_ENABLED(CONFIG_MEM_LENDING) && s->lending;
++}
++
+ static inline paddr_t ioreq_mmio_first_byte(const ioreq_t *p)
+ {
+     return unlikely(p->df) ?
+@@ -100,6 +116,9 @@ void ioreq_server_destroy_all(struct domain *d);
+ 
+ struct ioreq_server *ioreq_server_select(struct domain *d,
+                                          ioreq_t *p);
++bool ioreq_server_mmio_overlaps(struct domain *d, paddr_t start, paddr_t end);
++bool ioreq_server_is_lending(struct domain *d, ioservid_t id);
++void ioreq_server_lend_acquired(struct domain *d, ioservid_t id, bool done);
+ int ioreq_send(struct ioreq_server *s, ioreq_t *proto_p,
+                bool buffered);
+ unsigned int ioreq_broadcast(ioreq_t *p, bool buffered);
+diff --git a/xen/include/xen/mem_lending.h b/xen/include/xen/mem_lending.h
+new file mode 100644
+index 0000000000..903902ab55
+--- /dev/null
++++ b/xen/include/xen/mem_lending.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Memory lending: frames of a domain (the lender) lent to a translated domain
++ * (the borrower) through the lending window of a memory lending IOREQ Server.
++ * See docs/designs/memory-lending.md.
++ */
++#ifndef XEN_MEM_LENDING_H
++#define XEN_MEM_LENDING_H
++
++#include <xen/errno.h>
++#include <xen/types.h>
++
++struct domain;
++struct ioreq_server;
++
++#ifdef CONFIG_MEM_LENDING
++
++/* Calls on a lending server are made with its domain's IOREQ Server lock. */
++int mem_lending_window_map(struct ioreq_server *s, uint64_t first_gfn,
++                           uint64_t last_gfn);
++int mem_lending_window_unmap(struct ioreq_server *s, uint64_t first_gfn,
++                             uint64_t last_gfn);
++int mem_lending_server_destroy(struct ioreq_server *s);
++bool mem_lending_overlaps(const struct domain *d, unsigned long first_gfn,
++                          unsigned long last_gfn);
++
++bool mem_lending_has_window(const struct domain *d);
++int mem_lending_domain_teardown(struct domain *d);
++bool mem_lending_torn_down(const struct domain *d);
++bool mem_lending_had_window(const struct domain *d);
++
++#else /* !CONFIG_MEM_LENDING */
++
++static inline int mem_lending_window_map(struct ioreq_server *s,
++                                         uint64_t first_gfn,
++                                         uint64_t last_gfn)
++{
++    return -EOPNOTSUPP;
++}
++
++static inline int mem_lending_window_unmap(struct ioreq_server *s,
++                                           uint64_t first_gfn,
++                                           uint64_t last_gfn)
++{
++    return -EOPNOTSUPP;
++}
++
++static inline int mem_lending_server_destroy(struct ioreq_server *s)
++{
++    return 0;
++}
++
++static inline bool mem_lending_overlaps(const struct domain *d,
++                                        unsigned long first_gfn,
++                                        unsigned long last_gfn)
++{
++    return false;
++}
++
++static inline bool mem_lending_has_window(const struct domain *d)
++{
++    return false;
++}
++
++static inline int mem_lending_domain_teardown(struct domain *d)
++{
++    return 0;
++}
++
++static inline bool mem_lending_torn_down(const struct domain *d)
++{
++    return false;
++}
++
++static inline bool mem_lending_had_window(const struct domain *d)
++{
++    return false;
++}
++
++#endif /* CONFIG_MEM_LENDING */
++
++#endif /* XEN_MEM_LENDING_H */
+-- 
+2.47.3
+

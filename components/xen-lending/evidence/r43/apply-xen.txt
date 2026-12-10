@@ -1,0 +1,43 @@
+# publish-9 apply check, Xen R4.3 backport (components/xen-lending/patches/qubes-vmm-xen-r4.3/), run 2026-12-10T17:46:39Z
+# base: qubes-vmm-xen tag v4.19.6-7; its %prep is '%autosetup -p1' over Xen's git tag RELEASE-4.19.6 (git archive), rebuilt here from public sources
+qubes-vmm-xen v4.19.6-7 = 9a0e6ec386ae5e0960a63c665147bf8c67abe0b7
+$ git clone --depth 1 --branch RELEASE-4.19.6 https://github.com/xen-project/xen: exit=0
+RELEASE-4.19.6, GitHub mirror clone: 54ee7c511ae7f5cac195cce271564a1a339ae99a
+RELEASE-4.19.6, xenbits (git ls-remote, peeled): 54ee7c511ae7f5cac195cce271564a1a339ae99a
+xen.spec.in Patch entries: 80; %if lines after the first Patch entry: 9
+tree of RELEASE-4.19.6: 487266fc74682926c52e31e497e4095bb2fab45a
+spec patches applied with patch -p1 -s --fuzz=0: 80, failed: 0
+tree of the stock %prep (qubes-base, without the xen/.config that %prep copies): c30e8caf312a4d72df30da4122d6d226a4b44413
+the 12 lending patches as rpmbuild applies them (patch -p1 -s --fuzz=0), in number order:
+  applied 1300-xen-public-memory-lending-interface.patch
+  applied 1301-xsm-add-a-mem_lending-hook.patch
+  applied 1302-x86-p2m-introduce-memory-lending-types.patch
+  applied 1303-x86-hvm-memory-lending-servers-and-lending-windows.patch
+  applied 1304-x86-mm-revoke-frames-lent-into-a-lending-window.patch
+  applied 1305-x86-mm-lend-frames-with-XENMAPSPACE_lend.patch
+  applied 1306-x86-hvm-forward-faults-on-lending-windows-to-the-len.patch
+  applied 1307-xen-trace-trace-memory-lending.patch
+  applied 1308-x86-hap-flush-NPT-once-per-lending-revoke-chunk.patch
+  applied 1310-tools-libxl-Fail-domain-creation-when-adding-a-virti.patch
+  applied 1311-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch
+  applied 1312-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch
+tree after patch: 8738a85b387694529399d6360a92b94e9905e41c; failed: 0 of 12
+$ git am 13*.patch onto qubes-base: exit=0
+tree after git am: 8738a85b387694529399d6360a92b94e9905e41c, equal to the patch result: yes
+negative control 1: 1303 with its first context line changed, onto qubes-base + 1300-1302
+  patch --fuzz=0 --dry-run: refused, control passed
+informational, not a control: the 12 patches onto RELEASE-4.19.6 without Qubes' patches: 2 of 12 fail
+cross-check with the shipped virtgpulab3 packages (r8 bundle), all files of xen-debugsource (340):
+  against qubes-base + the 12 patches: same=320 differ=0 not-in-tree=20
+  files that 1310-1312 change: 13, of them in xen-debugsource: 7
+  xen-devel /usr/include/xen/hvm/dm_op.h vs xen/include/public/hvm/dm_op.h: same
+  xen-devel /usr/include/xen/hvm/ioreq.h vs xen/include/public/hvm/ioreq.h: same
+  xen-devel /usr/include/xen/memory.h vs xen/include/public/memory.h: same
+  xen-devel /usr/include/xen/trace.h vs xen/include/public/trace.h: same
+  xen-devel /usr/include/libxl.h vs tools/include/libxl.h: same
+negative control 2, the same cross-check against qubes-base without the series:
+  xen-debugsource: same=312 differ=8 not-in-tree=20
+  xen-devel /usr/include/xen/hvm/dm_op.h: differs (control passed)
+  xen-devel /usr/include/xen/memory.h: differs (control passed)
+  xen-devel /usr/include/libxl.h: differs (control passed)
+RESULT xen applied=12/12 git-am-equal=yes neg1=refused, control passed

@@ -1,0 +1,519 @@
+From 6044524eb54b78c99b57702a3ee22f675b8f8f97 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 07:00:19 +0000
+Subject: [PATCH 1312/1312] tools/libxl: Give x86 PVH virtio devices a shared
+ memory window
+
+Some virtio devices need guest physical address space of their own next
+to their registers, for example the host-visible memory of a virtio GPU
+(a virtio "shared memory region").  On x86, libxl gives a virtio-mmio
+device of a PVH guest one page below 4GB, and nothing in the guest's
+memory map keeps address space free for a larger region.
+
+libxl_device_virtio gets two fields: shm_size, the size of the window a
+caller asks for (the default, 0, means no window), and shm_base, which
+libxl fills in at build time like base.  For each virtio entry with
+transport "mmio" and a shm_size of an x86 PVH guest:
+- domain_construct_memmap() places the window at the lowest 1GB boundary
+  at or above 4GB, above every other entry of the memory map, including
+  high memory and earlier windows, and above every iomem range of the
+  guest, and adds it to the memory map as Reserved; the build fails if
+  the window would not end below the last 1GB boundary of the address
+  space, or within the physical address width of the guest's CPUs;
+- the backend directory backend/virtio/<domid>/<devid> also gets
+  "shm_base" and "shm_size", and libxl reads both back from its own copy
+  of that directory, like "base";
+- the saved configuration of the guest records shm_base.
+
+The physical address width is leaf 0x80000008 of the guest's CPUID
+policy, which libxl__build_pre() has applied by then.  Under HAP, Xen
+limits it to what the guest's paging mode supports, so a window within
+it can be addressed by the guest and mapped in its p2m.  Without that
+leaf the width is 36 bits if the policy has PAE or PSE36, and 32 bits
+otherwise, as the guest assumes.
+
+A configuration with a shm_size fails with ERROR_INVAL unless the guest
+is an x86 PVH guest with HAP, the entry has transport "mmio" and the
+size is a multiple of 2MB; Arm implements no windows.  Xen allocates
+the p2m tables of a window from the guest's paging pool when a backend
+registers the window for memory lending, so the default shadow_memkb
+grows by those tables.  xl.cfg says that such a backend accepts windows
+of at most 1GB; libxl does not limit the size, as a window is a generic
+virtio shared memory region.  xl accepts shm_size=<N>[K|M|G] in a virtio
+entry, and the golang bindings get the two new fields.
+
+Without shm_size nothing changes: guests get the same memory map and
+the same xenstore entries as before.  libxl_device_virtio grows by two
+fields, so programs that allocate it must be rebuilt against the new
+libxl.h; LIBXL_HAVE_DEVICE_VIRTIO_SHM tells them that it is there.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/man/xl.cfg.5.pod.in             |  17 ++++
+ tools/golang/xenlight/helpers.gen.go |   4 +
+ tools/golang/xenlight/types.gen.go   |   2 +
+ tools/include/libxl.h                |  15 ++++
+ tools/libs/light/libxl_create.c      |  27 +++++-
+ tools/libs/light/libxl_types.idl     |   7 +-
+ tools/libs/light/libxl_virtio.c      |  65 ++++++++++++--
+ tools/libs/light/libxl_x86.c         | 130 ++++++++++++++++++++++++++-
+ tools/xl/xl_parse.c                  |  18 ++++
+ 9 files changed, 275 insertions(+), 10 deletions(-)
+
+diff --git a/docs/man/xl.cfg.5.pod.in b/docs/man/xl.cfg.5.pod.in
+index f16f8a3ce8..2e52e5bf90 100644
+--- a/docs/man/xl.cfg.5.pod.in
++++ b/docs/man/xl.cfg.5.pod.in
+@@ -1667,6 +1667,23 @@ If this option is B<false>, the Xen grants are always disabled.
+ If this option is missing, then the default grant setting will be used,
+ i.e. enable grants if backend-domid != 0.
+ 
++=item B<shm_size=SIZE>
++
++Reserves a shared memory window of SIZE bytes for the device.  SIZE is a
++decimal number, optionally followed by K, M or G (binary units), and must be
++a multiple of 2M.  The window is guest physical address space above all of
++the guest's RAM and iomem ranges, starting at a 1G boundary, and is marked as
++reserved in the guest's memory map.  Its address and size are written as
++"shm_base" and "shm_size" to the device's backend directory in xenstore.  The
++guest fails to build if the window does not end within the physical address
++width of its CPUs.  The default B<shadow_memory> grows by the page tables Xen
++needs for the window.
++
++This option is only supported for x86 PVH guests with B<transport=mmio> and
++HAP (B<hap=1>); any other guest is refused.  A backend that lends its own
++memory to the guest through the window accepts windows of at most 1G.  The
++default, 0, reserves no window.
++
+ =back
+ 
+ =item B<tee="STRING">
+diff --git a/tools/golang/xenlight/helpers.gen.go b/tools/golang/xenlight/helpers.gen.go
+index fe5110474d..2e402a7784 100644
+--- a/tools/golang/xenlight/helpers.gen.go
++++ b/tools/golang/xenlight/helpers.gen.go
+@@ -1817,6 +1817,8 @@ return fmt.Errorf("converting field GrantUsage: %v", err)
+ x.Devid = Devid(xc.devid)
+ x.Irq = uint32(xc.irq)
+ x.Base = uint64(xc.base)
++x.ShmSize = uint64(xc.shm_size)
++x.ShmBase = uint64(xc.shm_base)
+ 
+  return nil}
+ 
+@@ -1837,6 +1839,8 @@ return fmt.Errorf("converting field GrantUsage: %v", err)
+ xc.devid = C.libxl_devid(x.Devid)
+ xc.irq = C.uint32_t(x.Irq)
+ xc.base = C.uint64_t(x.Base)
++xc.shm_size = C.uint64_t(x.ShmSize)
++xc.shm_base = C.uint64_t(x.ShmBase)
+ 
+  return nil
+  }
+diff --git a/tools/golang/xenlight/types.gen.go b/tools/golang/xenlight/types.gen.go
+index c9e45b306f..af3252797c 100644
+--- a/tools/golang/xenlight/types.gen.go
++++ b/tools/golang/xenlight/types.gen.go
+@@ -722,6 +722,8 @@ GrantUsage Defbool
+ Devid Devid
+ Irq uint32
+ Base uint64
++ShmSize uint64
++ShmBase uint64
+ }
+ 
+ type DeviceDisk struct {
+diff --git a/tools/include/libxl.h b/tools/include/libxl.h
+index d1f7e3b311..ebdbcdc438 100644
+--- a/tools/include/libxl.h
++++ b/tools/include/libxl.h
+@@ -605,6 +605,21 @@
+  */
+ #define LIBXL_HAVE_PVH_VIRTIO_MMIO 1
+ 
++/*
++ * LIBXL_HAVE_DEVICE_VIRTIO_SHM indicates that libxl_device_virtio has
++ * shm_size and shm_base.  On x86, an entry with transport "mmio" of a PVH
++ * guest asks for a shared memory window by setting shm_size, a multiple of
++ * 2MB.  libxl takes guest physical address space above all of the guest's
++ * RAM and iomem ranges, starting at a 1GB boundary and ending within the
++ * physical address width of the guest's CPUs, reserves it in the guest's
++ * memory map, sets shm_base to its address and gives both as "shm_base" and
++ * "shm_size" in the backend directory backend/virtio/<domid>/<devid>.  The
++ * guest needs HAP, and the default shadow_memkb grows by the p2m tables of
++ * the window.  A shm_size on any other entry, guest type or architecture,
++ * or without HAP, fails with ERROR_INVAL.
++ */
++#define LIBXL_HAVE_DEVICE_VIRTIO_SHM 1
++
+ /*
+  * LIBXL_HAVE_CONSOLE_ADD_XENSTORE indicates presence of the function
+  * libxl_console_add_xenstore() in libxl.
+diff --git a/tools/libs/light/libxl_create.c b/tools/libs/light/libxl_create.c
+index d66116ecce..4696712576 100644
+--- a/tools/libs/light/libxl_create.c
++++ b/tools/libs/light/libxl_create.c
+@@ -1143,6 +1143,30 @@ unsigned long libxl__get_required_paging_memory(unsigned long maxmem_kb,
+                 EXTRA_DEFAULT_PAGING_MEM_MB);
+ }
+ 
++/*
++ * Xen allocates the p2m tables of a virtio shared memory window from the
++ * guest's paging pool when the window is registered for memory lending.
++ * With tables of 512 entries, a window of S bytes at a 1GB boundary needs
++ * S / 2MB tables of 4KB entries, S / 1GB tables of 2MB entries and, as it
++ * can cross a 512GB boundary, S / 512GB + 1 tables of 1GB entries, each
++ * quotient rounded up: (S - 1) / N + 1.  Each table takes 4KB.
++ */
++static uint64_t virtio_shm_paging_memkb(const libxl_domain_config *d_config)
++{
++    uint64_t pages = 0;
++    int i;
++
++    for (i = 0; i < d_config->num_virtios; i++) {
++        uint64_t last = d_config->virtios[i].shm_size - 1;
++
++        if (d_config->virtios[i].shm_size)
++            pages += last / MB(2) + 1 + last / GB(1) + 1 +
++                     last / GB(512) + 1 + 1;
++    }
++
++    return pages * 4;
++}
++
+ static unsigned long libxl__get_required_iommu_memory(unsigned long maxmem_kb)
+ {
+     unsigned long iommu_pages = 0, mem_pages = maxmem_kb / 4;
+@@ -1324,7 +1348,8 @@ int libxl__domain_config_setdefault(libxl__gc *gc,
+             libxl__get_required_paging_memory(d_config->b_info.max_memkb,
+                                               d_config->b_info.max_vcpus,
+                                               d_config->c_info.type,
+-                                              hap);
++                                              hap) +
++            virtio_shm_paging_memkb(d_config);
+     }
+ 
+     /* No IOMMU reservation is needed if passthrough mode is not 'sync_pt' */
+diff --git a/tools/libs/light/libxl_types.idl b/tools/libs/light/libxl_types.idl
+index ba362dc43e..7ff300e7e1 100644
+--- a/tools/libs/light/libxl_types.idl
++++ b/tools/libs/light/libxl_types.idl
+@@ -791,7 +791,12 @@ libxl_device_virtio = Struct("device_virtio", [
+     # Note that virtio-mmio parameters (irq and base) are for internal
+     # use by libxl and can't be modified.
+     ("irq", uint32),
+-    ("base", uint64)
++    ("base", uint64),
++    # Size of a shared memory window for the device, a multiple of 2MB, or
++    # 0 for none.  Only x86 PVH guests with transport "mmio" support it.
++    # libxl places the window and sets shm_base to its address, like base.
++    ("shm_size", uint64),
++    ("shm_base", uint64)
+     ])
+ 
+ libxl_device_disk = Struct("device_disk", [
+diff --git a/tools/libs/light/libxl_virtio.c b/tools/libs/light/libxl_virtio.c
+index ce5e7da29a..f88dd565dc 100644
+--- a/tools/libs/light/libxl_virtio.c
++++ b/tools/libs/light/libxl_virtio.c
+@@ -75,26 +75,53 @@ static int libxl__device_virtio_update_devid(libxl__gc *gc, uint32_t domid,
+ 
+ /*
+  * On x86, only PVH guests have virtio-mmio devices, see virtio_fe_kind(), and
+- * they have no other kind of virtio device.
++ * they have no other kind of virtio device.  Only these devices can have a
++ * shared memory window, see libxl_x86.c; Arm has none.
+  */
+ int libxl__virtio_check_config(libxl__gc *gc, uint32_t domid,
+                                const libxl_domain_config *d_config)
+ {
+-#if defined(__i386__) || defined(__x86_64__)
+-    bool pvh = d_config->c_info.type == LIBXL_DOMAIN_TYPE_PVH;
++    const libxl_domain_create_info *c_info = &d_config->c_info;
+     int i;
+ 
+     for (i = 0; i < d_config->num_virtios; i++) {
+-        if (pvh != (d_config->virtios[i].transport ==
+-                    LIBXL_VIRTIO_TRANSPORT_MMIO)) {
++        const libxl_device_virtio *virtio = &d_config->virtios[i];
++        bool x86_pvh = false;
++
++#if defined(__i386__) || defined(__x86_64__)
++        x86_pvh = c_info->type == LIBXL_DOMAIN_TYPE_PVH;
++        if (x86_pvh != (virtio->transport == LIBXL_VIRTIO_TRANSPORT_MMIO)) {
+             LOGD(ERROR, domid,
+                  "virtio device %d: on x86, PVH guests need transport mmio, and other guests cannot have it",
+                  i);
+             return ERROR_INVAL;
+         }
+-    }
+ #endif
+ 
++        if (!virtio->shm_size)
++            continue;
++
++        if (!x86_pvh) {
++            LOGD(ERROR, domid,
++                 "virtio device %d: shm_size needs an x86 PVH guest", i);
++            return ERROR_INVAL;
++        }
++        if (virtio->shm_size % MB(2)) {
++            LOGD(ERROR, domid,
++                 "virtio device %d: shm_size %#"PRIx64" is not a multiple of 2MB",
++                 i, virtio->shm_size);
++            return ERROR_INVAL;
++        }
++        /*
++         * The width check of libxl_x86.c relies on Xen limiting leaf
++         * 0x80000008 to what HAP supports, and memory lending needs HAP.
++         */
++        if (!libxl_defbool_val(c_info->hap)) {
++            LOGD(ERROR, domid, "virtio device %d: shm_size needs HAP", i);
++            return ERROR_INVAL;
++        }
++    }
++
+     return 0;
+ }
+ 
+@@ -173,6 +200,13 @@ static int libxl__set_xenstore_virtio(libxl__gc *gc, uint32_t domid,
+     if (virtio_fe_kind(gc, domid, virtio) == LIBXL__DEVICE_KIND_VIRTIO_MMIO)
+         flexarray_append_pair(back, "size",
+                               GCSPRINTF("%#lx", VIRTIO_MMIO_PVH_SIZE));
++    if (virtio->shm_size &&
++        virtio_fe_kind(gc, domid, virtio) == LIBXL__DEVICE_KIND_VIRTIO_MMIO) {
++        flexarray_append_pair(back, "shm_base",
++                              GCSPRINTF("%#"PRIx64, virtio->shm_base));
++        flexarray_append_pair(back, "shm_size",
++                              GCSPRINTF("%#"PRIx64, virtio->shm_size));
++    }
+     flexarray_append_pair(back, "type", GCSPRINTF("%s", virtio->type));
+     flexarray_append_pair(back, "transport", GCSPRINTF("%s", transport));
+     flexarray_append_pair(back, "grant_usage",
+@@ -216,6 +250,24 @@ static int libxl__virtio_from_xenstore(libxl__gc *gc, const char *libxl_path,
+         virtio->base = strtoull(tmp, NULL, 0);
+     }
+ 
++    tmp = NULL;
++    rc = libxl__xs_read_checked(gc, XBT_NULL,
++                                GCSPRINTF("%s/shm_base", libxl_path), &tmp);
++    if (rc) goto out;
++
++    if (tmp) {
++        virtio->shm_base = strtoull(tmp, NULL, 0);
++    }
++
++    tmp = NULL;
++    rc = libxl__xs_read_checked(gc, XBT_NULL,
++                                GCSPRINTF("%s/shm_size", libxl_path), &tmp);
++    if (rc) goto out;
++
++    if (tmp) {
++        virtio->shm_size = strtoull(tmp, NULL, 0);
++    }
++
+     tmp = NULL;
+     rc = libxl__xs_read_checked(gc, XBT_NULL,
+ 				GCSPRINTF("%s/transport", libxl_path), &tmp);
+@@ -264,6 +316,7 @@ static void libxl__update_config_virtio(libxl__gc *gc,
+ {
+     dst->devid = src->devid;
+     dst->base = src->base;
++    dst->shm_base = src->shm_base;
+ }
+ 
+ /*
+diff --git a/tools/libs/light/libxl_x86.c b/tools/libs/light/libxl_x86.c
+index 89d3ab3b0a..d51ce3d25e 100644
+--- a/tools/libs/light/libxl_x86.c
++++ b/tools/libs/light/libxl_x86.c
+@@ -654,8 +654,8 @@ int libxl__arch_domain_map_irq(libxl__gc *gc, uint32_t domid, int irq)
+ 
+ /*
+  * The guest's iomem ranges are not in its memory map, so the virtio-mmio
+- * devices of a PVH guest avoid them separately.  Refuse a range that ends
+- * beyond the 64-bit address space.
++ * pages and shared memory windows of a PVH guest avoid them separately.
++ * Refuse a range that ends beyond the 64-bit address space.
+  */
+ static int pvh_check_iomem(libxl__gc *gc, uint32_t domid,
+                            const libxl_domain_build_info *info)
+@@ -733,6 +733,104 @@ static int pvh_virtio_mmio_base(libxl__gc *gc, uint32_t domid,
+     return ERROR_INVAL;
+ }
+ 
++/*
++ * The physical address width of the guest's CPUs, from leaf 0x80000008 of its
++ * CPUID policy, which Xen limits to what the guest's paging mode supports.
++ * Without that leaf the guest assumes 36 bits if it has PAE or PSE36, and 32
++ * bits otherwise.
++ */
++static int pvh_guest_paddr_bits(libxl__gc *gc, uint32_t domid,
++                                unsigned int *bits)
++{
++    xc_cpu_policy_t *policy = xc_cpu_policy_init();
++    xen_cpuid_leaf_t *leaves;
++    uint32_t nr_leaves, nr_msrs, i;
++    int rc = ERROR_FAIL;
++
++    if (!policy ||
++        xc_cpu_policy_get_size(CTX->xch, &nr_leaves, &nr_msrs) ||
++        xc_cpu_policy_get_domain(CTX->xch, domid, policy)) {
++        LOGED(ERROR, domid, "Failed to get the CPU policy of the guest");
++        goto out;
++    }
++
++    leaves = libxl__calloc(gc, nr_leaves, sizeof(*leaves));
++    if (xc_cpu_policy_serialise(CTX->xch, policy, leaves, &nr_leaves,
++                                NULL, NULL)) {
++        LOGED(ERROR, domid, "Failed to read the CPU policy of the guest");
++        goto out;
++    }
++
++    *bits = 32;
++    for (i = 0; i < nr_leaves; i++)
++        /* PAE and PSE36: bits 6 and 17 of EDX of leaf 1 */
++        if (leaves[i].leaf == 1 && (leaves[i].d & ((1u << 6) | (1u << 17))))
++            *bits = 36;
++    for (i = 0; i < nr_leaves; i++)
++        if (leaves[i].leaf == 0x80000008)
++            *bits = leaves[i].a & 0xff;
++    rc = 0;
++
++out:
++    xc_cpu_policy_destroy(policy);
++    return rc;
++}
++
++/*
++ * Place the shared memory window of a virtio-mmio device of a PVH guest at the
++ * lowest 1GB boundary at or above 4GB, above every entry of the memory map so
++ * far, which includes high memory and earlier windows, and above every iomem
++ * range of the guest.  Guest RAM, up to maxmem, stays where it is.  The window
++ * must end within the physical address width of the guest's CPUs.
++ */
++static int pvh_virtio_shm_base(libxl__gc *gc, uint32_t domid,
++                               const libxl_domain_build_info *info,
++                               const struct e820entry *e820,
++                               unsigned int nr, uint64_t size, uint64_t *base)
++{
++    uint64_t addr = GB(4);
++    unsigned int i, paddr_bits;
++    int rc;
++
++    for (i = 0; i < nr; i++)
++        addr = max(addr, e820[i].addr + e820[i].size);
++
++    /* pvh_check_iomem() has checked that these ends fit in 64 bits. */
++    for (i = 0; i < info->num_iomem; i++)
++        addr = max(addr, (info->iomem[i].gfn + info->iomem[i].number)
++                         << XC_PAGE_SHIFT);
++
++    /* Above the last 1GB boundary, rounding up would wrap to 0. */
++    if (addr > ~(GB(1) - 1)) {
++        LOGD(ERROR, domid,
++             "No room for a virtio shm window above %#"PRIx64, addr);
++        return ERROR_INVAL;
++    }
++    addr = (addr + GB(1) - 1) & ~(GB(1) - 1);
++
++    /* End below the last 1GB boundary, so that no address can wrap. */
++    if (size > ~(GB(1) - 1) - addr) {
++        LOGD(ERROR, domid,
++             "No room for a virtio shm window of %#"PRIx64" bytes", size);
++        return ERROR_INVAL;
++    }
++
++    /* And within the guest's physical address space. */
++    rc = pvh_guest_paddr_bits(gc, domid, &paddr_bits);
++    if (rc)
++        return rc;
++    if (paddr_bits < 64 && addr + size > ((uint64_t)1 << paddr_bits)) {
++        LOGD(ERROR, domid,
++             "No room for a virtio shm window of %#"PRIx64" bytes at %#"PRIx64
++             " in the guest's %u-bit physical address space",
++             size, addr, paddr_bits);
++        return ERROR_INVAL;
++    }
++
++    *base = addr;
++    return 0;
++}
++
+ /*
+  * Here we're just trying to set these kinds of e820 mappings:
+  *
+@@ -786,6 +884,15 @@ static int domain_construct_memmap(libxl__gc *gc,
+     if (highmem_size)
+         e820_entries++;
+ 
++    /*
++     * And a RESERVED shared memory window for each virtio device asking for
++     * one.  libxl__virtio_check_config() allows that only for PVH guests and
++     * transport mmio.
++     */
++    for (i = 0; i < d_config->num_virtios; i++)
++        if (d_config->virtios[i].shm_size)
++            e820_entries++;
++
+     for (i = 0; i < MAX_ACPI_MODULES; i++)
+         if (dom->acpi_modules[i].length)
+             e820_entries++;
+@@ -864,6 +971,25 @@ static int domain_construct_memmap(libxl__gc *gc,
+         e820[nr].addr = ((uint64_t)1 << 32);
+         e820[nr].size = highmem_size;
+         e820[nr].type = E820_RAM;
++        nr++;
++    }
++
++    /* Shared memory windows of virtio devices, above all of the above */
++    for (i = 0; i < d_config->num_virtios; i++) {
++        libxl_device_virtio *virtio = &d_config->virtios[i];
++
++        if (!virtio->shm_size)
++            continue;
++
++        rc = pvh_virtio_shm_base(gc, domid, &d_config->b_info, e820, nr,
++                                 virtio->shm_size, &virtio->shm_base);
++        if (rc)
++            goto out;
++
++        e820[nr].addr = virtio->shm_base;
++        e820[nr].size = virtio->shm_size;
++        e820[nr].type = E820_RESERVED;
++        nr++;
+     }
+ 
+     if (xc_domain_set_memory_map(CTX->xch, domid, e820, e820_entries) != 0) {
+diff --git a/tools/xl/xl_parse.c b/tools/xl/xl_parse.c
+index 9018efa117..f4e181f879 100644
+--- a/tools/xl/xl_parse.c
++++ b/tools/xl/xl_parse.c
+@@ -1219,6 +1219,24 @@ static int parse_virtio_config(libxl_device_virtio *virtio, char *token)
+         if (rc) return rc;
+     } else if (MATCH_OPTION("grant_usage", token, oparg)) {
+         libxl_defbool_set(&virtio->grant_usage, strtoul(oparg, NULL, 0));
++    } else if (MATCH_OPTION("shm_size", token, oparg)) {
++        /* Decimal bytes, optionally with a binary unit: K, M or G */
++        unsigned int shift = 0;
++        char *end;
++
++        errno = 0;
++        virtio->shm_size = strtoull(oparg, &end, 10);
++        switch (*end) {
++        case 'K': shift = 10; end++; break;
++        case 'M': shift = 20; end++; break;
++        case 'G': shift = 30; end++; break;
++        }
++        if (!isdigit((unsigned char)*oparg) || errno || *end ||
++            virtio->shm_size > UINT64_MAX >> shift) {
++            fprintf(stderr, "Invalid shm_size \"%s\" in virtio spec\n", oparg);
++            return -1;
++        }
++        virtio->shm_size <<= shift;
+     } else {
+         fprintf(stderr, "Unknown string \"%s\" in virtio spec\n", token);
+         return -1;
+-- 
+2.47.3
+

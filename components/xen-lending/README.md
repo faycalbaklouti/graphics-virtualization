@@ -124,6 +124,52 @@ Open risks, from the handoff (round 3 (`receipt.tar.xz: HANDOFF.md`, section "No
 - `CONFIG_TRACEBUFFER`: the lending trace points (patch 0008) need it. Upstream's default turns it on, and so do this series' harness builds and the lab's R4.3 Xen packages (the R4.3 packaging lane's handoff; they are published with the R4.3 packages). Qubes' R4.3 Xen configuration leaves it off. On the bare-metal candidate, built with Qubes' configuration, `xentrace` failed with `ENOSYS`, so every Xen-trace check of the S05-S10 dry run failed ([diag5](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE). The lending code itself does not depend on it.
 - `CONFIG_MEM_LENDING` defaults to `y` in this lab; upstream will likely want `n` or `EXPERT`. FLASK policies without `hvm:lend` deny lending (round 1).
 
+## R4.3 backport
+
+The lab's Qubes R4.3 Xen packages carry this series as a backport to Qubes' Xen 4.19.6: [`patches/qubes-vmm-xen-r4.3/`](patches/qubes-vmm-xen-r4.3/), 12 patches named for their spec entries in qubes-vmm-xen (`Patch1300`-`Patch1308` and `Patch1310`-`Patch1312`), with [`SHA256SUMS`](patches/qubes-vmm-xen-r4.3/SHA256SUMS). The r43-xen lane made them in its round 2. Its handoff is `receipt.tar.xz: r43/HANDOFF.md`.
+
+**Base.** qubes-vmm-xen tag `v4.19.6-7` (`9a0e6ec386ae`), the stock R4.3 package. Its `%prep` applies Qubes' 80 patches to Xen's tag `RELEASE-4.19.6` (`54ee7c511ae7`). The 12 patches follow Qubes' `Patch1202` in the spec, so rpmbuild applies them last.
+
+**How it differs from round 3, and why.** Where Xen 4.19.6 differs from staging, the patches differ from round 3. Each change is named in its commit message and in the lane's handoff (sections "Adaptations" and "How the round-3 delta was ported").
+
+- `1300` and `1305` are round 3's `0001` and `0006` unchanged. `1302` differs only in 4.19's context lines.
+- `1301`: 4.19 has no list of XSM hooks to extend, so the hook is an explicit `struct xsm_ops` field with an inline wrapper, a `cf_check` dummy, and entries in the dummy and FLASK ops tables.
+- `1303`: `MEM_LENDING` moves to 4.19's `arch/x86/Kconfig`, and `mem_lending.c` includes `asm/mem_paging.h`, where 4.19 keeps `mem_paging_enabled()`.
+- `1306`: staging's `domain_shutting_down()` does not exist in 4.19, so the fault path reads `is_shutting_down`, which 4.19 sets and clears at the same points. The `CHANGELOG.md` entry is left out.
+- `1304` and `1307` still carry round 1's first fix for the NPT flush, an explicit flush and its trace point. `1308` replaces it, so the commits in between were not built one by one.
+- `1308` is new. Xen 4.19's NPT page tables flush the TLB each time a present entry is replaced, while staging defers the flush. Without a change, a revoke issued up to 257 flushes per 256-frame chunk. `1308` gives NPT staging's `tlb_flush` hook and defers only the revoke's own clears of lent entries, to one flush per chunk. That flush runs with the p2m lock held and before any reference is put, the XSA-535 order. Every other NPT change still flushes at once. In the final tree, `mem_lending.c` differs from round 3 in 3 lines: the include above and the two lines that mark a revoke in progress.
+- `1310`-`1312` are the libxl series of [`xen-pvh-layout/staging/`](../xen-pvh-layout/staging/), unchanged.
+
+| Check | Result | Evidence |
+|---|---|---|
+| The port against round 3 | `git range-diff` shows `=` for `1300`, `1305` and the three libxl patches; 35 files have round 3's changed lines exactly, and the other 13 differ only by the changes above | `receipt.tar.xz: r43/HANDOFF.md`, section "Verifications" |
+| Builds | all 6 hypervisor configurations, Qubes' own among them, with lending on and off: exit 0, no new warning against stock 4.19.6-7 | the same |
+| Harness: the real hypervisor objects among test doubles, in a KVM guest, not a Xen boot | 700 checks with debug=y, 662 with debug=n and 703 with the full config, 0 failing; 1 TLB flush per revoke chunk on NPT and on EPT, where round 1's objects gave 2, 3 and 257 | the same |
+| Lending compiled out | every request a stock device model can make gets stock 4.19.6-7's result: 332 checks identical | the same, section "Lending compiled out" |
+| Mutants | 20 mutants in two seeds: 39 of 40 runs killed by a named check, none by a crash; the 40th is equivalent, its `ASSERT` compiled out | the same |
+| Package | rpmbuild's log names each of the 12 files, and the package's patch files equal the export (`cmp`) | [`evidence/r43/package-contents-check.txt`](evidence/r43/package-contents-check.txt) |
+| Applies to its base (this publication) | the stock `%prep` tree, rebuilt from public sources, takes all 12 with `patch -p1 --fuzz=0`, and `git am` gives the same tree; a `1303` with one changed context line is refused | [`evidence/r43/apply-xen.txt`](evidence/r43/apply-xen.txt) |
+| The shipped files (this publication) | the 320 xen-debugsource files that exist in the tree, and xen-devel's lending headers, equal the base plus the 12 patches; against the base alone, 8 of those files and the headers differ | the same |
+
+**Reviews.** Both ran on the direct Gemini route (`google/gemini-4-carbon`). `receipt.tar.xz: r43/review-ledger-excerpt.md` has the ledger's rows.
+
+| Round | Task | Scope | Verdict | Findings | Outcome |
+|---|---|---|---|---|---|
+| R1, lane | `st_01a25add` | round 1 of the backport (`958abd9395cb`) and its 4.19 changes | no BLOCKER or MAJOR | 2 MINOR, both pre-existing and reached by lending paths: stock 4.19.6-7's `ioreq_server_init()` keeps the emulator's domain reference when a rangeset allocation fails; Qubes patch 1200's `XENMEM_get_mfn_from_pfn` keeps the p2m lock on a GFN without a frame | follow-ups for upstream and Qubes, in the lane's handoff; reviewed again after the round-3 delta |
+| R2 | `st_01a25b78` | round 2 (`6044524eb5`), with `1308` | ACCEPT | 1 MINOR: round 3's documented behaviour, carried as it is (`-ESRCH` for a gone server ID on a dying domain with lending history; see [Documented behaviour and open risks](#documented-behaviour-and-open-risks)) | final for the virtgpulab2 build |
+| Fable | - | - | incomplete | the Fable review of this subject was stopped by a provider safeguard; not relaunched, not reworded; none was launched for the backport | - |
+
+**The shipped package.** Update r8 of the lab packages (bundle `virtgpu-lab-inputs-r8-20261210T134002Z.tar`, SHA-256 `efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115`) ships `xen-hypervisor-2001:4.19.6-7.virtgpulab3.fc41`, Xen build ID `70f66f72714ccc0eee18e502dd4445450da07ba3`. It is the reviewed R2 series, rebuilt with one lab change, `CONFIG_TRACEBUFFER=y` (see the limits below). The rebuild kept qubes-vmm-xen's base `33b319846be1` and the backport head `6044524eb54b` of round 2, which was built as virtgpulab2 with build ID `9162e7093139c5d784228022ffe2928ccb5edcc4`; the orchestrator's record of the rebuild is quoted at the top of [`evidence/r43/virtgpulab2-vs-virtgpulab3.txt`](evidence/r43/virtgpulab2-vs-virtgpulab3.txt). The two signed bundles agree with it:
+
+- The shipped hypervisor's config differs in one setting: virtgpulab3 has `CONFIG_TRACEBUFFER=y`, which virtgpulab2 and Qubes' own config at `v4.19.6-7` leave unset.
+- The debug hypervisor's config is the same in both builds and has `CONFIG_MEM_LENDING=y`. Its code is the same in all 4672 functions, and its data differs only in the 13 bytes of the build date and time.
+- libxenlight, libxenctrl and libxenguest differ only in their build ID and debug-link sections, and all 340 files of xen-debugsource are the same.
+- virtgpulab2's hypervisor, its symbol file and libxenlight equal the lane's records.
+
+**Provenance.** The 12 files are the lane's export, byte for byte. Each SHA-256 equals the lane's handoff table and its `series-sha256.txt`, and the lane's package check found the package's patch files equal to the export ([`evidence/r43/package-contents-check.txt`](evidence/r43/package-contents-check.txt)). A copy with one changed byte fails the same comparison ([`evidence/r43/provenance-xen.txt`](evidence/r43/provenance-xen.txt)).
+
+**What this does not show.** The lane's checks run the real hypervisor objects among test doubles, as a process and in a KVM guest; none of them boots these packages on Qubes. S07's timing (a 1 GiB sweep within 5 s) is not measured: the lane counts flushes, it does not time them. `1308` is code that upstream does not have, and only the lane's checks and the R2 review have seen it. The shipped hypervisor has one lab deviation from Qubes' configuration: `CONFIG_TRACEBUFFER=y`, which the acceptance harness's xentrace checks (S05-S10) need. Qubes' R4.3 config leaves it unset, and the lending code does not need it.
+
 ## S10: a domU lender, and domain ID reuse
 
 S10 is the acceptance case for lender death and domain ID reuse. On Qubes the lender is the GPU frontend in dom0, which cannot die alone, so S10's lender-death part uses a throwaway PVH qube as the lender. These notes come from the s10-lender lane (`receipt.tar.xz: s10-lender/HANDOFF.md`) and its nested runs. The plan that applies them to S10 (its amendments A34 and A35) is not published. Nothing here is acceptance evidence for S10.
@@ -212,6 +258,7 @@ Then `bash build.sh "$B" - final-y` in `receipt.tar.xz: harness/` builds the har
 - [`evidence/`](evidence/) and `receipt.tar.xz: evidence/`: the lane's round-3 records at the lane's own paths, so each of the handoff's `evidence/...` paths resolves in one of the two: `r3/` (harness logs of the final head and of the failing controls, mutant tables, status files), `layout-r3/`, `build/` (warning lists, status files, per-commit builds), `trace/trace-decode.log`, `tools/tools-lending.log` and `series-apply.log`; `art-SHA256SUMS-and-build-ids.txt` is the lane's `art/SHA256SUMS-and-build-ids.txt`. Only records that the results cite stay in `evidence/`; the larger ones, such as the full harness logs, are in the receipt. The orchestrator's check is in `receipt.tar.xz: evidence/orchestrator/`.
 - Made by the publication pass: [`evidence/harness-check-counts.txt`](evidence/harness-check-counts.txt) and `receipt.tar.xz: evidence/reviews/review-ledger-excerpt.md`.
 - [`patches/qubes-vmm-xen/`](patches/qubes-vmm-xen/): the proposed fix for Qubes Xen patch 1011 (outside the GPU path). [`evidence/s10-lender/`](evidence/s10-lender/): the s10-lender lane's records that the sections on S10 and on patch 1011 cite, at the lane's paths, with two marked excerpts of serial logs, the review copy and `source-pins.txt` (made by the publication pass); the lane's other records are in `receipt.tar.xz: s10-lender/`.
+- [`patches/qubes-vmm-xen-r4.3/`](patches/qubes-vmm-xen-r4.3/) and [`evidence/r43/`](evidence/r43/): the R4.3 backport and the records that its section cites. `receipt.tar.xz: r43/HANDOFF.md`: the r43-xen lane's handoff; the receipt's `r43/` also has the ledger rows of its reviews and this publication's scripts with their full output.
 - Left out: the lane's `evidence/layout/`, which another lane's rerun overwrote (its `CORRECTION.txt` says so); round 3's layout result is [`evidence/layout-r3/`](evidence/layout-r3/).
 - Also left out: the per-mutant diffs and logs, the full build logs, the nested timing runs and every binary. [`SHA256SUMS`](SHA256SUMS) lists every file here except this README, and `receipt.SHA256SUMS` every member of the receipt.
 
@@ -224,12 +271,16 @@ Then `bash build.sh "$B" - final-y` in `receipt.tar.xz: harness/` builds the har
 | Round 2 | `6f214c921f09e14b8f42fd46215a6937b4def263` (branch `lending-r2`, not published) |
 | Patch SHA-256 | [`patches/series-sha256.txt`](patches/series-sha256.txt) |
 | Patch 1011 fix (proposed) | qubes-vmm-xen tag `v4.19.6-7` = `9a0e6ec386ae5e0960a63c665147bf8c67abe0b7` (https://github.com/QubesOS/qubes-vmm-xen, read 2026-12-10); fix `57a350a867572f3f775fae1041598ed1d30b1031` in the s10-lender lane's clone, not pushed ([`evidence/s10-lender/source-pins.txt`](evidence/s10-lender/source-pins.txt)) |
+| R4.3 backport | qubes-vmm-xen tag `v4.19.6-7` = `9a0e6ec386ae5e0960a63c665147bf8c67abe0b7` (https://github.com/QubesOS/qubes-vmm-xen) and Xen tag `RELEASE-4.19.6` = `54ee7c511ae7f5cac195cce271564a1a339ae99a` (https://xenbits.xenproject.org/git-http/xen.git), read 2026-12-10; the lane's base `cc6c7ba24b54d65f8bd3bec23cbd68d953694343`, its head `6044524eb54b78c99b57702a3ee22f675b8f8f97` and qubes-vmm-xen commit `33b319846be14a5eeb9a2bc484091a9c47e1bf0e`, on the build host, not pushed |
+| R4.3 patch SHA-256 | [`patches/qubes-vmm-xen-r4.3/SHA256SUMS`](patches/qubes-vmm-xen-r4.3/SHA256SUMS) |
 
 ## Receipt
 
 [`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the lane's handoff (`HANDOFF.md`); the harness sources (`harness/`); the full harness logs; the review and the orchestrator's check; and the other records of the build, layout and round-3 runs, each at its lane path. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
 
 The s10-lender lane's records are under `s10-lender/`: its `HANDOFF.md`, the lab scripts, the full serial logs and the runs that the sections above do not cite. `s10-lender/NOT-IN-RECEIPT.txt` lists the files published outside the receipt and names the lane's two helper binaries by SHA-256.
+
+The R4.3 backport's records are under `r43/`: the r43-xen lane's handoff as a marked copy (`HANDOFF.md`), the ledger rows of its two reviews (`review-ledger-excerpt.md`), and this publication's scripts with their full output (`tools/`, `pkgcheck9.out`).
 
 ```sh
 sha256sum -c SHA256SUMS
