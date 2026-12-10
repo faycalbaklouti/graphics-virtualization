@@ -24,7 +24,7 @@ graphics-virtualization/
 | What is still missing for a working GPU in a qube | `docs/xen-integration.md` | what worked in the private Xen lab and how it was assisted, what is still missing, dom0 warnings |
 | Change, rebuild or re-verify a patch or the guest kernel | `components/` | `components/AGENTS.md` |
 | Run or add a harness | `qa/` | `qa/AGENTS.md` |
-| Cite a result | `evidence/*.txt`, `components/*/evidence/`, `components/*/*.log`, `qa/kvm/evidence/<RUN_ID>/`, `qa/xen-native/evidence/<RUN_ID>/`, `evidence/bare-metal-diagnostics-20261210/` (DIAGNOSTIC, NOT EVIDENCE) | quote the file's own scope lines |
+| Cite a result | `evidence/*.txt`, `components/*/evidence/`, `components/*/*.log`, `qa/kvm/evidence/<RUN_ID>/`, `qa/xen-native/evidence/<RUN_ID>/`, `qa/lend-qa/evidence/<RUN_ID>/`, `evidence/bare-metal-diagnostics-20261210/` (DIAGNOSTIC, NOT EVIDENCE) | quote the file's own scope lines |
 | Raw logs behind a result | `components/*/receipt.tar.xz`, `components/pvh-config/iso-release-logs.tar.xz`, `evidence/*.tar.xz` | binary archives; component receipts are optional for review |
 
 ## CODE MAP
