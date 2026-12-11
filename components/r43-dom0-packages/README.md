@@ -11,7 +11,7 @@
 
 [`builder/README.md`](builder/README.md) explains the build: qubes-builderv2's own scripts check the tags and sources, render the specs and sign, while `rpmbuild` runs in a capped Fedora 41 container without network instead of builderv2's privileged executor. Every package gets `--define 'dist .virtgpulab0.fc41'`, so `xen-hypervisor-2001:4.19.6-7.fc41` becomes `...-4.19.6-7.virtgpulab0.fc41` and `uname -r` of the kernel becomes `7.3.7-1.qubes.virtgpulab0.fc41.x86_64`. [`HOWTO-INSTALL.md`](HOWTO-INSTALL.md) has the dom0 steps: copy the repository to the UpdateVM, check and import the key, add [`virtgpu-lab.repo`](virtgpu-lab.repo), then `sudo qubes-dom0-update --disablerepo='*' --enablerepo=virtgpu-lab --action=upgrade`.
 
-**The lab key.** [`RPM-GPG-KEY-virtgpu-lab`](RPM-GPG-KEY-virtgpu-lab) (SHA-256 `eddf45fb1e0bb55cd54830248cf4cb7c75efe97e5d84f41607aa55154067b722`), "Qubes virtio-GPU lab packages <lab@invalid>", RSA 4096, sign-only, fingerprint `483A 4C3E 8D82 CED2 BA2A  33DD E3CA CA4E 34FC B02F` ([`.fingerprint`](RPM-GPG-KEY-virtgpu-lab.fingerprint)). It has no passphrase, by design: any process of the build host's user can sign with it. The private key stays on the build host. Never install this key in a dom0 outside the lab.
+**The lab keys.** The lab packages of updates r7 and r8 are signed with the first lab key, [`RPM-GPG-KEY-virtgpu-lab`](RPM-GPG-KEY-virtgpu-lab) (SHA-256 `eddf45fb1e0bb55cd54830248cf4cb7c75efe97e5d84f41607aa55154067b722`), "Qubes virtio-GPU lab packages <lab@invalid>", RSA 4096, sign-only, fingerprint `483A 4C3E 8D82 CED2 BA2A  33DD E3CA CA4E 34FC B02F` ([`.fingerprint`](RPM-GPG-KEY-virtgpu-lab.fingerprint)). Its private part was lost with the first AMD build host, so it signs nothing after r8. The lab packages of update r9 are signed with a new lab key with the same parameters, fingerprint `7406 F760 8848 0BD9 E8FA  7D24 BFE7 78D7 F452 0614`. Its public key is published here: [`evidence/r9/RPM-GPG-KEY-virtgpu-lab`](evidence/r9/RPM-GPG-KEY-virtgpu-lab) (SHA-256 `9d4c66b817cd893a87d03a586e543f6c834661437f9800180a8bbc9b17e3f9ab`, [`.fingerprint`](evidence/r9/RPM-GPG-KEY-virtgpu-lab.fingerprint)). r9's lab packages do not verify with the first key. [`HOWTO-INSTALL.md`](HOWTO-INSTALL.md) checks the first key's fingerprint in step 3. [Update r9](evidence/r9/update-r9.md#dom0-only-install-from-r8) lists the dom0 update from r8 to r9 with the new fingerprint; its step numbers refer to r9's own install guide, which is not published here. Neither key has a passphrase, by design: any process of the build host's user can sign with it. The r9 private key stays on its build host. Never install either key in a dom0 outside the lab.
 
 <!-- lending-changes:begin -->
 ## Lending changes in these packages
@@ -44,6 +44,19 @@ Each check writes its command, full output and exit status, and passes only if i
 | The dom0 scripts used come from the signed ISO packages; the HOWTO's key check | 6 of 6 files identical; OK for the lab key, MISMATCH for the R4.3 key and for a two-key file | [`evidence/dom0-scripts.txt`](evidence/dom0-scripts.txt) |
 
 The first verification run had three defects in the check scripts, not in the repository; it is kept with its `NOTE.txt` in [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) (`receipt/check-run1/`), together with the smaller build logs. The three large rpmbuild logs stay on the build host: libvirt `891d17e401cf9bf7107e325ad7944033dd590337ff624b34747ee3be35171286`, xen `d90de6f75473877d27df7784f5cde52a4163973ee15589c88671de42587afcaa`, kernel `7ff2ea33ec5f6489a7eac726e8b0f6be372aa034ee67455d66bdbc22422a2a0b` (SHA-256). The 77 RPM hashes and the build IDs of the main binaries are in [`evidence/artifacts.txt`](evidence/artifacts.txt); no RPM is published here.
+
+<!-- r43-updates:begin -->
+## Updates r8 and r9: the lending packages
+
+Updates r8 and r9 carry the lending patches. The R4.3 packaging lane built update r8. Update r9 adds core-admin `0003`; another lane built it on the second build host, because the first AMD build host had become unreachable. Their handoff sections are copied as written, with host aliases replaced: [update r8](evidence/r8/update-r8.md) and [update r9](evidence/r9/update-r9.md). [`r8-r9-SOURCES.txt`](evidence/r8-r9-SOURCES.txt) names the source and SHA-256 of every copied file.
+
+| Update | Bundle | SHA-256 | Records here |
+|---|---|---|---|
+| r8 | `virtgpu-lab-inputs-r8-20261210T134002Z.tar` | `efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115` | none |
+| r9 | `virtgpu-lab-inputs-r9-20261211T045639Z.tar` | `812c670d235cfbaa514f5146cf2dbc18bd4a49a2d0749fe33f14855f4b669a29` | [`RPM-GPG-KEY-virtgpu-lab`](evidence/r9/RPM-GPG-KEY-virtgpu-lab), [`RPM-GPG-KEY-virtgpu-lab.fingerprint`](evidence/r9/RPM-GPG-KEY-virtgpu-lab.fingerprint) |
+
+What these records do not show: they come from the build host's containers and checks, as each section says. Whether the packages install and run on the bare-metal candidate is S01's evidence ([lend-qa](../../qa/lend-qa/README.md)). No RPM is published here.
+<!-- r43-updates:end -->
 
 ## What this does not show
 

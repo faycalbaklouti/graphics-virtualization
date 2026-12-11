@@ -60,6 +60,19 @@ Every evidence file carries its command line and exit status; [`evidence/checks-
 
 The first run of the checks had harness defects: `diff` and `cmp` are missing from fresh Fedora images, which made one predicate vacuous, and two template predicates were wrong. That run is kept unedited, with its reasons, in [`evidence/receipt.tar.xz`](evidence/receipt.tar.xz) (`receipt/run1-superseded/`), next to the lane's handoff.
 
+<!-- r43-updates:begin -->
+## Updates r8 and r9: the lending packages
+
+Updates r8 and r9 carry the lending patches (see [r43-dom0-packages](../r43-dom0-packages/README.md#updates-r8-and-r9-the-lending-packages) for the dom0 side). The R4.3 packaging lane built update r8. Update r9 adds core-admin `0003`; another lane built it on the second build host, because the first AMD build host had become unreachable. Their handoff sections are copied as written, with host aliases replaced: [update r8](../r43-dom0-packages/evidence/r8/update-r8.md) and [update r9](../r43-dom0-packages/evidence/r9/update-r9.md). [`r8-r9-SOURCES.txt`](../r43-dom0-packages/evidence/r8-r9-SOURCES.txt) names the source and SHA-256 of every copied file.
+
+| Update | Bundle | SHA-256 | Records here |
+|---|---|---|---|
+| r8 | `virtgpu-lab-inputs-r8-20261210T134002Z.tar` | `efcf2b0e9ca7146f650e9ab73bfa8c81b664f103d42a9c77702593dcc4b8f115` | none |
+| r9 | `virtgpu-lab-inputs-r9-20261211T045639Z.tar` | `812c670d235cfbaa514f5146cf2dbc18bd4a49a2d0749fe33f14855f4b669a29` | none |
+
+What these records do not show: they come from the build host's containers and checks, as each section says. Whether the packages install and run on the bare-metal candidate is S01's evidence ([lend-qa](../../qa/lend-qa/README.md)). No RPM is published here.
+<!-- r43-updates:end -->
+
 ## What this does not show
 
 - No dom0, UpdateVM or template run, and no boot of the kernel; RADV over virtio did not run.
