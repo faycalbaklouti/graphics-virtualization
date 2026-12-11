@@ -55,7 +55,7 @@ md_members=$(awk '/^md/ {for (i=5;i<=NF;i++) {sub(/\[.*/,"",$i); printf "%s ", $
 md_disks=$(for m in $md_members; do lsblk -nsrpo NAME,TYPE "/dev/$m" | awk '$2=="disk"{print $1}'; done | sort -u | tr '\n' ' ')
 for d in $md_disks; do [ "$d" = "$dev" ] && fail "an md array has a member on the target"; done
 
-other=$(for b in /sys/block/nvme*n*; do n=${b##*/}; [ "$n" != "$name" ] && echo "/dev/$n"; done | tr '\n' ' ')
+other=$(for b in /sys/block/nvme*n*; do n=${b##*/}; if [ "$n" != "$name" ]; then echo "/dev/$n"; fi; done | tr '\n' ' ')
 lbs=$(cat /sys/block/"$name"/queue/logical_block_size)
 pbs=$(cat /sys/block/"$name"/queue/physical_block_size)
 size=$(( $(cat /sys/block/"$name"/size) * 512 ))
