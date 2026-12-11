@@ -135,6 +135,8 @@ Each round fixed the findings of the review before it. Round 7 instead did two i
 
 The older review copies are in the receipt under `evidence/reviews/`.
 
+PF-2, a fix for how the frontend leaves its devices when it exits, is not published yet. Its round 1, reviewed by Gemini (`google/gemini-4-carbon`) over the direct route, was a REJECT with 5 findings. 2 BLOCKER: devices the frontend forgot before XenStore reached Closed could stay open at exit, and the exit path could close devices that another frontend or the toolstack still owned. 2 MAJOR: it unplugged the devices of a guest whose serving thread had already gone, and a lock that panics when poisoned could stop the cleanup. 1 MINOR: it moved to Closing and to Closed in two separate XenStore transactions. A second round is in progress; the patch and its full review record follow an ACCEPT. Fable: incomplete (not launched; stopped by a provider safeguard on this subject).
+
 ## Known issues
 
 These are open in the final heads. They are for the next version.

@@ -27,6 +27,10 @@ On 2026-12-11 two crates that the frontend builds against moved. vhost now lives
 - The vhost workspace's own tests need rustc 1.93.1, so they ran in the official rust 1.93.1 image. Everything a package builds was checked with Fedora 41's rustc 1.91.1.
 - The domctl version finding comes from reading the source (Xen 4.19.6's `domctl.h`, rust-vmm-xen's feature chain and the frontend's `get_dom_size()`) and from the build's feature tree. It was not observed live.
 
+## Reviews
+
+No review has run on these rebased series yet.
+
 ## Receipt
 
 [`receipt.tar.xz`](receipt.tar.xz) holds the two lanes' handoffs as marked copies and the full clippy output of the octal fix. [`SHA256SUMS`](SHA256SUMS) lists every other file here, and `receipt.SHA256SUMS` every receipt member.
