@@ -38,6 +38,20 @@ Update r8 of the lab packages (bundle `virtgpu-lab-inputs-r8-20261210T134002Z.ta
 The dom0 packages of update r8 are in [r43-dom0-packages](../r43-dom0-packages/README.md#lending-changes-in-these-packages). Each linked review table records the Gemini verdicts as written and Fable as incomplete: the Fable review of this subject was stopped by a provider safeguard; not relaunched, not reworded.
 <!-- lending-changes:end -->
 
+## Reviews
+
+This table lists the reviews of the series in these packages, as the review ledger records them, and the review that rejected the guest GPU-detection fix, which is why that fix is not in them. Each linked section holds the full review history. The last row records a review that a provider safeguard stopped on this subject; it was not relaunched, so it is recorded as incomplete.
+
+| Series | Reviewer | Verdict | Findings | Record |
+|---|---|---|---|---|
+| Guest series (the `vk-nonce-present` client, the Mesa spec and the guest kernel bundle), round 1, first attempt | Gemini, through a gateway | incomplete | none: the connection reset after 21 minutes, with no report. It was run again over the direct route. | [vk-nonce-present, Review](../../qa/vk-nonce-present/README.md#review) |
+| Guest series, round 1 | Gemini | ACCEPT-WITH-FIXES | 6 (4 MAJOR, 2 MINOR); the record gives the outcome of each | [vk-nonce-present, Review](../../qa/vk-nonce-present/README.md#review) |
+| Guest series, round 2 | Gemini | ACCEPT-WITH-FIXES | 3. 1 MAJOR: during capture, the client's Expose handling repainted the announced window with the magenta sentinel. 2 MINOR: the published Mesa SRPM still held round 1's spec, and `kernel-requirements.sh` did not require the guest's kernel options to equal the stock VM options plus `virtio_gpu.modeset=1`. Round 3 closed all 3. | [vk-nonce-present, Review](../../qa/vk-nonce-present/README.md#review); [round 3 record](../../qa/vk-nonce-present/evidence/review-series-guest-r3.md) |
+| Guest series, round 3 | Gemini | ACCEPT | 2 MINOR, documented and open | [vk-nonce-present, Review](../../qa/vk-nonce-present/README.md#review) |
+| Vulkan export fix (the RADV patch in Mesa `amdvirtio2`), rounds 1 and 2 | Gemini | ACCEPT-WITH-FIXES, ACCEPT-WITH-FIXES | round 1: 2 MAJOR and 2 MINOR, handled in round 2. Round 2: no BLOCKER; 1 MAJOR (the GPU tests, checkpoint 4's live run and `rpmbuild -ba` had not run) and 3 MINOR about the server and rutabaga_gfx. | [guest-mesa, the Vulkan export fix](../guest-mesa/README.md#the-vulkan-export-fix-release-amdvirtio2) |
+| Guest GPU-detection fix, round 1 (not in these packages) | Gemini | REJECT | 9: 2 BLOCKER (a PCI display-class shortcut let 2D, emulated or driverless displays bypass the check; the default marker sat in group-writable `/run/qubes`), 5 MAJOR and 2 MINOR. The fix was dropped from update r8 and every later update. | [update r8](../r43-dom0-packages/evidence/r8/update-r8.md) |
+| every series above | Fable | incomplete | none: a provider safeguard stopped the Fable review of this subject, and it was not relaunched | none |
+
 ## Results
 
 Every evidence file carries its command line and exit status; [`evidence/checks-summary.txt`](evidence/checks-summary.txt) lists round 1's checks, all PASS.

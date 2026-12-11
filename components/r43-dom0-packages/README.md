@@ -29,6 +29,26 @@ The stock rebuilds above carry no patch. Update r8 of the lab packages (bundle `
 `libvirt-daemon-driver-libxl` and `qubes-core-dom0` are byte for byte the final bundle's packages, which the R4.3 userspace lane's run `20261209T220331Z` built. The guest packages of update r8 are in [r43-vm-packages](../r43-vm-packages/README.md#lending-changes-in-these-packages). Each linked review table records the Gemini verdicts as written and Fable as incomplete: the Fable review of this subject was stopped by a provider safeguard; not relaunched, not reworded.
 <!-- lending-changes:end -->
 
+## Reviews
+
+This table lists the reviews of the series in these packages, as the review ledger records them. Each linked section holds the series' full review history, including the rounds before its R4.3 backport. The last row records a review that a provider safeguard stopped on this subject; it was not relaunched, so it is recorded as incomplete.
+
+| Series | Reviewer | Verdict | Findings | Record |
+|---|---|---|---|---|
+| Xen memory lending, R4.3 backport, round 1 (`958abd9395cb`) | Gemini, the backport lane's own review | no BLOCKER or MAJOR | 2 MINOR, both defects of stock 4.19.6 or Qubes that lending paths reach | [xen-lending, R4.3 backport](../xen-lending/README.md#r43-backport) |
+| Xen memory lending, R4.3 backport, round 2 (`6044524eb5`, with `1308`) | Gemini | ACCEPT | 1 MINOR: round 3's documented behaviour, carried as it is (`-ESRCH` for a server ID that is gone, on a dying domain with lending history). The shipped `virtgpulab3` build is this round with `CONFIG_TRACEBUFFER=y`. | [xen-lending, R4.3 backport](../xen-lending/README.md#r43-backport) |
+| privcmd lending and gntdev restriction, R4.3 kernel backport, round 1 (`eb70243a51b4`) | none | no review run | none; round 2 replaced it after round 1 failed on KUnit report lines | [privcmd-lending, R4.3 backport](../privcmd-lending/README.md#r43-backport) |
+| privcmd lending and gntdev restriction, R4.3 kernel backport, round 3 (`virtgpulab3`: privcmd round 4 and gntdev round 5 on 7.3.7) | Gemini | ACCEPT | 1 MINOR: in the lane's `trace.tsv`, row 6 (`Patch106`) names `Patch105` in its adaptations text, left from round 1's numbering. Still open: `trace.tsv` is not published yet. | [privcmd-lending, R4.3 backport](../privcmd-lending/README.md#r43-backport) |
+| qubes-lending code, rounds 1 to 4 | Gemini | REJECT, ACCEPT-WITH-FIXES, ACCEPT-WITH-FIXES, ACCEPT | round 1: 14, with 4 BLOCKER; round 4: 0, final for the code | [qubes-lending, Reviews](../qubes-lending/README.md#reviews) |
+| qubes-lending units, round 5 | Gemini | ACCEPT | 0; 13 points checked and found correct | [qubes-lending, Reviews](../qubes-lending/README.md#reviews) |
+| core-admin `0003`, round 1 (in update r9 only) | Gemini | ACCEPT-WITH-FIXES | 1 MAJOR, fixed in round 2: the tests called the handler directly, so its event registration was untested. 2 MINOR: one declined, with the reason in the record; one a known limitation. | [qubes-lending, core-admin patch 0003](../qubes-lending/README.md#core-admin-patch-0003-no-software-rendering-default-with-the-virtio-gpu) |
+| core-admin `0003`, round 2 (in update r9 only) | none | not reviewed again | only the tests and the commit message changed | [qubes-lending, core-admin patch 0003](../qubes-lending/README.md#core-admin-patch-0003-no-software-rendering-default-with-the-virtio-gpu) |
+| Transport (the frontend, vhost, rust-vmm-xen and the GPU server), round 2 | Gemini | REJECT | 8, with 1 BLOCKER (a guest reset killed the server through a second `SET_OWNER`) and 5 MAJOR, fixed in round 3 | [transport-lending, review history](../transport-lending/README.md#review-history-rounds-2-to-8) |
+| Transport, final rounds: the frontend, vhost and rust-vmm-xen at round 6; the server and vm-memory at round 8 | Gemini | ACCEPT, ACCEPT | 3 MINOR and 2 MINOR; the linked table lists every round from 2 to 8 | [transport-lending, review history](../transport-lending/README.md#review-history-rounds-2-to-8) |
+| Frontend lifecycle fix, rounds 1 to 3 | Gemini | REJECT, ACCEPT-WITH-FIXES, ACCEPT | round 1: 9, with 4 BLOCKER. Round 2: 8 fixed, 1 partly fixed, 5 new. Round 3: those 5 fixed, 0 new findings. Update r8 ships round 3. | [transport-lending, the frontend lifecycle fix](../transport-lending/README.md#the-frontend-lifecycle-fix-frontend-0044-0046-and-the-units-patch) |
+| Vulkan export fix (server `0050` and `0051`, rutabaga_gfx), rounds 1 and 2 | Gemini | ACCEPT-WITH-FIXES, ACCEPT-WITH-FIXES | round 1: 2 MAJOR and 2 MINOR, handled in round 2. Round 2: no BLOCKER; 1 MAJOR (the GPU tests, checkpoint 4's live run and `rpmbuild -ba` had not run) and 3 MINOR about the server and rutabaga_gfx. | [round 1](../transport-lending/evidence/reviews/review-series-vk-export.md), [round 2](../transport-lending/evidence/reviews/review-series-vk-export-r2.md) |
+| every series above | Fable | incomplete | none: a provider safeguard stopped the Fable review of this subject, and it was not relaunched | none |
+
 ## Results
 
 Each check writes its command, full output and exit status, and passes only if its own negative controls are rejected ([`evidence/checks-summary.txt`](evidence/checks-summary.txt): 6 of 6 PASS).
