@@ -135,7 +135,15 @@ Each round fixed the findings of the review before it. Round 7 instead did two i
 
 The older review copies are in the receipt under `evidence/reviews/`.
 
-PF-2, a fix for how the frontend leaves its devices when it exits, is not published yet. Its round 1, reviewed by Gemini (`google/gemini-4-carbon`) over the direct route, was a REJECT with 5 findings. 2 BLOCKER: devices the frontend forgot before XenStore reached Closed could stay open at exit, and the exit path could close devices that another frontend or the toolstack still owned. 2 MAJOR: it unplugged the devices of a guest whose serving thread had already gone, and a lock that panics when poisoned could stop the cleanup. 1 MINOR: it moved to Closing and to Closed in two separate XenStore transactions. A second round is in progress; the patch and its full review record follow an ACCEPT. Fable: incomplete (not launched; stopped by a provider safeguard on this subject).
+PF-2 was a fix for [the slow shutdown after the GPU server dies](#known-limitation-slow-shutdown-after-the-gpu-server-dies): the frontend would close its devices' XenStore state when it exits. All three rounds were rejected, so no PF-2 patch ships, and the rejected patches are not published. Gemini (`google/gemini-4-carbon`) reviewed each round over the direct route; the copies are as written.
+
+| Round | Commit on the frontend branch (not published) | Gemini review | Findings | Fable |
+|---|---|---|---|---|
+| PF-2, round 1 | `7f5722d` | REJECT ([copy](evidence/reviews/review-pf2-frontend.md)) | 5: 2 BLOCKER, 2 MAJOR, 1 MINOR. Devices that the frontend forgot before XenStore reached Closed could stay open at exit, and the exit path could close devices that another frontend or the toolstack still owned. It unplugged the devices of a guest whose serving thread had already gone, and a lock that panics when poisoned could stop the cleanup. It moved to Closing and to Closed in two separate XenStore transactions. | incomplete |
+| PF-2b, round 2 | `af95671` | REJECT ([copy](evidence/reviews/review-pf2b-frontend.md)) | 4: 1 BLOCKER, 2 MAJOR, 1 MINOR. A stale entry could write Closed over a device that had just been added again, and so unplug the frontend's own new device. On two paths libxl still waited 10 s, and the frontend reported itself ready even when it had not claimed the device. Locks held across XenStore round trips could keep the exit from disabling the guests' IOREQ servers. A close that failed once was never retried. | incomplete |
+| PF-2c, round 3 | `76d78ca` | REJECT ([copy](evidence/reviews/review-pf2c-frontend.md)) | 4: 2 BLOCKER, 1 MAJOR, 1 MINOR. Set-up could map the device onto an IOREQ server that had exited or was not disabled, or close the device of a guest that was not released. A removed device stayed marked as taken, and a failed set-up could overwrite the state of a directory that had been created again. An error path for a closed device also caught other failures and skipped the close. Closed was written a second time after the device was forgotten. | incomplete |
+
+Fable: incomplete for all three rounds (not launched; stopped by a provider safeguard on this subject).
 
 ## Known issues
 
@@ -172,6 +180,34 @@ These are open in the final heads. They are for the next version.
    - stop timeouts still end in SIGABRT with a core dump. Round 2's other side finding, Qubes Xen's domctl lock leak, is in [xen-lending](../xen-lending/README.md#outside-the-gpu-path-a-domctl-lock-leak-in-qubes-xen-patch-1011).
 9. **The server's `Invalid ring_idx value: 10` line at start (benign).** At every start on the bare-metal candidate, virglrenderer's amdgpu native context logs `ERROR rutabaga_gfx::virgl_renderer] drm: amdgpu_renderer_submit_fence:1173: [1|ring count]: Invalid ring_idx value: 10 (must be in [0, 9] range)` (diag2, diag3 and the vk run in [the bare-metal diagnostics](../../evidence/bare-metal-diagnostics-20261210/README.md)). It is the refusal that the server's ring-count probe causes (item 4), and the server keeps running.
 10. **The frontend's frequent `Invalidate Ioreq type is Not implemented`.** In diag3 the frontend logged it 4 times at start, 18 times during one `render-check --native` run and 3 times at shutdown, and kept serving. The diagnostic records count it as not a failure; what the frontend should do with these requests is open.
+11. **Slow shutdown after the GPU server dies: a known limitation of this release.** In the measured case, a qube whose GPU server had died took 36 s instead of 8 s to shut down, and libxl logged `unable to remove device ... - rc -9`. No fix ships; see [the section below](#known-limitation-slow-shutdown-after-the-gpu-server-dies).
+
+## Known limitation: slow shutdown after the GPU server dies
+
+When a qube's GPU server dies while the qube runs, the qube takes much longer to shut down. In the measured case, `qvm-shutdown --wait` took 36.4 s instead of 8.0 s, and libxl logged:
+
+```
+libxl: libxl_device.c:1232:device_backend_callback: Domain 99:unable to remove device with path /local/domain/0/backend/virtio/99/0 - rc -9
+```
+
+The qube still shuts down. This is a delay, not a security or isolation issue, and no acceptance check depends on it. It is a limitation of the frontend series published here (0001-0046) and of the r9 packages, which the measurement used.
+
+The cause: the frontend's unit is bound to the GPU server's unit (`BindsTo=`), so systemd stops the frontend when its vhost-user peer, the server, dies. The frontend releases the qube's IOREQ server and exits, but it leaves the backend state of its devices in XenStore at Connected (4). At shutdown, libxl writes Closing (5) and waits for Closed (6) until its removal timeout, `LIBXL_DESTROY_TIMEOUT`, ends after 10 s. It then logs the line above and `libxl__devices_destroy failed`, and destroys the domain anyway.
+
+One control run with the server alive and one test run with the server killed (`systemctl kill --signal=SIGKILL`) measured this. Both used the reproducer below, on the bare-metal Qubes R4.3.2 candidate during the live run, between 14:23 and 14:25 UTC on 2026-12-11.
+
+| Part | Control: server alive | Test: server killed | Source |
+|---|---|---|---|
+| From `qvm-shutdown` to libxl's device removal (the guest shuts down; libvirt sees it) | about 6.7 s (estimate) | 25.0 s | libxl's removal started at 14:23:46.537 in the control ("Removed device 98 / 0") and at 14:24:23.85 in the test (its error at 14:24:33.853, minus 10 s) |
+| libxl removes the virtio device | 0.01 s: the frontend answered Closing with Closed | 10.0 s, then rc -9 | the libxl log and the frontend's journal |
+| Domain destroy, libvirt cleanup, qubesd events, `qvm-shutdown` returns | about 1.35 s (assumed equal) | 1.35 s | the live run's timeline |
+| Total, `time qvm-shutdown --wait` | 8.021 s | 36.395 s | the reproducer's output |
+
+The test took 28.4 s longer. libxl's wait is exactly 10 s of that. The other 18.4 s pass before libxl starts the removal, and they were not measured: libxl logs only errors, and the qubesd and libvirt journals have no line in that window. The test killed the server 1.6 s after the guest created the device, while the guest was still starting. The guest kept the dead device bound, because its driver unplugs a device only when the backend state goes to Closing or Closed. So the 18.4 s are probably the guest's own shutdown waiting on that device. This is inferred, not measured.
+
+No fix ships. Three rounds of a fix, PF-2, were rejected in review ([review history](#review-history-rounds-2-to-8)), and the rejected patches are not published. A safe close must write Closed only into a device directory that the frontend still serves. The toolstack can remove a device directory and create it again, and XenStore has no generation number that would show the sandboxed frontend that the directory is new. So a safe close needs an ownership token that the frontend can check, or help from the toolstack. That needs a design discussion with upstream.
+
+The reproducer is [`evidence/slow-shutdown/scripts/d0-diag-pf2.sh`](evidence/slow-shutdown/scripts/d0-diag-pf2.sh), with the library it sources, [`d0-lib.sh`](evidence/slow-shutdown/scripts/d0-lib.sh). Both are unchanged from the live run. In dom0, put both files into a directory named `scripts/` and run `sudo bash scripts/d0-diag-pf2.sh`. It needs an opted-in qube named `gpu-a` that is halted, and it checks both. It starts the qube twice and kills the server in the second run. For each run it prints the time of each step, the backend state just before the shutdown and the new libxl lines, and it writes its records under the directory that holds `scripts/`. On an affected system the test run's backend state before the shutdown is still 4 although the server is dead, its libxl lines include the `rc -9` line, and its shutdown takes at least 10 s longer than the control's.
 
 ## Upstream candidates
 
@@ -221,6 +257,7 @@ The shipped rust-vmm-xen series was refreshed the same day: in `0005` and `0006`
 - `patches/<series>/`: the final series, exported with `git format-patch` from each base, each with its `SHA256SUMS`. `patches/SHA256SUMS` covers every patch, and [`patches/series.tsv`](patches/series.tsv) names each base's upstream repository, its full SHA, the date it was read and the lane tip that the series reproduces.
 - `evidence/`: only the files that the results above cite, plus the two final reviews as marked copies ("copy as written; host alias replaced") and `upstream-main-check.txt`.
 - `evidence/frontend-death/` and `evidence/reviews/review-series-frontend-death-r3.md`: the files that the frontend lifecycle fix's results cite, and the copy of its round-3 review.
+- `evidence/slow-shutdown/scripts/` and `evidence/reviews/review-pf2-frontend.md`, `review-pf2b-frontend.md` and `review-pf2c-frontend.md`: the reproducer of [the slow shutdown](#known-limitation-slow-shutdown-after-the-gpu-server-dies) with the library it sources, unchanged from the live run, and the copies of PF-2's three rejected reviews.
 - `SHA256SUMS`: every file here except `README.md` and the files named `SHA256SUMS`.
 
 ## Source pins
