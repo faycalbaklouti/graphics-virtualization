@@ -1,4 +1,4 @@
-From bc60cd32840dad79366f62ac522220f2cc744a88 Mon Sep 17 00:00:00 2001
+From 82fc0258f5681aa2c76f044546bc4716a5fed045 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 10:48:53 +0000
 Subject: [PATCH 7/8] xen-store: Fail every waiter once the connection ended
@@ -19,7 +19,7 @@ Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
  1 file changed, 111 insertions(+), 70 deletions(-)
 
 diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
-index 46e0156..fe5810a 100644
+index 4f36e9d..5a010d2 100644
 --- a/xen-store/src/xs.rs
 +++ b/xen-store/src/xs.rs
 @@ -65,17 +65,24 @@ fn xs_error(name: &str) -> Error {
@@ -233,7 +233,7 @@ index 46e0156..fe5810a 100644
      }
  
      pub fn fileno(&self) -> Result<i32, std::io::Error> {
-@@ -584,4 +580,49 @@ mod tests {
+@@ -587,4 +583,49 @@ mod tests {
          // A later request fails instead of waiting for a reply.
          assert!(xs.read_str("/x").is_err());
      }

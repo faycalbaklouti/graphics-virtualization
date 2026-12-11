@@ -1,0 +1,31 @@
+1:  44482cd = 1:  44482cd xen-ioctls: Accept already open device files
+2:  060f17f = 2:  060f17f xen-store: Allow a handle on an already open connection
+3:  6d39ffa = 3:  6d39ffa xen-store: Return the error that Xen Store replied with
+4:  8cf3d88 = 4:  8cf3d88 xen-store: Wake up waiting callers when the connection ends
+5:  dbde2f0 ! 5:  6987853 xen-store: Add transactions
+    @@ xen-store/src/xs.rs: mod tests {
+     +        let expected: [(u32, u32, &[u8]); 6] = [
+     +            (XS_TRANSACTION_START, XBT_NULL, b"\0"),
+     +            (XS_READ, 7, b"/a/state\0"),
+    -+            (XS_WRITE, 7, b"/a/state\04"),
+    ++            (XS_WRITE, 7, b"/a/state\x004"),
+     +            (XS_TRANSACTION_END, 7, b"T\0"),
+     +            (XS_TRANSACTION_END, 7, b"F\0"),
+     +            (XS_READ, XBT_NULL, b"/a/state\0"),
+6:  9b21306 ! 6:  f24fab7 xen-store: Add remove_watch()
+    @@ xen-store/src/xs.rs: mod tests {
+     +        xs.remove_watch("/a", "1:/a").unwrap();
+     +
+     +        let requests = store.join().unwrap();
+    -+        assert_eq!(requests[0], (XS_WATCH, XBT_NULL, b"/a\01:/a\0".to_vec()));
+    -+        assert_eq!(requests[1], (XS_UNWATCH, XBT_NULL, b"/a\01:/a\0".to_vec()));
+    ++        assert_eq!(requests[0], (XS_WATCH, XBT_NULL, b"/a\x001:/a\0".to_vec()));
+    ++        assert_eq!(
+    ++            requests[1],
+    ++            (XS_UNWATCH, XBT_NULL, b"/a\x001:/a\0".to_vec())
+    ++        );
+     +    }
+     +
+          #[test]
+7:  bc60cd3 = 7:  82fc025 xen-store: Fail every waiter once the connection ended
+8:  0809a48 = 8:  1b4bf8c xen-store: Add shutdown()

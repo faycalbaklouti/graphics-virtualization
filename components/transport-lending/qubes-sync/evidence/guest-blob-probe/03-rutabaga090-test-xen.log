@@ -1,0 +1,50 @@
+$ cargo test --features xen
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> vhost-device-gpu/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+39 ~ vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
+40 + [lints]
+41 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+39 ~ vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
+40 + [lints]
+   |
+warning: `qubes-virtgpu-host` (manifest) generated 1 warning
+ Downloading crates ...
+  Downloaded magma-gpu v0.1.91
+  Downloaded rutabaga_gfx v0.1.90
+   Compiling rutabaga_gfx v0.1.90
+   Compiling magma-gpu v0.1.91
+   Compiling qubes-virtgpu-host v0.2.0 (/work/vhost-device-gpu)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.48s
+     Running unittests src/lib.rs (target/debug/build/qubes-virtgpu-host/846f595aae90b2bb/out/qubes_virtgpu_host-846f595aae90b2bb)
+
+running 9 tests
+test protocol::tests::test_device_error ... ok
+test protocol::tests::test_gpu_response_display ... ok
+test protocol::tests::test_gpu_response_encode ... ok
+test protocol::tests::test_invalid_command_type_display ... ok
+test protocol::tests::test_invalid_type_error ... ok
+test protocol::tests::test_io_error ... ok
+test protocol::tests::test_virtio_gpu_config ... ok
+test protocol::tests::test_virtio_gpu_ctx_create_debug ... ok
+test protocol::tests::test_gpu_command_debug ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running unittests src/main.rs (target/debug/build/qubes-virtgpu-host/d4c78d72832bb448/out/qubes_virtgpu_host-d4c78d72832bb448)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests qubes_virtgpu_host
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

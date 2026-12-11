@@ -1,0 +1,423 @@
+From de81f508f623efeaa381ee2c4981f8dfd27104bd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:54:59 +0000
+Subject: [PATCH 06/24] vhost-user-frontend: Give each backend connection a new
+ request channel
+
+The handler of backend requests outlives a connection: Generic keeps
+it across activations, and the vhost-user thread reconnects to a new
+backend instance over the same channel. What the requests of the old
+backend set up, such as buffers mapped with SHMEM_MAP, then stays in
+place although the new backend knows nothing of it. A request or a
+reply that the old backend left on the channel reaches the new one.
+
+Add ResettableReqHandler, a VhostUserFrontendReqHandler with reset(),
+and take one in Generic::set_backend_req_handler(). At each activation
+and each reconnection, reset the handler and open a new channel, so
+that nothing queued on the old channel reaches the new backend.
+
+epoll can report a request on the old channel in the same batch as the
+hang-up that makes the thread reconnect; it was then served on the new
+channel. Each channel now has a generation, which epoll reports with
+its events, and an event of an older generation is dropped.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs        |  36 ++--
+ vhost-user-frontend/src/vhost_user/mod.rs | 212 +++++++++++++++++++++-
+ 2 files changed, 221 insertions(+), 27 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 2187485..3bb8f03 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -13,14 +13,12 @@ use vhost::vhost_user::message::{
+     VhostUserConfigFlags, VhostUserMMap, VhostUserProtocolFeatures, VhostUserShMemConfig,
+     VhostUserSharedMsg, VhostUserVirtioFeatures,
+ };
+-use vhost::vhost_user::{
+-    FrontendReqHandler, HandlerResult, VhostUserFrontend, VhostUserFrontendReqHandler,
+-};
++use vhost::vhost_user::{HandlerResult, VhostUserFrontend, VhostUserFrontendReqHandler};
+ use virtio_queue::Queue;
+ use vmm_sys_util::eventfd::EventFd;
+ 
+ use crate::{
+-    spawn_virtio_thread, ActivateError, ActivateResult, Error, GuestRegion, Result, Thread,
++    spawn_virtio_thread, ActivateResult, Error, GuestRegion, ResettableReqHandler, Result, Thread,
+     VhostUserCommon, VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice,
+     VirtioDeviceType, VirtioInterrupt, GM,
+ };
+@@ -35,7 +33,13 @@ pub struct State {
+ }
+ 
+ /// Passes the requests of the backend to the handler set with Generic::set_backend_req_handler().
+-struct BackendReqHandler(Arc<dyn VhostUserFrontendReqHandler + Send + Sync>);
++struct BackendReqHandler(Arc<dyn ResettableReqHandler>);
++
++impl ResettableReqHandler for BackendReqHandler {
++    fn reset(&self) {
++        self.0.reset()
++    }
++}
+ 
+ impl VhostUserFrontendReqHandler for BackendReqHandler {
+     fn handle_config_change(&self) -> HandlerResult<u64> {
+@@ -78,7 +82,7 @@ pub struct Generic {
+     device_features: u64,
+     num_queues: u32,
+     name: String,
+-    backend_req_handler: Option<Arc<dyn VhostUserFrontendReqHandler + Send + Sync>>,
++    backend_req_handler: Option<Arc<dyn ResettableReqHandler>>,
+ }
+ 
+ impl Generic {
+@@ -190,10 +194,9 @@ impl Generic {
+     /// Sets the handler of the requests that the backend sends on its own channel, such as
+     /// SHMEM_MAP and SHMEM_UNMAP. activate() sets up that channel only when a handler is set and
+     /// the backend acked VhostUserProtocolFeatures::BACKEND_REQ, so set it before activation.
+-    pub fn set_backend_req_handler(
+-        &mut self,
+-        handler: Arc<dyn VhostUserFrontendReqHandler + Send + Sync>,
+-    ) {
++    /// Each activation and each reconnection gives the backend a new channel, and resets the
++    /// handler first.
++    pub fn set_backend_req_handler(&mut self, handler: Arc<dyn ResettableReqHandler>) {
+         self.backend_req_handler = Some(handler);
+     }
+ 
+@@ -286,18 +289,11 @@ impl VirtioDevice for Generic {
+ 
+         let acked_protocol_features =
+             VhostUserProtocolFeatures::from_bits_truncate(self.vu_common.acked_protocol_features);
+-        let backend_req_handler = match &self.backend_req_handler {
++        let backend_req = match &self.backend_req_handler {
+             Some(handler)
+                 if acked_protocol_features.contains(VhostUserProtocolFeatures::BACKEND_REQ) =>
+             {
+-                let backend = Arc::new(BackendReqHandler(handler.clone()));
+-                let mut req_handler = FrontendReqHandler::new(backend).map_err(|e| {
+-                    ActivateError::VhostUserBlkSetup(Error::FrontendReqHandlerCreation(e))
+-                })?;
+-                req_handler.set_reply_ack_flag(
+-                    acked_protocol_features.contains(VhostUserProtocolFeatures::REPLY_ACK),
+-                );
+-                Some(req_handler)
++                Some(Arc::new(BackendReqHandler(handler.clone())))
+             }
+             _ => None,
+         };
+@@ -311,7 +307,7 @@ impl VirtioDevice for Generic {
+             queues,
+             interrupt,
+             self.common.acked_features,
+-            backend_req_handler,
++            backend_req,
+             kill_evt,
+             pause_evt,
+         )?;
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 5fa3696..2f33c8d 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -157,7 +157,7 @@ pub struct Inflight {
+     pub fd: Option<std::fs::File>,
+ }
+ 
+-pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
++pub struct VhostUserEpollHandler<S: ResettableReqHandler> {
+     pub vu: Arc<Mutex<VhostUserHandle>>,
+     pub mem: GM,
+     pub kill_evt: EventFd,
+@@ -169,10 +169,14 @@ pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
+     pub socket_path: String,
+     pub server: bool,
+     pub backend_req_handler: Option<FrontendReqHandler<S>>,
++    /// Handles the requests on each new channel, when the backend sends requests.
++    pub backend_req: Option<Arc<S>>,
++    /// Counts the request channels: epoll reports the events of each with its generation.
++    pub backend_req_generation: u64,
+     pub inflight: Option<Inflight>,
+ }
+ 
+-impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
++impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+     pub fn run(
+         &mut self,
+         paused: Arc<AtomicBool>,
+@@ -185,8 +189,8 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
+             epoll::Events::EPOLLHUP,
+         )?;
+ 
+-        if let Some(backend_req_handler) = &self.backend_req_handler {
+-            helper.add_event(backend_req_handler.as_raw_fd(), BACKEND_REQ_EVENT)?;
++        if let Some(channel) = &self.backend_req_handler {
++            watch_backend_req(&helper, channel.as_raw_fd(), self.backend_req_generation)?;
+         }
+ 
+         helper.run(paused, paused_sync, self)?;
+@@ -194,6 +198,35 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
+         Ok(())
+     }
+ 
++    /// Gives the backend a new request channel (see new_backend_req_channel()), of the next
++    /// generation: events of the old channel that epoll reported already are dropped.
++    fn replace_backend_req_channel(
++        &mut self,
++        helper: &mut EpollHelper,
++    ) -> std::result::Result<(), EpollHelperError> {
++        if let Some(channel) = self.backend_req_handler.take() {
++            helper.del_event_custom(
++                channel.as_raw_fd(),
++                BACKEND_REQ_EVENT,
++                epoll::Events::EPOLLIN,
++            )?;
++        }
++        if let Some(backend_req) = &self.backend_req {
++            let reply_ack =
++                self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
++            let channel = new_backend_req_channel(backend_req, reply_ack).map_err(|e| {
++                EpollHelperError::IoError(std::io::Error::other(format!(
++                    "failed creating backend request channel{:?}",
++                    e
++                )))
++            })?;
++            self.backend_req_generation += 1;
++            watch_backend_req(helper, channel.as_raw_fd(), self.backend_req_generation)?;
++            self.backend_req_handler = Some(channel);
++        }
++        Ok(())
++    }
++
+     fn reconnect(&mut self, helper: &mut EpollHelper) -> std::result::Result<(), EpollHelperError> {
+         helper.del_event_custom(
+             self.vu.lock().unwrap().socket_handle().as_raw_fd(),
+@@ -201,6 +234,9 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
+             epoll::Events::EPOLLHUP,
+         )?;
+ 
++        // The new backend gets a new request channel: see new_backend_req_channel().
++        self.replace_backend_req_channel(helper)?;
++
+         let mut vhost_user = VhostUserHandle::connect_vhost_user(
+             self.server,
+             &self.socket_path,
+@@ -249,7 +285,7 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
+     }
+ }
+ 
+-impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
++impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+     fn handle_event(&mut self, helper: &mut EpollHelper, event: &epoll::Event) -> bool {
+         let ev_type = event.data as u16;
+         match ev_type {
+@@ -259,6 +295,9 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
+                     return true;
+                 }
+             }
++            // An event of an earlier channel, which epoll reported with the hang-up that replaced
++            // it, is for a backend that is gone.
++            BACKEND_REQ_EVENT if event.data >> 16 != self.backend_req_generation => {}
+             BACKEND_REQ_EVENT => {
+                 let reply_ack =
+                     self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
+@@ -278,6 +317,46 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
+     }
+ }
+ 
++/// Handles the requests that a backend sends on its own channel, such as SHMEM_MAP, and can
++/// forget what they set up.
++pub trait ResettableReqHandler: VhostUserFrontendReqHandler + Send + Sync {
++    /// Undoes what the requests on earlier channels set up. Called before each new channel is
++    /// handed to the backend, at activation and at reconnection: a backend that was reset or
++    /// replaced knows nothing of what it asked for before.
++    fn reset(&self);
++}
++
++/// Opens a new channel for the requests of the backend, after resetting their handler. A request
++/// or a reply still queued on an earlier channel belongs to a backend that was reset or is gone,
++/// and must not reach the next one.
++fn new_backend_req_channel<S: ResettableReqHandler>(
++    handler: &Arc<S>,
++    reply_ack: bool,
++) -> Result<FrontendReqHandler<S>> {
++    handler.reset();
++    let mut channel =
++        FrontendReqHandler::new(handler.clone()).map_err(Error::FrontendReqHandlerCreation)?;
++    channel.set_reply_ack_flag(reply_ack);
++    Ok(channel)
++}
++
++/// Watches `fd`, the backend request channel of generation `generation`: its events carry the
++/// generation above the event type.
++fn watch_backend_req(
++    helper: &EpollHelper,
++    fd: RawFd,
++    generation: u64,
++) -> std::result::Result<(), EpollHelperError> {
++    let data = generation << 16 | u64::from(BACKEND_REQ_EVENT);
++    epoll::ctl(
++        helper.as_raw_fd(),
++        epoll::ControlOptions::EPOLL_CTL_ADD,
++        fd,
++        epoll::Event::new(epoll::Events::EPOLLIN, data),
++    )
++    .map_err(EpollHelperError::Ctl)
++}
++
+ /// Serves one request that the backend sent on its own channel. Returns false when the channel
+ /// cannot be used any more.
+ fn serve_backend_request<S: VhostUserFrontendReqHandler>(
+@@ -501,16 +580,24 @@ pub struct VhostUserCommon {
+ 
+ impl VhostUserCommon {
+     #[allow(clippy::too_many_arguments)]
+-    pub fn activate<T: VhostUserFrontendReqHandler>(
++    pub fn activate<T: ResettableReqHandler>(
+         &mut self,
+         mem: GM,
+         queues: Vec<(usize, Queue, EventFd)>,
+         interrupt_cb: Arc<dyn VirtioInterrupt>,
+         acked_features: u64,
+-        backend_req_handler: Option<FrontendReqHandler<T>>,
++        backend_req: Option<Arc<T>>,
+         kill_evt: EventFd,
+         pause_evt: EventFd,
+     ) -> std::result::Result<VhostUserEpollHandler<T>, ActivateError> {
++        let reply_ack =
++            self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
++        let backend_req_handler = backend_req
++            .as_ref()
++            .map(|handler| new_backend_req_channel(handler, reply_ack))
++            .transpose()
++            .map_err(ActivateError::VhostUserBlkSetup)?;
++
+         let mut inflight: Option<Inflight> =
+             if self.acked_protocol_features & VhostUserProtocolFeatures::INFLIGHT_SHMFD.bits() != 0
+             {
+@@ -552,6 +639,8 @@ impl VhostUserCommon {
+             socket_path: self.socket_path.clone(),
+             server: self.server,
+             backend_req_handler,
++            backend_req,
++            backend_req_generation: 0,
+             inflight,
+         })
+     }
+@@ -836,4 +925,113 @@ mod tests {
+         std::thread::spawn(move || done.send(serve_backend_request(&mut handler, true)));
+         assert_eq!(served.recv_timeout(Duration::from_secs(10)), Ok(true));
+     }
++
++    impl ResettableReqHandler for Recorder {
++        fn reset(&self) {}
++    }
++
++    /// Counts its resets.
++    #[derive(Default)]
++    struct Counter(std::sync::atomic::AtomicUsize);
++
++    impl VhostUserFrontendReqHandler for Counter {}
++
++    impl ResettableReqHandler for Counter {
++        fn reset(&self) {
++            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++        }
++    }
++
++    /// Whether a request waits on `fd`.
++    fn queued(fd: RawFd) -> bool {
++        matches!(peek_request(fd), Ok(Some(_)))
++    }
++
++    #[test]
++    fn each_request_channel_starts_with_a_reset_and_new_sockets() {
++        let counter = Arc::new(Counter::default());
++        let resets = || counter.0.load(std::sync::atomic::Ordering::SeqCst);
++        let file = File::open("/dev/null").unwrap();
++
++        let old = new_backend_req_channel(&counter, true).unwrap();
++        assert_eq!(resets(), 1);
++        // A request that the backend of the old channel left behind.
++        send_map(
++            &backend_end(&old),
++            &map_request(0, 0x1000),
++            &[file.as_raw_fd()],
++        );
++
++        let new = new_backend_req_channel(&counter, true).unwrap();
++        assert_eq!(resets(), 2);
++        assert!(!queued(new.as_raw_fd()));
++        assert!(queued(old.as_raw_fd()));
++    }
++
++    /// TEST DOUBLE of the interrupt of a device, which does nothing.
++    struct NoInterrupt;
++
++    impl VirtioInterrupt for NoInterrupt {
++        fn trigger(&self, _: crate::VirtioInterruptType) -> std::result::Result<(), io::Error> {
++            Ok(())
++        }
++    }
++
++    #[test]
++    fn events_of_a_replaced_request_channel_are_dropped() {
++        let dir = std::env::temp_dir().join(format!("vhost-user-frontend-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("backend.sock");
++        let path = path.to_str().unwrap();
++        // Stands for the backend: the connection is never used.
++        let _listener = std::os::unix::net::UnixListener::bind(path).unwrap();
++        let vu = VhostUserHandle::connect_vhost_user(false, path, 1, false).unwrap();
++
++        let recorder = Arc::new(Recorder::default());
++        let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++        let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++        let mut helper = EpollHelper::new(&kill_evt, &pause_evt).unwrap();
++        let mut handler = VhostUserEpollHandler {
++            vu: Arc::new(Mutex::new(vu)),
++            mem: GM::new(Default::default()),
++            kill_evt,
++            pause_evt,
++            queues: Vec::new(),
++            virtio_interrupt: Arc::new(NoInterrupt),
++            acked_features: 0,
++            acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
++            socket_path: path.to_string(),
++            server: false,
++            backend_req_handler: Some(new_backend_req_channel(&recorder, true).unwrap()),
++            backend_req: Some(recorder.clone()),
++            backend_req_generation: 0,
++            inflight: None,
++        };
++
++        // As run() watches the first channel, a reconnection gives the backend a new one, which it
++        // sends a request on.
++        let first = handler.backend_req_handler.as_ref().unwrap().as_raw_fd();
++        watch_backend_req(&helper, first, 0).unwrap();
++        handler.replace_backend_req_channel(&mut helper).unwrap();
++        let file = File::open("/dev/null").unwrap();
++        let channel = handler.backend_req_handler.as_ref().unwrap();
++        send_map(
++            &backend_end(channel),
++            &map_request(0, 0x1000),
++            &[file.as_raw_fd()],
++        );
++
++        // The event of the old channel, from the batch that reported the hang-up, is dropped.
++        let old = epoll::Event::new(epoll::Events::EPOLLIN, u64::from(BACKEND_REQ_EVENT));
++        assert!(!handler.handle_event(&mut helper, &old));
++        assert!(recorder.0.lock().unwrap().is_empty());
++
++        let new = epoll::Event::new(
++            epoll::Events::EPOLLIN,
++            1 << 16 | u64::from(BACKEND_REQ_EVENT),
++        );
++        assert!(!handler.handle_event(&mut helper, &new));
++        assert_eq!(*recorder.0.lock().unwrap(), [(0, 0x1000)]);
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
+ }
+-- 
+2.47.3
+

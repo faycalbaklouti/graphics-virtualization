@@ -1,0 +1,45 @@
+From 15ac782c084f53099b42f11a7c8d9b0f121f29d1 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:53:35 +0000
+Subject: [PATCH 13/24] vhost-user-frontend: Give the backend its request
+ channel before the rings
+
+setup_vhost_user() enabled the rings before it sent
+SET_BACKEND_REQ_FD. A backend that processes a queue as soon as its
+ring is enabled, and needs the channel for that, for example to map a
+buffer with SHMEM_MAP, found no channel yet and failed the request.
+
+Send SET_BACKEND_REQ_FD before enabling any ring, on activation and on
+reconnection.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index f0183f0..4eaf4bb 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -302,14 +302,16 @@ impl VhostUserHandle {
+             self.queue_indexes.push(*queue_index);
+         }
+ 
+-        self.enable_vhost_user_vrings(self.queue_indexes.clone(), true)?;
+-
++        // The backend gets its request channel before any ring runs: processing a queue may need
++        // it, for example to map a buffer for the guest.
+         if let Some(backend_req_handler) = backend_req_handler {
+             self.vu
+                 .set_backend_request_fd(&backend_req_handler.get_tx_raw_fd())
+                 .map_err(Error::VhostUserSetBackendRequestFd)?;
+         }
+ 
++        self.enable_vhost_user_vrings(self.queue_indexes.clone(), true)?;
++
+         self.vrings_info = Some(vrings_info);
+         self.ready = true;
+ 
+-- 
+2.47.3
+

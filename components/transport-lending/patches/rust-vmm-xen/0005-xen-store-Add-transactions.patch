@@ -1,4 +1,4 @@
-From dbde2f07dd629cfc5dc3ce4587ed5bbb2af65c19 Mon Sep 17 00:00:00 2001
+From 6987853914a89e79ee9402f05985c5da4159f2dc Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 08:20:12 +0000
 Subject: [PATCH 5/8] xen-store: Add transactions
@@ -40,7 +40,7 @@ index 179cb4f..c77c792 100644
                  .iter()
                  .fold(0, |acc, iovec| acc + iovec.iov_len as u32),
 diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
-index 85de9d9..1871e7a 100644
+index 85de9d9..bd02e69 100644
 --- a/xen-store/src/xs.rs
 +++ b/xen-store/src/xs.rs
 @@ -31,10 +31,15 @@ use crate::types::*;
@@ -195,7 +195,7 @@ index 85de9d9..1871e7a 100644
 +        let expected: [(u32, u32, &[u8]); 6] = [
 +            (XS_TRANSACTION_START, XBT_NULL, b"\0"),
 +            (XS_READ, 7, b"/a/state\0"),
-+            (XS_WRITE, 7, b"/a/state\04"),
++            (XS_WRITE, 7, b"/a/state\x004"),
 +            (XS_TRANSACTION_END, 7, b"T\0"),
 +            (XS_TRANSACTION_END, 7, b"F\0"),
 +            (XS_READ, XBT_NULL, b"/a/state\0"),

@@ -1,0 +1,127 @@
+From 00373814e4927f533c24079b1a08405997a26d43 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:53:07 +0000
+Subject: [PATCH 18/24] vhost-user-frontend: Unmap the guest's memory when an
+ activation ends
+
+An activation maps the memory of the guest that the frontend needs,
+such as the rings of the queues, and Generic kept that memory table
+after the activation ended: after the driver reset the device, and
+after the backend went away. With Xen grants, the frontend kept the
+guest's ring pages mapped until the next activation replaced the table,
+or until it exited.
+
+Give the thread of the activation the memory table, and unmap it when
+the backend is lost, before the driver is told, and in
+Generic::reset_device() once the thread ended. Both replace the table
+of the shared GuestMemoryAtomic with an empty one, so that no copy of
+it keeps a mapping. The next activation maps the rings again.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs        |  8 +++++++-
+ vhost-user-frontend/src/vhost_user/mod.rs | 19 ++++++++++++++++---
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 271c11f..d293b09 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -17,6 +17,7 @@ use vhost::vhost_user::{HandlerResult, VhostUserFrontend, VhostUserFrontendReqHa
+ use virtio_queue::Queue;
+ use vmm_sys_util::eventfd::EventFd;
+ 
++use crate::vhost_user::unmap_guest_memory;
+ use crate::{
+     spawn_virtio_thread, ActivateError, ActivateResult, Error, GuestRegion, ResettableReqHandler,
+     Result, Thread, VhostUserCommon, VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice,
+@@ -258,7 +259,8 @@ impl Generic {
+     /// (see VhostUserHandle::reset_vhost_user()), while the thread of the activation still answers
+     /// the backend's requests, then stops that thread, even when the backend could not be reset.
+     /// A backend that went away, or that does not answer any more, is not reset: what it set up
+-    /// went with it. A new negotiation and activation set the device up again.
++    /// went with it. Nothing of the guest stays mapped. A new negotiation and activation set the
++    /// device up again, and map the rings again.
+     pub fn reset_device(&mut self) -> Result<()> {
+         let reset = match &self.vu_common.vu {
+             Some(vu) if self.connected() => vu.lock().unwrap().reset_vhost_user(),
+@@ -275,6 +277,10 @@ impl Generic {
+                 error!("vhost-user {} thread panicked", self.name);
+             }
+         }
++        // Nothing of the guest stays mapped, whoever still holds the memory table.
++        if let Some(mem) = &self.guest_memory {
++            unmap_guest_memory(mem);
++        }
+         reset
+     }
+ 
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index b70e463..61d1fc4 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -13,7 +13,7 @@ use std::io;
+ use std::mem::size_of;
+ use std::ops::Deref;
+ use std::os::unix::io::{AsRawFd, RawFd};
+-use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex};
++use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex, PoisonError};
+ use vhost::vhost_user::message::{
+     BackendReq, VhostUserHeaderFlag, VhostUserInflight, VhostUserMMap, VhostUserMsgValidator,
+     VhostUserProtocolFeatures, VhostUserSharedMsg, VhostUserVirtioFeatures, MAX_MSG_SIZE,
+@@ -170,6 +170,8 @@ pub struct VhostUserEpollHandler<S: ResettableReqHandler> {
+     pub backend_req_handler: Option<FrontendReqHandler<S>>,
+     /// Handles the requests on the channel, when the backend sends requests.
+     pub backend_req: Option<Arc<S>>,
++    /// The memory of the guest that the activation maps, such as the rings of its queues.
++    pub mem: GM,
+ }
+ 
+ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+@@ -197,9 +199,11 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+     /// The backend went away, or it does not answer any more (see REPLY_DEADLINE), or its
+     /// request channel cannot be used any more: the device needs a reset, which the driver learns
+     /// before what the requests of the backend set up is undone. The thread of the activation ends
+-    /// then. A backend that comes back is connected only when the driver resets the device (see
+-    /// Generic::reconnect()), and never gets the rings of this activation.
++    /// then, and nothing of the guest stays mapped for it. A backend that comes back is connected
++    /// only when the driver resets the device (see Generic::reconnect()), and never gets the rings
++    /// of this activation.
+     fn lost(&self) {
++        unmap_guest_memory(&self.mem);
+         if let Err(e) = self.virtio_interrupt.needs_reset() {
+             error!(
+                 "Failed to tell the driver that the device needs a reset: {:?}",
+@@ -240,6 +244,13 @@ impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+     }
+ }
+ 
++/// Unmaps the memory of the guest that `mem` maps, such as the rings of its queues, for everyone
++/// who shares `mem`: from then on, it maps nothing.
++pub(crate) fn unmap_guest_memory(mem: &GM) {
++    let mem = mem.lock().unwrap_or_else(PoisonError::into_inner);
++    mem.replace(Default::default());
++}
++
+ /// Handles the requests that a backend sends on its own channel, such as SHMEM_MAP, and can
+ /// forget what they set up.
+ pub trait ResettableReqHandler: VhostUserFrontendReqHandler + Send + Sync {
+@@ -541,6 +552,7 @@ impl VhostUserCommon {
+             acked_protocol_features: self.acked_protocol_features,
+             backend_req_handler,
+             backend_req,
++            mem,
+         })
+     }
+ 
+@@ -969,6 +981,7 @@ mod tests {
+                 acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
+                 backend_req_handler: Some(channel),
+                 backend_req: Some(undone),
++                mem: GM::new(Default::default()),
+             };
+ 
+             if event == BACKEND_REQ_EVENT {
+-- 
+2.47.3
+

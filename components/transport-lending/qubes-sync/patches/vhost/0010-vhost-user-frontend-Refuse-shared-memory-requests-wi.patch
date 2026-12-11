@@ -1,0 +1,154 @@
+From 368a7024a3d692427136aab0f85c2f9849e9094a Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:59:24 +0000
+Subject: [PATCH 10/24] vhost-user-frontend: Refuse shared memory requests
+ without REPLY_ACK
+
+Without VHOST_USER_PROTOCOL_F_REPLY_ACK, a backend does not wait for
+the frontend to finish SHMEM_MAP or SHMEM_UNMAP: it can free a buffer
+right after it asked to unmap it, while the guest may still reach the
+buffer through the frontend's mapping. Pass SHMEM_MAP and SHMEM_UNMAP
+to the handler only when REPLY_ACK was negotiated, and refuse them with
+EOPNOTSUPP otherwise. With REPLY_ACK, vhost answers each request after
+the handler returned.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs | 82 ++++++++++++++++++++++++++----
+ 1 file changed, 73 insertions(+), 9 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 6836702..a838b65 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -33,25 +33,40 @@ pub struct State {
+ }
+ 
+ /// Passes the requests of the backend to the handler set with Generic::set_backend_req_handler().
+-struct BackendReqHandler(Arc<dyn ResettableReqHandler>);
++struct BackendReqHandler {
++    handler: Arc<dyn ResettableReqHandler>,
++    reply_ack: bool,
++}
++
++impl BackendReqHandler {
++    /// The handler of SHMEM_MAP and SHMEM_UNMAP, which only a backend that waits for their
++    /// replies (REPLY_ACK) gets: another one could free a buffer that is still mapped for the
++    /// guest.
++    fn shmem(&self) -> HandlerResult<&dyn ResettableReqHandler> {
++        match self.reply_ack {
++            true => Ok(&*self.handler),
++            false => Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP)),
++        }
++    }
++}
+ 
+ impl ResettableReqHandler for BackendReqHandler {
+     fn reset(&self) {
+-        self.0.reset()
++        self.handler.reset()
+     }
+ }
+ 
+ impl VhostUserFrontendReqHandler for BackendReqHandler {
+     fn handle_config_change(&self) -> HandlerResult<u64> {
+-        self.0.handle_config_change()
++        self.handler.handle_config_change()
+     }
+ 
+     fn shared_object_add(&self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
+-        self.0.shared_object_add(uuid)
++        self.handler.shared_object_add(uuid)
+     }
+ 
+     fn shared_object_remove(&self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
+-        self.0.shared_object_remove(uuid)
++        self.handler.shared_object_remove(uuid)
+     }
+ 
+     fn shared_object_lookup(
+@@ -59,15 +74,15 @@ impl VhostUserFrontendReqHandler for BackendReqHandler {
+         uuid: &VhostUserSharedMsg,
+         fd: &dyn AsRawFd,
+     ) -> HandlerResult<u64> {
+-        self.0.shared_object_lookup(uuid, fd)
++        self.handler.shared_object_lookup(uuid, fd)
+     }
+ 
+     fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
+-        self.0.shmem_map(req, fd)
++        self.shmem()?.shmem_map(req, fd)
+     }
+ 
+     fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
+-        self.0.shmem_unmap(req)
++        self.shmem()?.shmem_unmap(req)
+     }
+ }
+ 
+@@ -303,7 +318,11 @@ impl VirtioDevice for Generic {
+             Some(handler)
+                 if acked_protocol_features.contains(VhostUserProtocolFeatures::BACKEND_REQ) =>
+             {
+-                Some(Arc::new(BackendReqHandler(handler.clone())))
++                Some(Arc::new(BackendReqHandler {
++                    handler: handler.clone(),
++                    reply_ack: acked_protocol_features
++                        .contains(VhostUserProtocolFeatures::REPLY_ACK),
++                }))
+             }
+             _ => None,
+         };
+@@ -465,4 +484,49 @@ mod tests {
+         let kill_evt = generic.common.kill_evt.as_ref();
+         assert_eq!(kill_evt.map(|evt| evt.as_raw_fd()), Some(kill_fd));
+     }
++
++    /// TEST DOUBLE of the handler of backend requests, which counts the requests it gets.
++    #[derive(Default)]
++    struct Requests(std::sync::atomic::AtomicUsize);
++
++    impl VhostUserFrontendReqHandler for Requests {
++        fn shmem_map(&self, _: &VhostUserMMap, _: &dyn AsRawFd) -> HandlerResult<u64> {
++            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++            Ok(0)
++        }
++
++        fn shmem_unmap(&self, _: &VhostUserMMap) -> HandlerResult<u64> {
++            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
++            Ok(0)
++        }
++    }
++
++    impl ResettableReqHandler for Requests {
++        fn reset(&self) {}
++    }
++
++    #[test]
++    fn shared_memory_requests_need_reply_ack() {
++        let requests = Arc::new(Requests::default());
++        let count = || requests.0.load(std::sync::atomic::Ordering::SeqCst);
++        let file = std::fs::File::open("/dev/null").unwrap();
++        let req = VhostUserMMap::default();
++
++        let without = BackendReqHandler {
++            handler: requests.clone(),
++            reply_ack: false,
++        };
++        let refused = without.shmem_map(&req, &file).unwrap_err();
++        assert_eq!(refused.raw_os_error(), Some(libc::EOPNOTSUPP));
++        assert!(without.shmem_unmap(&req).is_err());
++        assert_eq!(count(), 0);
++
++        let with = BackendReqHandler {
++            handler: requests.clone(),
++            reply_ack: true,
++        };
++        assert!(with.shmem_map(&req, &file).is_ok());
++        assert!(with.shmem_unmap(&req).is_ok());
++        assert_eq!(count(), 2);
++    }
+ }
+-- 
+2.47.3
+

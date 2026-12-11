@@ -1,0 +1,18 @@
+$ cargo check --features xen --all-targets
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> vhost-device-gpu/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+39 ~ vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
+40 + [lints]
+41 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+39 ~ vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
+40 + [lints]
+   |
+warning: `qubes-virtgpu-host` (manifest) generated 1 warning
+    Checking qubes-virtgpu-host v0.2.0 (/work/vhost-device-gpu)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.39s

@@ -1,0 +1,43 @@
+$ cargo check --all-targets
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> vhost-device-gpu/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+39 ~ vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
+40 + [lints]
+41 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+39 ~ vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
+40 + [lints]
+   |
+warning: `qubes-virtgpu-host` (manifest) generated 1 warning
+    Checking vm-memory v0.18.0 (https://github.com/QubesOS/rust-vmm?rev=f811a5d05cef9c483b822960f82fd4dee334ad01#f811a5d0)
+    Checking mockall v0.15.0
+    Checking assert_matches v1.5.0
+error[E0425]: cannot find type `RawFd` in this scope
+   --> /cargo/git/checkouts/rust-vmm-1c8cc72e65a099fd/f811a5d/vm-memory/src/mmap/mod.rs:249:19
+    |
+249 |     type Handle = RawFd;
+    |                   ^^^^^ not found in this scope
+    |
+help: consider importing this type alias
+    |
+ 15 + use std::os::unix::prelude::RawFd;
+    |
+
+error[E0425]: cannot find type `RawFd` in this scope
+   --> /cargo/git/checkouts/rust-vmm-1c8cc72e65a099fd/f811a5d/vm-memory/src/mmap/mod.rs:250:87
+    |
+250 |     fn get_os_handle(&self, iovecs: &[(GuestAddress, usize)]) -> guest_memory::Result<RawFd> {
+    |                                                                                       ^^^^^ not found in this scope
+    |
+help: consider importing this type alias
+    |
+ 15 + use std::os::unix::prelude::RawFd;
+    |
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `vm-memory` (lib) due to 2 previous errors

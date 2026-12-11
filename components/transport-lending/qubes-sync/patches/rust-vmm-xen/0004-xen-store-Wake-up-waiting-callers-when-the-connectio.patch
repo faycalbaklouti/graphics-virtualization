@@ -1,0 +1,81 @@
+From 7cda10b3831c3507f69f07c502a3ac9c1b1057e9 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:19:10 +0000
+Subject: [PATCH 4/8] xen-store: Wake up waiting callers when the connection
+ ends
+
+When the connection to Xen Store ends, the thread that reads it stops,
+and nothing answers the callers that wait for a reply or for a watch
+event: they waited forever. A device model whose Xen Store proxy went
+away then hung instead of failing. Give each waiting caller the error
+that stopped the thread.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-store/src/xs.rs | 37 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 30 insertions(+), 7 deletions(-)
+
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index 9dad8d7..da840f7 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -206,13 +206,22 @@ impl XenStoreHandle {
+         let watch_condvar = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+         let watch_condvar_cloned = Arc::clone(&watch_condvar);
+ 
+-        let handler = thread::spawn(|| {
+-            thread_function(
++        let handler = thread::spawn(move || {
++            let res = thread_function(
+                 rx_socket,
+-                tx_eventfd,
+-                reply_condvar_cloned,
+-                watch_condvar_cloned,
+-            )
++                tx_eventfd.try_clone()?,
++                reply_condvar_cloned.clone(),
++                watch_condvar_cloned.clone(),
++            );
++
++            // Nothing answers the callers that wait for a reply or for a watch event any more:
++            // wake them up with the error instead of leaving them waiting forever.
++            if let Err(e) = &res {
++                let error = || Err(Error::new(e.kind(), e.to_string()));
++                queue_message(&reply_condvar_cloned, None, error());
++                queue_message(&watch_condvar_cloned, Some(tx_eventfd), error());
++            }
++            res
+         });
+ 
+         Ok(XenStoreHandle {
+@@ -407,7 +416,7 @@ impl Drop for XenStoreHandle {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use std::{convert::TryInto, time::Duration};
++    use std::{convert::TryInto, sync::mpsc, time::Duration};
+ 
+     /// TEST DOUBLE of xenstored: reads one request from `server` and answers it with a message of
+     /// type `r#type` carrying `body`. Returns the request's type, transaction id and payload.
+@@ -447,4 +456,18 @@ mod tests {
+         assert_eq!((err.raw_os_error(), err.kind()), (None, ErrorKind::Other));
+         store.join().unwrap();
+     }
++
++    #[test]
++    fn callers_wake_up_when_the_connection_ends() {
++        let (client, server) = UnixStream::pair().unwrap();
++        let xs = Arc::new(XenStoreHandle::from_stream(client).unwrap());
++        let (done, watched) = mpsc::channel();
++        let watcher = xs.clone();
++        thread::spawn(move || done.send(watcher.read_watch(0).is_err()));
++
++        drop(server);
++        assert_eq!(watched.recv_timeout(Duration::from_secs(10)), Ok(true));
++        // A later request fails instead of waiting for a reply.
++        assert!(xs.read_str("/x").is_err());
++    }
+ }
+-- 
+2.47.3
+

@@ -1,0 +1,36 @@
+From 34bb6940ad355305e060357ad806e4e2686efcc5 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:17:49 +0000
+Subject: [PATCH 2/8] xen-store: Allow a handle on an already open connection
+
+A process that cannot connect to xenstored's socket, such as a device
+model in a sandbox, can be given a connection by a more privileged
+process. Add XenStoreHandle::from_stream(), which takes such a
+connection, and make new() connect and call it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-store/src/xs.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index 6728a64..4f75598 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -161,7 +161,12 @@ pub struct XenStoreHandle {
+ 
+ impl XenStoreHandle {
+     pub fn new() -> Result<Self, std::io::Error> {
+-        let tx_socket = UnixStream::connect(XENSTORED_SOCKET)?;
++        Self::from_stream(UnixStream::connect(XENSTORED_SOCKET)?)
++    }
++
++    /// Creates a handle on `tx_socket`, a connection to Xen Store that is already open, for
++    /// example one that a more privileged process passed on.
++    pub fn from_stream(tx_socket: UnixStream) -> Result<Self, std::io::Error> {
+         let rx_socket = tx_socket.try_clone()?;
+         let tx_eventfd = EventFd::new(EFD_SEMAPHORE)?;
+         let rx_eventfd = tx_eventfd.try_clone()?;
+-- 
+2.47.3
+

@@ -1,0 +1,201 @@
+From 527067dc5ad01de47e88cf3e6295f0a4db3157e9 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 08:49:16 +0000
+Subject: [PATCH 01/24] vhost-user-frontend: Use vhost's frontend and backend
+ names
+
+vhost calls the two ends of a vhost-user connection the frontend and
+the backend, and the channel on which the backend sends its own
+requests the backend request channel (set_backend_request_fd,
+VhostUserProtocolFeatures::BACKEND_REQ). This crate still uses the
+older master and slave names for that channel's epoll event, its
+handler fields and arguments, and three error variants. Use the
+frontend and backend names there.
+
+No behaviour changes: only identifiers and three doc comments change.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs            |  4 +--
+ vhost-user-frontend/src/vhost_user/mod.rs     | 34 +++++++++----------
+ .../src/vhost_user/vu_common_ctrl.rs          | 12 +++----
+ 3 files changed, 25 insertions(+), 25 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 2443526..20b65fb 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -229,7 +229,7 @@ impl VirtioDevice for Generic {
+         self.common.activate(&queues, &interrupt)?;
+         self.guest_memory = Some(mem.clone());
+ 
+-        let slave_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
++        let backend_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
+ 
+         // Run a dedicated thread for handling potential reconnections with
+         // the backend.
+@@ -240,7 +240,7 @@ impl VirtioDevice for Generic {
+             queues,
+             interrupt,
+             self.common.acked_features,
+-            slave_req_handler,
++            backend_req_handler,
+             kill_evt,
+             pause_evt,
+         )?;
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 6932e00..1cf6c31 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -50,8 +50,8 @@ pub enum Error {
+     MemoryRegions(MmapError),
+     /// Failed removing socket path
+     RemoveSocketPath(io::Error),
+-    /// Failed to create master.
+-    VhostUserCreateMaster(VhostError),
++    /// Failed to create frontend.
++    VhostUserCreateFrontend(VhostError),
+     /// Failed to open vhost device.
+     VhostUserOpen(VhostError),
+     /// Connection to socket failed.
+@@ -94,10 +94,10 @@ pub enum Error {
+     VhostIrqRead(io::Error),
+     /// Failed to read vhost eventfd.
+     VhostUserMemoryRegion(MmapError),
+-    /// Failed to create the master request handler from slave.
+-    MasterReqHandlerCreation(vhost::vhost_user::Error),
+-    /// Set slave request fd failed.
+-    VhostUserSetSlaveRequestFd(vhost::Error),
++    /// Failed to create the frontend request handler from backend.
++    FrontendReqHandlerCreation(vhost::vhost_user::Error),
++    /// Set backend request fd failed.
++    VhostUserSetBackendRequestFd(vhost::Error),
+     /// Add memory region failed.
+     VhostUserAddMemReg(VhostError),
+     /// Failed getting the configuration.
+@@ -144,7 +144,7 @@ pub const DEFAULT_VIRTIO_FEATURES: u64 = 1 << VIRTIO_F_RING_INDIRECT_DESC
+     | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
+ 
+ const HUP_CONNECTION_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 1;
+-const SLAVE_REQ_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 2;
++const BACKEND_REQ_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 2;
+ 
+ #[derive(Default)]
+ pub struct Inflight {
+@@ -163,7 +163,7 @@ pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
+     pub acked_protocol_features: u64,
+     pub socket_path: String,
+     pub server: bool,
+-    pub slave_req_handler: Option<FrontendReqHandler<S>>,
++    pub backend_req_handler: Option<FrontendReqHandler<S>>,
+     pub inflight: Option<Inflight>,
+ }
+ 
+@@ -180,8 +180,8 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
+             epoll::Events::EPOLLHUP,
+         )?;
+ 
+-        if let Some(slave_req_handler) = &self.slave_req_handler {
+-            helper.add_event(slave_req_handler.as_raw_fd(), SLAVE_REQ_EVENT)?;
++        if let Some(backend_req_handler) = &self.backend_req_handler {
++            helper.add_event(backend_req_handler.as_raw_fd(), BACKEND_REQ_EVENT)?;
+         }
+ 
+         helper.run(paused, paused_sync, self)?;
+@@ -220,7 +220,7 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
+                 &self.virtio_interrupt,
+                 self.acked_features,
+                 self.acked_protocol_features,
+-                &self.slave_req_handler,
++                &self.backend_req_handler,
+                 self.inflight.as_mut(),
+             )
+             .map_err(|e| {
+@@ -254,9 +254,9 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
+                     return true;
+                 }
+             }
+-            SLAVE_REQ_EVENT => {
+-                if let Some(slave_req_handler) = self.slave_req_handler.as_mut() {
+-                    if let Err(e) = slave_req_handler.handle_request() {
++            BACKEND_REQ_EVENT => {
++                if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
++                    if let Err(e) = backend_req_handler.handle_request() {
+                         error!("Failed to handle request from vhost-user backend: {:?}", e);
+                         return true;
+                     }
+@@ -290,7 +290,7 @@ impl VhostUserCommon {
+         queues: Vec<(usize, Queue, EventFd)>,
+         interrupt_cb: Arc<dyn VirtioInterrupt>,
+         acked_features: u64,
+-        slave_req_handler: Option<FrontendReqHandler<T>>,
++        backend_req_handler: Option<FrontendReqHandler<T>>,
+         kill_evt: EventFd,
+         pause_evt: EventFd,
+     ) -> std::result::Result<VhostUserEpollHandler<T>, ActivateError> {
+@@ -318,7 +318,7 @@ impl VhostUserCommon {
+                 &interrupt_cb,
+                 acked_features,
+                 self.acked_protocol_features,
+-                &slave_req_handler,
++                &backend_req_handler,
+                 inflight.as_mut(),
+             )
+             .map_err(ActivateError::VhostUserBlkSetup)?;
+@@ -334,7 +334,7 @@ impl VhostUserCommon {
+             acked_protocol_features: self.acked_protocol_features,
+             socket_path: self.socket_path.clone(),
+             server: self.server,
+-            slave_req_handler,
++            backend_req_handler,
+             inflight,
+         })
+     }
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index bb82bcb..4c3ce7f 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -149,7 +149,7 @@ impl VhostUserHandle {
+         virtio_interrupt: &Arc<dyn VirtioInterrupt>,
+         acked_features: u64,
+         acked_protocol_features: u64,
+-        slave_req_handler: &Option<FrontendReqHandler<S>>,
++        backend_req_handler: &Option<FrontendReqHandler<S>>,
+         inflight: Option<&mut Inflight>,
+     ) -> Result<()> {
+         self.vu
+@@ -263,10 +263,10 @@ impl VhostUserHandle {
+ 
+         self.enable_vhost_user_vrings(self.queue_indexes.clone(), true)?;
+ 
+-        if let Some(slave_req_handler) = slave_req_handler {
++        if let Some(backend_req_handler) = backend_req_handler {
+             self.vu
+-                .set_backend_request_fd(&slave_req_handler.get_tx_raw_fd())
+-                .map_err(Error::VhostUserSetSlaveRequestFd)?;
++                .set_backend_request_fd(&backend_req_handler.get_tx_raw_fd())
++                .map_err(Error::VhostUserSetBackendRequestFd)?;
+         }
+ 
+         self.vrings_info = Some(vrings_info);
+@@ -337,7 +337,7 @@ impl VhostUserHandle {
+         virtio_interrupt: &Arc<dyn VirtioInterrupt>,
+         acked_features: u64,
+         acked_protocol_features: u64,
+-        slave_req_handler: &Option<FrontendReqHandler<S>>,
++        backend_req_handler: &Option<FrontendReqHandler<S>>,
+         inflight: Option<&mut Inflight>,
+     ) -> Result<()> {
+         self.set_protocol_features_vhost_user(acked_features, acked_protocol_features)?;
+@@ -348,7 +348,7 @@ impl VhostUserHandle {
+             virtio_interrupt,
+             acked_features,
+             acked_protocol_features,
+-            slave_req_handler,
++            backend_req_handler,
+             inflight,
+         )
+     }
+-- 
+2.47.3
+

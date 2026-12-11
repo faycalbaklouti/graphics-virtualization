@@ -1,4 +1,4 @@
-From 0809a482fee6211cded4d48a4f921c4a92290e0f Mon Sep 17 00:00:00 2001
+From 1b4bf8c65e4851a7f57fb502c77e0de2de763412 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 10:49:17 +0000
 Subject: [PATCH 8/8] xen-store: Add shutdown()
@@ -18,7 +18,7 @@ Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
  1 file changed, 31 insertions(+), 3 deletions(-)
 
 diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
-index fe5810a..60045bb 100644
+index 5a010d2..6599eaa 100644
 --- a/xen-store/src/xs.rs
 +++ b/xen-store/src/xs.rs
 @@ -216,6 +216,8 @@ pub struct XenStoreHandle {
@@ -73,7 +73,7 @@ index fe5810a..60045bb 100644
  
          /* Wait for it to stop */
          let _ = self.handler.take().unwrap().join();
-@@ -625,4 +633,24 @@ mod tests {
+@@ -628,4 +636,24 @@ mod tests {
              assert_eq!(watched.recv_timeout(bound), Ok(true));
          }
      }

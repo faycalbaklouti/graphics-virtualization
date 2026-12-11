@@ -1,0 +1,145 @@
+From f9193e2ac7415597d77f16a8f9eb1174e60a2cd1 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:21:33 +0000
+Subject: [PATCH 22/24] vhost-user-frontend: Take no hang-up after the kill
+ event for a lost backend
+
+A reset tells the thread of the activation to end. When the connection
+hangs up before the thread sees that, for instance because the backend
+went away or its deadline passed during the reset, the thread takes the
+hang-up for a lost backend: the driver gets a configuration change
+notification while it resets the device, which needs no reset any more.
+
+As for the request channel, a hang-up after the kill event is not a lost
+backend. The reset connects again if the connection is gone.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/vhost_user/mod.rs | 90 ++++++++++++++++-------
+ 1 file changed, 62 insertions(+), 28 deletions(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 8f7efe7..9a59e46 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -241,7 +241,11 @@ impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+         let ev_type = event.data as u16;
+         match ev_type {
+             HUP_CONNECTION_EVENT => {
+-                self.lost();
++                // Unless the transport told the thread to end: a reset may find the connection
++                // gone, and connects again then (see Generic::reconnect()).
++                if !self.killed() {
++                    self.lost();
++                }
+                 return true;
+             }
+             BACKEND_REQ_EVENT => {
+@@ -1003,42 +1007,57 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn a_backend_that_goes_away_makes_the_device_need_a_reset_before_its_requests_are_undone() {
+-        let oversized = [
++    /// The header of a SHMEM_MAP whose body would be larger than any request: a request that
++    /// breaks the protocol, after which the channel cannot be used any more.
++    fn oversized() -> Vec<u8> {
++        [
+             (BackendReq::SHMEM_MAP as u32).to_ne_bytes(),
+             0x1u32.to_ne_bytes(),
+             (MAX_MSG_SIZE as u32 + 1).to_ne_bytes(),
+         ]
+-        .concat();
++        .concat()
++    }
++
++    /// The epoll handler of an activation on `connection`, whose interrupt and handler of the
++    /// backend's requests note in `log` when the device needs a reset and when what the requests
++    /// set up is undone, with its helper and the backend's end of its request channel.
++    fn epoll_handler(
++        log: &Arc<Mutex<Vec<&'static str>>>,
++        connection: UnixStream,
++    ) -> (VhostUserEpollHandler<Undone>, EpollHelper, UnixStream) {
++        let undone = Arc::new(Undone(log.clone()));
++        let channel = new_backend_req_channel(&undone, true).unwrap();
++        let backend = backend_end(&channel);
++        log.lock().unwrap().clear();
++        let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++        let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++        let helper = EpollHelper::new(&kill_evt, &pause_evt).unwrap();
++        let handler = VhostUserEpollHandler {
++            vu: Arc::new(Mutex::new(
++                VhostUserHandle::from_stream(connection, 1).unwrap(),
++            )),
++            kill_evt,
++            pause_evt,
++            virtio_interrupt: Arc::new(NeedsReset(log.clone())),
++            acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
++            backend_req_handler: Some(channel),
++            backend_req: Some(undone),
++            backend_req_deadline: None,
++            backend_req_end: None,
++            mem: GM::new(Default::default()),
++        };
++        (handler, helper, backend)
++    }
++
++    #[test]
++    fn a_backend_that_goes_away_makes_the_device_need_a_reset_before_its_requests_are_undone() {
+         // The connection hangs up, or the request channel cannot be used any more.
+         for event in [HUP_CONNECTION_EVENT, BACKEND_REQ_EVENT] {
+             let log = Arc::new(Mutex::new(Vec::new()));
+-            let undone = Arc::new(Undone(log.clone()));
+-            let channel = new_backend_req_channel(&undone, true).unwrap();
+-            let backend = backend_end(&channel);
+-            log.lock().unwrap().clear();
+             let (frontend_end, _backend_end) = UnixStream::pair().unwrap();
+-            let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+-            let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+-            let mut helper = EpollHelper::new(&kill_evt, &pause_evt).unwrap();
+-            let mut handler = VhostUserEpollHandler {
+-                vu: Arc::new(Mutex::new(
+-                    VhostUserHandle::from_stream(frontend_end, 1).unwrap(),
+-                )),
+-                kill_evt,
+-                pause_evt,
+-                virtio_interrupt: Arc::new(NeedsReset(log.clone())),
+-                acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
+-                backend_req_handler: Some(channel),
+-                backend_req: Some(undone),
+-                backend_req_deadline: None,
+-                backend_req_end: None,
+-                mem: GM::new(Default::default()),
+-            };
+-
++            let (mut handler, mut helper, backend) = epoll_handler(&log, frontend_end);
+             if event == BACKEND_REQ_EVENT {
+-                backend.send_with_fds(&[&oversized[..]], &[]).unwrap();
++                backend.send_with_fds(&[&oversized()[..]], &[]).unwrap();
+             }
+             let event = epoll::Event::new(epoll::Events::EPOLLIN, u64::from(event));
+             // The thread of the activation ends.
+@@ -1046,4 +1065,19 @@ mod tests {
+             assert_eq!(*log.lock().unwrap(), ["needs reset", "requests undone"]);
+         }
+     }
++
++    #[test]
++    fn a_hang_up_after_the_kill_event_is_not_a_lost_backend() {
++        let log = Arc::new(Mutex::new(Vec::new()));
++        let (frontend_end, backend_end) = UnixStream::pair().unwrap();
++        let (mut handler, mut helper, _backend) = epoll_handler(&log, frontend_end);
++        // The transport told the thread to end (see Generic::reset_device()), and the connection
++        // hung up meanwhile.
++        handler.kill_evt.write(1).unwrap();
++        drop(backend_end);
++        let event = epoll::Event::new(epoll::Events::EPOLLHUP, u64::from(HUP_CONNECTION_EVENT));
++        // The thread ends, and the driver is not told that the device needs a reset.
++        assert!(handler.handle_event(&mut helper, &event));
++        assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
++    }
+ }
+-- 
+2.47.3
+

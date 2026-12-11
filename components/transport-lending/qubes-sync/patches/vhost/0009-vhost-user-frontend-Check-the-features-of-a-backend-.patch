@@ -1,0 +1,157 @@
+From 545d35b0c61ef666d1bbe9d5d16511e1b9094f71 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:58:46 +0000
+Subject: [PATCH 09/24] vhost-user-frontend: Check the features of a backend
+ that it reconnects to
+
+After a reconnection, set_protocol_features_vhost_user() asked the new
+backend for its features, ignored the answer, and set the protocol
+features acked with the old backend. A backend that lacks some of them
+then got requests that it does not understand, such as SHMEM_MAP
+without SHMEM, or answers that the frontend does not wait for.
+
+Refuse to reconnect to a backend that does not offer every feature and
+protocol feature that was acked.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ .../src/vhost_user/vu_common_ctrl.rs          | 112 +++++++++++++++++-
+ 1 file changed, 111 insertions(+), 1 deletion(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index f7d4684..00a24aa 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -326,14 +326,32 @@ impl VhostUserHandle {
+         acked_protocol_features: u64,
+     ) -> Result<()> {
+         self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
+-        self.vu
++        // The backend may be another one than the one that the features were acked with: it
++        // must still offer all of them.
++        let features = self
++            .vu
+             .get_features()
+             .map_err(Error::VhostUserGetFeatures)?;
++        if features & acked_features != acked_features {
++            error!("Backend lacks features {:#x}", acked_features & !features);
++            return Err(Error::InvalidFeatures);
++        }
+ 
+         if acked_features & VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() != 0 {
+             if let Some(acked_protocol_features) =
+                 VhostUserProtocolFeatures::from_bits(acked_protocol_features)
+             {
++                let offered = self
++                    .vu
++                    .get_protocol_features()
++                    .map_err(Error::VhostUserGetProtocolFeatures)?;
++                if !offered.contains(acked_protocol_features) {
++                    error!(
++                        "Backend lacks protocol features {:?}",
++                        acked_protocol_features - offered
++                    );
++                    return Err(Error::InvalidFeatures);
++                }
+                 self.vu
+                     .set_protocol_features(acked_protocol_features)
+                     .map_err(Error::VhostUserSetProtocolFeatures)?;
+@@ -590,3 +608,95 @@ fn memfd_create(name: &ffi::CStr, flags: u32) -> std::result::Result<RawFd, std:
+         Ok(res as RawFd)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::VIRTIO_F_VERSION_1;
++    use std::io::{Read, Write};
++    use std::os::unix::net::UnixStream;
++    use std::thread;
++
++    const GET_FEATURES: u32 = 1;
++    const GET_PROTOCOL_FEATURES: u32 = 15;
++    const SET_PROTOCOL_FEATURES: u32 = 16;
++
++    /// TEST DOUBLE of a vhost-user backend on `stream`, which offers `features` and
++    /// `protocol_features`, and answers nothing else. Returns the codes of the requests it got,
++    /// once the frontend closed its end.
++    fn backend(
++        mut stream: UnixStream,
++        features: u64,
++        protocol_features: u64,
++    ) -> thread::JoinHandle<Vec<u32>> {
++        thread::spawn(move || {
++            stream
++                .set_read_timeout(Some(Duration::from_secs(10)))
++                .unwrap();
++            let mut codes = Vec::new();
++            let mut hdr = [0u8; 12];
++            while stream.read_exact(&mut hdr).is_ok() {
++                let word = |i: usize| u32::from_ne_bytes(hdr[i..i + 4].try_into().unwrap());
++                let mut body = vec![0u8; word(8) as usize];
++                stream.read_exact(&mut body).unwrap();
++                codes.push(word(0));
++
++                let value = match word(0) {
++                    GET_FEATURES => features,
++                    GET_PROTOCOL_FEATURES => protocol_features,
++                    _ => continue,
++                };
++                let reply = [word(0), 0x1 | VhostUserHeaderFlag::REPLY.bits(), 8];
++                for w in reply {
++                    stream.write_all(&w.to_ne_bytes()).unwrap();
++                }
++                stream.write_all(&value.to_ne_bytes()).unwrap();
++            }
++            codes
++        })
++    }
++
++    #[test]
++    fn a_reconnected_backend_must_offer_what_was_acked() {
++        let acked = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() | 1 << VIRTIO_F_VERSION_1;
++        let acked_protocol =
++            VhostUserProtocolFeatures::REPLY_ACK | VhostUserProtocolFeatures::SHMEM;
++        let without_version_1 = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
++
++        for (features, protocol_features, accepted) in [
++            (acked, acked_protocol.bits(), true),
++            (without_version_1, acked_protocol.bits(), false),
++            (acked, VhostUserProtocolFeatures::REPLY_ACK.bits(), false),
++        ] {
++            let (frontend_end, backend_end) = UnixStream::pair().unwrap();
++            let backend = backend(backend_end, features, protocol_features);
++            let mut vu = VhostUserHandle {
++                vu: Frontend::from_stream(frontend_end, 1),
++                ready: false,
++                supports_migration: false,
++                shm_log: None,
++                acked_features: 0,
++                acked_protocol_features: 0,
++                vrings_info: None,
++                queue_indexes: Vec::new(),
++            };
++
++            let set = vu.set_protocol_features_vhost_user(acked, acked_protocol.bits());
++            assert_eq!(
++                set.is_ok(),
++                accepted,
++                "{:#x} {:#x}",
++                features,
++                protocol_features
++            );
++            drop(vu);
++            let codes = backend.join().unwrap();
++            assert_eq!(
++                codes.contains(&SET_PROTOCOL_FEATURES),
++                accepted,
++                "{:?}",
++                codes
++            );
++        }
++    }
++}
+-- 
+2.47.3
+

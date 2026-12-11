@@ -1,0 +1,16 @@
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index 2743022..4d9bff8 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -572,7 +572,10 @@ mod tests {
+ 
+         let requests = store.join().unwrap();
+         assert_eq!(requests[0], (XS_WATCH, XBT_NULL, b"/a\x001:/a\0".to_vec()));
+-        assert_eq!(requests[1], (XS_UNWATCH, XBT_NULL, b"/a\x001:/a\0".to_vec()));
++        assert_eq!(
++            requests[1],
++            (XS_UNWATCH, XBT_NULL, b"/a\x001:/a\0".to_vec())
++        );
+     }
+ 
+     #[test]

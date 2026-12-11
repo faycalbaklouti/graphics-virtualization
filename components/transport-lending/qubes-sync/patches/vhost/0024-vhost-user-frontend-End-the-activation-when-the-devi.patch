@@ -1,0 +1,117 @@
+From 611724a7ff2c8393df7a4291e7bbaac0accd4c9f Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:24:01 +0000
+Subject: [PATCH 24/24] vhost-user-frontend: End the activation when the device
+ is dropped
+
+Dropping a Generic only writes the kill event of the activation. A
+thread that waits for the rest of a request of the backend does not see
+it, and goes on holding the guest's memory, such as the grant mappings
+of the rings, until the deadline of that request ends the channel. That
+happens when the frontend drops a device without a reset, as when it
+fails, and for any other user of the crate.
+
+Drop now ends the activation as a reset does, except that it does not
+reset the backend, whose connection ends with the device: it ends the
+request channel, unmaps the guest's memory, and waits for the thread,
+within the same bound as a reset.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs | 55 +++++++++++++++++++++++++-----
+ 1 file changed, 47 insertions(+), 8 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index f158cc5..78fcae2 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -275,7 +275,14 @@ impl Generic {
+             Some(vu) if self.connected() => vu.lock().unwrap().reset_vhost_user(),
+             _ => Ok(()),
+         };
++        self.end_activation();
++        reset
++    }
+ 
++    /// Ends the activation, if any, as a reset and the device's drop do: tells its thread to end,
++    /// ends the backend's request channel, unmaps the guest's memory, and waits at most
++    /// REPLY_DEADLINE for the thread (see join_within()).
++    fn end_activation(&mut self) {
+         if let Some(kill_evt) = self.common.kill_evt.take() {
+             // Ignore the result because there is nothing we can do about it.
+             let _ = kill_evt.write(1);
+@@ -290,12 +297,11 @@ impl Generic {
+         if let Some(mem) = &self.guest_memory {
+             unmap_guest_memory(mem);
+         }
+-        // The thread must be gone before the next activation starts another, but a reset waits
+-        // for it only so long.
++        // The thread must be gone before the next activation starts another, or the device goes
++        // away, but this waits for it only so long.
+         if let Some(thread) = self.epoll_thread.take() {
+             join_within(&self.name, thread, REPLY_DEADLINE);
+         }
+-        reset
+     }
+ 
+     /// Undoes an activation that failed with `e` after it took the guest's memory, as a reset does
+@@ -383,11 +389,9 @@ fn join_within(name: &str, handle: thread::JoinHandle<()>, bound: Duration) {
+ 
+ impl Drop for Generic {
+     fn drop(&mut self) {
+-        if let Some(kill_evt) = self.common.kill_evt.take() {
+-            if let Err(e) = kill_evt.write(1) {
+-                error!("failed to kill vhost-user-blk: {:?}", e);
+-            }
+-        }
++        // A device dropped without a reset, such as when the frontend fails, keeps nothing of
++        // its activation either. Its connection ends with it.
++        self.end_activation();
+     }
+ }
+ 
+@@ -689,6 +693,41 @@ mod tests {
+         assert!(!printed.contains("THE RESET RETURNED"), "{}", printed);
+     }
+ 
++    #[test]
++    fn dropping_an_active_device_ends_its_thread_and_unmaps_the_guests_memory() {
++        let name =
++            "generic::tests::dropping_an_active_device_ends_its_thread_and_unmaps_the_guests_memory";
++        if is_child(name) {
++            let mut generic = unconnected();
++            generic.common.kill_evt = Some(EventFd::new(EFD_NONBLOCK).unwrap());
++            let mem = memory("dropped-device");
++            generic.guest_memory = Some(mem.clone());
++            // The thread waits for the rest of a request of the backend on the channel, which only
++            // the end of the channel stops (see Generic::reset_device()).
++            let (channel, backend) = UnixStream::pair().unwrap();
++            generic.backend_req_end = Some(channel.try_clone().unwrap());
++            let (ended, end) = mpsc::channel();
++            generic.epoll_thread = Some(thread::spawn(move || {
++                let _mem = mem;
++                let _ = std::io::Read::read(&mut &channel, &mut [0u8; 1]);
++                let _ = ended.send(());
++            }));
++            let started = std::time::Instant::now();
++            drop(generic);
++            let took = started.elapsed();
++            assert!(took < REPLY_DEADLINE / 2, "the drop took {:?}", took);
++            // The thread ended before the device was gone, and nothing of the guest stays mapped.
++            assert_eq!(end.try_recv(), Ok(()));
++            assert_eq!(mapped("dropped-device"), 0);
++            drop(backend);
++            println!("THE CASE PASSED");
++            return;
++        }
++        let (status, printed) = in_child(name, REPLY_DEADLINE + Duration::from_secs(10));
++        assert_eq!(status.and_then(|s| s.code()), Some(0), "{}", printed);
++        assert!(printed.contains("THE CASE PASSED"), "{}", printed);
++    }
++
+     #[test]
+     fn an_active_device_is_not_activated_again() {
+         let mut generic = unconnected();
+-- 
+2.47.3
+

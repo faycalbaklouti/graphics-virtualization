@@ -1,0 +1,212 @@
+From 49d0eb05b3b026195d6cc4e96eaaf0682dea4a47 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:53:18 +0000
+Subject: [PATCH 12/24] vhost-user-frontend: Reset the device with RESET_DEVICE
+
+A reset of the device only stopped the rings. The backend kept the
+state of the device that the driver had reset, and the next negotiation
+on the same connection found it there.
+
+Offer the RESET_DEVICE protocol feature, and when the backend acks it,
+send RESET_DEVICE after the rings were stopped with GET_VRING_BASE, as
+the vhost-user specification orders. With REPLY_ACK the frontend waits
+for the backend to finish the reset. The connection keeps its owner
+and protocol features; a new negotiation and activation set the device
+up again.
+
+Generic::reset_device() does this while the thread of the activation
+still answers the backend's requests, and stops that thread afterwards,
+also when the backend could not be reset, so that the device can be
+activated again. It returns the backend's error for callers that need
+it.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs            | 44 ++++++++++-------
+ vhost-user-frontend/src/vhost_user/mod.rs     |  2 +
+ .../src/vhost_user/vu_common_ctrl.rs          | 48 +++++++++++++++++++
+ 3 files changed, 77 insertions(+), 17 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index a838b65..36d1d5b 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -165,7 +165,8 @@ impl Generic {
+         let avail_protocol_features = avail_protocol_features
+             | VhostUserProtocolFeatures::MQ
+             | VhostUserProtocolFeatures::CONFIG
+-            | VhostUserProtocolFeatures::REPLY_ACK;
++            | VhostUserProtocolFeatures::REPLY_ACK
++            | VhostUserProtocolFeatures::RESET_DEVICE;
+ 
+         // Virtio spec says following for VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits():
+         //
+@@ -220,6 +221,29 @@ impl Generic {
+         self.backend_req_handler = Some(handler);
+     }
+ 
++    /// Resets the device on the same connection: stops its rings and resets the backend's device
++    /// (see VhostUserHandle::reset_vhost_user()), while the thread of the activation still answers
++    /// the backend's requests, then stops that thread, even when the backend could not be reset.
++    /// A new negotiation and activation set the device up again.
++    pub fn reset_device(&mut self) -> Result<()> {
++        let reset = match &self.vu_common.vu {
++            Some(vu) => vu.lock().unwrap().reset_vhost_user(),
++            None => Ok(()),
++        };
++
++        if let Some(kill_evt) = self.common.kill_evt.take() {
++            // Ignore the result because there is nothing we can do about it.
++            let _ = kill_evt.write(1);
++        }
++        // The thread must be gone before the next activation starts another.
++        if let Some(thread) = self.epoll_thread.take() {
++            if thread.join().is_err() {
++                error!("vhost-user {} thread panicked", self.name);
++            }
++        }
++        reset
++    }
++
+     pub fn state(&self) -> State {
+         State {
+             avail_features: self.common.avail_features,
+@@ -364,22 +388,8 @@ impl VirtioDevice for Generic {
+     }
+ 
+     fn reset(&mut self) -> Option<Arc<dyn VirtioInterrupt>> {
+-        if let Some(vu) = &self.vu_common.vu {
+-            if let Err(e) = vu.lock().unwrap().reset_vhost_user() {
+-                error!("Failed to reset vhost-user daemon: {:?}", e);
+-                return None;
+-            }
+-        }
+-
+-        if let Some(kill_evt) = self.common.kill_evt.take() {
+-            // Ignore the result because there is nothing we can do about it.
+-            let _ = kill_evt.write(1);
+-        }
+-        // The thread must be gone before the next activation starts another.
+-        if let Some(thread) = self.epoll_thread.take() {
+-            if thread.join().is_err() {
+-                error!("vhost-user {} thread panicked", self.name);
+-            }
++        if let Err(e) = self.reset_device() {
++            error!("Failed to reset vhost-user daemon: {:?}", e);
+         }
+ 
+         // Return the interrupt, if the device was activated.
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index fd25385..71659c6 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -73,6 +73,8 @@ pub enum Error {
+     VhostUserSetOwner(VhostError),
+     /// Reset owner failed.
+     VhostUserResetOwner(VhostError),
++    /// Reset device failed.
++    VhostUserResetDevice(VhostError),
+     /// Set features failed.
+     VhostUserSetFeatures(VhostError),
+     /// Set protocol features failed.
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index c2ec612..f0183f0 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -171,6 +171,7 @@ impl VhostUserHandle {
+         {
+             self.vu.set_hdr_flags(VhostUserHeaderFlag::NEED_REPLY);
+         }
++        self.acked_protocol_features = acked_protocol_features.bits();
+ 
+         self.update_supports_migration(acked_features, acked_protocol_features.bits());
+ 
+@@ -325,6 +326,10 @@ impl VhostUserHandle {
+         Ok(())
+     }
+ 
++    /// Resets the device: stops each ring that runs with GET_VRING_BASE, as the vhost-user
++    /// specification orders, then resets the backend's device with RESET_DEVICE when the backend
++    /// offers it. The connection keeps its owner and protocol features, and a new negotiation
++    /// sets the device up again.
+     pub fn reset_vhost_user(&mut self) -> Result<()> {
+         for queue_index in self.queue_indexes.drain(..) {
+             self.vu
+@@ -337,6 +342,12 @@ impl VhostUserHandle {
+                 .map_err(Error::VhostUserGetVringBase)?;
+         }
+ 
++        if self.acked_protocol_features & VhostUserProtocolFeatures::RESET_DEVICE.bits() != 0 {
++            self.vu
++                .reset_device()
++                .map_err(Error::VhostUserResetDevice)?;
++        }
++
+         Ok(())
+     }
+ 
+@@ -347,6 +358,7 @@ impl VhostUserHandle {
+     ) -> Result<()> {
+         self.vu.set_owner().map_err(Error::VhostUserSetOwner)?;
+         self.owned = true;
++        self.acked_protocol_features = acked_protocol_features;
+         // The backend may be another one than the one that the features were acked with: it
+         // must still offer all of them.
+         let features = self
+@@ -621,10 +633,13 @@ mod tests {
+     use std::thread;
+ 
+     const GET_FEATURES: u32 = 1;
++    const SET_FEATURES: u32 = 2;
+     const SET_OWNER: u32 = 3;
+     const GET_VRING_BASE: u32 = 11;
+     const GET_PROTOCOL_FEATURES: u32 = 15;
+     const SET_PROTOCOL_FEATURES: u32 = 16;
++    const SET_VRING_ENABLE: u32 = 18;
++    const RESET_DEVICE: u32 = 34;
+ 
+     /// TEST DOUBLE of a vhost-user backend on `stream`, which offers `features` and
+     /// `protocol_features`, answers GET_VRING_BASE with a base of 0, acknowledges every other
+@@ -693,6 +708,39 @@ mod tests {
+         assert_eq!(owners, 1, "{:?}", codes);
+     }
+ 
++    #[test]
++    fn a_reset_stops_the_rings_and_then_resets_the_device() {
++        let features = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() | 1 << VIRTIO_F_VERSION_1;
++        let protocol =
++            VhostUserProtocolFeatures::REPLY_ACK | VhostUserProtocolFeatures::RESET_DEVICE;
++        let (frontend_end, backend_end) = UnixStream::pair().unwrap();
++        let backend = backend(backend_end, features, protocol.bits());
++        let mut vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 2));
++
++        // At probe, before any negotiation, there is nothing to reset.
++        vu.reset_vhost_user().unwrap();
++        vu.negotiate_features_vhost_user(features, protocol)
++            .unwrap();
++        vu.vu.set_features(features).unwrap();
++        vu.queue_indexes = vec![0, 1];
++        vu.reset_vhost_user().unwrap();
++        drop(vu);
++
++        let codes = backend.join().unwrap();
++        assert_eq!(codes.first(), Some(&SET_OWNER), "{:?}", codes);
++        let set_features = codes.iter().position(|&code| code == SET_FEATURES).unwrap();
++        assert_eq!(
++            codes[set_features + 1..],
++            [
++                SET_VRING_ENABLE,
++                GET_VRING_BASE,
++                SET_VRING_ENABLE,
++                GET_VRING_BASE,
++                RESET_DEVICE
++            ]
++        );
++    }
++
+     #[test]
+     fn a_reconnected_backend_must_offer_what_was_acked() {
+         let acked = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits() | 1 << VIRTIO_F_VERSION_1;
+-- 
+2.47.3
+

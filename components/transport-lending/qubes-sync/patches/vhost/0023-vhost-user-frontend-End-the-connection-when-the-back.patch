@@ -1,0 +1,164 @@
+From c50e7974bf7c37fe8e46e7efe76e563d77ba3db2 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:22:39 +0000
+Subject: [PATCH 23/24] vhost-user-frontend: End the connection when the
+ backend is lost
+
+When the backend's request channel fails at once, for instance on a
+request that breaks the protocol, or because the backend shut its end
+down, the thread of the activation takes the backend for lost, but the
+connection stays: only a deadline that passes ends it. The device then
+still counts as connected, and the reset that the driver makes next
+resets the backend on that connection and keeps it, instead of
+connecting again.
+
+Give the thread of the activation a copy of the connection's socket,
+and shut it down whenever the backend is lost, so that the reset
+connects again.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/vhost_user/mod.rs     | 52 ++++++++++++++++---
+ .../src/vhost_user/vu_common_ctrl.rs          | 14 +++--
+ 2 files changed, 56 insertions(+), 10 deletions(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 9a59e46..df5270c 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -11,6 +11,7 @@ use std::convert::{TryFrom, TryInto};
+ use std::fmt::Debug;
+ use std::io;
+ use std::mem::size_of;
++use std::net::Shutdown;
+ use std::ops::Deref;
+ use std::os::fd::BorrowedFd;
+ use std::os::unix::io::{AsRawFd, RawFd};
+@@ -180,6 +181,9 @@ pub struct VhostUserEpollHandler<S: ResettableReqHandler> {
+     pub backend_req_end: Option<UnixStream>,
+     /// The memory of the guest that the activation maps, such as the rings of its queues.
+     pub mem: GM,
++    /// A copy of the socket of the connection, which ends the connection when the backend is lost
++    /// (see lost()).
++    pub connection: UnixStream,
+ }
+ 
+ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+@@ -207,10 +211,11 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+     /// The backend went away, or it does not answer any more (see REPLY_DEADLINE), or its
+     /// request channel cannot be used any more: the device needs a reset, which the driver learns
+     /// before what the requests of the backend set up is undone. The thread of the activation ends
+-    /// then, and nothing of the guest stays mapped for it. A backend that comes back is connected
+-    /// only when the driver resets the device (see Generic::reconnect()), and never gets the rings
+-    /// of this activation.
++    /// then, and nothing of the guest stays mapped for it. The connection ends too, whatever ended
++    /// the channel. A backend that comes back is connected only when the driver resets the device
++    /// (see Generic::reconnect()), and never gets the rings of this activation.
+     fn lost(&self) {
++        let _ = self.connection.shutdown(Shutdown::Both);
+         unmap_guest_memory(&self.mem);
+         if let Err(e) = self.virtio_interrupt.needs_reset() {
+             error!(
+@@ -568,6 +573,11 @@ impl VhostUserCommon {
+             return Err(ActivateError::BadActivate);
+         }
+         let vu = self.vu.as_ref().unwrap();
++        let connection = vu
++            .lock()
++            .unwrap()
++            .connection()
++            .map_err(ActivateError::VhostUserBlkSetup)?;
+         // The backend's requests on its channel have a deadline, which ends the connection, and
+         // the transport keeps a copy of the channel's end, to end it at a reset.
+         let (backend_req_deadline, backend_req_end) = backend_req_handler
+@@ -608,6 +618,7 @@ impl VhostUserCommon {
+             backend_req_deadline,
+             backend_req_end,
+             mem,
++            connection,
+         })
+     }
+ 
+@@ -1032,10 +1043,10 @@ mod tests {
+         let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+         let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+         let helper = EpollHelper::new(&kill_evt, &pause_evt).unwrap();
++        let vu = VhostUserHandle::from_stream(connection, 1).unwrap();
++        let connection = vu.connection().unwrap();
+         let handler = VhostUserEpollHandler {
+-            vu: Arc::new(Mutex::new(
+-                VhostUserHandle::from_stream(connection, 1).unwrap(),
+-            )),
++            vu: Arc::new(Mutex::new(vu)),
+             kill_evt,
+             pause_evt,
+             virtio_interrupt: Arc::new(NeedsReset(log.clone())),
+@@ -1045,6 +1056,7 @@ mod tests {
+             backend_req_deadline: None,
+             backend_req_end: None,
+             mem: GM::new(Default::default()),
++            connection,
+         };
+         (handler, helper, backend)
+     }
+@@ -1080,4 +1092,32 @@ mod tests {
+         assert!(handler.handle_event(&mut helper, &event));
+         assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
+     }
++
++    #[test]
++    fn a_backend_that_breaks_or_ends_its_request_channel_loses_its_connection() {
++        // A request that breaks the protocol, or the end of the channel.
++        for broken in [true, false] {
++            let log = Arc::new(Mutex::new(Vec::new()));
++            let (frontend_end, mut backend_end) = UnixStream::pair().unwrap();
++            let (mut handler, mut helper, backend) = epoll_handler(&log, frontend_end);
++            match broken {
++                true => assert!(backend.send_with_fds(&[&oversized()[..]], &[]).is_ok()),
++                false => backend.shutdown(std::net::Shutdown::Both).unwrap(),
++            }
++            let event = epoll::Event::new(epoll::Events::EPOLLIN, u64::from(BACKEND_REQ_EVENT));
++            assert!(handler.handle_event(&mut helper, &event));
++            assert_eq!(*log.lock().unwrap(), ["needs reset", "requests undone"]);
++            // The connection ends with the channel: the device sees the backend gone (see
++            // Generic::reconnect()), and so does the backend.
++            assert!(
++                !handler.vu.lock().unwrap().connected(),
++                "broken: {}",
++                broken
++            );
++            backend_end
++                .set_read_timeout(Some(Duration::from_secs(10)))
++                .unwrap();
++            assert_eq!(backend_end.read(&mut [0u8; 1]).unwrap(), 0);
++        }
++    }
+ }
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 8a8d305..fd3ccc3 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -221,10 +221,16 @@ impl VhostUserHandle {
+     /// the frontend's end: a request that the backend started must arrive whole, and be answered,
+     /// within REPLY_DEADLINE, or both the channel and this connection end.
+     pub fn channel_deadline(&self, channel: UnixStream) -> Result<Watchdog> {
+-        // The deadline of the connection ends the connection's socket only.
+-        let connection = self.deadline.0.sockets[0].try_clone();
+-        let connection = connection.map_err(Error::ConnectionDeadline)?;
+-        Watchdog::start(vec![channel, connection], "vu req deadline")
++        Watchdog::start(vec![channel, self.connection()?], "vu req deadline")
++            .map_err(Error::ConnectionDeadline)
++    }
++
++    /// A copy of the connection's socket, which ends the connection when it is shut down (see
++    /// shutdown()).
++    pub fn connection(&self) -> Result<UnixStream> {
++        // The deadline of the connection holds the connection's socket only.
++        self.deadline.0.sockets[0]
++            .try_clone()
+             .map_err(Error::ConnectionDeadline)
+     }
+ 
+-- 
+2.47.3
+

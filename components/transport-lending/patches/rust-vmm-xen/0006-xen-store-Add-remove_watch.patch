@@ -1,4 +1,4 @@
-From 9b213060185de6f32fc83ffa55f4553b0a277a74 Mon Sep 17 00:00:00 2001
+From f24fab7d98ab17950251b3a3165e28d17ab3c450 Mon Sep 17 00:00:00 2001
 From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 08:20:30 +0000
 Subject: [PATCH 6/8] xen-store: Add remove_watch()
@@ -11,11 +11,11 @@ token of a watch that create_watch() set.
 
 Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
 ---
- xen-store/src/xs.rs | 32 +++++++++++++++++++++++++++++++-
- 1 file changed, 31 insertions(+), 1 deletion(-)
+ xen-store/src/xs.rs | 35 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
 
 diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
-index 1871e7a..46e0156 100644
+index bd02e69..4f36e9d 100644
 --- a/xen-store/src/xs.rs
 +++ b/xen-store/src/xs.rs
 @@ -31,6 +31,7 @@ use crate::types::*;
@@ -59,7 +59,7 @@ index 1871e7a..46e0156 100644
              .map(|_| ())
      }
  
-@@ -541,6 +552,25 @@ mod tests {
+@@ -541,6 +552,28 @@ mod tests {
          }
      }
  
@@ -78,8 +78,11 @@ index 1871e7a..46e0156 100644
 +        xs.remove_watch("/a", "1:/a").unwrap();
 +
 +        let requests = store.join().unwrap();
-+        assert_eq!(requests[0], (XS_WATCH, XBT_NULL, b"/a\01:/a\0".to_vec()));
-+        assert_eq!(requests[1], (XS_UNWATCH, XBT_NULL, b"/a\01:/a\0".to_vec()));
++        assert_eq!(requests[0], (XS_WATCH, XBT_NULL, b"/a\x001:/a\0".to_vec()));
++        assert_eq!(
++            requests[1],
++            (XS_UNWATCH, XBT_NULL, b"/a\x001:/a\0".to_vec())
++        );
 +    }
 +
      #[test]

@@ -1,0 +1,136 @@
+From 24ec5ef9d4edb868839965519c5fb3aa0f67f2bd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 09:45:17 +0000
+Subject: [PATCH] Build against the QubesOS/vhost xen-frontend crates
+
+QubesOS/vhost xen-frontend keeps vhost-user-frontend at the top of its
+tree and builds it against the vhost crate of the same tree (0.18.0),
+not against vhost from crates.io. Point both dependencies at that tree,
+so the frontend and vhost-user-frontend share one vhost crate, and
+import the region types under their new names: GuestRegion and
+GuestRegionCollection are the types that GuestRegionMmap and
+GuestMemoryMmap named before.
+
+vhost 0.18 gives VhostUserBackendReqHandlerMut::set_mem_table() and
+add_mem_region() a postcopy argument and lets them return region bases
+for postcopy. The test backend in fake_vu.rs takes the argument,
+ignores it and returns no bases.
+
+Cargo.lock changes only vhost, from crates.io 0.17.0 to the path
+crate 0.18.0.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.lock     |  4 +---
+ Cargo.toml     |  4 ++--
+ src/device.rs  |  3 ++-
+ src/fake_vu.rs | 17 ++++++++++++++---
+ src/mmio.rs    |  4 +++-
+ 5 files changed, 22 insertions(+), 10 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 395adf6..142059e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -641,9 +641,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "vhost"
+-version = "0.17.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1c63c14485260662b4257bd929d5fd4aaf96bbecbe61d2224bad8807849f5f8f"
++version = "0.18.0"
+ dependencies = [
+  "bitflags 2.11.1",
+  "libc",
+diff --git a/Cargo.toml b/Cargo.toml
+index 62de553..ab87a0a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -17,9 +17,9 @@ libc = ">=0.2.95"
+ log = "0.4.14"
+ seccompiler = "0.2.0"
+ thiserror = "1.0"
+-vhost = { version = "0.17", features = ["vhost-user-backend", "vhost-kern", "vhost-user-frontend", "xen"] }
++vhost = { path = "../vhost/vhost", features = ["vhost-user-backend", "vhost-kern", "vhost-user-frontend", "xen"] }
+ virtio-bindings = "0.2.6"
+-vhost-user-frontend = { path = "../vhost/crates/vhost-user-frontend", features = ["xen"] }
++vhost-user-frontend = { path = "../vhost/vhost-user-frontend", features = ["xen"] }
+ virtio-queue = "0.18"
+ vm-memory = { version = "0.18", features = ["backend-mmap", "backend-atomic", "backend-bitmap", "xen"] }
+ vmm-sys-util = "^0.15"
+diff --git a/src/device.rs b/src/device.rs
+index b27fb13..9444f97 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -13,7 +13,8 @@ use std::{
+ 
+ use lazy_static::lazy_static;
+ use vhost_user_frontend::{
+-    Generic, GuestRegionMmap, VhostUserConfig, VirtioDevice, VirtioDeviceType, VirtioInterrupt,
++    Generic, GuestRegion as GuestRegionMmap, VhostUserConfig, VirtioDevice, VirtioDeviceType,
++    VirtioInterrupt,
+ };
+ use vm_memory::{GuestAddress, MmapXenFlags};
+ use vmm_sys_util::eventfd::{EventFd, EFD_NONBLOCK};
+diff --git a/src/fake_vu.rs b/src/fake_vu.rs
+index c6bf810..330569b 100644
+--- a/src/fake_vu.rs
++++ b/src/fake_vu.rs
+@@ -35,6 +35,7 @@ use vhost::vhost_user::{
+     Backend, BackendReqHandler, Error, GpuBackend, Result, VhostUserBackendReqHandlerMut,
+     VhostUserFrontendReqHandler,
+ };
++use vhost::VhostUserMemoryRegionBase;
+ use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
+ 
+ /// The configuration space of the device: as large as virtio-gpu's, byte i is 0x10 + i.
+@@ -188,9 +189,14 @@ impl VhostUserBackendReqHandlerMut for Handler {
+         self.answer("SET_FEATURES")
+     }
+ 
+-    fn set_mem_table(&mut self, ctx: &[VhostUserMemoryRegion], _: Vec<File>) -> Result<()> {
++    fn set_mem_table(
++        &mut self,
++        ctx: &[VhostUserMemoryRegion],
++        _: Vec<File>,
++        _: Option<bool>,
++    ) -> Result<Option<Vec<VhostUserMemoryRegionBase>>> {
+         self.record("SET_MEM_TABLE", ctx.len() as u64);
+-        self.answer("SET_MEM_TABLE")
++        self.answer("SET_MEM_TABLE").map(|()| None)
+     }
+ 
+     fn set_vring_num(&mut self, index: u32, _: u32) -> Result<()> {
+@@ -311,7 +317,12 @@ impl VhostUserBackendReqHandlerMut for Handler {
+         unsupported()
+     }
+ 
+-    fn add_mem_region(&mut self, _: &VhostUserSingleMemoryRegion, _: File) -> Result<()> {
++    fn add_mem_region(
++        &mut self,
++        _: &VhostUserSingleMemoryRegion,
++        _: File,
++        _: Option<bool>,
++    ) -> Result<Option<VhostUserMemoryRegionBase>> {
+         unsupported()
+     }
+ 
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 4d97a8e..7d5903a 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -11,7 +11,9 @@ use vhost::vhost_user::message::{VhostUserProtocolFeatures, VHOST_USER_CONFIG_OF
+ use vhost_user_frontend::{
+     ActivateError, Generic, VirtioDevice, VirtioDeviceType, VirtioInterrupt, VirtioInterruptType,
+ };
+-use vhost_user_frontend::{GuestMemoryMmap, GuestRegionMmap};
++use vhost_user_frontend::{
++    GuestRegion as GuestRegionMmap, GuestRegionCollection as GuestMemoryMmap,
++};
+ use virtio_bindings::virtio_config::{
+     VIRTIO_CONFIG_S_DRIVER_OK, VIRTIO_CONFIG_S_FEATURES_OK, VIRTIO_CONFIG_S_NEEDS_RESET,
+     VIRTIO_F_IOMMU_PLATFORM, VIRTIO_F_VERSION_1,
+-- 
+2.47.3
+

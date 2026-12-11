@@ -1,0 +1,119 @@
+From 947b3fc5b766f1d900ab3c2441f6ca12ccc9a6d1 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:18:41 +0000
+Subject: [PATCH 3/8] xen-store: Return the error that Xen Store replied with
+
+Xen Store answers a request that fails with an XS_ERROR message that
+names the error, such as ENOENT for a path that does not exist or
+EACCES for one that the connection may not access. Every such reply
+came back as the same "Xen Store transaction error", so a caller could
+not tell a missing node from a refused one, or a conflicting
+transaction from a broken connection. Return the error number that the
+reply names.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-store/src/xs.rs | 76 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 76 insertions(+)
+
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index 4f75598..9dad8d7 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -33,6 +33,31 @@ pub const XS_READ: u32 = 2;
+ pub const XS_WATCH: u32 = 4;
+ pub const XS_WRITE: u32 = 11;
+ pub const XS_WATCH_EVENT: u32 = 15;
++pub const XS_ERROR: u32 = 16;
++
++/// The error that an XS_ERROR reply names (xsd_errors in xs_wire.h).
++fn xs_error(name: &str) -> Error {
++    let errno = match name.trim_end_matches('\0') {
++        "EINVAL" => libc::EINVAL,
++        "EACCES" => libc::EACCES,
++        "EEXIST" => libc::EEXIST,
++        "EISDIR" => libc::EISDIR,
++        "ENOENT" => libc::ENOENT,
++        "ENOMEM" => libc::ENOMEM,
++        "ENOSPC" => libc::ENOSPC,
++        "EIO" => libc::EIO,
++        "ENOTEMPTY" => libc::ENOTEMPTY,
++        "ENOSYS" => libc::ENOSYS,
++        "EROFS" => libc::EROFS,
++        "EBUSY" => libc::EBUSY,
++        "EAGAIN" => libc::EAGAIN,
++        "EISCONN" => libc::EISCONN,
++        "E2BIG" => libc::E2BIG,
++        "EPERM" => libc::EPERM,
++        other => return Error::other(format!("Xen Store error {}", other)),
++    };
++    Error::from_raw_os_error(errno)
++}
+ 
+ fn queue_message(
+     condvar: &Arc<(
+@@ -103,6 +128,12 @@ fn thread_function(
+ 
+         rx_socket.read_exact(buffer.as_mut_slice())?;
+ 
++        if xen_socket_reply_msg.r#type == XS_ERROR {
++            let name = String::from_utf8_lossy(&buffer);
++            queue_message(&condvar, eventfd, Err(xs_error(&name)));
++            continue;
++        }
++
+         if xen_socket_reply_msg.r#type != XS_READ
+             && xen_socket_reply_msg.r#type != XS_WRITE
+             && xen_socket_reply_msg.r#type != XS_WATCH
+@@ -372,3 +403,48 @@ impl Drop for XenStoreHandle {
+         let _ = self.handler.take().unwrap().join();
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{convert::TryInto, time::Duration};
++
++    /// TEST DOUBLE of xenstored: reads one request from `server` and answers it with a message of
++    /// type `r#type` carrying `body`. Returns the request's type, transaction id and payload.
++    fn answer(server: &mut UnixStream, r#type: u32, body: &[u8]) -> (u32, u32, Vec<u8>) {
++        server
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        let mut hdr = [0u8; 16];
++        server.read_exact(&mut hdr).unwrap();
++        let field = |i: usize| u32::from_ne_bytes(hdr[i * 4..i * 4 + 4].try_into().unwrap());
++        let mut payload = vec![0u8; field(3) as usize];
++        server.read_exact(&mut payload).unwrap();
++
++        let reply = [r#type, field(1), field(2), body.len() as u32];
++        for word in reply {
++            server.write_all(&word.to_ne_bytes()).unwrap();
++        }
++        server.write_all(body).unwrap();
++        (field(0), field(2), payload)
++    }
++
++    #[test]
++    fn errors_name_the_errno_that_xen_store_replied() {
++        let (client, mut server) = UnixStream::pair().unwrap();
++        let xs = XenStoreHandle::from_stream(client).unwrap();
++        let store = thread::spawn(move || {
++            answer(&mut server, XS_ERROR, b"EACCES\0");
++            answer(&mut server, XS_ERROR, b"ENOENT\0");
++            answer(&mut server, XS_ERROR, b"EXYZ\0");
++        });
++
++        let err = xs.read_str("/local/domain/0/backend").unwrap_err();
++        assert_eq!(err.raw_os_error(), Some(libc::EACCES));
++        let err = xs.write_str("/local/domain/0/x", "1").unwrap_err();
++        assert_eq!(err.raw_os_error(), Some(libc::ENOENT));
++        let err = xs.read_str("/x").unwrap_err();
++        assert_eq!((err.raw_os_error(), err.kind()), (None, ErrorKind::Other));
++        store.join().unwrap();
++    }
++}
+-- 
+2.47.3
+

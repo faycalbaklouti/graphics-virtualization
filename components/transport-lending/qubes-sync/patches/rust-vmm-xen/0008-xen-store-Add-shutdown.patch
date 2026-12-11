@@ -1,0 +1,103 @@
+From 5d357fb0f84adac0c43eef119e86f594fd036d69 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:49:17 +0000
+Subject: [PATCH 8/8] xen-store: Add shutdown()
+
+A user that keeps a handle in several places, such as a thread that
+waits for watch events, cannot end the connection by dropping the
+handle: the waiting thread holds it.
+
+Add shutdown(), which ends the connection on a socket of its own, so
+that it does not wait for a request in progress. The thread that reads
+the connection stops, and every caller that waits for a reply or a
+watch event, now or later, gets an error. Drop uses it too.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-store/src/xs.rs | 34 +++++++++++++++++++++++++++++++---
+ 1 file changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index e3f6e18..4d9bff8 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -216,6 +216,8 @@ pub struct XenStoreHandle {
+     reply_condvar: Waiters,
+     watch_condvar: Waiters,
+     tx_socket: Mutex<UnixStream>,
++    /// The same connection, to end it while a request holds tx_socket.
++    socket: UnixStream,
+     rx_eventfd: EventFd,
+ }
+ 
+@@ -228,6 +230,7 @@ impl XenStoreHandle {
+     /// example one that a more privileged process passed on.
+     pub fn from_stream(tx_socket: UnixStream) -> Result<Self, std::io::Error> {
+         let rx_socket = tx_socket.try_clone()?;
++        let socket = tx_socket.try_clone()?;
+         let tx_eventfd = EventFd::new(EFD_SEMAPHORE)?;
+         let rx_eventfd = tx_eventfd.try_clone()?;
+         let reply_condvar = Waiters::default();
+@@ -259,10 +262,17 @@ impl XenStoreHandle {
+             reply_condvar,
+             watch_condvar,
+             tx_socket: Mutex::new(tx_socket),
++            socket,
+             rx_eventfd,
+         })
+     }
+ 
++    /// Ends the connection: the thread that reads it stops, and every caller that waits for a
++    /// reply or a watch event, now or later, gets an error.
++    pub fn shutdown(&self) {
++        let _ = self.socket.shutdown(Shutdown::Both);
++    }
++
+     fn xs_transaction(
+         &self,
+         r#type: u32,
+@@ -451,15 +461,13 @@ impl XenStoreHandle {
+ 
+ impl Drop for XenStoreHandle {
+     fn drop(&mut self) {
+-        let tx_socket = self.tx_socket.lock().unwrap();
+-
+         /*
+          * Calling shutdown() on the socket will cause the blocking
+          * rx_socket in thread_function() to return with an error
+          * condition, something that will automatically break the
+          * loop and cause the thread to stop.
+          */
+-        let _ = tx_socket.shutdown(Shutdown::Both);
++        self.shutdown();
+ 
+         /* Wait for it to stop */
+         let _ = self.handler.take().unwrap().join();
+@@ -628,4 +636,24 @@ mod tests {
+             assert_eq!(watched.recv_timeout(bound), Ok(true));
+         }
+     }
++
++    #[test]
++    fn shutdown_ends_the_connection_for_every_waiter() {
++        let (client, server) = UnixStream::pair().unwrap();
++        let xs = Arc::new(XenStoreHandle::from_stream(client).unwrap());
++        // Dropped before the handle, which waits for its thread: the thread ends at the latest then.
++        let mut server = server;
++        let watcher = xs.clone();
++        let watched = in_thread(move || watcher.read_watch(0).is_err());
++
++        xs.shutdown();
++        let bound = Duration::from_secs(10);
++        assert_eq!(watched.recv_timeout(bound), Ok(true));
++        let reader = xs.clone();
++        let read = in_thread(move || reader.read_str("/x").is_err());
++        assert_eq!(read.recv_timeout(bound), Ok(true));
++        // Xen Store sees the connection end.
++        server.set_read_timeout(Some(bound)).unwrap();
++        assert_eq!(server.read(&mut [0u8; 16]).unwrap(), 0);
++    }
+ }
+-- 
+2.47.3
+

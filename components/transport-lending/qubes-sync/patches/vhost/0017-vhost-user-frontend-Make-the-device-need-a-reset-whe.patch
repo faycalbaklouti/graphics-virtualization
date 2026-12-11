@@ -1,0 +1,667 @@
+From d58d29ed27e06d06267656e94ca1639da62a0c7d Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:53:43 +0000
+Subject: [PATCH 17/24] vhost-user-frontend: Make the device need a reset when
+ the backend goes away
+
+When the connection to the backend hung up, the thread of the activation
+undid what the backend's requests had set up, which takes the buffers
+lent to the guest back, then tried to connect again for up to a minute,
+and set the rings of the running device up on whatever backend it found.
+The driver was not told: its next access to a buffer that was taken back
+finds nothing, and a backend that restarted got the rings of a device it
+knows nothing of, without the resources that the rings refer to.
+
+Tell the driver first: the new VirtioInterrupt::needs_reset() lets the
+transport set DEVICE_NEEDS_RESET and send a configuration change
+notification (virtio 1.2, 2.1.1). Only then undo what the requests set
+up, and end the thread. Do the same when the request channel of the
+backend cannot be used any more.
+
+Never connect again behind the driver's back: Generic::reconnect()
+connects once, for the transport to call when the driver resets the
+device, and Generic::reset_device() does not reset a backend that is
+gone. connect_vhost_user() loses the stop event that only the thread's
+reconnection used.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/device.rs             |   6 +
+ vhost-user-frontend/src/generic.rs            | 101 +++++-
+ vhost-user-frontend/src/vhost_user/mod.rs     | 297 +++++-------------
+ .../src/vhost_user/vu_common_ctrl.rs          |  39 +--
+ 4 files changed, 197 insertions(+), 246 deletions(-)
+
+diff --git a/vhost-user-frontend/src/device.rs b/vhost-user-frontend/src/device.rs
+index 9b199cf..4255bb1 100644
+--- a/vhost-user-frontend/src/device.rs
++++ b/vhost-user-frontend/src/device.rs
+@@ -30,6 +30,12 @@ pub trait VirtioInterrupt: Send + Sync {
+     fn notifier(&self, _int_type: VirtioInterruptType) -> Option<EventFd> {
+         None
+     }
++    /// The device needs a reset (virtio 1.2, 2.1.1), as its backend went away: the transport sets
++    /// DEVICE_NEEDS_RESET in the status of the device, and sends a configuration change
++    /// notification. This one only sends the notification.
++    fn needs_reset(&self) -> std::result::Result<(), std::io::Error> {
++        self.trigger(VirtioInterruptType::Config)
++    }
+ }
+ 
+ #[derive(Clone)]
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 1cc8131..271c11f 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -110,13 +110,8 @@ impl Generic {
+     ) -> Result<Generic> {
+         let num_queues = vu_cfg.num_queues;
+ 
+-        let vu = VhostUserHandle::connect_vhost_user(
+-            false,
+-            &vu_cfg.socket,
+-            num_queues as u64,
+-            false,
+-            None,
+-        )?;
++        let vu =
++            VhostUserHandle::connect_vhost_user(false, &vu_cfg.socket, num_queues as u64, false)?;
+         let device_features = vu.device_features()?;
+ 
+         Ok(Generic {
+@@ -262,11 +257,12 @@ impl Generic {
+     /// Resets the device on the same connection: stops its rings and resets the backend's device
+     /// (see VhostUserHandle::reset_vhost_user()), while the thread of the activation still answers
+     /// the backend's requests, then stops that thread, even when the backend could not be reset.
+-    /// A new negotiation and activation set the device up again.
++    /// A backend that went away, or that does not answer any more, is not reset: what it set up
++    /// went with it. A new negotiation and activation set the device up again.
+     pub fn reset_device(&mut self) -> Result<()> {
+         let reset = match &self.vu_common.vu {
+-            Some(vu) => vu.lock().unwrap().reset_vhost_user(),
+-            None => Ok(()),
++            Some(vu) if self.connected() => vu.lock().unwrap().reset_vhost_user(),
++            _ => Ok(()),
+         };
+ 
+         if let Some(kill_evt) = self.common.kill_evt.take() {
+@@ -282,6 +278,23 @@ impl Generic {
+         reset
+     }
+ 
++    /// Connects to the backend again, once, when its connection is gone: the backend went away,
++    /// or it did not answer in time (see REPLY_DEADLINE). Only for a device that the driver
++    /// reset: a backend that comes back knows nothing of what the driver set up before, and must
++    /// never get the rings of an earlier activation.
++    pub fn reconnect(&mut self) -> Result<()> {
++        if self.vu_common.vu.is_none() || self.connected() {
++            return Ok(());
++        }
++        let vu = VhostUserHandle::connect_once(
++            &self.vu_common.socket_path,
++            self.vu_common.vu_num_queues as u64,
++        )?;
++        self.device_features = vu.device_features()?;
++        self.vu_common.vu = Some(Arc::new(Mutex::new(vu)));
++        Ok(())
++    }
++
+     pub fn state(&self) -> State {
+         State {
+             avail_features: self.common.avail_features,
+@@ -582,4 +595,72 @@ mod tests {
+         assert!(with.shmem_unmap(&req).is_ok());
+         assert_eq!(count(), 2);
+     }
++
++    /// TEST DOUBLE of a backend that listens at `path` and answers the GET_FEATURES of each
++    /// connection with the next of `features`. It ends each connection when its `close` is sent,
++    /// or when the frontend ends it.
++    fn features_backend(
++        path: &std::path::Path,
++        features: Vec<u64>,
++    ) -> (thread::JoinHandle<()>, mpsc::Sender<()>) {
++        use std::io::{Read, Write};
++        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
++        let (close, closed) = mpsc::channel();
++        let backend = thread::spawn(move || {
++            for features in features {
++                let (mut stream, _) = listener.accept().unwrap();
++                let mut header = [0u8; 12];
++                stream.read_exact(&mut header).unwrap();
++                for word in [1u32, 0x1 | 0x4, 8] {
++                    stream.write_all(&word.to_ne_bytes()).unwrap();
++                }
++                stream.write_all(&features.to_ne_bytes()).unwrap();
++                let _ = closed.recv();
++                let _ = stream.shutdown(std::net::Shutdown::Both);
++            }
++        });
++        (backend, close)
++    }
++
++    #[test]
++    fn a_device_whose_backend_is_gone_connects_again_when_asked() {
++        let dir = std::env::temp_dir().join(format!(
++            "vhost-user-frontend-reconnect-{}",
++            std::process::id()
++        ));
++        std::fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("backend.sock");
++        let (backend, close) = features_backend(&path, vec![1, 2]);
++        let config = VhostUserConfig {
++            socket: path.to_str().unwrap().to_string(),
++            num_queues: 1,
++            queue_size: 256,
++        };
++        let exit = EventFd::new(EFD_NONBLOCK).unwrap();
++        let mut generic =
++            Generic::new(config, SeccompAction::Allow, exit, VirtioDeviceType::Gpu).unwrap();
++        assert_eq!(generic.device_features(), 1);
++
++        // While the backend is there, the device keeps its connection.
++        generic.reconnect().unwrap();
++        assert_eq!(generic.device_features(), 1);
++
++        // The backend goes away, and the device connects again, to the next backend.
++        close.send(()).unwrap();
++        let vu = generic.vu_common.vu.clone().unwrap();
++        let mut fds = [libc::pollfd {
++            fd: vu.lock().unwrap().as_raw_fd(),
++            events: libc::POLLRDHUP,
++            revents: 0,
++        }];
++        // SAFETY: poll() reads and writes the one pollfd of fds, which outlives the call.
++        assert_eq!(unsafe { libc::poll(fds.as_mut_ptr(), 1, 10_000) }, 1);
++        generic.reconnect().unwrap();
++        assert_eq!(generic.device_features(), 2);
++        assert!(generic.connected());
++
++        close.send(()).unwrap();
++        backend.join().unwrap();
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
+ }
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index b08a8e7..b70e463 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -163,21 +163,13 @@ pub struct Inflight {
+ 
+ pub struct VhostUserEpollHandler<S: ResettableReqHandler> {
+     pub vu: Arc<Mutex<VhostUserHandle>>,
+-    pub mem: GM,
+     pub kill_evt: EventFd,
+     pub pause_evt: EventFd,
+-    pub queues: Vec<(usize, Queue, EventFd)>,
+     pub virtio_interrupt: Arc<dyn VirtioInterrupt>,
+-    pub acked_features: u64,
+     pub acked_protocol_features: u64,
+-    pub socket_path: String,
+-    pub server: bool,
+     pub backend_req_handler: Option<FrontendReqHandler<S>>,
+-    /// Handles the requests on each new channel, when the backend sends requests.
++    /// Handles the requests on the channel, when the backend sends requests.
+     pub backend_req: Option<Arc<S>>,
+-    /// Counts the request channels: epoll reports the events of each with its generation.
+-    pub backend_req_generation: u64,
+-    pub inflight: Option<Inflight>,
+ }
+ 
+ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+@@ -194,7 +186,7 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+         )?;
+ 
+         if let Some(channel) = &self.backend_req_handler {
+-            watch_backend_req(&helper, channel.as_raw_fd(), self.backend_req_generation)?;
++            helper.add_event(channel.as_raw_fd(), BACKEND_REQ_EVENT)?;
+         }
+ 
+         helper.run(paused, paused_sync, self)?;
+@@ -202,112 +194,38 @@ impl<S: ResettableReqHandler> VhostUserEpollHandler<S> {
+         Ok(())
+     }
+ 
+-    /// Gives the backend a new request channel (see new_backend_req_channel()), of the next
+-    /// generation: events of the old channel that epoll reported already are dropped.
+-    fn replace_backend_req_channel(
+-        &mut self,
+-        helper: &mut EpollHelper,
+-    ) -> std::result::Result<(), EpollHelperError> {
+-        if let Some(channel) = self.backend_req_handler.take() {
+-            helper.del_event_custom(
+-                channel.as_raw_fd(),
+-                BACKEND_REQ_EVENT,
+-                epoll::Events::EPOLLIN,
+-            )?;
++    /// The backend went away, or it does not answer any more (see REPLY_DEADLINE), or its
++    /// request channel cannot be used any more: the device needs a reset, which the driver learns
++    /// before what the requests of the backend set up is undone. The thread of the activation ends
++    /// then. A backend that comes back is connected only when the driver resets the device (see
++    /// Generic::reconnect()), and never gets the rings of this activation.
++    fn lost(&self) {
++        if let Err(e) = self.virtio_interrupt.needs_reset() {
++            error!(
++                "Failed to tell the driver that the device needs a reset: {:?}",
++                e
++            );
+         }
+         if let Some(backend_req) = &self.backend_req {
+-            let reply_ack =
+-                self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
+-            let channel = new_backend_req_channel(backend_req, reply_ack).map_err(|e| {
+-                EpollHelperError::IoError(std::io::Error::other(format!(
+-                    "failed creating backend request channel{:?}",
+-                    e
+-                )))
+-            })?;
+-            self.backend_req_generation += 1;
+-            watch_backend_req(helper, channel.as_raw_fd(), self.backend_req_generation)?;
+-            self.backend_req_handler = Some(channel);
++            backend_req.reset();
+         }
+-        Ok(())
+-    }
+-
+-    fn reconnect(&mut self, helper: &mut EpollHelper) -> std::result::Result<(), EpollHelperError> {
+-        helper.del_event_custom(
+-            self.vu.lock().unwrap().as_raw_fd(),
+-            HUP_CONNECTION_EVENT,
+-            epoll::Events::EPOLLHUP,
+-        )?;
+-
+-        // The new backend gets a new request channel: see new_backend_req_channel().
+-        self.replace_backend_req_channel(helper)?;
+-
+-        let mut vhost_user = VhostUserHandle::connect_vhost_user(
+-            self.server,
+-            &self.socket_path,
+-            self.queues.len() as u64,
+-            true,
+-            Some(&self.kill_evt),
+-        )
+-        .map_err(|e| {
+-            EpollHelperError::IoError(std::io::Error::new(
+-                std::io::ErrorKind::Other,
+-                format!("failed connecting vhost-user backend{:?}", e),
+-            ))
+-        })?;
+-
+-        // Initialize the backend
+-        vhost_user
+-            .reinitialize_vhost_user(
+-                self.mem.memory().deref(),
+-                self.queues
+-                    .iter()
+-                    .map(|(i, q, e)| (*i, clone_queue(q), e.try_clone().unwrap()))
+-                    .collect(),
+-                &self.virtio_interrupt,
+-                self.acked_features,
+-                self.acked_protocol_features,
+-                &self.backend_req_handler,
+-                self.inflight.as_mut(),
+-            )
+-            .map_err(|e| {
+-                EpollHelperError::IoError(std::io::Error::new(
+-                    std::io::ErrorKind::Other,
+-                    format!("failed reconnecting vhost-user backend{:?}", e),
+-                ))
+-            })?;
+-
+-        helper.add_event_custom(
+-            vhost_user.as_raw_fd(),
+-            HUP_CONNECTION_EVENT,
+-            epoll::Events::EPOLLHUP,
+-        )?;
+-
+-        // Update vhost-user reference
+-        let mut vu = self.vu.lock().unwrap();
+-        *vu = vhost_user;
+-
+-        Ok(())
+     }
+ }
+ 
+ impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+-    fn handle_event(&mut self, helper: &mut EpollHelper, event: &epoll::Event) -> bool {
++    fn handle_event(&mut self, _helper: &mut EpollHelper, event: &epoll::Event) -> bool {
+         let ev_type = event.data as u16;
+         match ev_type {
+             HUP_CONNECTION_EVENT => {
+-                if let Err(e) = self.reconnect(helper) {
+-                    error!("failed to reconnect vhost-user backend: {:?}", e);
+-                    return true;
+-                }
++                self.lost();
++                return true;
+             }
+-            // An event of an earlier channel, which epoll reported with the hang-up that replaced
+-            // it, is for a backend that is gone.
+-            BACKEND_REQ_EVENT if event.data >> 16 != self.backend_req_generation => {}
+             BACKEND_REQ_EVENT => {
+                 let reply_ack =
+                     self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
+                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
+                     if !serve_backend_request(backend_req_handler, reply_ack) {
++                        self.lost();
+                         return true;
+                     }
+                 }
+@@ -326,8 +244,8 @@ impl<S: ResettableReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+ /// forget what they set up.
+ pub trait ResettableReqHandler: VhostUserFrontendReqHandler + Send + Sync {
+     /// Undoes what the requests on earlier channels set up. Called before each new channel is
+-    /// handed to the backend, at activation and at reconnection: a backend that was reset or
+-    /// replaced knows nothing of what it asked for before.
++    /// handed to the backend, at activation, and when the backend went away: a backend that was
++    /// reset or replaced knows nothing of what it asked for before.
+     fn reset(&self);
+ }
+ 
+@@ -345,23 +263,6 @@ fn new_backend_req_channel<S: ResettableReqHandler>(
+     Ok(channel)
+ }
+ 
+-/// Watches `fd`, the backend request channel of generation `generation`: its events carry the
+-/// generation above the event type.
+-fn watch_backend_req(
+-    helper: &EpollHelper,
+-    fd: RawFd,
+-    generation: u64,
+-) -> std::result::Result<(), EpollHelperError> {
+-    let data = generation << 16 | u64::from(BACKEND_REQ_EVENT);
+-    epoll::ctl(
+-        helper.as_raw_fd(),
+-        epoll::ControlOptions::EPOLL_CTL_ADD,
+-        fd,
+-        epoll::Event::new(epoll::Events::EPOLLIN, data),
+-    )
+-    .map_err(EpollHelperError::Ctl)
+-}
+-
+ /// Serves one request that the backend sent on its own channel. Returns false when the channel
+ /// cannot be used any more.
+ fn serve_backend_request<S: VhostUserFrontendReqHandler>(
+@@ -634,19 +535,12 @@ impl VhostUserCommon {
+ 
+         Ok(VhostUserEpollHandler {
+             vu: vu.clone(),
+-            mem,
+             kill_evt,
+             pause_evt,
+-            queues,
+             virtio_interrupt: interrupt_cb,
+-            acked_features,
+             acked_protocol_features: self.acked_protocol_features,
+-            socket_path: self.socket_path.clone(),
+-            server: self.server,
+             backend_req_handler,
+             backend_req,
+-            backend_req_generation: 0,
+-            inflight,
+         })
+     }
+ 
+@@ -656,7 +550,6 @@ impl VhostUserCommon {
+             &self.socket_path,
+             self.vu_num_queues as u64,
+             false,
+-            None,
+         )?;
+ 
+         vu.set_protocol_features_vhost_user(acked_features, self.acked_protocol_features)?;
+@@ -974,78 +867,6 @@ mod tests {
+         assert!(queued(old.as_raw_fd()));
+     }
+ 
+-    /// TEST DOUBLE of the interrupt of a device, which does nothing.
+-    struct NoInterrupt;
+-
+-    impl VirtioInterrupt for NoInterrupt {
+-        fn trigger(&self, _: crate::VirtioInterruptType) -> std::result::Result<(), io::Error> {
+-            Ok(())
+-        }
+-    }
+-
+-    #[test]
+-    fn events_of_a_replaced_request_channel_are_dropped() {
+-        let dir = std::env::temp_dir().join(format!("vhost-user-frontend-{}", std::process::id()));
+-        std::fs::create_dir_all(&dir).unwrap();
+-        let path = dir.join("backend.sock");
+-        let path = path.to_str().unwrap();
+-        // Stands for the backend: the connection is never used.
+-        let _listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+-        let vu = VhostUserHandle::connect_vhost_user(false, path, 1, false, None).unwrap();
+-
+-        let recorder = Arc::new(Recorder::default());
+-        let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+-        let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+-        let mut helper = EpollHelper::new(&kill_evt, &pause_evt).unwrap();
+-        let mut handler = VhostUserEpollHandler {
+-            vu: Arc::new(Mutex::new(vu)),
+-            mem: GM::new(Default::default()),
+-            kill_evt,
+-            pause_evt,
+-            queues: Vec::new(),
+-            virtio_interrupt: Arc::new(NoInterrupt),
+-            acked_features: 0,
+-            acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
+-            socket_path: path.to_string(),
+-            server: false,
+-            backend_req_handler: Some(new_backend_req_channel(&recorder, true).unwrap()),
+-            backend_req: Some(recorder.clone()),
+-            backend_req_generation: 0,
+-            inflight: None,
+-        };
+-
+-        // As run() watches the first channel, a reconnection gives the backend a new one, which it
+-        // sends a request on.
+-        let first = handler.backend_req_handler.as_ref().unwrap().as_raw_fd();
+-        watch_backend_req(&helper, first, 0).unwrap();
+-        handler.replace_backend_req_channel(&mut helper).unwrap();
+-        let file = File::open("/dev/null").unwrap();
+-        let channel = handler.backend_req_handler.as_ref().unwrap();
+-        send_map(
+-            &backend_end(channel),
+-            &map_request(0, 0x1000),
+-            &[file.as_raw_fd()],
+-        );
+-
+-        // The event of the old channel, from the batch that reported the hang-up, is dropped.
+-        let old = epoll::Event::new(epoll::Events::EPOLLIN, u64::from(BACKEND_REQ_EVENT));
+-        assert!(!handler.handle_event(&mut helper, &old));
+-        assert!(recorder.0.lock().unwrap().is_empty());
+-
+-        let new = epoll::Event::new(
+-            epoll::Events::EPOLLIN,
+-            1 << 16 | u64::from(BACKEND_REQ_EVENT),
+-        );
+-        assert!(!handler.handle_event(&mut helper, &new));
+-        assert_eq!(*recorder.0.lock().unwrap(), [(0, 0x1000)]);
+-        std::fs::remove_dir_all(&dir).unwrap();
+-    }
+-
+-    /// Shutting a connection down closes no descriptor: the socket of the connection closes its
+-    /// own, once, when it is dropped. A debug build aborts when a descriptor is closed a second
+-    /// time, so the test runs in a process of its own, this test binary run again for this test
+-    /// only, which must end normally. A release build closes, instead, the file that got the
+-    /// number of the descriptor meanwhile, which the test sees.
+     #[test]
+     fn shutting_a_connection_down_closes_no_descriptor() {
+         const CHILD: &str = "VHOST_USER_FRONTEND_TEST_CHILD";
+@@ -1068,8 +889,8 @@ mod tests {
+         std::fs::create_dir_all(&dir).unwrap();
+         let path = dir.join("backend.sock");
+         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+-        let vu = VhostUserHandle::connect_vhost_user(false, path.to_str().unwrap(), 1, false, None)
+-            .unwrap();
++        let vu =
++            VhostUserHandle::connect_vhost_user(false, path.to_str().unwrap(), 1, false).unwrap();
+         let (mut backend, _) = listener.accept().unwrap();
+         let mut common = VhostUserCommon {
+             vu: Some(Arc::new(Mutex::new(vu))),
+@@ -1093,16 +914,70 @@ mod tests {
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+ 
++    /// TEST DOUBLE of the interrupt of a device, which notes when the device needs a reset.
++    struct NeedsReset(Arc<Mutex<Vec<&'static str>>>);
++
++    impl VirtioInterrupt for NeedsReset {
++        fn trigger(&self, _: crate::VirtioInterruptType) -> std::result::Result<(), io::Error> {
++            Ok(())
++        }
++
++        fn needs_reset(&self) -> std::result::Result<(), io::Error> {
++            self.0.lock().unwrap().push("needs reset");
++            Ok(())
++        }
++    }
++
++    /// TEST DOUBLE of the handler of the backend's requests, which notes when what they set up is
++    /// undone.
++    struct Undone(Arc<Mutex<Vec<&'static str>>>);
++
++    impl VhostUserFrontendReqHandler for Undone {}
++
++    impl ResettableReqHandler for Undone {
++        fn reset(&self) {
++            self.0.lock().unwrap().push("requests undone");
++        }
++    }
++
+     #[test]
+-    fn connecting_ends_when_the_device_is_stopped() {
+-        let stop = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+-        stop.write(1).unwrap();
+-        let (done, failed) = std::sync::mpsc::channel();
+-        std::thread::spawn(move || {
+-            let path = "/nonexistent/vhost-user-frontend.sock";
+-            let connected = VhostUserHandle::connect_vhost_user(false, path, 1, false, Some(&stop));
+-            done.send(connected.is_err())
+-        });
+-        assert_eq!(failed.recv_timeout(Duration::from_secs(10)), Ok(true));
++    fn a_backend_that_goes_away_makes_the_device_need_a_reset_before_its_requests_are_undone() {
++        let oversized = [
++            (BackendReq::SHMEM_MAP as u32).to_ne_bytes(),
++            0x1u32.to_ne_bytes(),
++            (MAX_MSG_SIZE as u32 + 1).to_ne_bytes(),
++        ]
++        .concat();
++        // The connection hangs up, or the request channel cannot be used any more.
++        for event in [HUP_CONNECTION_EVENT, BACKEND_REQ_EVENT] {
++            let log = Arc::new(Mutex::new(Vec::new()));
++            let undone = Arc::new(Undone(log.clone()));
++            let channel = new_backend_req_channel(&undone, true).unwrap();
++            let backend = backend_end(&channel);
++            log.lock().unwrap().clear();
++            let (frontend_end, _backend_end) = UnixStream::pair().unwrap();
++            let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++            let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
++            let mut helper = EpollHelper::new(&kill_evt, &pause_evt).unwrap();
++            let mut handler = VhostUserEpollHandler {
++                vu: Arc::new(Mutex::new(
++                    VhostUserHandle::from_stream(frontend_end, 1).unwrap(),
++                )),
++                kill_evt,
++                pause_evt,
++                virtio_interrupt: Arc::new(NeedsReset(log.clone())),
++                acked_protocol_features: VhostUserProtocolFeatures::REPLY_ACK.bits(),
++                backend_req_handler: Some(channel),
++                backend_req: Some(undone),
++            };
++
++            if event == BACKEND_REQ_EVENT {
++                backend.send_with_fds(&[&oversized[..]], &[]).unwrap();
++            }
++            let event = epoll::Event::new(epoll::Events::EPOLLIN, u64::from(event));
++            // The thread of the activation ends.
++            assert!(handler.handle_event(&mut helper, &event));
++            assert_eq!(*log.lock().unwrap(), ["needs reset", "requests undone"]);
++        }
+     }
+ }
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 62acf00..d0b4a6a 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -40,26 +40,6 @@ type ShmLogRegion = MmapRegion;
+ type ShmLogRegion = ();
+ use vmm_sys_util::eventfd::EventFd;
+ 
+-/// Waits for `timeout`, or less if `stop` is signalled meanwhile, and returns whether it was.
+-/// The signal stays for the next one who waits for it.
+-fn signalled(stop: Option<&EventFd>, timeout: Duration) -> bool {
+-    let stop = match stop {
+-        Some(stop) => stop,
+-        None => {
+-            sleep(timeout);
+-            return false;
+-        }
+-    };
+-    let mut fds = [libc::pollfd {
+-        fd: stop.as_raw_fd(),
+-        events: libc::POLLIN,
+-        revents: 0,
+-    }];
+-    // SAFETY: poll() reads and writes the one pollfd of fds, which outlives the call.
+-    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, timeout.as_millis() as libc::c_int) };
+-    ready > 0 && fds[0].revents & libc::POLLIN != 0
+-}
+-
+ // Size of a dirty page for vhost-user.
+ #[cfg(not(feature = "xen"))]
+ const VHOST_LOG_PAGE: u64 = 0x1000;
+@@ -545,14 +525,12 @@ impl VhostUserHandle {
+         )
+     }
+ 
+-    /// Connects to the backend at `socket_path`. As a client, it tries again for a minute, or
+-    /// until `stop` is signalled.
++    /// Connects to the backend at `socket_path`. As a client, it tries again for a minute.
+     pub fn connect_vhost_user(
+         server: bool,
+         socket_path: &str,
+         num_queues: u64,
+         unlink_socket: bool,
+-        stop: Option<&EventFd>,
+     ) -> Result<Self> {
+         if server {
+             if unlink_socket {
+@@ -568,13 +546,14 @@ impl VhostUserHandle {
+         } else {
+             let now = Instant::now();
+ 
+-            // Retry connecting for a full minute, unless stopped first.
++            // Retry connecting for a full minute.
+             let err = loop {
+                 let err = match UnixStream::connect(socket_path) {
+                     Ok(stream) => return VhostUserHandle::from_stream(stream, num_queues),
+                     Err(e) => e,
+                 };
+-                if signalled(stop, Duration::from_millis(100)) || now.elapsed().as_secs() >= 60 {
++                sleep(Duration::from_millis(100));
++                if now.elapsed().as_secs() >= 60 {
+                     break err;
+                 }
+             };
+@@ -584,6 +563,16 @@ impl VhostUserHandle {
+         }
+     }
+ 
++    /// Connects to the backend at `socket_path`, once: a backend that is not there is not waited
++    /// for.
++    pub fn connect_once(socket_path: &str, num_queues: u64) -> Result<Self> {
++        let stream = UnixStream::connect(socket_path).map_err(|e| {
++            error!("Failed connecting the backend: {:?}", e);
++            Error::VhostUserConnect
++        })?;
++        VhostUserHandle::from_stream(stream, num_queues)
++    }
++
+     /// Whether the backend still holds its end of the connection.
+     pub fn connected(&self) -> bool {
+         let mut fds = [libc::pollfd {
+-- 
+2.47.3
+

@@ -1,0 +1,65 @@
+From 5c1dfe467f7b5a8bf4d55ce8fdce5124efe1bdb0 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 06:48:51 +0000
+Subject: [PATCH 02/24] vhost-user-frontend: Add Generic::get_shmem_config
+
+A device with shared memory regions, such as the virtio-gpu
+host-visible region, tells the frontend their sizes in reply to
+GET_SHMEM_CONFIG. The frontend needs them to place the regions in the
+guest's physical address space and to report them to the driver.
+
+Add Generic::get_shmem_config(), which sends GET_SHMEM_CONFIG once
+VHOST_USER_PROTOCOL_F_SHMEM has been negotiated, and a new error,
+VhostUserGetShmemConfig, for when it fails.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs        | 11 ++++++++++-
+ vhost-user-frontend/src/vhost_user/mod.rs |  2 ++
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 20b65fb..313d1d9 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -9,7 +9,7 @@ use std::thread;
+ use std::vec::Vec;
+ 
+ use vhost::vhost_user::message::{
+-    VhostUserConfigFlags, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
++    VhostUserConfigFlags, VhostUserProtocolFeatures, VhostUserShMemConfig, VhostUserVirtioFeatures,
+ };
+ use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
+ use virtio_queue::Queue;
+@@ -142,6 +142,15 @@ impl Generic {
+         Ok((acked_features, acked_protocol_features))
+     }
+ 
++    /// Asks the backend for the sizes of the device's shared memory regions, indexed by region
++    /// id. Needs VhostUserProtocolFeatures::SHMEM to have been negotiated.
++    pub fn get_shmem_config(&mut self) -> Result<VhostUserShMemConfig> {
++        let mut vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
++        vu.socket_handle()
++            .get_shmem_config()
++            .map_err(Error::VhostUserGetShmemConfig)
++    }
++
+     pub fn state(&self) -> State {
+         State {
+             avail_features: self.common.avail_features,
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 1cf6c31..de3e0ba 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -104,6 +104,8 @@ pub enum Error {
+     VhostUserGetConfig(VhostError),
+     /// Failed setting the configuration.
+     VhostUserSetConfig(VhostError),
++    /// Failed getting the shared memory regions configuration.
++    VhostUserGetShmemConfig(VhostError),
+     /// Failed getting inflight shm log.
+     VhostUserGetInflight(VhostError),
+     /// Failed setting inflight shm log.
+-- 
+2.47.3
+

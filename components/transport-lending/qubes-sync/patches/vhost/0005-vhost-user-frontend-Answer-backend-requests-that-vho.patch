@@ -1,0 +1,538 @@
+From dedf083663fa0dc0a3dcfd566565818a3eee4433 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:53:12 +0000
+Subject: [PATCH 05/24] vhost-user-frontend: Answer backend requests that vhost
+ refuses
+
+vhost's FrontendReqHandler::handle_request() refuses an invalid request
+with InvalidMessage: a SHMEM_MAP whose offset plus length wraps around
+or whose length is 0, a request that it does not handle, a request
+without the files that it takes. The handler never sees the request and
+the backend gets no reply. The vhost-user thread then stopped, and a
+backend that waited for the reply waited forever, so a backend that
+forwards an offset chosen by the guest could cut off the request
+channel of its own device.
+
+vhost reads a request in steps and stops at the first one that fails,
+so how much of a refused request is left on the socket depends on where
+it stopped. Look at each request before vhost does, without taking it
+off the socket. A request that vhost would stop at after its header,
+because it does not handle it, or its header or body is invalid, or its
+body has not arrived yet, is taken off here, exactly the length that
+its header states, and answered with EINVAL if the backend asked for a
+reply, as vhost answers a request that the handler refused. Then vhost
+can only refuse the files of a request, which it checks before it reads
+the body: take the body off and answer the same way. A header that is
+cut, or that announces more than MAX_MSG_SIZE bytes, ends the channel.
+A wake-up with nothing to read does not wait for a request.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/vhost_user/mod.rs | 467 +++++++++++++++++++++-
+ 1 file changed, 454 insertions(+), 13 deletions(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 580ffb7..5fa3696 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -7,13 +7,16 @@ use crate::{
+     VIRTIO_F_ORDER_PLATFORM, VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC,
+     VIRTIO_F_VERSION_1,
+ };
++use std::convert::{TryFrom, TryInto};
+ use std::fmt::Debug;
+ use std::io;
++use std::mem::size_of;
+ use std::ops::Deref;
+-use std::os::unix::io::AsRawFd;
++use std::os::unix::io::{AsRawFd, RawFd};
+ use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex};
+ use vhost::vhost_user::message::{
+-    VhostUserInflight, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
++    BackendReq, VhostUserHeaderFlag, VhostUserInflight, VhostUserMMap, VhostUserMsgValidator,
++    VhostUserProtocolFeatures, VhostUserSharedMsg, VhostUserVirtioFeatures, MAX_MSG_SIZE,
+ };
+ use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontendReqHandler};
+ use vhost::Error as VhostError;
+@@ -257,18 +260,11 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
+                 }
+             }
+             BACKEND_REQ_EVENT => {
++                let reply_ack =
++                    self.acked_protocol_features & VhostUserProtocolFeatures::REPLY_ACK.bits() != 0;
+                 if let Some(backend_req_handler) = self.backend_req_handler.as_mut() {
+-                    match backend_req_handler.handle_request() {
+-                        Ok(_) => {}
+-                        // The handler refused the request and the backend got the error in its
+-                        // reply, if it asked for one. The channel still works.
+-                        Err(vhost::vhost_user::Error::ReqHandlerError(e)) => {
+-                            warn!("Refused request from vhost-user backend: {}", e);
+-                        }
+-                        Err(e) => {
+-                            error!("Failed to handle request from vhost-user backend: {:?}", e);
+-                            return true;
+-                        }
++                    if !serve_backend_request(backend_req_handler, reply_ack) {
++                        return true;
+                     }
+                 }
+             }
+@@ -282,6 +278,217 @@ impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandle
+     }
+ }
+ 
++/// Serves one request that the backend sent on its own channel. Returns false when the channel
++/// cannot be used any more.
++fn serve_backend_request<S: VhostUserFrontendReqHandler>(
++    handler: &mut FrontendReqHandler<S>,
++    reply_ack: bool,
++) -> bool {
++    let fd = handler.as_raw_fd();
++    let request = match peek_request(fd) {
++        Ok(Some(request)) => request,
++        // Nothing to read after all.
++        Ok(None) => return true,
++        Err(e) => {
++            error!("Unreadable request from vhost-user backend: {}", e);
++            return false;
++        }
++    };
++
++    // vhost reads a request in steps and stops at the first one that fails, without a reply.
++    // Refuse here, whole, what it would stop at after the header, so that the channel stays at
++    // a message boundary.
++    if !request.valid() {
++        warn!(
++            "Refused malformed request {} from vhost-user backend",
++            request.code
++        );
++        return refuse(fd, &request, reply_ack, HEADER_LEN + request.size);
++    }
++
++    match handler.handle_request() {
++        Ok(_) => true,
++        // The handler refused the request and the backend got the error in its reply, if it
++        // asked for one. The channel still works.
++        Err(vhost::vhost_user::Error::ReqHandlerError(e)) => {
++            warn!("Refused request from vhost-user backend: {}", e);
++            true
++        }
++        // All but the files of the request was valid. vhost checks them before it reads the body.
++        Err(vhost::vhost_user::Error::InvalidMessage) => {
++            warn!(
++                "Refused request {} with wrong files from vhost-user backend",
++                request.code
++            );
++            refuse(fd, &request, reply_ack, request.size)
++        }
++        Err(e) => {
++            error!("Failed to handle request from vhost-user backend: {:?}", e);
++            false
++        }
++    }
++}
++
++/// Length of the header of a vhost-user message: the request code, the flags and the size of
++/// the payload, each a u32 in host byte order.
++const HEADER_LEN: usize = 12;
++
++/// The next request on a backend's channel, as far as it arrived.
++struct Request {
++    code: u32,
++    flags: u32,
++    size: usize,
++    /// The payload, once all of it arrived.
++    body: Option<Vec<u8>>,
++}
++
++impl Request {
++    /// Whether vhost 0.17's FrontendReqHandler accepts the request, as far as it can be checked
++    /// without its files: a request that it handles, with a valid header and a valid body.
++    fn valid(&self) -> bool {
++        let body = match &self.body {
++            Some(body) => body.as_slice(),
++            None => return false,
++        };
++        let body_valid = match BackendReq::try_from(self.code) {
++            Ok(BackendReq::CONFIG_CHANGE_MSG) => body.is_empty(),
++            Ok(
++                BackendReq::SHARED_OBJECT_ADD
++                | BackendReq::SHARED_OBJECT_REMOVE
++                | BackendReq::SHARED_OBJECT_LOOKUP,
++            ) => valid::<VhostUserSharedMsg>(body),
++            Ok(BackendReq::SHMEM_MAP | BackendReq::SHMEM_UNMAP) => valid::<VhostUserMMap>(body),
++            _ => false,
++        };
++        let flags = VhostUserHeaderFlag::REPLY | VhostUserHeaderFlag::RESERVED_BITS;
++        body_valid
++            && self.flags & VhostUserHeaderFlag::VERSION.bits() == 0x1
++            && self.flags & flags.bits() == 0
++    }
++
++    fn need_reply(&self) -> bool {
++        self.flags & VhostUserHeaderFlag::NEED_REPLY.bits() != 0
++    }
++}
++
++/// Whether `body` is a valid T.
++fn valid<T: VhostUserMsgValidator + Default>(body: &[u8]) -> bool {
++    let mut msg = T::default();
++    body.len() == size_of::<T>() && {
++        msg.as_mut_slice().copy_from_slice(body);
++        msg.is_valid()
++    }
++}
++
++/// The next request on `fd`, read without taking it off the socket, or None when there is
++/// nothing to read. A request whose header is cut or whose payload is larger than vhost-user
++/// allows is an error.
++fn peek_request(fd: RawFd) -> io::Result<Option<Request>> {
++    let mut msg = [0u8; HEADER_LEN + MAX_MSG_SIZE];
++    // SAFETY: recv() writes at most msg.len() bytes to msg, which outlives the call. Without a
++    // buffer for them, a peek installs no file descriptor.
++    let n = unsafe {
++        libc::recv(
++            fd,
++            msg.as_mut_ptr().cast(),
++            msg.len(),
++            libc::MSG_PEEK | libc::MSG_DONTWAIT,
++        )
++    };
++    let n = match n {
++        n if n < 0 => {
++            let e = io::Error::last_os_error();
++            return match e.kind() {
++                io::ErrorKind::WouldBlock => Ok(None),
++                _ => Err(e),
++            };
++        }
++        0 => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
++        n if (n as usize) < HEADER_LEN => {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "cut header"))
++        }
++        n => n as usize,
++    };
++
++    let word = |i: usize| u32::from_ne_bytes(msg[i..i + 4].try_into().unwrap());
++    let size = word(8) as usize;
++    if size > MAX_MSG_SIZE {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidData,
++            format!("payload of {} bytes", size),
++        ));
++    }
++    Ok(Some(Request {
++        code: word(0),
++        flags: word(4),
++        size,
++        body: (n >= HEADER_LEN + size).then(|| msg[HEADER_LEN..HEADER_LEN + size].to_vec()),
++    }))
++}
++
++/// Refuses `request`: takes the `left` bytes of it that are still on `fd` off the channel, and
++/// answers it with EINVAL if the backend waits for an answer. Returns false when the channel
++/// cannot be used any more.
++fn refuse(fd: RawFd, request: &Request, reply_ack: bool, left: usize) -> bool {
++    let answered = skip(fd, left).and_then(|()| match reply_ack && request.need_reply() {
++        true => send_error_reply(fd, request.code),
++        false => Ok(()),
++    });
++    match answered {
++        Ok(()) => true,
++        Err(e) => {
++            error!("Failed to refuse request from vhost-user backend: {}", e);
++            false
++        }
++    }
++}
++
++/// Reads `len` bytes off `fd`, which waits for them, and drops them, and the files that came
++/// with them.
++fn skip(fd: RawFd, mut len: usize) -> io::Result<()> {
++    let mut buf = [0u8; HEADER_LEN + MAX_MSG_SIZE];
++    while len > 0 {
++        // SAFETY: recv() writes at most the given length to buf, which outlives the call.
++        // Without a buffer for them, the files that came with the data are closed.
++        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), len.min(buf.len()), 0) };
++        match n {
++            0 => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
++            n if n < 0 => {
++                let e = io::Error::last_os_error();
++                if e.kind() != io::ErrorKind::Interrupted {
++                    return Err(e);
++                }
++            }
++            n => len -= n as usize,
++        }
++    }
++    Ok(())
++}
++
++/// Answers request `code` with EINVAL, as vhost answers a request that its handler refused with
++/// EINVAL: a version 1 reply header, then the negated error number as a u64.
++fn send_error_reply(fd: RawFd, code: u32) -> io::Result<()> {
++    let flags = 0x1 | VhostUserHeaderFlag::REPLY.bits();
++    let size = size_of::<u64>() as u32;
++    let value = (-libc::EINVAL) as u64;
++    let msg = [
++        &code.to_ne_bytes()[..],
++        &flags.to_ne_bytes(),
++        &size.to_ne_bytes(),
++        &value.to_ne_bytes(),
++    ]
++    .concat();
++    // SAFETY: send() reads msg.len() bytes from msg, which outlives the call.
++    let n = unsafe { libc::send(fd, msg.as_ptr().cast(), msg.len(), libc::MSG_NOSIGNAL) };
++    if n < 0 {
++        Err(io::Error::last_os_error())
++    } else if n as usize != msg.len() {
++        Err(io::Error::from(io::ErrorKind::WriteZero))
++    } else {
++        Ok(())
++    }
++}
++
+ #[derive(Default)]
+ pub struct VhostUserCommon {
+     pub vu: Option<Arc<Mutex<VhostUserHandle>>>,
+@@ -396,3 +603,237 @@ impl VhostUserCommon {
+         Ok(None)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs::File;
++    use std::io::Read;
++    use std::os::unix::io::FromRawFd;
++    use std::os::unix::net::UnixStream;
++    use std::time::Duration;
++    use vhost::vhost_user::message::{BackendReq, VhostUserMMap, VhostUserMMapFlags};
++    use vhost::vhost_user::HandlerResult;
++    use vm_memory::ByteValued;
++    use vmm_sys_util::sock_ctrl_msg::ScmSocket;
++
++    /// Accepts SHMEM_MAP requests that start below 1 MiB and records them; refuses the others.
++    #[derive(Default)]
++    struct Recorder(Mutex<Vec<(u64, u64)>>);
++
++    impl VhostUserFrontendReqHandler for Recorder {
++        fn shmem_map(&self, req: &VhostUserMMap, _fd: &dyn AsRawFd) -> HandlerResult<u64> {
++            if req.shm_offset >= 1 << 20 {
++                return Err(io::Error::from_raw_os_error(libc::EBUSY));
++            }
++            self.0.lock().unwrap().push((req.shm_offset, req.len));
++            Ok(0)
++        }
++    }
++
++    fn map_request(shm_offset: u64, len: u64) -> VhostUserMMap {
++        VhostUserMMap {
++            shmid: 1,
++            shm_offset,
++            len,
++            flags: VhostUserMMapFlags::WRITABLE.bits(),
++            ..Default::default()
++        }
++    }
++
++    /// The backend's end of the channel of `handler`, with a timeout on reading replies.
++    fn backend_end<S: VhostUserFrontendReqHandler>(handler: &FrontendReqHandler<S>) -> UnixStream {
++        // SAFETY: dup() returns a new descriptor that nothing else owns.
++        let stream = unsafe { UnixStream::from_raw_fd(libc::dup(handler.get_tx_raw_fd())) };
++        stream
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        stream
++    }
++
++    /// Sends SHMEM_MAP the way vhost's Backend does, asking for a reply, with `fds`.
++    fn send_map(backend: &UnixStream, req: &VhostUserMMap, fds: &[RawFd]) {
++        let hdr = [
++            (BackendReq::SHMEM_MAP as u32).to_ne_bytes(),
++            (0x1 | VhostUserHeaderFlag::NEED_REPLY.bits()).to_ne_bytes(),
++            (size_of::<VhostUserMMap>() as u32).to_ne_bytes(),
++        ]
++        .concat();
++        backend
++            .send_with_fds(&[&hdr[..], req.as_slice()], fds)
++            .unwrap();
++    }
++
++    /// The value of the next reply on the backend's end, which must answer SHMEM_MAP.
++    fn reply(backend: &mut UnixStream) -> i64 {
++        reply_to(backend, BackendReq::SHMEM_MAP as u32)
++    }
++
++    /// The value of the next reply on the backend's end, which must answer request `code`.
++    fn reply_to(backend: &mut UnixStream, code: u32) -> i64 {
++        let mut buf = [0u8; HEADER_LEN + 8];
++        backend.read_exact(&mut buf).expect("no reply");
++        let word = |i: usize| u32::from_ne_bytes(buf[i..i + 4].try_into().unwrap());
++        assert_eq!(word(0), code);
++        assert_ne!(word(4) & VhostUserHeaderFlag::REPLY.bits(), 0);
++        assert_eq!(word(8), 8);
++        i64::from_ne_bytes(buf[HEADER_LEN..].try_into().unwrap())
++    }
++
++    /// Sends request `code` with `body` and `fds` in one write, asking for a reply.
++    fn send(backend: &UnixStream, code: u32, body: &[u8], fds: &[RawFd]) {
++        let hdr = [
++            code.to_ne_bytes(),
++            (0x1 | VhostUserHeaderFlag::NEED_REPLY.bits()).to_ne_bytes(),
++            (body.len() as u32).to_ne_bytes(),
++        ]
++        .concat();
++        backend.send_with_fds(&[&hdr[..], body], fds).unwrap();
++    }
++
++    fn channel(recorder: &Arc<Recorder>) -> FrontendReqHandler<Recorder> {
++        let mut handler = FrontendReqHandler::new(recorder.clone()).unwrap();
++        handler.set_reply_ack_flag(true);
++        handler
++    }
++
++    /// Serves `count` requests of `handler` in a thread of its own, each once it arrived, as the
++    /// vhost-user thread does when epoll reports it, and returns where the result of each comes.
++    /// A request that breaks the channel must not leave a test waiting forever.
++    fn serve_in_thread(
++        mut handler: FrontendReqHandler<Recorder>,
++        count: usize,
++    ) -> std::sync::mpsc::Receiver<bool> {
++        let (done, results) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            for _ in 0..count {
++                let mut arrived = libc::pollfd {
++                    fd: handler.as_raw_fd(),
++                    events: libc::POLLIN,
++                    revents: 0,
++                };
++                // SAFETY: poll() reads and writes the one pollfd, which outlives the call.
++                unsafe { libc::poll(&mut arrived, 1, -1) };
++                if done
++                    .send(serve_backend_request(&mut handler, true))
++                    .is_err()
++                {
++                    return;
++                }
++            }
++        });
++        results
++    }
++
++    /// The result of the next request that serve_in_thread() served.
++    fn served(results: &std::sync::mpsc::Receiver<bool>) -> bool {
++        results
++            .recv_timeout(Duration::from_secs(10))
++            .expect("the request was not served")
++    }
++
++    #[test]
++    fn a_request_that_vhost_refuses_is_answered_and_the_channel_still_works() {
++        let recorder = Arc::new(Recorder::default());
++        let handler = channel(&recorder);
++        let mut backend = backend_end(&handler);
++        let results = serve_in_thread(handler, 2);
++        let file = File::open("/dev/null").unwrap();
++
++        // shm_offset + len wraps around, which vhost refuses before the handler sees it.
++        send_map(
++            &backend,
++            &map_request(u64::MAX - 0xfff, 0x2000),
++            &[file.as_raw_fd()],
++        );
++        assert!(served(&results));
++        assert_eq!(reply(&mut backend), -(libc::EINVAL as i64));
++
++        send_map(&backend, &map_request(0x1000, 0x1000), &[file.as_raw_fd()]);
++        assert!(served(&results));
++        assert_eq!(reply(&mut backend), 0);
++        assert_eq!(*recorder.0.lock().unwrap(), [(0x1000, 0x1000)]);
++    }
++
++    #[test]
++    fn a_request_the_handler_refuses_is_answered_with_its_error() {
++        let recorder = Arc::new(Recorder::default());
++        let handler = channel(&recorder);
++        let mut backend = backend_end(&handler);
++        let results = serve_in_thread(handler, 2);
++        let file = File::open("/dev/null").unwrap();
++
++        send_map(&backend, &map_request(1 << 20, 0x1000), &[file.as_raw_fd()]);
++        assert!(served(&results));
++        assert_eq!(reply(&mut backend), -(libc::EBUSY as i64));
++
++        send_map(&backend, &map_request(0, 0x1000), &[file.as_raw_fd()]);
++        assert!(served(&results));
++        assert_eq!(reply(&mut backend), 0);
++    }
++
++    #[test]
++    fn malformed_requests_are_taken_off_whole_and_answered() {
++        let recorder = Arc::new(Recorder::default());
++        let handler = channel(&recorder);
++        let mut backend = backend_end(&handler);
++        let file = File::open("/dev/null").unwrap();
++        let fd = file.as_raw_fd();
++        let shmem_map = BackendReq::SHMEM_MAP as u32;
++
++        // All queued at once, as a backend that does not wait for replies would send them.
++        // SHMEM_MAP without its file, which vhost refuses before it reads the body.
++        send(&backend, shmem_map, map_request(0, 0x1000).as_slice(), &[]);
++        // A request that vhost answers itself, and an unknown one.
++        send(&backend, BackendReq::VRING_CALL as u32, &[0; 8], &[]);
++        send(&backend, 99, &[0; 16], &[]);
++        // A body that vhost refuses after reading it: len is 0.
++        send(&backend, shmem_map, map_request(0, 0).as_slice(), &[fd]);
++        send_map(&backend, &map_request(0x2000, 0x1000), &[fd]);
++
++        let results = serve_in_thread(handler, 5);
++        for i in 0..5 {
++            assert!(served(&results), "request {}", i);
++        }
++        let einval = -(libc::EINVAL as i64);
++        assert_eq!(reply(&mut backend), einval);
++        assert_eq!(
++            reply_to(&mut backend, BackendReq::VRING_CALL as u32),
++            einval
++        );
++        assert_eq!(reply_to(&mut backend, 99), einval);
++        assert_eq!(reply(&mut backend), einval);
++        assert_eq!(reply(&mut backend), 0);
++        assert_eq!(*recorder.0.lock().unwrap(), [(0x2000, 0x1000)]);
++    }
++
++    #[test]
++    fn an_oversized_or_cut_request_ends_the_channel() {
++        let recorder = Arc::new(Recorder::default());
++        let handler = channel(&recorder);
++        let backend = backend_end(&handler);
++        let hdr = [
++            (BackendReq::SHMEM_MAP as u32).to_ne_bytes(),
++            0x1u32.to_ne_bytes(),
++            (MAX_MSG_SIZE as u32 + 1).to_ne_bytes(),
++        ]
++        .concat();
++        backend.send_with_fds(&[&hdr[..]], &[]).unwrap();
++        assert!(!served(&serve_in_thread(handler, 1)));
++
++        let handler = channel(&recorder);
++        let backend = backend_end(&handler);
++        backend.send_with_fds(&[&hdr[..5]], &[]).unwrap();
++        assert!(!served(&serve_in_thread(handler, 1)));
++        assert!(recorder.0.lock().unwrap().is_empty());
++    }
++
++    #[test]
++    fn a_wakeup_without_a_request_reads_nothing() {
++        let recorder = Arc::new(Recorder::default());
++        let mut handler = channel(&recorder);
++        let (done, served) = std::sync::mpsc::channel();
++        std::thread::spawn(move || done.send(serve_backend_request(&mut handler, true)));
++        assert_eq!(served.recv_timeout(Duration::from_secs(10)), Ok(true));
++    }
++}
+-- 
+2.47.3
+

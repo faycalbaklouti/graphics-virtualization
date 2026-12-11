@@ -1,0 +1,93 @@
+From e8726ca8fc35b2d3b61ebb734e4f5c49eb3d7355 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:20:30 +0000
+Subject: [PATCH 6/8] xen-store: Add remove_watch()
+
+Watches stay set as long as the connection is open. A process that
+shares one connection between users that come and go, such as the
+devices of a device model, needs to remove a watch once its user is
+gone. Add remove_watch(), which sends XS_UNWATCH with the path and
+token of a watch that create_watch() set.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-store/src/xs.rs | 35 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/xen-store/src/xs.rs b/xen-store/src/xs.rs
+index 745d701..fd30a61 100644
+--- a/xen-store/src/xs.rs
++++ b/xen-store/src/xs.rs
+@@ -31,6 +31,7 @@ use crate::types::*;
+ pub const XS_DIRECTORY: u32 = 1;
+ pub const XS_READ: u32 = 2;
+ pub const XS_WATCH: u32 = 4;
++pub const XS_UNWATCH: u32 = 5;
+ pub const XS_TRANSACTION_START: u32 = 6;
+ pub const XS_TRANSACTION_END: u32 = 7;
+ pub const XS_WRITE: u32 = 11;
+@@ -142,6 +143,7 @@ fn thread_function(
+         if xen_socket_reply_msg.r#type != XS_READ
+             && xen_socket_reply_msg.r#type != XS_WRITE
+             && xen_socket_reply_msg.r#type != XS_WATCH
++            && xen_socket_reply_msg.r#type != XS_UNWATCH
+             && xen_socket_reply_msg.r#type != XS_WATCH_EVENT
+             && xen_socket_reply_msg.r#type != XS_DIRECTORY
+             && xen_socket_reply_msg.r#type != XS_TRANSACTION_START
+@@ -366,6 +368,15 @@ impl XenStoreHandle {
+     }
+ 
+     pub fn create_watch(&self, path: &str, token: &str) -> Result<(), std::io::Error> {
++        self.watch_request(XS_WATCH, path, token)
++    }
++
++    /// Removes the watch that create_watch() set with the same `path` and `token`.
++    pub fn remove_watch(&self, path: &str, token: &str) -> Result<(), std::io::Error> {
++        self.watch_request(XS_UNWATCH, path, token)
++    }
++
++    fn watch_request(&self, r#type: u32, path: &str, token: &str) -> Result<(), std::io::Error> {
+         let cpath = CString::new(path)?;
+         let ctoken = CString::new(token)?;
+         let mut iovec_buffers = vec![
+@@ -379,7 +390,7 @@ impl XenStoreHandle {
+             },
+         ];
+ 
+-        self.xs_transaction(XS_WATCH, XBT_NULL, &mut iovec_buffers)
++        self.xs_transaction(r#type, XBT_NULL, &mut iovec_buffers)
+             .map(|_| ())
+     }
+ 
+@@ -541,6 +552,28 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn watches_are_removed_by_path_and_token() {
++        let (client, mut server) = UnixStream::pair().unwrap();
++        let xs = XenStoreHandle::from_stream(client).unwrap();
++        let store = thread::spawn(move || {
++            [
++                answer(&mut server, XS_WATCH, b"OK\0"),
++                answer(&mut server, XS_UNWATCH, b"OK\0"),
++            ]
++        });
++
++        xs.create_watch("/a", "1:/a").unwrap();
++        xs.remove_watch("/a", "1:/a").unwrap();
++
++        let requests = store.join().unwrap();
++        assert_eq!(requests[0], (XS_WATCH, XBT_NULL, b"/a\x001:/a\0".to_vec()));
++        assert_eq!(
++            requests[1],
++            (XS_UNWATCH, XBT_NULL, b"/a\x001:/a\0".to_vec())
++        );
++    }
++
+     #[test]
+     fn callers_wake_up_when_the_connection_ends() {
+         let (client, server) = UnixStream::pair().unwrap();
+-- 
+2.47.3
+

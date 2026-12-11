@@ -1,0 +1,133 @@
+From 49efc2ae4bbe3ca8f9d8f1f0a93e75c8df563dfa Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:41:49 +0000
+Subject: [PATCH 15/24] vhost-user-frontend: Shut the connection down instead
+ of closing its descriptor
+
+VhostUserCommon::shutdown() closed the descriptor of the connection's
+socket, which the socket of the Frontend still owns. Dropping the device
+then closed it a second time: a debug build aborts there (I/O safety),
+and a release build closes whatever file got that number meanwhile, in
+any thread of the frontend.
+
+Shut the socket down through its owner instead. The backend sees the
+connection end as before, every later request fails, and the descriptor
+is closed once, when the connection is dropped.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/vhost_user/mod.rs     | 54 ++++++++++++++++++-
+ .../src/vhost_user/vu_common_ctrl.rs          | 18 +++++++
+ 2 files changed, 71 insertions(+), 1 deletion(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index 71659c6..716be75 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -666,7 +666,7 @@ impl VhostUserCommon {
+ 
+     pub fn shutdown(&mut self) {
+         if let Some(vu) = &self.vu {
+-            let _ = unsafe { libc::close(vu.lock().unwrap().socket_handle().as_raw_fd()) };
++            vu.lock().unwrap().shutdown();
+         }
+ 
+         // Remove socket path if needed
+@@ -1039,6 +1039,58 @@ mod tests {
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+ 
++    /// Shutting a connection down closes no descriptor: the socket of the connection closes its
++    /// own, once, when it is dropped. A debug build aborts when a descriptor is closed a second
++    /// time, so the test runs in a process of its own, this test binary run again for this test
++    /// only, which must end normally. A release build closes, instead, the file that got the
++    /// number of the descriptor meanwhile, which the test sees.
++    #[test]
++    fn shutting_a_connection_down_closes_no_descriptor() {
++        const CHILD: &str = "VHOST_USER_FRONTEND_TEST_CHILD";
++        if std::env::var_os(CHILD).is_none() {
++            let name = "vhost_user::tests::shutting_a_connection_down_closes_no_descriptor";
++            let child = std::process::Command::new(std::env::current_exe().unwrap())
++                .args(["--exact", "--test-threads=1", name])
++                .env(CHILD, "1")
++                .output()
++                .unwrap();
++            let stderr = String::from_utf8_lossy(&child.stderr);
++            assert!(child.status.success(), "{}: {}", child.status, stderr);
++            return;
++        }
++
++        let dir = std::env::temp_dir().join(format!(
++            "vhost-user-frontend-shutdown-{}",
++            std::process::id()
++        ));
++        std::fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("backend.sock");
++        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
++        let vu = VhostUserHandle::connect_vhost_user(false, path.to_str().unwrap(), 1, false, None)
++            .unwrap();
++        let (mut backend, _) = listener.accept().unwrap();
++        let mut common = VhostUserCommon {
++            vu: Some(Arc::new(Mutex::new(vu))),
++            ..Default::default()
++        };
++
++        common.shutdown();
++        // The backend sees the connection end, at once.
++        backend
++            .set_read_timeout(Some(Duration::from_secs(10)))
++            .unwrap();
++        let mut byte = [0u8; 1];
++        assert_eq!(backend.read(&mut byte).unwrap(), 0);
++        // A file opened now gets the lowest free number: that of the descriptor of the
++        // connection, had shutdown() closed it.
++        let other = EventFd::new(0).unwrap();
++        drop(common);
++        // SAFETY: F_GETFD only reads the flags of the descriptor.
++        let flags = unsafe { libc::fcntl(other.as_raw_fd(), libc::F_GETFD) };
++        assert_ne!(flags, -1, "the connection closed another file");
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
+     #[test]
+     fn connecting_ends_when_the_device_is_stopped() {
+         let stop = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+diff --git a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+index 04a88fe..7f3974c 100644
+--- a/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
++++ b/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs
+@@ -483,6 +483,15 @@ impl VhostUserHandle {
+         ready <= 0 || fds[0].revents & (libc::POLLHUP | libc::POLLRDHUP | libc::POLLERR) == 0
+     }
+ 
++    /// Ends the connection: the backend sees it end, and every later request fails. The socket
++    /// stays open until the Frontend that owns it drops it: closing its descriptor here would
++    /// make that drop close it a second time, or close another file that got its number meanwhile.
++    pub fn shutdown(&self) {
++        // SAFETY: self.vu owns the socket, which stays open while self is borrowed. shutdown()
++        // closes no descriptor.
++        unsafe { libc::shutdown(self.vu.as_raw_fd(), libc::SHUT_RDWR) };
++    }
++
+     pub fn pause_vhost_user(&mut self) -> Result<()> {
+         if self.ready {
+             self.enable_vhost_user_vrings(self.queue_indexes.clone(), false)?;
+@@ -728,6 +737,15 @@ mod tests {
+         let vu = VhostUserHandle::from_frontend(Frontend::from_stream(frontend_end, 1));
+         assert!(vu.connected());
+         drop(backend_end);
++        // A process that another test starts holds a copy of every descriptor until it runs its
++        // program: wait until the end of the backend is closed.
++        let mut fds = [libc::pollfd {
++            fd: vu.vu.as_raw_fd(),
++            events: libc::POLLRDHUP,
++            revents: 0,
++        }];
++        // SAFETY: poll() reads and writes the one pollfd of fds, which outlives the call.
++        assert_eq!(unsafe { libc::poll(fds.as_mut_ptr(), 1, 10_000) }, 1);
+         assert!(!vu.connected());
+     }
+ 
+-- 
+2.47.3
+

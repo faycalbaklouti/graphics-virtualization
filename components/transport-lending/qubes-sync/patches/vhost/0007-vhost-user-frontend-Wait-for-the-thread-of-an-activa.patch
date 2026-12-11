@@ -1,0 +1,162 @@
+From c8a6ce7490bc78cfb4682c28e2fc729900174542 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:56:41 +0000
+Subject: [PATCH 07/24] vhost-user-frontend: Wait for the thread of an
+ activation when resetting
+
+Generic::reset() signalled the thread of the last activation to stop,
+but returned without waiting for it, so a new activation could run
+next to an old thread that still served the backend. It also panicked
+on a device that was never activated, which a driver resets when it
+starts. And activate() on an active device started a second thread and
+replaced the kill event of the first, which nothing could stop then.
+
+Join the thread in reset(), and return the interrupt only if the device
+was activated. Refuse to activate a device that is active already: it
+needs a reset first.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/generic.rs | 107 +++++++++++++++++++++++++++--
+ 1 file changed, 103 insertions(+), 4 deletions(-)
+
+diff --git a/vhost-user-frontend/src/generic.rs b/vhost-user-frontend/src/generic.rs
+index 3bb8f03..e157b82 100644
+--- a/vhost-user-frontend/src/generic.rs
++++ b/vhost-user-frontend/src/generic.rs
+@@ -18,8 +18,8 @@ use virtio_queue::Queue;
+ use vmm_sys_util::eventfd::EventFd;
+ 
+ use crate::{
+-    spawn_virtio_thread, ActivateResult, Error, GuestRegion, ResettableReqHandler, Result, Thread,
+-    VhostUserCommon, VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice,
++    spawn_virtio_thread, ActivateError, ActivateResult, Error, GuestRegion, ResettableReqHandler,
++    Result, Thread, VhostUserCommon, VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice,
+     VirtioDeviceType, VirtioInterrupt, GM,
+ };
+ 
+@@ -284,6 +284,11 @@ impl VirtioDevice for Generic {
+         interrupt: Arc<dyn VirtioInterrupt>,
+         queues: Vec<(usize, Queue, EventFd)>,
+     ) -> ActivateResult {
++        // The thread of an activation runs until a reset: activate again only after one.
++        if self.epoll_thread.is_some() {
++            error!("vhost-user {} device is active already", self.name);
++            return Err(ActivateError::BadActivate);
++        }
+         self.common.activate(&queues, &interrupt)?;
+         self.guest_memory = Some(mem.clone());
+ 
+@@ -346,9 +351,15 @@ impl VirtioDevice for Generic {
+             // Ignore the result because there is nothing we can do about it.
+             let _ = kill_evt.write(1);
+         }
++        // The thread must be gone before the next activation starts another.
++        if let Some(thread) = self.epoll_thread.take() {
++            if thread.join().is_err() {
++                error!("vhost-user {} thread panicked", self.name);
++            }
++        }
+ 
+-        // Return the interrupt
+-        Some(self.common.interrupt_cb.take().unwrap())
++        // Return the interrupt, if the device was activated.
++        self.common.interrupt_cb.take()
+     }
+ 
+     fn shutdown(&mut self) {
+@@ -362,3 +373,91 @@ impl VirtioDevice for Generic {
+         self.vu_common.add_memory_region(&self.guest_memory, region)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::mpsc;
++    use virtio_queue::QueueT;
++    use vmm_sys_util::eventfd::EFD_NONBLOCK;
++
++    /// TEST DOUBLE of the interrupt of a device, which does nothing.
++    struct NoInterrupt;
++
++    impl VirtioInterrupt for NoInterrupt {
++        fn trigger(
++            &self,
++            _: crate::VirtioInterruptType,
++        ) -> std::result::Result<(), std::io::Error> {
++            Ok(())
++        }
++    }
++
++    /// A device that is connected to no backend.
++    fn unconnected() -> Generic {
++        Generic {
++            common: VirtioCommon {
++                device_type: 16,
++                queue_sizes: vec![256],
++                paused_sync: Some(Arc::new(Barrier::new(2))),
++                min_queues: MIN_NUM_QUEUES as u16,
++                ..Default::default()
++            },
++            vu_common: VhostUserCommon::default(),
++            id: "test".to_string(),
++            guest_memory: None,
++            epoll_thread: None,
++            seccomp_action: SeccompAction::Allow,
++            exit_evt: EventFd::new(EFD_NONBLOCK).unwrap(),
++            device_features: 0,
++            num_queues: 1,
++            name: "gpu".to_string(),
++            backend_req_handler: None,
++        }
++    }
++
++    #[test]
++    fn a_device_that_was_never_activated_can_be_reset() {
++        assert!(unconnected().reset().is_none());
++    }
++
++    #[test]
++    fn a_reset_waits_for_the_thread_of_the_activation() {
++        let mut generic = unconnected();
++        let kill_evt = EventFd::new(0).unwrap();
++        let killed = kill_evt.try_clone().unwrap();
++        let (exited, exit) = mpsc::channel();
++        generic.common.kill_evt = Some(kill_evt);
++        generic.epoll_thread = Some(thread::spawn(move || {
++            killed.read().unwrap();
++            exited.send(()).unwrap();
++        }));
++
++        generic.reset();
++        assert!(generic.epoll_thread.is_none());
++        assert_eq!(exit.try_recv(), Ok(()));
++    }
++
++    #[test]
++    fn an_active_device_is_not_activated_again() {
++        let mut generic = unconnected();
++        let kill_evt = EventFd::new(EFD_NONBLOCK).unwrap();
++        let kill_fd = kill_evt.as_raw_fd();
++        generic.common.kill_evt = Some(kill_evt);
++        generic.epoll_thread = Some(thread::spawn(|| ()));
++
++        let queues = vec![(
++            0,
++            Queue::new(256).unwrap(),
++            EventFd::new(EFD_NONBLOCK).unwrap(),
++        )];
++        let mem = GM::new(Default::default());
++        assert!(matches!(
++            generic.activate(mem, Arc::new(NoInterrupt), queues),
++            Err(ActivateError::BadActivate)
++        ));
++        // The running thread can still be stopped.
++        let kill_evt = generic.common.kill_evt.as_ref();
++        assert_eq!(kill_evt.map(|evt| evt.as_raw_fd()), Some(kill_fd));
++    }
++}
+-- 
+2.47.3
+

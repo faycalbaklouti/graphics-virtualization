@@ -196,6 +196,12 @@ Read on 2026-12-09 with `git ls-remote` and from the files at each main ([`evide
 
 Round 8 notes that vm-memory upstream needs a DCO `Signed-off-by`, which these exports do not carry. Whoever submits them adds their own.
 
+## Upstream sync (2026-12-11)
+
+QubesOS moved vhost to QubesOS/vhost `xen-frontend` and force-pushed rust-vmm-xen's `virtio-pvh`. [`qubes-sync/`](qubes-sync/README.md) holds our vhost and rust-vmm-xen series rebased onto both, and frontend patch `0047`, which builds the published frontend series against them. They are checked by builds and unit tests only; the shipped packages and the live runs use the series in `patches/`.
+
+The shipped rust-vmm-xen series was refreshed the same day: in `0005` and `0006`, three xen-store test literals now spell their bytes so that clippy's `octal_escapes` check passes, and one test assert is rustfmt-wrapped. Nothing outside xen-store's tests changes; `0007` and `0008` differ only in their line numbers and blob hashes, and `0001`-`0004` are byte-identical. [`evidence/octal-fix/`](evidence/octal-fix/) has the range-diff, the lint counts before and after, the format check of every commit and the test run.
+
 ## What this does not show
 
 - Except the frontend lifecycle fix's nested runs, none of the results above ran on Xen, in a qube or on bare-metal Qubes. The packaged frontend and server ran on the bare-metal candidate Qubes R4.3.2 only in diagnostic runs ([records](../../evidence/bare-metal-diagnostics-20261210/README.md), DIAGNOSTIC, NOT EVIDENCE), and so did round 1 of the Vulkan export fix's server, as a diagnostic build. In the tests, no grant, privcmd, event channel or Xen Store took part. The grant device is a test double everywhere (`/dev/null`, vm-memory's own `ioctl()` double, a preloaded gntdev double), and memfds stand in for the guest's grants.
@@ -221,7 +227,7 @@ Round 8 notes that vm-memory upstream needs a DCO `Signed-off-by`, which these e
 |---|---|---|---|
 | `frontend` | https://github.com/QubesOS/xen-vhost-frontend, branch `xenbus` | `3c14c57b16212d9c722d40b24cc9ad788ed2be03` | `567c8943f37e0957936d2593e8151c500b3f533b` on branch `lending-r3`: patches 0044-0046 on round 6's `af8aec17cc75daf04f6a22257b4caf9ab8511d78` |
 | `vhost` | https://github.com/valpackett/vhost | `800061f7496f3792a3bf6f3f1be6622192216899` | `88c2fdb04999ac94089c8f42f5d09019d9934527` |
-| `rust-vmm-xen` | https://github.com/QubesOS/rust-vmm-xen, branch `virtio-pvh` | `008c3b6f42c5dd341bb44757dead0739f5f43b42` | `0809a482fee6211cded4d48a4f921c4a92290e0f` |
+| `rust-vmm-xen` | https://github.com/QubesOS/rust-vmm-xen, branch `virtio-pvh` | `008c3b6f42c5dd341bb44757dead0739f5f43b42` | `1b4bf8c65e4851a7f57fb502c77e0de2de763412`. Until 2026-12-11 it was `0809a482fee6211cded4d48a4f921c4a92290e0f`, which r8 and r9 were built from; the two differ only in xen-store's tests ([octal fix](evidence/octal-fix/)) |
 | `server` | https://github.com/QubesOS/qubes-virtgpu-host, branch `main` | `b81683f9b12d2e6aa3713da060af6aea92660d7b` | `3256f8c8d59a6c4c2384b3826985741049b6645d`: patches 0050 and 0051 on `ab1413c6419bdac188dc0aa5e60c4fd3f6d3131f`, which has the tree of round 8's `e7ad94303aa022044ff9f0931876660cded192df` (branch `vk-export-r2` in the vk-export lane) |
 | `server-vhost` | https://github.com/rust-vmm/vhost | `4cc2d89ce4897fd90c4bbaf920a5f89a4420547c` | `b5f221bde301b7ea11861f2bc2e3bfa5b34a2c00` |
 | `vm-memory` | https://github.com/rust-vmm/vm-memory, tag `v0.18.0` | `b6404d240d639a231abcd2b2db5a4b79ca43059c` | `4a91fe449901c495e5952b819738f03c443414dd` |
