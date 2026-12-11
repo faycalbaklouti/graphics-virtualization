@@ -1,0 +1,272 @@
+1:  ca1a3bf2e3 ! 1:  e4df7e60c2 tools/libxl: Give x86 PVH virtio devices a shared memory window
+    @@ Commit message
+     
+         A configuration with a shm_size fails with ERROR_INVAL unless the guest
+         is an x86 PVH guest with HAP, the entry has transport "mmio" and the
+    -    size is a multiple of 2MB; Arm implements no windows.  Xen allocates
+    -    the p2m tables of a window from the guest's paging pool when a backend
+    -    registers the window for memory lending, so libxl adds those tables to
+    -    shadow_memkb, whether libxl chose it or the caller set it: callers such
+    -    as libvirt set it from libxl_get_required_shadow_memory(), which knows
+    -    nothing of the windows.  xl.cfg says that such a backend accepts
+    -    windows of at most 1GB; libxl does not limit the size, as a window is a
+    -    generic virtio shared memory region.  xl accepts shm_size=<N>[K|M|G] in
+    -    a virtio entry, and the golang bindings get the two new fields.
+    +    size is a multiple of 2MB; Arm implements no windows.  xl.cfg says that
+    +    a memory-lending backend accepts windows of at most 1GB; libxl does not
+    +    limit the size, as a window is a generic virtio shared memory region.
+    +    xl accepts shm_size=<N>[K|M|G] in a virtio entry, and the golang
+    +    bindings get the two new fields.
+    +
+    +    Xen allocates the p2m tables of a window from the guest's paging pool
+    +    when a backend registers the window for memory lending.  Only libxl
+    +    knows the windows, and callers such as libvirt set shadow_memkb from
+    +    libxl_get_required_shadow_memory(), so libxl adds the tables on top of
+    +    shadow_memkb where it sizes the paging pool, in
+    +    libxl__domain_set_paging_mempool_size(), and counts them in
+    +    libxl_domain_need_memory() and the NUMA placement.  shadow_memkb itself
+    +    keeps the caller's value or libxl's default, so a configuration that
+    +    libxl_domain_need_memory() defaulted before the domain is created, or
+    +    that is saved and created again, still counts each window once.
+     
+         Without shm_size nothing changes: guests get the same memory map, paging
+         memory and xenstore entries as before.  libxl_device_virtio grows by two
+    @@ docs/man/xl.cfg.5.pod.in: If this option is B<false>, the Xen grants are always
+     +reserved in the guest's memory map.  Its address and size are written as
+     +"shm_base" and "shm_size" to the device's backend directory in xenstore.  The
+     +guest fails to build if the window does not end within the physical address
+    -+width of its CPUs.  B<shadow_memory>, whether set or left at its default,
+    -+grows by the page tables Xen needs for the window.
+    ++width of its CPUs.  The guest gets the page tables Xen needs for the window
+    ++on top of B<shadow_memory>, whether that is set or left at its default.
+     +
+     +This option is only supported for x86 PVH guests with B<transport=mmio> and
+     +HAP (B<hap=1>); any other guest is refused.  A backend that lends its own
+    @@ tools/include/libxl.h
+     + * physical address width of the guest's CPUs, reserves it in the guest's
+     + * memory map, sets shm_base to its address and gives both as "shm_base" and
+     + * "shm_size" in the backend directory backend/virtio/<domid>/<devid>.  The
+    -+ * guest needs HAP, and libxl adds the p2m tables of the window to
+    -+ * shadow_memkb, whether the caller set it or not.  A shm_size on any other
+    -+ * entry, guest type or architecture, or without HAP, fails with ERROR_INVAL.
+    ++ * guest needs HAP.  libxl adds the p2m tables of the window on top of
+    ++ * shadow_memkb when it sizes the guest's paging memory pool and in
+    ++ * libxl_domain_need_memory(); shadow_memkb keeps the caller's value or
+    ++ * libxl's default.  The deprecated libxl_domain_need_memory() that takes
+    ++ * a libxl_domain_build_info cannot see the windows.  A shm_size on any
+    ++ * other entry, guest type or architecture, or without HAP, fails with
+    ++ * ERROR_INVAL.
+     + */
+     +#define LIBXL_HAVE_DEVICE_VIRTIO_SHM 1
+     +
+    @@ tools/libs/light/libxl_create.c: unsigned long libxl__get_required_paging_memory
+     + * With tables of 512 entries, a window of S bytes at a 1GB boundary needs
+     + * S / 2MB tables of 4KB entries, S / 1GB tables of 2MB entries and, as it
+     + * can cross a 512GB boundary, S / 512GB + 1 tables of 1GB entries, each
+    -+ * quotient rounded up: (S - 1) / N + 1.  Each table takes 4KB.
+    ++ * quotient rounded up: (S - 1) / N + 1.  Each table takes 4KB, so even
+    ++ * the largest window needs less than 2^46 KB.
+    ++ */
+    ++static uint64_t virtio_shm_paging_memkb(uint64_t shm_size)
+    ++{
+    ++    uint64_t last = shm_size - 1;
+    ++
+    ++    return (last / MB(2) + 1 + last / GB(1) + 1 +
+    ++            last / GB(512) + 1 + 1) * 4;
+    ++}
+    ++
+    ++/*
+    ++ * The paging memory libxl gives a guest when it builds it: shadow_memkb,
+    ++ * as the caller set it or libxl__domain_config_setdefault() chose it, and
+    ++ * the p2m tables of the guest's virtio shared memory windows, which only
+    ++ * libxl knows about.  shadow_memkb itself is not changed, so a
+    ++ * configuration defaulted twice, as libxl_domain_need_memory() and domain
+    ++ * creation do, still counts each window once.
+     + */
+    -+static uint64_t virtio_shm_paging_memkb(const libxl_domain_config *d_config)
+    ++int libxl__domain_paging_memkb(libxl__gc *gc,
+    ++                               const libxl_domain_config *d_config,
+    ++                               uint32_t domid, uint64_t *memkb_r)
+     +{
+    -+    uint64_t pages = 0;
+    ++    uint64_t memkb = d_config->b_info.shadow_memkb, shm_memkb;
+     +    int i;
+     +
+     +    for (i = 0; i < d_config->num_virtios; i++) {
+    -+        uint64_t last = d_config->virtios[i].shm_size - 1;
+    -+
+    -+        if (d_config->virtios[i].shm_size)
+    -+            pages += last / MB(2) + 1 + last / GB(1) + 1 +
+    -+                     last / GB(512) + 1 + 1;
+    ++        if (!d_config->virtios[i].shm_size)
+    ++            continue;
+    ++        shm_memkb = virtio_shm_paging_memkb(d_config->virtios[i].shm_size);
+    ++        if (memkb > UINT64_MAX - shm_memkb) {
+    ++            LOGD(ERROR, domid, "shadow_memkb %"PRIu64"kB leaves no room for "
+    ++                 "the p2m tables of the virtio shared memory windows",
+    ++                 d_config->b_info.shadow_memkb);
+    ++            return ERROR_INVAL;
+    ++        }
+    ++        memkb += shm_memkb;
+     +    }
+     +
+    -+    return pages * 4;
+    ++    *memkb_r = memkb;
+    ++    return 0;
+     +}
+     +
+      static unsigned long libxl__get_required_iommu_memory(unsigned long maxmem_kb)
+      {
+          unsigned long iommu_pages = 0, mem_pages = maxmem_kb / 4;
+    -@@ tools/libs/light/libxl_create.c: int libxl__domain_config_setdefault(libxl__gc *gc,
+    -                                               hap);
+    +
+    + ## tools/libs/light/libxl_dom.c ##
+    +@@ tools/libs/light/libxl_dom.c: static int numa_place_domain(libxl__gc *gc, uint32_t domid,
+    +     libxl_bitmap cpumap, cpupool_nodemap, *map;
+    +     libxl_cpupoolinfo cpupool_info;
+    +     int i, cpupool, rc = 0;
+    +-    uint64_t memkb;
+    ++    uint64_t memkb, paging_memkb;
+    + 
+    +     libxl__numa_candidate_init(&candidate);
+    +     libxl_bitmap_init(&cpumap);
+    +@@ tools/libs/light/libxl_dom.c: static int numa_place_domain(libxl__gc *gc, uint32_t domid,
+    +         }
+          }
+      
+    -+    /*
+    -+     * Only libxl knows the virtio shared memory windows, so add their p2m
+    -+     * tables whether libxl chose shadow_memkb above or the caller set it,
+    -+     * e.g. from libxl_get_required_shadow_memory().
+    -+     */
+    -+    if (d_config->b_info.shadow_memkb != LIBXL_MEMKB_DEFAULT)
+    -+        d_config->b_info.shadow_memkb += virtio_shm_paging_memkb(d_config);
+    +-    rc = libxl__domain_need_memory_calculate(gc, info, &memkb);
+    ++    rc = libxl__domain_paging_memkb(gc, d_config, domid, &paging_memkb);
+    ++    if (rc)
+    ++        goto out;
+    ++    rc = libxl__domain_need_memory_calculate(gc, info, paging_memkb, &memkb);
+    +     if (rc)
+    +         goto out;
+    +     if (libxl_node_bitmap_alloc(CTX, &cpupool_nodemap, 0)) {
+    +@@ tools/libs/light/libxl_dom.c: out:
+    + int libxl__domain_set_paging_mempool_size(
+    +     libxl__gc *gc, libxl_domain_config *d_config, uint32_t domid)
+    + {
+    +-    uint64_t shadow_mem;
+    ++    uint64_t memkb, shadow_mem;
+    ++    int rc;
+    ++
+    ++    rc = libxl__domain_paging_memkb(gc, d_config, domid, &memkb);
+    ++    if (rc)
+    ++        return rc;
+    + 
+    +-    shadow_mem = d_config->b_info.shadow_memkb;
+    ++    shadow_mem = memkb;
+    +     shadow_mem <<= 10;
+    + 
+    +-    if ((shadow_mem >> 10) != d_config->b_info.shadow_memkb) {
+    ++    if ((shadow_mem >> 10) != memkb) {
+    +         LOGED(ERROR, domid,
+    +-              "shadow_memkb value %"PRIu64"kB too large",
+    +-              d_config->b_info.shadow_memkb);
+    ++              "paging mempool size %"PRIu64"kB too large", memkb);
+    +         return ERROR_FAIL;
+    +     }
+    + 
+    +     int r = xc_set_paging_mempool_size(CTX->xch, domid, shadow_mem);
+    +     if (r) {
+    +         LOGED(ERROR, domid,
+    +-              "Failed to set paging mempool size to %"PRIu64"kB",
+    +-              d_config->b_info.shadow_memkb);
+    ++              "Failed to set paging mempool size to %"PRIu64"kB", memkb);
+    +         return ERROR_FAIL;
+    +     }
+    + 
+    +
+    + ## tools/libs/light/libxl_internal.h ##
+    +@@ tools/libs/light/libxl_internal.h: _hidden void libxl__rdm_setdefault(libxl__gc *gc,
+    + 
+    + _hidden int libxl__domain_need_memory_calculate(libxl__gc *gc,
+    +                                       libxl_domain_build_info *b_info,
+    ++                                      uint64_t paging_memkb,
+    +                                       uint64_t *need_memkb);
+    + 
+    + _hidden unsigned long libxl__get_required_paging_memory(unsigned long maxmem_kb,
+    +@@ tools/libs/light/libxl_internal.h: _hidden unsigned long libxl__get_required_paging_memory(unsigned long maxmem_kb,
+    +                                                         libxl_domain_type type,
+    +                                                         bool hap);
+    + 
+    ++_hidden int libxl__domain_paging_memkb(libxl__gc *gc,
+    ++                                       const libxl_domain_config *d_config,
+    ++                                       uint32_t domid, uint64_t *memkb_r);
+    ++
+    + _hidden const char *libxl__device_nic_devname(libxl__gc *gc,
+    +                                               uint32_t domid,
+    +                                               uint32_t devid,
+    +
+    + ## tools/libs/light/libxl_mem.c ##
+    +@@ tools/libs/light/libxl_mem.c: int libxl_get_memory_target_0x040700(
+    + 
+    + int libxl__domain_need_memory_calculate(libxl__gc *gc,
+    +                               libxl_domain_build_info *b_info,
+    ++                              uint64_t paging_memkb,
+    +                               uint64_t *need_memkb)
+    + {
+    +     int rc;
+    + 
+    +     *need_memkb = b_info->target_memkb;
+    +-    *need_memkb += b_info->shadow_memkb + b_info->iommu_memkb;
+    ++    *need_memkb += paging_memkb + b_info->iommu_memkb;
+    + 
+    +     switch (b_info->type) {
+    +     case LIBXL_DOMAIN_TYPE_PVH:
+    +@@ tools/libs/light/libxl_mem.c: int libxl_domain_need_memory(libxl_ctx *ctx,
+    +                              uint64_t *need_memkb)
+    + {
+    +     GC_INIT(ctx);
+    ++    uint64_t paging_memkb;
+    +     int rc;
+    + 
+    +     ctx->libxl_domain_need_memory_called = 1;
+    +@@ tools/libs/light/libxl_mem.c: int libxl_domain_need_memory(libxl_ctx *ctx,
+    +                                          domid_for_logging);
+    +     if (rc) goto out;
+    + 
+    ++    rc = libxl__domain_paging_memkb(gc, d_config, domid_for_logging,
+    ++                                    &paging_memkb);
+    ++    if (rc) goto out;
+     +
+    -     /* No IOMMU reservation is needed if passthrough mode is not 'sync_pt' */
+    -     if (d_config->b_info.iommu_memkb == LIBXL_MEMKB_DEFAULT
+    -         && ok_to_default_memkb_in_create(gc))
+    +     rc = libxl__domain_need_memory_calculate(gc,
+    +                                    &d_config->b_info,
+    ++                                   paging_memkb,
+    +                                    need_memkb);
+    +     if (rc) goto out;
+    + 
+    +@@ tools/libs/light/libxl_mem.c: int libxl_domain_need_memory_0x041200(libxl_ctx *ctx,
+    + 
+    +     rc = libxl__domain_need_memory_calculate(gc,
+    +                                    b_info,
+    ++                                   b_info->shadow_memkb,
+    +                                    need_memkb);
+    +     if (rc) goto out;
+    + 
+     
+      ## tools/libs/light/libxl_types.idl ##
+     @@ tools/libs/light/libxl_types.idl: libxl_domain_build_info = Struct("domain_build_info",[
+    @@ tools/libs/light/libxl_types.idl: libxl_domain_build_info = Struct("domain_build
+          ("target_memkb",    MemKB),
+          ("video_memkb",     MemKB),
+     +    # libxl adds the p2m tables of the guest's virtio shared memory windows
+    -+    # (shm_size of libxl_device_virtio) to shadow_memkb, whether the caller
+    -+    # set it or not.
+    ++    # (shm_size of libxl_device_virtio) on top of shadow_memkb when it sizes
+    ++    # the guest's paging memory pool and in libxl_domain_need_memory();
+    ++    # shadow_memkb itself is not changed.
+          ("shadow_memkb",    MemKB),
+          ("iommu_memkb",     MemKB),
+          ("rtc_timeoffset",  uint32),

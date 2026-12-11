@@ -1,0 +1,111 @@
+== m39-no-window-paging-tables
+CHECK config-pvh-shm             paging pool size                             FAIL  rc=0 calls=1 domid=7 10240 KiB expected 12300
+CHECK config-pvh-two-shm         paging pool size                             FAIL  rc=0 calls=1 domid=7 10240 KiB expected 12324
+CHECK config-pvh-shm-own-shadow  paging pool size                             FAIL  rc=0 calls=1 domid=7 8192 KiB expected 10252
+CHECK paging-need-then-create    need_memkb counts the windows once           FAIL  rc=0 2107392 expected 2111488
+CHECK paging-need-then-create    paging pool counts the windows once          FAIL  rc=0 calls=1 8192 KiB expected 10252
+CHECK paging-need-then-create-default need_memkb counts the windows once           FAIL  rc=0 2109440 expected 2113536
+CHECK paging-need-then-create-default paging pool counts the windows once          FAIL  rc=0 calls=1 10240 KiB expected 12300
+CHECK paging-setdefault-twice    paging pool the same after both rounds       FAIL  rc=0 calls=2 8192,8192 KiB expected 10252
+CHECK paging-setdefault-twice-default paging pool the same after both rounds       FAIL  rc=0 calls=2 10240,10240 KiB expected 12300
+CHECK paging-saved-config        next start asks for the same pool            FAIL  rc=0 calls=2 8192,8192 KiB expected 10252
+1102c1102
+<         memkb += shm_memkb;
+---
+>         memkb += 0 * shm_memkb;
+(diff above: libxl_create.c)
+== m40-window-paging-leaves-only
+CHECK config-pvh-shm             paging pool size                             FAIL  rc=0 calls=1 domid=7 12288 KiB expected 12300
+CHECK config-pvh-two-shm         paging pool size                             FAIL  rc=0 calls=1 domid=7 12296 KiB expected 12324
+CHECK config-pvh-shm-own-shadow  paging pool size                             FAIL  rc=0 calls=1 domid=7 10240 KiB expected 10252
+CHECK paging-need-then-create    need_memkb counts the windows once           FAIL  rc=0 2109440 expected 2111488
+CHECK paging-need-then-create    paging pool counts the windows once          FAIL  rc=0 calls=1 10240 KiB expected 10252
+CHECK paging-need-then-create-default need_memkb counts the windows once           FAIL  rc=0 2111488 expected 2113536
+CHECK paging-need-then-create-default paging pool counts the windows once          FAIL  rc=0 calls=1 12288 KiB expected 12300
+CHECK paging-setdefault-twice    paging pool the same after both rounds       FAIL  rc=0 calls=2 10240,10240 KiB expected 10252
+CHECK paging-setdefault-twice-default paging pool the same after both rounds       FAIL  rc=0 calls=2 12288,12288 KiB expected 12300
+CHECK paging-saved-config        next start asks for the same pool            FAIL  rc=0 calls=2 10240,10240 KiB expected 10252
+CHECK paging-overflow            libxl_domain_need_memory() refuses           FAIL  rc=0 need=2099200 errors=0
+CHECK paging-overflow            no paging pool asked for                     FAIL  rc=-3 calls=0 errors=1
+1073,1074c1073
+<     return (last / MB(2) + 1 + last / GB(1) + 1 +
+<             last / GB(512) + 1 + 1) * 4;
+---
+>     return (last / MB(2) + 1) * 4;
+(diff above: libxl_create.c)
+== m59-need-memory-ignores-windows
+CHECK paging-need-then-create    need_memkb counts the windows once           FAIL  rc=0 2107392 expected 2111488
+CHECK paging-need-then-create-default need_memkb counts the windows once           FAIL  rc=0 2109440 expected 2113536
+512c512
+<                                    paging_memkb,
+---
+>                                    d_config->b_info.shadow_memkb,
+(diff above: libxl_mem.c)
+== m60-paging-memkb-writes-back
+CHECK config-pvh-shm             default shadow_memkb                         FAIL  12300 expected 10240
+CHECK config-pvh-two-shm         default shadow_memkb                         FAIL  12324 expected 10240
+CHECK config-pvh-shm-own-shadow  default shadow_memkb                         FAIL  10252 expected 8192
+CHECK paging-need-then-create    shadow_memkb keeps its value                 FAIL  12312 expected 8192
+CHECK paging-need-then-create    paging pool counts the windows once          FAIL  rc=0 calls=1 12312 KiB expected 10252
+CHECK paging-need-then-create-default shadow_memkb keeps its value                 FAIL  14360 expected 10240
+CHECK paging-need-then-create-default paging pool counts the windows once          FAIL  rc=0 calls=1 14360 KiB expected 12300
+CHECK paging-setdefault-twice    shadow_memkb the same after both rounds      FAIL  rc=0 10252,12312 expected 8192
+CHECK paging-setdefault-twice    paging pool the same after both rounds       FAIL  rc=0 calls=2 10252,12312 KiB expected 10252
+CHECK paging-setdefault-twice-default shadow_memkb the same after both rounds      FAIL  rc=0 12300,14360 expected 10240
+CHECK paging-setdefault-twice-default paging pool the same after both rounds       FAIL  rc=0 calls=2 12300,14360 KiB expected 12300
+CHECK paging-saved-config        saved shadow_memkb is the caller's           FAIL  10252 expected 8192
+CHECK paging-saved-config        next start asks for the same pool            FAIL  rc=0 calls=2 12312,14372 KiB expected 10252
+1105c1105,1106
+<     *memkb_r = memkb;
+---
+>     *memkb_r = ((libxl_domain_config *)d_config)->b_info.shadow_memkb =
+>         memkb;
+(diff above: libxl_create.c)
+== m61-window-in-shadow-memkb
+CHECK config-pvh-shm             default shadow_memkb                         FAIL  12300 expected 10240
+CHECK config-pvh-shm             paging pool size                             FAIL  rc=0 calls=1 domid=7 14360 KiB expected 12300
+CHECK config-pvh-two-shm         default shadow_memkb                         FAIL  12324 expected 10240
+CHECK config-pvh-two-shm         paging pool size                             FAIL  rc=0 calls=1 domid=7 14408 KiB expected 12324
+CHECK config-pvh-shm-own-shadow  default shadow_memkb                         FAIL  10252 expected 8192
+CHECK config-pvh-shm-own-shadow  paging pool size                             FAIL  rc=0 calls=1 domid=7 12312 KiB expected 10252
+CHECK paging-need-then-create    need_memkb counts the windows once           FAIL  rc=0 2113536 expected 2111488
+CHECK paging-need-then-create    shadow_memkb keeps its value                 FAIL  12312 expected 8192
+CHECK paging-need-then-create    paging pool counts the windows once          FAIL  rc=0 calls=1 14372 KiB expected 10252
+CHECK paging-need-then-create-default need_memkb counts the windows once           FAIL  rc=0 2115584 expected 2113536
+CHECK paging-need-then-create-default shadow_memkb keeps its value                 FAIL  14360 expected 10240
+CHECK paging-need-then-create-default paging pool counts the windows once          FAIL  rc=0 calls=1 16420 KiB expected 12300
+CHECK paging-setdefault-twice    shadow_memkb the same after both rounds      FAIL  rc=0 10252,12312 expected 8192
+CHECK paging-setdefault-twice    paging pool the same after both rounds       FAIL  rc=0 calls=2 12312,14372 KiB expected 10252
+CHECK paging-setdefault-twice-default shadow_memkb the same after both rounds      FAIL  rc=0 12300,14360 expected 10240
+CHECK paging-setdefault-twice-default paging pool the same after both rounds       FAIL  rc=0 calls=2 14360,16420 KiB expected 12300
+CHECK paging-saved-config        saved shadow_memkb is the caller's           FAIL  10252 expected 8192
+CHECK paging-saved-config        next start asks for the same pool            FAIL  rc=0 calls=2 14372,16432 KiB expected 10252
+CHECK paging-overflow            libxl_domain_need_memory() refuses           FAIL  rc=-6 need=0 errors=2
+1285a1286,1288
+>     if (d_config->b_info.shadow_memkb != LIBXL_MEMKB_DEFAULT)
+>         libxl__domain_paging_memkb(gc, d_config, domid,
+>                                    &d_config->b_info.shadow_memkb);
+(diff above: libxl_create.c)
+== m62-paging-memkb-unchecked
+CHECK paging-overflow            libxl_domain_need_memory() refuses           FAIL  rc=0 need=2099200 errors=0
+CHECK paging-overflow            no paging pool asked for                     FAIL  rc=0 calls=1 errors=0
+1096c1096
+<         if (memkb > UINT64_MAX - shm_memkb) {
+---
+>         if (0) {
+(diff above: libxl_create.c)
+== m63-pool-ignores-windows
+CHECK config-pvh-shm             paging pool size                             FAIL  rc=0 calls=1 domid=7 10240 KiB expected 12300
+CHECK config-pvh-two-shm         paging pool size                             FAIL  rc=0 calls=1 domid=7 10240 KiB expected 12324
+CHECK config-pvh-shm-own-shadow  paging pool size                             FAIL  rc=0 calls=1 domid=7 8192 KiB expected 10252
+CHECK paging-need-then-create    paging pool counts the windows once          FAIL  rc=0 calls=1 8192 KiB expected 10252
+CHECK paging-need-then-create-default paging pool counts the windows once          FAIL  rc=0 calls=1 10240 KiB expected 12300
+CHECK paging-setdefault-twice    paging pool the same after both rounds       FAIL  rc=0 calls=2 8192,8192 KiB expected 10252
+CHECK paging-setdefault-twice-default paging pool the same after both rounds       FAIL  rc=0 calls=2 10240,10240 KiB expected 12300
+CHECK paging-saved-config        next start asks for the same pool            FAIL  rc=0 calls=2 8192,8192 KiB expected 10252
+CHECK paging-overflow            no paging pool asked for                     FAIL  rc=-3 calls=0 errors=1
+1512c1512
+<     rc = libxl__domain_paging_memkb(gc, d_config, domid, &memkb);
+---
+>     rc = 0; memkb = d_config->b_info.shadow_memkb;
+(diff above: libxl_dom.c)

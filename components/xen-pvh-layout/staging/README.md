@@ -1,4 +1,4 @@
-# Xen staging: the libxl series for memory lending (round 3)
+# Xen staging: the libxl series for memory lending (round 3, with 0003 revised by PF-1b)
 
 **Outcome:** three libxl patches on upstream Xen staging give an x86 PVH guest a virtio-mmio device and, on request, a shared memory window: guest address space into which a backend can later lend memory. They also refuse what such a guest cannot do, such as being saved, migrated or restored. The tests run the real libxl sources against in-memory stand-ins for the hypervisor and XenStore. No Xen host ran, no domain was created and no memory was lent.
 
@@ -10,7 +10,7 @@ This is the upstream-staging form of [patches 0001 and 0002 of this component](.
 |---|---|---|
 | [`0001-tools-libxl-Fail-domain-creation-when-adding-a-virti.patch`](0001-tools-libxl-Fail-domain-creation-when-adding-a-virti.patch) | `dfdccb509a9de92728aee4a5dd863562f015aacc` | `28f7f52700860f72b60ac3525387d0793707f8192c4d4dfc3b8f5f2f3e73dc45` |
 | [`0002-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch`](0002-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch) | `c130e9ed6b7fa6b6801d425bfc760179d6e7adf7` | `cf9ecce48b3e277e1cc3dcc6d75a0abf59dbb58c23049492743e8d8e6f15b502` |
-| [`0003-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch`](0003-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch) | `5b6baa52f2e4fee4359c6168468456e144606faf` | `cef4184cf09aab623230770cefefe1a9aef690f98e52bf1f4d31ed7955dd6dbd` |
+| [`0003-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch`](0003-tools-libxl-Give-x86-PVH-virtio-devices-a-shared-mem.patch) | `e4df7e60c23eb3021a3a1a6e747784513e772ebb` | `bdccf05384d343bb4d55deca3ec5521363bbbd82a1ce4d31a4f6c6dbcf147497` |
 
 [`series`](series) gives the order and [`series-sha256.txt`](series-sha256.txt) the hashes.
 
@@ -21,13 +21,13 @@ This is the upstream-staging form of [patches 0001 and 0002 of this component](.
   - libxl reads every key of a device back from its own copy under `/libxl`, which the backend cannot write, and its device list finds PVH devices under `virtio_mmio`.
 
   It refuses with `ERROR_INVAL` a guest other than PVH with `transport=mmio`, a PVH virtio entry with another transport, and saving, suspending, migrating (Remus and COLO included) or restoring a guest with such devices, because a restore does not rebuild the memory map. `LIBXL_HAVE_PVH_VIRTIO_MMIO` tells callers such as libvirt that this exists.
-- **0003** adds `shm_size` and `shm_base` to `libxl_device_virtio` (in `xl`: `shm_size=1G`, a multiple of 2 MiB). libxl reserves the window at the lowest 1 GiB boundary at or above 4 GiB that lies above every memory-map entry, earlier window and `iomem` range, and refuses it unless it ends within the physical address width of the guest's CPUs. It writes `shm_base` and `shm_size` to the backend directory and grows the default paging pool by the window's page tables. A window needs an x86 PVH guest with HAP and `transport=mmio`. `xl.cfg` says that a memory-lending backend accepts windows of at most 1 GiB. `LIBXL_HAVE_DEVICE_VIRTIO_SHM` names the new fields.
+- **0003** adds `shm_size` and `shm_base` to `libxl_device_virtio` (in `xl`: `shm_size=1G`, a multiple of 2 MiB). libxl reserves the window at the lowest 1 GiB boundary at or above 4 GiB that lies above every memory-map entry, earlier window and `iomem` range, and refuses it unless it ends within the physical address width of the guest's CPUs. It writes `shm_base` and `shm_size` to the backend directory and grows the default paging pool by the window's page tables. A window needs an x86 PVH guest with HAP and `transport=mmio`. `xl.cfg` says that a memory-lending backend accepts windows of at most 1 GiB. `LIBXL_HAVE_DEVICE_VIRTIO_SHM` names the new fields. Since [PF-1b](#pf-1b-the-windows-page-tables-in-the-paging-pool), libxl adds each window's page tables on top of the caller's `shadow_memkb` where it sizes the paging pool and in `libxl_domain_need_memory()`, and leaves `shadow_memkb` itself unchanged.
 
 Without such entries nothing changes: those guests get the same memory map and XenStore entries as on unpatched staging (the comparisons in the table below).
 
 ## Results
 
-Every row comes from one run of `receipt.tar.xz: bin/final-pass` from clean trees on 2026-12-09, except the export and the comparison with round 2. Each evidence file starts with its command line and ends with `# exit=N`.
+Every row comes from one run of `receipt.tar.xz: bin/final-pass` from clean trees on 2026-12-09, except the export and the comparison with round 2. These rows describe round 3, tested with round 3's harness (477 checks, 58 mutants). [PF-1b](#pf-1b-the-windows-page-tables-in-the-paging-pool) revised `0003` on 2026-12-11, and the receipt's `test/` now holds PF-1b's harness (506 checks, 63 mutants). Each evidence file starts with its command line and ends with `# exit=N`.
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -44,6 +44,25 @@ Every row comes from one run of `receipt.tar.xz: bin/final-pass` from clean tree
 | What round 3 changed (`git range-diff` against round 2) | 0001 is unchanged, 0002 carries both fixes, 0003 is only rebased | [`evidence/range-diff.txt`](evidence/range-diff.txt) |
 
 **Test doubles.** `receipt.tar.xz: test/pvh_virtio_test.c` builds the real libxl sources with AddressSanitizer and UndefinedBehaviorSanitizer and replaces the hypercalls and the XenStore transport with in-memory stand-ins through the linker's `--wrap`. These are not Xen results.
+
+## PF-1b: the window's page tables in the paging pool
+
+Xen keeps a guest's page tables in a paging pool, which libxl sizes from `shadow_memkb`. Round 3 added a window's page tables (2060 KiB for a 1 GiB window) only when the caller left `shadow_memkb` at its default. Qubes' libvirt sets `shadow_memkb` for every domain, so on Qubes the window was never counted. A first fix added the window to the caller's `shadow_memkb`. Its review found that `libxl_domain_need_memory()` fills in the caller's configuration in place, so the window was counted twice and grew on every restart, and that fix was rejected.
+
+PF-1b (`0003` at `e4df7e60c23eb3021a3a1a6e747784513e772ebb`) leaves `shadow_memkb` at the caller's value. libxl adds each window's tables on top of it, with an overflow-checked sum, where it sizes the paging pool, in `libxl_domain_need_memory()`'s total and in the NUMA placement estimate. A sum that overflows fails with `ERROR_INVAL` and one logged error. `0001` and `0002` are unchanged. The R4.3 port `1312` (SHA-256 `8410c9ba2def68fe473a827117cae74139db95e61552f7547f967846bcb4b2b5`) has the same change and commit message.
+
+| Check | Result | Evidence |
+|---|---|---|
+| PF-1b's harness on round 3, before the fix | 11 of 506 checks fail, in the 9 window scenarios | [`harness-pre-r3.txt`](evidence/pf1b/harness-pre-r3.txt), [`expect-pre-r3.txt`](evidence/pf1b/expect-pre-r3.txt) |
+| The same on the rejected first fix | 15 of 506 fail; the window is counted twice, grows on restart, and an overflowing sum reaches Xen | [`harness-pre-r4.txt`](evidence/pf1b/harness-pre-r4.txt), [`expect-pre-r4.txt`](evidence/pf1b/expect-pre-r4.txt) |
+| PF-1b | 506 of 506 pass. With a 1 GiB window and a caller's 8192 KiB, `shadow_memkb` stays 8192 KiB and the pool is 10252 KiB, also after a restart | [`harness-post.txt`](evidence/pf1b/harness-post.txt), [`expect-post.txt`](evidence/pf1b/expect-post.txt) |
+| Full gate (`receipt.tar.xz: test/ci.sh` and `test/selftest.sh`) | `CI PASS`: 506 checks pass, and every other tree fails exactly its listed scenarios; 63 of 63 mutants caught; `SELFTEST PASS`, 12 accepted and 26 rejected | [`gate-driver.txt`](evidence/pf1b/gate-driver.txt), [`gate-mutants-named-failures.txt`](evidence/pf1b/gate-mutants-named-failures.txt), [`gate-harness-selftest.txt`](evidence/pf1b/gate-harness-selftest.txt) |
+| Golang bindings and build warnings | the regenerated files are equal; the warnings equal round 3's | [`golang-regen.txt`](evidence/pf1b/golang-regen.txt), [`warnings-r3-vs-dist.txt`](evidence/pf1b/warnings-r3-vs-dist.txt) |
+| The change (`git range-diff`) | against round 3, and against the rejected first fix | [`range-diff-0003.txt`](evidence/pf1b/range-diff-0003.txt), [`range-diff-0003-from-round4.txt`](evidence/pf1b/range-diff-0003-from-round4.txt) |
+
+**The published r9 packages predate PF-1b.** r9's Xen `4.19.6-7.virtgpulab3` was built from the earlier `1312`, so under Qubes' libvirt it sizes the pool from `shadow_memkb` alone. That was harmless on the tested qubes. Xen allocates all of a window's page tables when the window opens, so a pool that is too small can only make the open fail with an error. Every live open of a 1 GiB window succeeded, on qubes with 2 to 4 vCPUs, whose pool has room to spare. A qube with 1 vCPU and less than about 130 MiB of maximum memory could fail that open. PF-1b goes into a Xen package with the next change that needs a new one.
+
+What PF-1b's tests do not show: they run the real libxl sources with stand-ins for Xen and XenStore, so no domain was created and no pool was allocated. The NUMA placement change is compiled but not run. No xl or libvirt ran; their behaviour comes from reading their code.
 
 ## Reviews
 
@@ -94,6 +113,7 @@ bin/final-pass        # builds the six trees below, then runs test/ci.sh, test/s
 | `xen-r1` | round 1, `dedf8c3055209a6a2f4f27c09db476e00889aeff` (tree `acce089403a8ca5bc4e7f2b91b1be3ebc22de7e2`) |
 | `xen-r2` | round 2, `57daac5e38798cc54eb9c641ab5f1fc478f0072f` (tree `02aed253eda62761bd568cdfb00f95f70e4dd927`) |
 | `xen` | round 3, branch `lending` at `5b6baa52f2e4fee4359c6168468456e144606faf` |
+| `xen` with PF-1b | `0003` revised, `e4df7e60c23eb3021a3a1a6e747784513e772ebb`, in the PF-1 lane's clone (`/srv/qubes-lab/runs/pf1-paging-pool`) |
 
 Rounds 1 and 2 are not upstream. Their patch files are in `receipt.tar.xz: evidence/receipt.tar.xz` (`receipt/patches-round1/`, `receipt/patches-round2/`); applied to staging they give exactly the two trees above (checked with `git apply --cached` on 2026-12-09). The harness in `receipt.tar.xz: test/` works like the one [one directory up](../README.md#reproduce): `test/run.sh TREE NAME` exits 0 if every check passed, 1 if checks failed, 2 if the build failed and 3 if a sanitizer stopped it; `receipt.tar.xz: test/mutate.sh` applies each `test/mutants/*.json` to scratch copies only. That inner receipt also holds the raw build logs, the harness outputs and the lane's handoff; it is not needed for review.
 
@@ -105,10 +125,11 @@ Rounds 1 and 2 are not upstream. Their patch files are in `receipt.tar.xz: evide
 | Series | branch `lending` of the build-host clone `/srv/qubes-lab/runs/lending.QfgOPc8i/libxl/xen`, not pushed; `git format-patch --base=2886b63d36d2f51884bd70c3d6af10740657988f`; the three files applied with `git am` give tree `927f7561cd032c1dda375da22c21aa174a11df20` |
 | Built library | `libxenlight.so.4.23.0` SHA-256 `57f72e5ece1585a7d2fe15dfc68623208a2043534274ff2f429a70e3b0685add`, build ID `e131d47623604bfe667d3c90baabe77f87712987`; `xl` SHA-256 `42c992288a83094f107ea82ca6d940741058d14cc3599ca8af460a3f6ea95c80` (`receipt.tar.xz: evidence/dist-info.txt`); kept on the build host, not published |
 | Toolchain | Fedora 41 (`fedora@sha256:893f7eef...`), the Qubes R4.3 dom0 build root, plus libabigail: `receipt.tar.xz: builder/Containerfile` |
+| PF-1b | `0003` at `e4df7e60c23eb3021a3a1a6e747784513e772ebb`, round 3 plus the PF-1b change; the R4.3 port `1312` at `78d40915d115889deda96a3893fe4aab448458a6`; in the PF-1 lane's clones, not pushed (read 2026-12-11) |
 
 ## Receipt
 
-[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the builder (`builder/`), the helper scripts (`bin/`), the test harness and its mutants (`test/`), the full harness output, the reviews, and the earlier receipt (`evidence/receipt.tar.xz`), unchanged. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it:
+[`receipt.tar.xz`](receipt.tar.xz) is optional and not needed for review. It holds the builder (`builder/`), the helper scripts (`bin/`), the test harness and its mutants (`test/`), the full harness output, the reviews, and the earlier receipt (`evidence/receipt.tar.xz`), unchanged. A file cited as `receipt.tar.xz: <path>` is the member at `<path>`. `SHA256SUMS` lists the receipt, and `receipt.SHA256SUMS` lists every member with its SHA-256. To unpack and check it: Since PF-1b, `test/` is PF-1b's harness, and `evidence/pf1b/gate-harness-ci.txt` is the output of its full gate's `ci.sh`.
 
 ```sh
 sha256sum -c SHA256SUMS
