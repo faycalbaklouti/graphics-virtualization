@@ -13,6 +13,8 @@ This repository exercises the Qubes project's **opt-in virtio-GPU native context
 
 Three changes to the plan on 2026-12-11 affect how to read the newest evidence: a second AMD host of the same model, update r9 rebuilt off-host and signed with a new lab key, and one accepted socket holder in acceptance case S11. [docs/plan-changes.md](docs/plan-changes.md) explains each.
 
+Radicle mirrors of this repository and its encrypted backups: see [ops/radicle.md](ops/radicle.md).
+
 ## Run a graphics check without a GPU
 
 From this checkout on a Linux build machine:
