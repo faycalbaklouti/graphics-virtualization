@@ -1,0 +1,79 @@
+# Published copy of proto/case-a.txt from the bed run sriov-bed-20261212 (sha256 540809ba5becd82ec3a82cfc617b9f24e8872ec43066edcd1f0ee8054a070e9b): nothing replaced; nothing else is changed.
+# sriov-bed proto: case-a, run 2026-12-12T03:17:37Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/case-a.cmds
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/start-sample.sh sriov-a
+03:17:41 qvm-start sriov-a
+03:19:51 domid=3 state=r----- cpu=29.4 | Logfile Opened
+03:22:13 domid=3 state=r----- cpu=94.9 | Logfile Opened
+03:24:42 domid=3 state=------ cpu=167.3 | Logfile Opened
+03:26:59 domid=3 state=r----- cpu=237.3 | [2026-12-12 03:26:30] [  112.553908] APIC: Switch to symmetric I/O mode setup
+03:28:42 domid=3 state=r----- cpu=312.6 | [2026-12-12 03:26:30] [  112.553908] APIC: Switch to symmetric I/O mode setup
+03:29:31 qvm-start sriov-a rc=1 output: Error: Cannot connect to qrexec agent for 600 seconds, see /var/log/xen/console/guest-sriov-a.log for details 
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=7e0c273e120a517f
+{
+    "boot_id": "8b36308f-2ac2-4129-8cf6-efc1339771dd",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": null,
+            "pf": "00_03.0-00_00.0",
+            "reuse": false,
+            "sbdf": "0000:01:10.2",
+            "state": "fresh",
+            "unstarted": false
+        }
+    }
+}
+## marker=8b36308f-2ac2-4129-8cf6-efc1339771dd boot_id=8b36308f-2ac2-4129-8cf6-efc1339771dd
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:17:51+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:29:28+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+## xl dmesg lines: 690, fault lines: 0
+[rc=0]
+
+$ qvm-run --pass-io --no-gui -u root sriov-a 'echo ZWNobyAiIyMgZ3Vlc3QgJChob3N0bmFtZSkga2VybmVsICQodW5hbWUgLXIpIgplY2hvICIjIyBndWVzdCBsc3BjaSAtbm5rIgppZiBjb21tYW5kIC12IGxzcGNpID4vZGV2L251bGw7IHRoZW4gbHNwY2kgLW5uazsgZWxzZSBlY2hvICJsc3BjaSBub3QgaW5zdGFsbGVkIjsgZmkKbj0wCnZmPTAKZm9yIGQgaW4gL3N5cy9idXMvcGNpL2RldmljZXMvKjsgZG8KICB2PSQoY2F0ICIkZC92ZW5kb3IiKQogIHA9JChjYXQgIiRkL2RldmljZSIpCiAgZHJ2PSQocmVhZGxpbmsgIiRkL2RyaXZlciIpCiAgbj0kKChuICsgMSkpCiAgaWYgWyAiJHY6JHAiID0gIjB4ODA4NjoweDEwY2EiIF07IHRoZW4KICAgIHZmPSQoKHZmICsgMSkpCiAgICBlY2hvICJWRiAke2QjIyovfSAkdjokcCBkcml2ZXI9JHtkcnYjIyovfSIKICBmaQpkb25lCmVjaG8gInBjaV9kZXZpY2VzX3RvdGFsPSRuIHZmXzgwODZfMTBjYV9jb3VudD0kdmYiCmVjaG8gIiMjIGlnYnZmIgpsc21vZCB8IGdyZXAgLUUgJ15pZ2J2ZiAnIHx8IGVjaG8gImlnYnZmIG1vZHVsZSBub3QgbG9hZGVkIgpscyAvc3lzL2J1cy9wY2kvZHJpdmVycy9pZ2J2ZiAyPi9kZXYvbnVsbCB8IGdyZXAgLUUgJ15bMC05YS1mXXs0fTonIHx8IGVjaG8gIm5vIGRldmljZSBib3VuZCB0byBpZ2J2ZiIKZWNobyAiIyMgVkYgbGlua3MiCmZvdW5kPTAKZm9yIGQgaW4gL3N5cy9idXMvcGNpL2RyaXZlcnMvaWdidmYvMDAwMDoqOyBkbwogIFsgLWUgIiRkIiBdIHx8IGNvbnRpbnVlCiAgZm9yIG5kIGluICIkZCIvbmV0Lyo7IGRvCiAgICBbIC1lICIkbmQiIF0gfHwgY29udGludWUKICAgIGZvdW5kPTEKICAgIGVjaG8gIiR7ZCMjKi99IC0+ICR7bmQjIyovfSIKICAgIGlwIGxpbmsgc2hvdyAiJHtuZCMjKi99IgogIGRvbmUKZG9uZQpbICIkZm91bmQiID0gMSBdIHx8IGVjaG8gIm5vIGlnYnZmIG5ldHdvcmsgaW50ZXJmYWNlIgplY2hvICIjIyBndWVzdCBrZXJuZWwgbG9nIgpkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnwxMGNhJyB8IHRhaWwgLW4gOAo= | base64 -d | bash'
+sriov-a: Cannot connect to qrexec agent for 600 seconds, see /var/log/xen/console/guest-sriov-a.log for details
+[rc=255]
+
+$ grep -naE 'xen_pt_realize: (Assigning|Real physical)|"driver":"xen-pci-passthrough"' /var/log/xen/console/guest-sriov-a-dm.log | tail -n 4 | cut -c1-200
+710:[2026-12-12 03:18:40] [00:06.0] xen_pt_realize: Real physical device 01:10.0 registered successfully
+1420:[2026-12-12 03:31:00] from-vchan: {"execute":"device_add","id":2020372736,"arguments":{"driver":"xen-pci-passthrough","id":"pci-pt-01_10.0","hostaddr":"0000:01:10.0"}}
+1422:[2026-12-12 03:31:00] [00:06.0] xen_pt_realize: Assigning real physical device 01:10.0 to devfn 0x30
+1435:[2026-12-12 03:31:03] [00:06.0] xen_pt_realize: Real physical device 01:10.0 registered successfully
+[rc=0]
+# dom0-exec rc=0

@@ -1,0 +1,35 @@
+# Published copy of mem/e1-neg.txt from the bed run sriov-bed-20261212 (sha256 0a481ca3490bd7702f3fd3159c68dccacab2333bb3e3603c904b48ed83fc5ca5): nothing replaced; nothing else is changed.
+# sriov-bed proto: e1-neg, run 2026-12-12T06:14:02Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e1-neg.cmds
+
+$ xl pci-assignable-list; xl list | tail -n +2 | awk '{print $1}' | tr '\n' ' '; echo
+0000:01:10.2 
+0000:01:10.0 
+Domain-0 
+[rc=0]
+
+$ cat /mnt/attachlab-share/sriov-bed/mem/e1-neg.cfg
+name = "e1-negctl"
+type = "hvm"
+memory = 512
+maxmem = 1024
+vcpus = 1
+pci = [ "0000:01:10.2" ]
+device_model_version = "qemu-xen"
+device_model_stubdomain_override = 1
+disk = [ ]
+vif = [ ]
+on_crash = "destroy"
+[rc=0]
+
+$ xl create /mnt/attachlab-share/sriov-bed/mem/e1-neg.cfg; echo "xl create rc=$?"
+Parsing config from /mnt/attachlab-share/sriov-bed/mem/e1-neg.cfg
+libxl: error: libxl_create.c:1291:libxl__domain_config_setdefault: IOMMU required for device passthrough but not supported together with PoD
+xl create rc=6
+[rc=0]
+
+$ xl list | tail -n +2 | awk '{print $1}' | tr '\n' ' '; echo; xl pci-assignable-list
+Domain-0 
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+# dom0-exec rc=0

@@ -1,0 +1,29 @@
+# Published copy of step7-diagvf4.txt from the bed run sriov-bed-20261212 (sha256 56aea574a876920816b83c5efbd14a2d5e156ac54cf9f3103e3adb33d35f3abf): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part diagvf4, run 2026-12-12T01:27:16Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ ls -t /var/log/libvirt/libxl/ | head -n 6
+libxl-driver.log
+sriov-ctl1.log
+sriov-vf1.log
+vg-virgl-b20209cd.log
+fedora-44-xfce.log
+vg-life-gpu-a7220b8b.log
+[rc=0]
+
+$ grep -aiE 'error|fail|cannot' /var/log/libvirt/libxl/sriov-vf1.log | tail -n 10 | cut -c1-230
+[rc=0]
+
+$ journalctl -u qubesd --since '-12min' --no-pager -o cat | grep -aiE 'error|fail|sriov-vf1' | tail -n 10 | cut -c1-230
+INFO: vm.sriov-vf1: Starting qube sriov-vf1
+ERROR: vm.sriov-vf1: Start failed: internal error: libxenlight failed to create new domain 'sriov-vf1'
+[rc=0]
+
+$ tail -n 6 /var/log/xen/console/guest-sriov-vf1-dm.log | cut -c1-200
+[2026-12-12 01:23:32] + tee /proc/self/fd/2
+[2026-12-12 01:23:32] {"execute": "qmp_capabilities"}
+[2026-12-12 01:23:32] {"QMP": {"version": {"qemu": {"micro": 2, "minor": 0, "major": 9}, "package": ""}, "capabilities": ["oob"]}}
+[2026-12-12 01:23:33] xen be core: xs_mkdir device-model/5/backends/vkbd: failed
+[2026-12-12 01:23:33] xen be core: xs_mkdir device-model/5/backends/vkbd: failed
+[2026-12-12 01:23:39] pcifront pci-0: Rescanning PCI Frontend Bus 0000:00
+[rc=0]
+# dom0-exec rc=0

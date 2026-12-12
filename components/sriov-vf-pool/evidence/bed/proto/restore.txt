@@ -1,0 +1,95 @@
+# Published copy of proto/restore.txt from the bed run sriov-bed-20261212 (sha256 1e43954ff9911568fcbac6cd2ef514fe4b027a49e9a019476c05aa714afac024): nothing replaced; nothing else is changed.
+# sriov-bed proto: restore, run 2026-12-12T04:30:45Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/restore.cmds
+
+$ qvm-ls --raw-data --fields NAME,STATE | grep -v Halted
+dom0|Running
+[rc=0]
+
+$ cd /usr/lib/python3.13/site-packages && tar -xpf /root/sriov-bed-backup/orig-files.tar && rm -f qubes/ext/sriov.py qubes/ext/__pycache__/sriov.cpython-313.pyc qubes/ext/__pycache__/sriov.cpython-313.opt-1.pyc; echo "sriov files left in qubes/ext: $(ls -R qubes/ext | grep -c sriov)"
+sriov files left in qubes/ext: 0
+[rc=0]
+
+$ cd /usr/lib/python3.13/site-packages && tar -tf /root/sriov-bed-backup/orig-files.tar | xargs sha256sum | diff - /root/sriov-bed-backup/orig-files.sha256 && echo RESTORED_FILES_MATCH_BACKUP
+RESTORED_FILES_MATCH_BACKUP
+[rc=0]
+
+$ systemctl restart qubesd; ok=0; for i in $(seq 1 30); do if qvm-ls --raw-list >/dev/null 2>&1; then ok=1; break; fi; sleep 2; done; echo "qubesd $(systemctl is-active qubesd) pid $(systemctl show -p MainPID --value qubesd), qvm-ls answers: $ok"
+qubesd active pid 8064, qvm-ls answers: 1
+[rc=0]
+
+$ journalctl -u qubesd --since '-2min' --no-pager -o short-iso | grep -E 'Traceback|ERROR' | cut -c1-200 | tail -n 5; echo journal-scan-done
+journal-scan-done
+[rc=0]
+
+$ python3 -c 'import importlib.metadata as m; print("sriov entry points:", [e.value for e in m.entry_points(group="qubes.ext") if "sriov" in e.value])'
+sriov entry points: []
+[rc=0]
+
+$ qvm-features --unset dom0 sriov-vfs.00_03.0-00_00.0; echo "sriov features on dom0: $(qvm-features dom0 | grep -c '^sriov')"
+sriov features on dom0: 0
+[rc=0]
+
+$ rpm -V qubes-core-dom0; echo rpm-V-done
+.M.......    /var/run/qubes
+rpm-V-done
+[rc=0]
+
+$ cd /usr/lib/python3.13/site-packages && tar -tf /root/sriov-bed-backup/orig-files.tar | xargs sha256sum | diff - /root/sriov-bed-backup/orig-files.sha256 && echo RESTORED_FILES_STILL_MATCH_AFTER_QUBESD_RESTART
+RESTORED_FILES_STILL_MATCH_AFTER_QUBESD_RESTART
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=eeebbda679e1b83b
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": "184e20f4-1ed0-4818-8e0a-72e73187adfd",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.2",
+            "state": "used",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T04:26:26+00:00 dom0 qubesd[4306]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T04:30:21+00:00 dom0 qubesd[4306]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+## xl dmesg lines: 665, fault lines: 0
+[rc=0]
+# dom0-exec rc=0

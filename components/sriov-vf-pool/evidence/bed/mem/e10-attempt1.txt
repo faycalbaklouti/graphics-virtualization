@@ -1,0 +1,138 @@
+# Published copy of mem/e10-attempt1.txt from the bed run sriov-bed-20261212 (sha256 a6bd1be9823b5644026a37c50cfcdfcaede2c032543fd8857aa28dc8d5935210): nothing replaced; nothing else is changed.
+# sriov-bed proto: e10, run 2026-12-12T06:14:10Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e10.cmds
+
+$ xl info | grep -E '^free_memory'; xl pci-assignable-list; ls /usr/lib/xen/boot/ 2>&1 | head -n 6
+free_memory            : 4025
+0000:01:10.2 
+0000:01:10.0 
+hvmloader
+qemu-stubdom-linux-full-kernel
+qemu-stubdom-linux-full-rootfs
+qemu-stubdom-linux-kernel
+qemu-stubdom-linux-rootfs
+xen-shim
+[rc=0]
+
+$ xl create /mnt/attachlab-share/sriov-bed/mem/e10-q0.cfg; echo "create q0 rc=$?"; xl list | grep -E 'e10' | awk '{print $1, $2, $3}'
+Parsing config from /mnt/attachlab-share/sriov-bed/mem/e10-q0.cfg
+libxl: error: libxl_dm.c:2936:libxl__spawn_local_dm: Domain 14:device model /usr/bin/qemu-system-i386 is not executable: No such file or directory
+libxl: error: libxl_dm.c:3185:device_model_spawn_outcome: Domain 14:(null): spawn failed (rc=-3)
+libxl: error: libxl_dm.c:3405:device_model_postconfig_done: Domain 14:Post DM startup configs failed, rc=-3
+libxl: error: libxl_dm.c:2807:stubdom_pvqemu_cb: Domain 13:error connecting nics devices: No such file or directory
+libxl: error: libxl_create.c:2018:domcreate_devmodel_started: Domain 13:device model did not start: -3
+libxl: error: libxl_xshelp.c:206:libxl__xs_read_mandatory: xenstore read failed: `/libxl/13/type': No such file or directory
+libxl: warning: libxl_dom.c:49:libxl__domain_type: unable to get domain type for domid=13, assuming HVM
+libxl: error: libxl_domain.c:1677:domain_destroy_domid_cb: Domain 13:xc_domain_destroy failed: No such process
+libxl: error: libxl_domain.c:1192:domain_destroy_callback: Domain 13:Unable to destroy guest
+libxl: error: libxl_domain.c:1095:domain_destroy_cb: Domain 13:Destruction of domain failed
+create q0 rc=3
+[rc=0]
+
+$ xl list -l e10-q0 | grep -E '"(passthrough|max_memkb|target_memkb|type)"' | head -n 6
+e10-q0 is an invalid domain identifier (rc=-6)
+[rc=0]
+
+$ xl pci-attach e10-q0 0000:01:10.2; echo "pci-attach q0 rc=$?"
+e10-q0 is an invalid domain identifier (rc=-6)
+pci-attach q0 rc=1
+[rc=0]
+
+$ echo "pci-list q0: [$(xl pci-list e10-q0 | tail -n +2 | tr '\n' ' ')]"; xl pci-assignable-list
+e10-q0 is an invalid domain identifier (rc=-6)
+pci-list q0: []
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+
+$ xl destroy e10-q0; echo "destroy q0 rc=$?"
+e10-q0 is an invalid domain identifier (rc=-6)
+destroy q0 rc=1
+[rc=0]
+
+$ xl create /mnt/attachlab-share/sriov-bed/mem/e10-q1.cfg; echo "create q1 rc=$?"; xl list | grep -E 'e10' | awk '{print $1, $2, $3}'
+Parsing config from /mnt/attachlab-share/sriov-bed/mem/e10-q1.cfg
+libxl: error: libxl_dm.c:2936:libxl__spawn_local_dm: Domain 16:device model /usr/bin/qemu-system-i386 is not executable: No such file or directory
+libxl: error: libxl_dm.c:3185:device_model_spawn_outcome: Domain 16:(null): spawn failed (rc=-3)
+libxl: error: libxl_dm.c:3405:device_model_postconfig_done: Domain 16:Post DM startup configs failed, rc=-3
+libxl: error: libxl_dm.c:2807:stubdom_pvqemu_cb: Domain 15:error connecting nics devices: No such file or directory
+libxl: error: libxl_create.c:2018:domcreate_devmodel_started: Domain 15:device model did not start: -3
+libxl: error: libxl_xshelp.c:206:libxl__xs_read_mandatory: xenstore read failed: `/libxl/15/type': No such file or directory
+libxl: warning: libxl_dom.c:49:libxl__domain_type: unable to get domain type for domid=15, assuming HVM
+libxl: error: libxl_domain.c:354:libxl_domain_info: Domain 15:Getting domain info: No such process
+libxl: error: libxl_dom.c:1244:libxl__userdata_path: unable to find domain info for domain 15: No such process
+libxl: error: libxl_domain.c:1192:domain_destroy_callback: Domain 15:Unable to destroy guest
+libxl: error: libxl_domain.c:1095:domain_destroy_cb: Domain 15:Destruction of domain failed
+create q1 rc=3
+[rc=0]
+
+$ xl list -l e10-q1 | grep -E '"(passthrough|max_memkb|target_memkb|type)"' | head -n 6
+e10-q1 is an invalid domain identifier (rc=-6)
+[rc=0]
+
+$ xl pci-attach e10-q1 0000:01:10.2; echo "pci-attach q1 rc=$?"
+e10-q1 is an invalid domain identifier (rc=-6)
+pci-attach q1 rc=1
+[rc=0]
+
+$ for i in $(seq 1 30); do xl pci-list e10-q1 | grep -q '01:10.2' && break; sleep 2; done; xl pci-list e10-q1
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+e10-q1 is an invalid domain identifier (rc=-6)
+[rc=1]
+
+$ ls /var/log/xen/console/ | grep -E 'e10' ; grep -ahE 'xen_pt_realize|xen_pt.*register|device_add' /var/log/xen/console/guest-e10-q1-dm.log /var/log/xen/qemu-dm-e10-q1.log 2>/dev/null | tail -n 4 | cut -c1-170
+guest-e10-q0.log
+guest-e10-q1.log
+[rc=0]
+
+$ xl dmesg | grep -vE '^[(]d[0-9]+[)]' | tail -n 6 | cut -c1-160
+(XEN) HVM d15v0 save: CPU_XSAVE
+(XEN) HVM d15v0 save: VIRIDIAN_VCPU
+(XEN) HVM d15v0 save: VMCE_VCPU
+(XEN) HVM d15v0 save: TSC_ADJUST
+(XEN) HVM d15v0 save: CPU_MSR
+(XEN) HVM restore d15: CPU 0
+[rc=0]
+
+$ xl pci-detach e10-q1 0000:01:10.2; echo "pci-detach q1 rc=$?"; xl destroy e10-q1; echo "destroy q1 rc=$?"
+e10-q1 is an invalid domain identifier (rc=-6)
+pci-detach q1 rc=1
+e10-q1 is an invalid domain identifier (rc=-6)
+destroy q1 rc=1
+[rc=0]
+
+$ xl list | tail -n +2 | awk '{print $1}' | tr '\n' ' '; echo; xl pci-assignable-list; echo "VT-d fault lines: $(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]')"
+Domain-0 
+0000:01:10.2 
+0000:01:10.0 
+VT-d fault lines: 0
+[rc=0]
+# dom0-exec rc=0

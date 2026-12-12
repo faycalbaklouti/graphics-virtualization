@@ -1,0 +1,32 @@
+# Published copy of step7-hotplugctl.txt from the bed run sriov-bed-20261212 (sha256 836144d736555290c44271c12af20802b66220b25921cd7f67feb264bbf36bf5): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part hotplugctl, run 2026-12-12T01:15:40Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ lspci -nnk -s 01:10.2; qvm-pci attach sriov-ctl1 dom0:00_03.0-00_10.2
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+Error: PCI devices cannot be attached manually, did you mean `qvm-pci assign --required ...`
+[rc=1]
+
+$ xl pci-list sriov-ctl1
+[rc=0]
+
+$ lspci -nnk -s 01:10.2
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+[rc=0]
+
+$ xl dmesg | grep -vE '^[(]d[0-9]+[)]' | tail -n 8
+(XEN) HVM d3v0 save: VMCE_VCPU
+(XEN) HVM d3v1 save: VMCE_VCPU
+(XEN) HVM d3v0 save: TSC_ADJUST
+(XEN) HVM d3v1 save: TSC_ADJUST
+(XEN) HVM d3v0 save: CPU_MSR
+(XEN) HVM d3v1 save: CPU_MSR
+(XEN) HVM restore d3: CPU 0
+(XEN) d3v0: upcall vector f3
+[rc=0]
+# dom0-exec rc=0

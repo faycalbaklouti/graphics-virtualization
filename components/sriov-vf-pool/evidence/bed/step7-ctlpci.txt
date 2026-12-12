@@ -1,0 +1,20 @@
+# Published copy of step7-ctlpci.txt from the bed run sriov-bed-20261212 (sha256 1a7deeb20f6fae35e786596b7ad4768e0fdfa13145e3317e2279b7d46f310c06): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part ctlpci, run 2026-12-12T01:10:05Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ xl pci-list sriov-ctl1
+[rc=0]
+
+$ echo console_lines_with_8086_10ca=$(grep -ac '8086:10ca' /var/log/xen/console/guest-sriov-ctl1.log) console_pci_device_lines=$(grep -acE 'pci 0000:00:[0-9a-f]{2}[.][0-9]: [[]' /var/log/xen/console/guest-sriov-ctl1.log)
+console_lines_with_8086_10ca=0 console_pci_device_lines=7
+[rc=0]
+
+$ grep -aE 'pci 0000:00:[0-9a-f]{2}[.][0-9]: [[]' /var/log/xen/console/guest-sriov-ctl1.log | cut -c1-140 | head -n 12
+[2026-12-12 01:02:26] [    9.723151] pci 0000:00:00.0: [8086:1237] type 00 class 0x060000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.749151] pci 0000:00:01.0: [8086:7000] type 00 class 0x060100 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.772295] pci 0000:00:01.1: [8086:7010] type 00 class 0x010180 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.813369] pci 0000:00:01.3: [8086:7113] type 00 class 0x068000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.847794] pci 0000:00:02.0: [5853:0001] type 00 class 0xff8000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.885304] pci 0000:00:04.0: [1234:1111] type 00 class 0x030000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.920687] pci 0000:00:05.0: [8086:24cd] type 00 class 0x0c0320 conventional PCI endpoint
+[rc=0]
+# dom0-exec rc=0

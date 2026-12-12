@@ -1,0 +1,28 @@
+# Published copy of step7-check.txt from the bed run sriov-bed-20261212 (sha256 46dcd0f372ce63e6be6d316ee0b376a8a69ea1f82da4c329110650ebbe1e2432): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part check, run 2026-12-12T00:47:57Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ qvm-pci list | grep -E '82576'
+dom0:00_03.0-00_00.0  Network: Intel Corporation 82576 Gigabit Network Connection                                
+dom0:00_03.0-00_10.0  Network: Intel Corporation 82576 Virtual Function                                          
+dom0:00_03.0-00_10.2  Network: Intel Corporation 82576 Virtual Function                                          
+[rc=0]
+
+$ qvm-pci info dom0:00_03.0-00_10.0 2>&1 | head -n 20
+Network: Intel Corporation 82576 Virtual Function
+device ID: 0x8086:0x10ca::p020000
+sbdf: 0000:01:10.0
+[rc=0]
+
+$ grep -n -A3 '00_03.0-00_10.0' /var/lib/qubes/qubes.xml | head -n 20
+234:        <device backend-domain="dom0" id="00_03.0-00_10.0" mode="required" identity="0x8086:0x10ca::p020000"/>
+235-      </devices>
+236-      <volume-config>
+237-        <volume name="root" pool="vm-pool" vid="qubes_dom0/vm-sriov-vf1-root" revisions_to_keep="2" rw="True" save_on_stop="False" snap_on_start="True" size="21474836480" source="qubes_dom0/vm-fedora-44-xfce-root"/>
+[rc=0]
+
+$ grep -nE '^re=|re=.0' /usr/lib/dracut/modules.d/90qubes-pciback/qubes-pciback.sh | head -n 4
+42:    re='0(2|c03)'
+45:    re='02'
+48:    re='02'
+[rc=0]
+# dom0-exec rc=0

@@ -1,0 +1,41 @@
+# Published copy of mem/edu-check.txt from the bed run sriov-bed-20261212 (sha256 ec92561f8c5871368a16671b4c5dcb8ebc724261054ad5de2b1f2bf42dd1e175): nothing replaced; nothing else is changed.
+# sriov-bed proto: edu-check, run 2026-12-12T06:37:14Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/edu-check.cmds
+
+$ date -u +%FT%TZ; cat /proc/sys/kernel/random/boot_id; xl dmesg | grep -E 'VT-d (Snoop|Queued|Interrupt|Shared)'; xl info | grep -E '^virt_caps'
+2026-12-12T06:37:15Z
+e7184c69-95e6-4819-9237-a863759c801c
+(XEN) Intel VT-d Snoop Control enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+virt_caps              : pv hvm hvm_directio pv_directio hap iommu_hap_pt_share gnttab-v1
+[rc=0]
+
+$ modprobe 9pnet_virtio && modprobe 9p && mount -t 9p -o trans=virtio,version=9p2000.L,ro attachshare /mnt/attachlab-share; findmnt -n /mnt/attachlab-share
+/mnt/attachlab-share attachshare 9p ro,relatime,access=client,trans=virtio
+[rc=0]
+
+$ lspci -nnk -d 1234:11e8
+02:00.0 Unclassified device [00ff]: Device [1234:11e8] (rev 10)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+[rc=0]
+
+$ E=$(lspci -D -d 1234:11e8 | cut -d' ' -f1); echo "edu=$E"; xl pci-assignable-add "$E"; echo "assignable-add rc=$?"; xl pci-assignable-list; lspci -nnk -s "${E#0000:}" | grep 'driver in use'
+edu=0000:02:00.0
+libxl: warning: libxl_pci.c:828:libxl__device_pci_assignable_add: 0000:02:00.0 not bound to a driver, will not be rebound.
+assignable-add rc=0
+0000:02:00.0 
+0000:01:00.0 
+	Kernel driver in use: pciback
+[rc=0]
+
+$ for p in $(qvm-pci list | awk '{print $1}'); do qvm-pci info "$p" 2>/dev/null | grep -q '0x1234:0x11e8' && echo "edu qvm-pci port: $p"; done
+edu qvm-pci port: dom0:00_04.0-00_00.0
+[rc=1]
+
+$ xl dmesg | grep -E 'PCI add device' | tail -n 3
+(XEN) PCI add device 0000:00:1f.3
+(XEN) PCI add device 0000:01:00.0
+(XEN) PCI add device 0000:02:00.0
+[rc=0]
+# dom0-exec rc=0

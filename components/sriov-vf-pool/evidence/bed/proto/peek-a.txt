@@ -1,0 +1,43 @@
+# Published copy of proto/peek-a.txt from the bed run sriov-bed-20261212 (sha256 80131539bca56f499f98c09f51fb58f206627d0fb3f2ee5e206965c730b9a877): nothing replaced; nothing else is changed.
+# sriov-bed proto: peek-a, run 2026-12-12T03:43:36Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/peek-a.cmds
+
+$ journalctl -u qubesd --since '03:15' --no-pager -o short-iso | grep -E 'sriov-a' | grep -vE 'appmenus|Creating directory' | cut -c1-200 | tail -n 12
+2026-12-12T03:18:40+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Setting Qubes DB info for the qube
+2026-12-12T03:18:40+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Starting Qubes DB
+2026-12-12T03:18:44+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Activating qube
+2026-12-12T03:28:47+00:00 dom0 qubesd[4261]: ERROR: vm.sriov-a: Start failed: Cannot connect to qrexec agent for 600 seconds, see /var/log/xen/console/guest-sriov-a.log for details
+2026-12-12T03:29:28+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:30:06+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Starting qube sriov-a
+2026-12-12T03:30:08+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:31:06+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Setting Qubes DB info for the qube
+2026-12-12T03:31:06+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Starting Qubes DB
+2026-12-12T03:31:10+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Activating qube
+2026-12-12T03:41:14+00:00 dom0 qubesd[4261]: ERROR: vm.sriov-a: Start failed: Cannot connect to qrexec agent for 600 seconds, see /var/log/xen/console/guest-sriov-a.log for details
+2026-12-12T03:41:19+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+[rc=0]
+
+$ xl list | tail -n +2 | awk '{print $1, $2, $3, $4}'; tail -n 3 /var/log/xen/console/guest-sriov-a.log | cut -c1-150
+Domain-0 0 4080 4
+[2026-12-12 03:33:27] [   17.913023] ACPI: Core revision 20250807
+[2026-12-12 03:33:27] [   17.920968] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 30580167144 ns
+[2026-12-12 03:33:27] [   17.927363] APIC: Switch to symmetric I/O mode setup
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh | grep -E 'sha256|holder|state|assignments|00_03' | head -n 16
+## record sha256=7e0c273e120a517f
+        "00_03.0-00_00.0": {
+            "state": "ready",
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "state": "used",
+        "00_03.0-00_10.2": {
+            "holder": null,
+            "pf": "00_03.0-00_00.0",
+            "state": "fresh",
+## pool-relevant assignments in qubes.xml:
+2026-12-12T03:29:28+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:30:08+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:41:19+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+[rc=0]
+# dom0-exec rc=0

@@ -1,0 +1,28 @@
+# Published copy of step7-startctl.txt from the bed run sriov-bed-20261212 (sha256 177c338649f86b85a484cd4db4fc6b03f0f1c2ffca5b2c42487ebc6f3abc9161): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part startctl, run 2026-12-12T01:01:11Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ qvm-prefs sriov-ctl1 qrexec_timeout 300; qvm-start sriov-ctl1
+[rc=0]
+
+$ xl list
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  4080     4     r-----    2947.4
+sriov-ctl1                                   3   783     2     r-----     273.6
+sriov-ctl1-dm                                4   144     1     -b----      82.5
+[rc=0]
+
+$ tail -n 12 /var/log/xen/console/guest-sriov-ctl1.log
+[2026-12-12 01:06:19] [  239.901730] systemd[1]: Starting qubes-gui-agent.service - Qubes GUI Agent...
+[2026-12-12 01:06:19]          Starting .[0;1;39mqubes-gui-agent.service.[0m - Qubes GUI Agent...
+[2026-12-12 01:06:19] [  239.907739] systemd[1]: Starting qubes-qrexec-agent.service - Qubes remote exec agent...
+[2026-12-12 01:06:19]          Starting .[0;1;39mqubes-qrexec-agent.service.[0m - Qubes remote exec agent...
+[2026-12-12 01:06:19] [  239.921549] systemd[1]: Started serial-getty@hvc0.service - Serial Getty on hvc0.
+[2026-12-12 01:06:19] [.[0;32m  OK  .[0m] Started .[0;1;39mserial-getty@hvc0.service.[0m - Serial Getty on hvc0.
+[2026-12-12 01:06:19] [  239.927520] systemd[1]: Reached target getty.target - Login Prompts.
+[2026-12-12 01:06:19] [.[0;32m  OK  .[0m] Reached target .[0;1;39mgetty.target.[0m - Login Prompts.
+[2026-12-12 01:06:19] [  240.107337] systemd[1]: Started qubes-gui-agent.service - Qubes GUI Agent.
+[2026-12-12 01:06:19] [.[0;32m  OK  .[0m] Started .[0;1;39mqubes-gui-agent.service.[0m - Qubes GUI Agent.
+[2026-12-12 01:06:20] [  240.267828] systemd[1]: Started qubes-qrexec-agent.service - Qubes remote exec agent.
+[2026-12-12 01:06:20] [.[0;32m  OK  .[0m] Started .[0;1;39mqubes-qrexec-agent.service.[0m - Qubes remote exec agent.
+[rc=0]
+# dom0-exec rc=0

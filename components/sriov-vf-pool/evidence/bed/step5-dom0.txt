@@ -1,0 +1,120 @@
+# Published copy of step5-dom0.txt from the bed run sriov-bed-20261212 (sha256 a21026cd17d1a71f3fd018914606c21afd83900c282b2a66361e563575e10bc5): nothing replaced; nothing else is changed.
+# sriov-bed step 5, run 2026-12-12T00:40:17Z through attachlab/bin/dom0-exec-locked.sh (hvc1); dom0 commands below
+
+$ date -u +%FT%TZ
+2026-12-12T00:40:20Z
+[rc=0]
+
+$ xl dmesg | grep -iE 'vt-?d|dmar|iommu|intremap|interrupt remap|x2apic|queued inv|snoop|shared ept|drhd|rmrr|directio'
+(XEN) ACPI: DMAR 7FFE251E, 0090 (r1 BOCHS  BXPC            1 BXPC        1)
+(XEN) Switched to APIC driver x2apic_mixed
+(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d Snoop Control not enabled.
+(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Posted Interrupt not enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+(XEN) Interrupt remapping enabled
+[rc=0]
+
+$ xl info | grep -E '^(virt_caps|xen_commandline)'
+virt_caps              : pv hvm hvm_directio pv_directio hap iommu_hap_pt_share gnttab-v1
+xen_commandline        : placeholder console=vga,com1 com1=115200,8n1 loglvl=all guest_loglvl=all spec-ctrl=no noreboot sync_console dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096
+[rc=0]
+
+$ lspci -nnk -d 8086:10c9
+01:00.0 Ethernet controller [0200]: Intel Corporation 82576 Gigabit Network Connection [8086:10c9] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: pciback
+	Kernel modules: igb
+[rc=0]
+
+$ PF=$(lspci -D -d 8086:10c9 | cut -d" " -f1 | head -n 1); echo "PF=$PF"; cat /sys/bus/pci/devices/$PF/sriov_totalvfs /sys/bus/pci/devices/$PF/sriov_numvfs
+PF=0000:01:00.0
+8
+0
+[rc=0]
+
+$ PF=$(lspci -D -d 8086:10c9 | cut -d" " -f1 | head -n 1); echo 2 > /sys/bus/pci/devices/$PF/sriov_numvfs
+bash: line 1: echo: write error: No such file or directory
+[rc=1]
+
+$ lspci -nnk -d 8086:10ca
+[rc=0]
+
+$ qvm-pci list
+dom0:00_00.0          PCI_Bridge: Intel Corporation 82G33/G31/P35/P31 Express DRAM Controller                    
+dom0:00_01.0          Display: unknown vendor unknown pci device                                                 
+dom0:00_02.0          Storage: Red Hat, Inc. Virtio SCSI                                                         
+dom0:00_03.0          PCI_Bridge: Red Hat, Inc. QEMU PCIe Root port                                              
+dom0:00_03.0-00_00.0  Network: Intel Corporation 82576 Gigabit Network Connection                                
+dom0:00_04.0          Communication controller: Red Hat, Inc. Virtio console                                     
+dom0:00_05.0          Unclassified device: Red Hat, Inc. Virtio filesystem                                       
+dom0:00_1f.0          PCI_Bridge: Intel Corporation 82801IB (ICH9) LPC Interface Controller                      
+dom0:00_1f.2          Storage: Intel Corporation 82801IR/IO/IH (ICH9R/DO/DH) 6 port SATA Controller [AHCI mode]  
+dom0:00_1f.3          PCI_Serial_Bus: Intel Corporation 82801I (ICH9 Family) SMBus Controller                    
+[rc=0]
+
+$ VF=$(lspci -D -d 8086:10ca | cut -d" " -f1 | head -n 1); echo "VF=$VF"; xl pci-assignable-add $VF
+VF=
+'xl pci-assignable-add' requires at least 1 argument.
+
+Usage: xl [-vtTf] pci-assignable-add [options] <BDF>
+
+Make a device assignable for pci-passthru.
+
+Options:
+
+-n NAME, --name=NAME    Name the assignable device.
+-h                      Print this help.
+
+[rc=2]
+
+$ xl pci-assignable-list
+0000:01:00.0 
+[rc=0]
+
+$ xl dmesg | tail -n 30
+(XEN)  Page tables:   ffffffff84001000->ffffffff84026000
+(XEN)  Boot stack:    ffffffff84026000->ffffffff84027000
+(XEN)  TOTAL:         ffffffff80000000->ffffffff84400000
+(XEN)  ENTRY ADDRESS: ffffffff82f72e90
+(XEN) Dom0 has maximum 4 VCPUs
+(XEN) Initial low memory virq threshold set at 0x4000 pages.
+(XEN) Scrubbing Free RAM in background
+(XEN) Std. Loglevel: All
+(XEN) Guest Loglevel: All
+(XEN) ***************************************************
+(XEN) WARNING: CONSOLE OUTPUT IS SYNCHRONOUS
+(XEN) This option is intended to aid debugging of Xen by ensuring
+(XEN) that all output is synchronously delivered on the serial line.
+(XEN) However it can introduce SIGNIFICANT latencies and affect
+(XEN) timekeeping. It is NOT recommended for production use!
+(XEN) ***************************************************
+(XEN) 3... 2... 1... 
+(XEN) Xen is relinquishing VGA console.
+(XEN) *** Serial input to DOM0 (type 'CTRL-a' three times to switch input)
+(XEN) Freed 672kB init memory
+(XEN) PCI add device 0000:00:00.0
+(XEN) PCI add device 0000:00:01.0
+(XEN) PCI add device 0000:00:02.0
+(XEN) PCI add device 0000:00:03.0
+(XEN) PCI add device 0000:00:04.0
+(XEN) PCI add device 0000:00:05.0
+(XEN) PCI add device 0000:00:1f.0
+(XEN) PCI add device 0000:00:1f.2
+(XEN) PCI add device 0000:00:1f.3
+(XEN) PCI add device 0000:01:00.0
+[rc=0]
+
+$ dmesg | grep -iE 'igb|pciback|dmar|iommu|sr-iov|virtfn' | tail -n 40
+[    4.838962] iommu: Default domain type: Translated
+[    4.840936] iommu: DMA domain TLB invalidation policy: lazy mode
+[   27.139067] xen_pciback: backend is vpci
+[   32.101588] pciback 0000:01:00.0: xen_pciback: seizing device
+[  178.146548] igb: Intel(R) Gigabit Ethernet Network Driver
+[  178.338972] igb: Copyright (c) 2007-2014 Intel Corporation.
+[  344.877430] pciback 0000:01:00.0: driver does not support SR-IOV configuration via sysfs
+[rc=0]
+# dom0-exec rc=0

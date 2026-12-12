@@ -1,0 +1,18 @@
+# Published copy of step7-vfup-snoop.txt from the bed run sriov-bed-20261212 (sha256 97f978ea8310d420e697affe6a994393bd45a8d33fb6841442dc62e1628fb6eb): MAC addresses replaced by <mac> (4); nothing else is changed.
+# sriov-bed step 7 part vfup, run 2026-12-12T02:05:15Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ qvm-run --pass-io --no-gui -u root sriov-vf1 'echo aXAgbGluayBzZXQgZW5zNiB1cApmb3IgaSBpbiAxIDIgMyA0IDUgNiA3IDggOSAxMDsgZG8gaXAgLWJyIGxpbmsgc2hvdyBlbnM2IHwgZ3JlcCAtcSBMT1dFUl9VUCAmJiBicmVhazsgc2xlZXAgMTsgZG9uZQppcCAtYnIgbGluayBzaG93IGVuczYKZWNobyAiIyMgL3Byb2MvaW50ZXJydXB0cyBsaW5lcyBmb3IgdGhlIFZGIjsgZ3JlcCAtRSAnZW5zNnxpZ2J2ZicgL3Byb2MvaW50ZXJydXB0cyB8IHRyIC1zICcgJyB8IGN1dCAtYzEtMTQwCmlwIC1zIGxpbmsgc2hvdyBlbnM2IHwgaGVhZCAtbiA4 | base64 -d | bash'
+ens6             UP             <mac> <BROADCAST,MULTICAST,UP,LOWER_UP> 
+## /proc/interrupts lines for the VF
+ 69: 0 1 PCI-MSIX-0000:00:06.0 0-edge ens6-tx-0
+ 70: 23 0 PCI-MSIX-0000:00:06.0 1-edge ens6-rx-0
+ 71: 0 0 PCI-MSIX-0000:00:06.0 2-edge ens6
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+             0       0      0       0       0       0 
+    TX:  bytes packets errors dropped carrier collsns           
+            90       1      0       0       0       0 
+    altname enp0s6
+[rc=0]
+# dom0-exec rc=0

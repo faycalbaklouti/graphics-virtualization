@@ -1,0 +1,75 @@
+# Published copy of proto/r6-stop-a1.txt from the bed run sriov-bed-20261212 (sha256 0a41b1feb9c9d93cf5d440f8fcb16c0b882ff72b2726ff6ab2947ee47b0e9645): nothing replaced; nothing else is changed.
+# sriov-bed proto: r6-stop-a1, run 2026-12-12T03:57:39Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/r6-stop-a1.cmds
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/stop-vm.sh sriov-a
+03:57:47 sriov-a: qvm-shutdown done
+03:57:47 sriov-a running now: no; domains: Domain-0 
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=8e2db70459f784ed
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": null,
+            "pf": "00_03.0-00_00.0",
+            "reuse": false,
+            "sbdf": "0000:01:10.2",
+            "state": "fresh",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:51:42+00:00 dom0 qubesd[1993]: ERROR: vm.sriov-a: Start failed: Not creating SR-IOV virtual functions on 00_03.0-00_00.0: it is bound to pciback, not to its own driver
+2026-12-12T03:52:14+00:00 dom0 qubesd[1993]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:57:46+00:00 dom0 qubesd[3904]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+## xl dmesg lines: 454, fault lines: 0
+[rc=0]
+
+$ cp /run/qubes/sriov-pool.json /root/sriov-bed-backup/record-before-restart2.json; systemctl restart qubesd; ok=0; for i in $(seq 1 30); do if qvm-ls --raw-list >/dev/null 2>&1; then ok=1; break; fi; sleep 2; done; echo "qubesd restarted with no qube running: $(systemctl is-active qubesd), qvm-ls answers: $ok"; cmp /root/sriov-bed-backup/record-before-restart2.json /run/qubes/sriov-pool.json && echo RECORD_UNCHANGED_BY_RESTART_2
+qubesd restarted with no qube running: active, qvm-ls answers: 1
+RECORD_UNCHANGED_BY_RESTART_2
+[rc=0]
+
+$ journalctl -u qubesd --since '-2min' --no-pager -o short-iso | grep -E 'Traceback|ERROR|WARNING|SR-IOV|sriov-pool' | cut -c1-240 | tail -n 8; echo journal-scan-done
+2026-12-12T03:56:03+00:00 dom0 qubesd[1993]: WARNING: protocol error for call b'admin.vm.device.webcam.Attached'+b'' (b'dom0' → b'sriov-a') with payload of 0 bytes
+2026-12-12T03:57:46+00:00 dom0 qubesd[3904]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+journal-scan-done
+[rc=0]
+# dom0-exec rc=0

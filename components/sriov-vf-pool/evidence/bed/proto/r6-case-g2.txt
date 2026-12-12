@@ -1,0 +1,36 @@
+# Published copy of proto/r6-case-g2.txt from the bed run sriov-bed-20261212 (sha256 7db1c75d51b629cea2470b7456465048f8737972fec802053bc526259693d6fa): nothing replaced; nothing else is changed.
+# sriov-bed proto: r6-case-g2, run 2026-12-12T04:24:10Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/r6-case-g2.cmds
+
+$ echo "running: $(xl list | tail -n +2 | awk '{print $1}' | tr '\n' ' ')"; qvm-check --quiet --running sriov-ctl1 && echo "ctl1 running" || echo "ctl1 halted"
+running: Domain-0 sriov-ctl1 sriov-ctl1-dm 
+ctl1 running
+[rc=0]
+
+$ echo "ctl1 passthrough lines in its stubdomain log: $(grep -ac 'xen_pt_realize' /var/log/xen/console/guest-sriov-ctl1-dm.log 2>/dev/null)"; echo "ctl1 lease lines in the qubesd journal this boot: $(journalctl -u qubesd -b --no-pager -o cat | grep -c 'vm.sriov-ctl1: Assigning SR-IOV')"
+ctl1 passthrough lines in its stubdomain log: 0
+ctl1 lease lines in the qubesd journal this boot: 0
+[rc=0]
+
+$ grep -naE 'hpet|APIC: Switch|x2apic enabled|8086:10ca|login:' /var/log/xen/console/guest-sriov-ctl1.log | tail -n 4 | cut -c1-150
+1975:[2026-12-12 04:23:34] [    9.353782] APIC: Switched APIC routing to: physical x2apic
+2124:[2026-12-12 04:23:37] [   10.846646] hpet: 3 channels of 0 reserved for per-cpu timers
+2125:[2026-12-12 04:23:37] [   10.847130] hpet0: at MMIO 0xfed00000, IRQs 2, 8, 0
+2126:[2026-12-12 04:23:37] [   10.847646] hpet0: 3 comparators, 64-bit 62.500000 MHz counter
+[rc=0]
+
+$ python3 /mnt/attachlab-share/sriov-bed/bin/api-attach2.py sriov-ctl1 00_03.0-00_10.2; echo "raw Admin API Attach rc=$?"
+sending admin.vm.device.pci.Attach for dom0+00_03.0-00_10.2+0x8086+0x10ca++p020000 to sriov-ctl1, bypassing the client-side PCI check
+ATTACH_REFUSED_BY_QUBESD qubesadmin.exc.QubesDaemonAccessError: Got empty response from qubesd. See journalctl in dom0 for details.
+raw Admin API Attach rc=1
+[rc=0]
+
+$ journalctl -u qubesd --since '-3min' --no-pager -o short-iso | grep -E 'admin.vm.device.pci.Attach|SR-IOV pool|only the sriov-pool' | cut -c1-240 | tail -n 4; echo journal-scan-done
+2026-12-12T04:24:19+00:00 dom0 qubesd[4306]: WARNING: permission denied for call b'admin.vm.device.pci.Attach'+b'dom0+00_03.0-00_10.2+0x8086+0x10ca++p020000' (b'dom0' → b'sriov-ctl1') with payload of 140 bytes
+journal-scan-done
+[rc=0]
+
+$ echo "pool-port assignments in qubes.xml: $(grep -c 'id="00_03.0-00_' /var/lib/qubes/qubes.xml)"; sha256sum /run/qubes/sriov-pool.json | cut -c1-16
+pool-port assignments in qubes.xml: 0
+eeebbda679e1b83b
+[rc=0]
+# dom0-exec rc=0

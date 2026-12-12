@@ -1,0 +1,127 @@
+# Published copy of proto/r6-case-f.txt from the bed run sriov-bed-20261212 (sha256 a9e91f8bfb8342315db9b0eb7c110c5e16b4089286eb6097dcb66b16c55e9843): MAC addresses replaced by <mac> (4); nothing else is changed.
+# sriov-bed proto: r6-case-f, run 2026-12-12T03:57:19Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/r6-case-f.cmds
+
+$ echo "before: A running=$(qvm-check --quiet --running sriov-a 2>/dev/null && echo yes || echo no) record=$(sha256sum /run/qubes/sriov-pool.json | cut -c1-64) marker=$(cat /run/qubes/sriov-pool.boot) VFs=$(lspci -d 8086:10ca | wc -l) qubesd_pid=$(systemctl show -p MainPID --value qubesd)"; cp /run/qubes/sriov-pool.json /root/sriov-bed-backup/record-before-restart.json
+before: A running=yes record=8e2db70459f784edd08b33231b353237944f2f97ae33e24880fc2a5e7be3905c marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 VFs=2 qubesd_pid=1993
+[rc=0]
+
+$ systemctl restart qubesd; ok=0; for i in $(seq 1 30); do if qvm-ls --raw-list >/dev/null 2>&1; then ok=1; break; fi; sleep 2; done; echo "qubesd $(systemctl is-active qubesd) pid $(systemctl show -p MainPID --value qubesd), qvm-ls answers: $ok"
+qubesd active pid 3904, qvm-ls answers: 1
+[rc=0]
+
+$ echo "after: A running=$(qvm-check --quiet --running sriov-a 2>/dev/null && echo yes || echo no) record=$(sha256sum /run/qubes/sriov-pool.json | cut -c1-64) marker=$(cat /run/qubes/sriov-pool.boot) VFs=$(lspci -d 8086:10ca | wc -l)"; cmp /root/sriov-bed-backup/record-before-restart.json /run/qubes/sriov-pool.json && echo RECORD_UNCHANGED_BY_RESTART
+after: A running=yes record=8e2db70459f784edd08b33231b353237944f2f97ae33e24880fc2a5e7be3905c marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 VFs=2
+RECORD_UNCHANGED_BY_RESTART
+[rc=0]
+
+$ journalctl -u qubesd --since '-2min' --no-pager -o short-iso | grep -E 'Traceback|ERROR|WARNING|SR-IOV|sriov-pool' | cut -c1-240 | tail -n 10; echo journal-scan-done
+2026-12-12T03:56:03+00:00 dom0 qubesd[1993]: WARNING: protocol error for call b'admin.vm.device.webcam.Attached'+b'' (b'dom0' → b'sriov-a') with payload of 0 bytes
+journal-scan-done
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=8e2db70459f784ed
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": null,
+            "pf": "00_03.0-00_00.0",
+            "reuse": false,
+            "sbdf": "0000:01:10.2",
+            "state": "fresh",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+210:        <device backend-domain="dom0" id="00_03.0-00_10.0" mode="required" identity="0x8086:0x10ca::p020000">
+## running domains:
+Domain-0 0;sriov-a 1;sriov-a-dm 2;
+qvm-pci list sriov-a: dom0:00_03.0-00_10.0 Network: Intel Corporation 82576 Virtual Function sriov-a (attached: sriov-pool=8086:10ca);
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:51:42+00:00 dom0 qubesd[1993]: ERROR: vm.sriov-a: Start failed: Not creating SR-IOV virtual functions on 00_03.0-00_00.0: it is bound to pciback, not to its own driver
+2026-12-12T03:52:14+00:00 dom0 qubesd[1993]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+## xl dmesg lines: 454, fault lines: 0
+[rc=0]
+
+$ timeout 300 qvm-run --no-autostart --pass-io --no-gui -u root sriov-a 'echo ZWNobyAiIyMgZ3Vlc3QgJChob3N0bmFtZSkga2VybmVsICQodW5hbWUgLXIpIgplY2hvICIjIyBndWVzdCBsc3BjaSAtbm5rIgppZiBjb21tYW5kIC12IGxzcGNpID4vZGV2L251bGw7IHRoZW4gbHNwY2kgLW5uazsgZWxzZSBlY2hvICJsc3BjaSBub3QgaW5zdGFsbGVkIjsgZmkKbj0wCnZmPTAKZm9yIGQgaW4gL3N5cy9idXMvcGNpL2RldmljZXMvKjsgZG8KICB2PSQoY2F0ICIkZC92ZW5kb3IiKQogIHA9JChjYXQgIiRkL2RldmljZSIpCiAgZHJ2PSQocmVhZGxpbmsgIiRkL2RyaXZlciIpCiAgbj0kKChuICsgMSkpCiAgaWYgWyAiJHY6JHAiID0gIjB4ODA4NjoweDEwY2EiIF07IHRoZW4KICAgIHZmPSQoKHZmICsgMSkpCiAgICBlY2hvICJWRiAke2QjIyovfSAkdjokcCBkcml2ZXI9JHtkcnYjIyovfSIKICBmaQpkb25lCmVjaG8gInBjaV9kZXZpY2VzX3RvdGFsPSRuIHZmXzgwODZfMTBjYV9jb3VudD0kdmYiCmVjaG8gIiMjIGlnYnZmIgpsc21vZCB8IGdyZXAgLUUgJ15pZ2J2ZiAnIHx8IGVjaG8gImlnYnZmIG1vZHVsZSBub3QgbG9hZGVkIgpscyAvc3lzL2J1cy9wY2kvZHJpdmVycy9pZ2J2ZiAyPi9kZXYvbnVsbCB8IGdyZXAgLUUgJ15bMC05YS1mXXs0fTonIHx8IGVjaG8gIm5vIGRldmljZSBib3VuZCB0byBpZ2J2ZiIKZWNobyAiIyMgVkYgbGlua3MiCmZvdW5kPTAKZm9yIGQgaW4gL3N5cy9idXMvcGNpL2RyaXZlcnMvaWdidmYvMDAwMDoqOyBkbwogIFsgLWUgIiRkIiBdIHx8IGNvbnRpbnVlCiAgZm9yIG5kIGluICIkZCIvbmV0Lyo7IGRvCiAgICBbIC1lICIkbmQiIF0gfHwgY29udGludWUKICAgIGZvdW5kPTEKICAgIGVjaG8gIiR7ZCMjKi99IC0+ICR7bmQjIyovfSIKICAgIGlwIGxpbmsgc2hvdyAiJHtuZCMjKi99IgogIGRvbmUKZG9uZQpbICIkZm91bmQiID0gMSBdIHx8IGVjaG8gIm5vIGlnYnZmIG5ldHdvcmsgaW50ZXJmYWNlIgplY2hvICIjIyBndWVzdCBrZXJuZWwgbG9nIgpkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnwxMGNhJyB8IHRhaWwgLW4gOAo= | base64 -d | bash'; echo "guest check rc=$?"
+## guest sriov-a kernel 6.18.51-1.qubes.fc41.x86_64
+## guest lspci -nnk
+00:00.0 Host bridge [0600]: Intel Corporation 440FX - 82441FX PMC [Natoma] [8086:1237] (rev 02)
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+	Kernel modules: intel_agp
+00:01.0 ISA bridge [0601]: Intel Corporation 82371SB PIIX3 ISA [Natoma/Triton II] [8086:7000]
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+00:01.1 IDE interface [0101]: Intel Corporation 82371SB PIIX3 IDE [Natoma/Triton II] [8086:7010]
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+	Kernel driver in use: ata_piix
+	Kernel modules: pata_acpi, ata_generic
+00:01.3 Bridge [0680]: Intel Corporation 82371AB/EB/MB PIIX4 ACPI [8086:7113] (rev 03)
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+	Kernel modules: i2c_piix4
+00:02.0 Unassigned class [ff80]: XenSource, Inc. Xen Platform Device [5853:0001] (rev 01)
+	Subsystem: XenSource, Inc. Xen Platform Device [5853:0001]
+	Kernel driver in use: xen-platform-pci
+00:04.0 VGA compatible controller [0300]: Device [1234:1111] (rev 02)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel modules: bochs
+00:05.0 USB controller [0c03]: Intel Corporation 82801DB/DBM (ICH4/ICH4-M) USB2 EHCI Controller [8086:24cd] (rev 10)
+	Subsystem: Red Hat, Inc. QEMU Virtual Machine [1af4:1100]
+	Kernel driver in use: ehci-pci
+	Kernel modules: ehci_pci
+00:06.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+VF 0000:00:06.0 0x8086:0x10ca driver=igbvf
+pci_devices_total=8 vf_8086_10ca_count=1
+## igbvf
+igbvf                  73728  0
+0000:00:06.0
+## VF links
+0000:00:06.0 -> ens6
+2: ens6: <BROADCAST,MULTICAST> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    altname enp0s6
+## guest kernel log
+[  128.915796] pci 0000:00:06.0: [8086:10ca] type 00 class 0x020000 PCIe Endpoint
+[  176.102990] igbvf: Intel(R) Gigabit Virtual Function Network Driver
+[  176.104587] igbvf: Copyright (c) 2009 - 2012 Intel Corporation.
+[  176.307076] igbvf 0000:00:06.0: MAC address not assigned by administrator.
+[  176.309178] igbvf 0000:00:06.0: Assigning random MAC address.
+[  176.606408] igbvf 0000:00:06.0: Intel(R) 82576 Virtual Function
+[  176.711082] igbvf 0000:00:06.0: Address: <mac>
+[  177.245151] igbvf 0000:00:06.0 ens6: renamed from eth0
+guest check rc=0
+[rc=0]
+# dom0-exec rc=0

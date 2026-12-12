@@ -1,0 +1,54 @@
+# Published copy of step7-stopvf-snoop.txt from the bed run sriov-bed-20261212 (sha256 9bead8b0ab6b423afaabd9cb16cb486daaef23e0c6da151fdf050bcd27b58811): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part stopvf, run 2026-12-12T02:05:41Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ qvm-shutdown --wait --timeout 300 sriov-vf1 || { echo 'shutdown timed out, using qvm-kill'; qvm-kill sriov-vf1; }
+[rc=0]
+
+$ xl list
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  4080     4     r-----    2034.3
+[rc=0]
+
+$ xl pci-assignable-list
+0000:01:10.0 
+[rc=0]
+
+$ lspci -nnk -d 8086:10ca
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: pciback
+	Kernel modules: igbvf
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+[rc=0]
+
+$ xl dmesg | grep -iE 'fault|dmar|vt-d|iommu|pci' | tail -n 25
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@5,4
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@5,5
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@5,5
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@5,6
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@5,6
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@5,7
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@5,7
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,0
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,0
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,1
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,1
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,2
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,2
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,3
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,3
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,4
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,4
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,5
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,5
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,6
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,6
+(d1) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,7
+(d1) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,7
+(d1) Searching bootorder for: /pci@i0cf8/*@1,1/drive@1/disk@0
+(d1) Searching bios-geometry for: /pci@i0cf8/*@1,1/drive@1/disk@0
+[rc=0]
+# dom0-exec rc=0

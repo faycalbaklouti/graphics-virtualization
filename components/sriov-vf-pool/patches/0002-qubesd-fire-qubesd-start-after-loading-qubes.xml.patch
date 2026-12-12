@@ -1,0 +1,59 @@
+From 2b16bc384c4e732ae10e66efdacca61af71f5970 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 01:17:24 +0000
+Subject: [PATCH 2/3] qubesd: fire qubesd-start after loading qubes.xml
+
+Fire an app event once, after qubesd loaded qubes.xml, registered its
+libvirt event handlers and stopped the storage of halted qubes, and
+before it creates the Admin API servers. Extensions can use it for
+startup work that must not run in domain-load: that event fires while
+Qubes.load() holds the qubes.xml lock, in every process that loads
+qubes.xml, also in offline mode and without an event loop.
+
+The sriov extension uses it to release leases that halted qubes left in
+qubes.xml after a dom0 crash; its tests check the order of the calls in
+main().
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/app.py          | 10 ++++++++++
+ qubes/tools/qubesd.py |  2 ++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/qubes/app.py b/qubes/app.py
+index 596b4db6..e8b34425 100644
+--- a/qubes/app.py
++++ b/qubes/app.py
+@@ -830,6 +830,16 @@ class Qubes(qubes.PropertyHolder):
+             :param subject: Event emitter
+             :param event: Event name (``'qubes-close'``)
+ 
++        .. event:: qubesd-start (subject, event)
++
++            Fired once by the qubesd daemon, after it loaded qubes.xml and
++            stopped the storage of halted qubes, and before it accepts
++            Admin API calls. Handlers may be asynchronous. It is not fired
++            in other processes, which may load qubes.xml in offline mode.
++
++            :param subject: Event emitter
++            :param event: Event name (``'qubesd-start'``)
++
+ 
+     Methods and attributes:
+     """
+diff --git a/qubes/tools/qubesd.py b/qubes/tools/qubesd.py
+index c7d80a7a..40a72648 100644
+--- a/qubes/tools/qubesd.py
++++ b/qubes/tools/qubesd.py
+@@ -55,6 +55,8 @@ def main(args=None):
+     # Stop storage for domains not currently running
+     loop.run_until_complete(args.app.stop_storage())
+ 
++    loop.run_until_complete(args.app.fire_event_async("qubesd-start"))
++
+     if args.debug:
+         qubes.log.enable(log_level=10)
+ 
+-- 
+2.43.0
+

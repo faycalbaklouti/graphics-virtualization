@@ -1,0 +1,93 @@
+# Published copy of step7-snoopvf-snoop.txt from the bed run sriov-bed-20261212 (sha256 3cdbea859714349e02fb59f6201748785bba3a34f1b837fb03d37aa0328c2592): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part snoopvf, run 2026-12-12T01:52:00Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ qvm-prefs sriov-vf1 qrexec_timeout 600; qvm-prefs sriov-vf1 | grep -E '^(virt_mode|memory|maxmem|qrexec_timeout) '
+maxmem                D  0
+memory                -  800
+qrexec_timeout        -  600
+virt_mode             -  hvm
+[rc=0]
+
+$ qvm-start sriov-vf1 > /tmp/sriov-vf1-start.log 2>&1 & p=$!; while kill -0 $p 2>/dev/null; do sleep 60; date -u +%T; xl vcpu-list sriov-vf1 | tail -n +2; tail -n 1 /var/log/xen/console/guest-sriov-vf1.log | cut -c1-150; done; wait $p; echo qvm-start-rc=$?; cat /tmp/sriov-vf1-start.log
+01:53:13
+sriov-vf1                            1     0    1   ---       0.0  all / all
+sriov-vf1                            1     1    -   --p       0.0  all / all
+[2026-12-12 01:52:43] Logfile Opened
+01:54:15
+sriov-vf1                            1     0    2   r--      19.9  all / all
+sriov-vf1                            1     1    -   --p       0.0  all / all
+[2026-12-12 01:52:43] Logfile Opened
+01:55:21
+sriov-vf1                            1     0    1   r--      50.4  all / all
+sriov-vf1                            1     1    -   --p       0.5  all / all
+[2026-12-12 01:52:43] Logfile Opened
+01:56:26
+sriov-vf1                            1     0    3   r--      77.3  all / all
+sriov-vf1                            1     1    -   --p       0.5  all / all
+[2026-12-12 01:52:43] Logfile Opened
+01:57:33
+sriov-vf1                            1     0    3   r--     110.4  all / all
+sriov-vf1                            1     1    -   --p       0.5  all / all
+[2026-12-12 01:52:43] Logfile Opened
+01:58:39
+sriov-vf1                            1     0    2   r--     144.7  all / all
+sriov-vf1                            1     1    -   --p       0.5  all / all
+[2026-12-12 01:52:43] Logfile Opened
+01:59:46
+sriov-vf1                            1     0    1   r--     174.4  all / all
+sriov-vf1                            1     1    -   --p       0.5  all / all
+[2026-12-12 01:52:43] Logfile Opened
+02:00:52
+sriov-vf1                            1     0    0   ---     206.2  all / all
+sriov-vf1                            1     1    -   --p       0.5  all / all
+[2026-12-12 01:52:43] Logfile Opened
+02:01:53
+sriov-vf1                            1     0    1   r--     239.6  all / all
+sriov-vf1                            1     1    0   r--      25.7  all / all
+[2026-12-12 02:01:53] [   45.848874] systemd[1]: Starting qubes-mount-dirs.service - Initialize and mount /rw and /home...
+02:02:53
+sriov-vf1                            1     0    1   r--     275.7  all / all
+sriov-vf1                            1     1    0   r--      61.2  all / all
+[2026-12-12 02:02:52] [  105.770919] systemd[699]: Startup finished in 10.176s.
+qvm-start-rc=0
+[rc=0]
+
+$ xl list
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  4080     4     r-----    1785.5
+sriov-vf1                                    1   784     2     r-----     337.2
+sriov-vf1-dm                                 2   144     1     ------     236.8
+[rc=0]
+
+$ xl pci-list sriov-vf1
+[rc=0]
+
+$ tail -n 12 /var/log/xen/console/guest-sriov-vf1.log | cut -c1-150
+[2026-12-12 02:02:47] Kernel 6.18.51-1.qubes.fc41.x86_64 on x86_64 (hvc0)
+[2026-12-12 02:02:47] 
+[2026-12-12 02:02:47] Fedora Linux 44 (Forty Four)
+[2026-12-12 02:02:47] Kernel 6.18.51-1.qubes.fc41.x86_64 on x86_64 (hvc0)
+[2026-12-12 02:02:47] 
+[2026-12-12 02:02:47] sriov-vf1 login: [  102.380691] systemd[1]: unbound-anchor.service: Deactivated successfully.
+[2026-12-12 02:02:49] [  102.383710] systemd[1]: Finished unbound-anchor.service - update of the root trust anchor for DNSSEC validation in unbound.
+[2026-12-12 02:02:49] [  102.389295] systemd[1]: Startup finished in 25.991s (kernel) + 1min 16.397s (userspace) = 1min 42.388s.
+[2026-12-12 02:02:52] [  105.432528] systemd[1]: Starting systemd-hostnamed.service - Hostname Service...
+[2026-12-12 02:02:52] [  105.768714] systemd[699]: Started qubes-notification-agent.service.
+[2026-12-12 02:02:52] [  105.769781] systemd[699]: Reached target default.target - Main User Target.
+[2026-12-12 02:02:52] [  105.770919] systemd[699]: Startup finished in 10.176s.
+[rc=0]
+
+$ xl dmesg | grep -vE '^[(]d[0-9]+[)]' | grep -iE 'fault|dmar|vt-d|iommu|01:10' | tail -n 12
+(XEN) ACPI: DMAR 7FFE251E, 0090 (r1 BOCHS  BXPC            1 BXPC        1)
+(XEN) Using APIC driver default
+(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d Snoop Control enabled.
+(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Posted Interrupt not enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+(XEN) PCI add virtual function 0000:01:10.0
+(XEN) PCI add virtual function 0000:01:10.2
+[rc=0]
+# dom0-exec rc=0

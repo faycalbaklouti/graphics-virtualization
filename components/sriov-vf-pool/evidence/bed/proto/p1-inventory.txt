@@ -1,0 +1,167 @@
+# Published copy of proto/p1-inventory.txt from the bed run sriov-bed-20261212 (sha256 ea02cf78bfc69298b3a143a6807a526964986c4e0b0ca2f0c18f45bc559dcfd7): nothing replaced; nothing else is changed.
+# sriov-bed proto: p1-inventory, run 2026-12-12T02:46:08Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/p1-inventory.cmds
+
+$ date -u +%FT%TZ; cat /proc/sys/kernel/random/boot_id
+2026-12-12T02:46:12Z
+8b36308f-2ac2-4129-8cf6-efc1339771dd
+[rc=0]
+
+$ rpm -q qubes-core-dom0 qubes-core-dom0-linux python3 libvirt-daemon-driver-libxl xen-runtime
+qubes-core-dom0-4.3.51-1.fc41.noarch
+qubes-core-dom0-linux-4.3.23-1.fc41.x86_64
+python3-3.13.9-1.fc41.x86_64
+libvirt-daemon-driver-libxl-10.5.0-3.fc41.x86_64
+xen-runtime-4.19.5-2.fc41.x86_64
+[rc=0]
+
+$ python3 -c 'import sys, qubes, os; print(sys.version.split()[0], os.path.dirname(os.path.dirname(qubes.__file__)))'
+3.13.9 /usr/lib/python3.13/site-packages
+[rc=0]
+
+$ cd /usr/lib/python3.13/site-packages && ls -d qubes*.egg-info qubes*.dist-info 2>/dev/null
+qubes-4.3.51-py3.13.egg-info
+qubesadmin-4.3.35-py3.13.egg-info
+qubesdesktop-4.3.1-py3.13.egg-info
+qubesguidaemon-4.3.18-py3.13.egg-info
+qubesimgconverter-4.3.19-py3.13.egg-info
+qubesinputproxy-1.0.46-py3.13.egg-info
+qubeskicksecure-4.3.2-py3.13.egg-info
+qubesmanager-4.3.24-py3.13.egg-info
+qubes_menu-0.1-py3.13.egg-info
+qubespdfconverter-2.1.26-py3.13.egg-info
+qubessalt-1.0-py3.13.egg-info
+qubesusbproxy-4.3.6-py3.13.egg-info
+qubes_vmupdate-4.3.23-py3.13.egg-info
+qubeswhonix-4.3.7-py3.13.egg-info
+[rc=2]
+
+$ cd /usr/lib/python3.13/site-packages && sha256sum qubes/app.py qubes/ext/pci.py qubes/tools/qubesd.py qubes/vm/dispvm.py qubes-*.egg-info/entry_points.txt qubes/ext/sriov.py
+bb20fce4b1adfb0b226a775c93276315dddca21534f53fd35485dfc3b064b4f6  qubes/app.py
+14e863fe07a061051e597de656d981a3189eb303021c9fe7690ea0625745600c  qubes/ext/pci.py
+3fae6e5935ff5fc5aa96ac361bfb81c2f3e0c8df6e345e8513d70237162c0fe4  qubes/tools/qubesd.py
+accfbee8f72b349ed5b879e26d08950c62feb5baf3893ebf84fc6482b3b58fc7  qubes/vm/dispvm.py
+1a692a7a3d1b6d81cce5e56f6f2ecce8a932e6a288691ba5c8bf21440a00c406  qubes-4.3.51-py3.13.egg-info/entry_points.txt
+sha256sum: qubes/ext/sriov.py: No such file or directory
+[rc=1]
+
+$ cd /usr/lib/python3.13/site-packages && ls -l --time-style=+%FT%T qubes/ext/__pycache__ qubes/__pycache__ qubes/vm/__pycache__ qubes/tools/__pycache__ | grep -E ' (pci|sriov|app|dispvm|qubesd)\.' | awk '{print $5, $6, $7}'
+25650 2026-08-27T00:00:00 pci.cpython-313.opt-1.pyc
+25650 2026-08-27T00:00:00 pci.cpython-313.pyc
+77221 2026-08-27T00:00:00 app.cpython-313.opt-1.pyc
+77850 2026-08-27T00:00:00 app.cpython-313.pyc
+4088 2026-08-27T00:00:00 qubesd.cpython-313.opt-1.pyc
+4088 2026-08-27T00:00:00 qubesd.cpython-313.pyc
+42666 2026-08-27T00:00:00 dispvm.cpython-313.opt-1.pyc
+43168 2026-08-27T00:00:00 dispvm.cpython-313.pyc
+[rc=0]
+
+$ rpm -V qubes-core-dom0 | head -n 40; echo "rpm-V-done"
+.M.......    /var/run/qubes
+rpm-V-done
+[rc=0]
+
+$ grep -nE 'qubes\.ext' /usr/lib/python3.13/site-packages/qubes-*.egg-info/entry_points.txt | head -n 40
+2:block = qubes.ext.block:BlockDevice
+3:pci = qubes.ext.pci:PCIDevice
+5:[qubes.ext]
+6:qubes.ext.admin = qubes.ext.admin:AdminExtension
+7:qubes.ext.audio = qubes.ext.audio:AUDIO
+8:qubes.ext.backup_restore = qubes.ext.backup_restore:BackupRestoreExtension
+9:qubes.ext.block = qubes.ext.block:BlockDeviceExtension
+10:qubes.ext.core_features = qubes.ext.core_features:CoreFeatures
+11:qubes.ext.custom_persist = qubes.ext.custom_persist:CustomPersist
+12:qubes.ext.gui = qubes.ext.gui:GUI
+13:qubes.ext.pci = qubes.ext.pci:PCIDeviceExtension
+14:qubes.ext.r3compatibility = qubes.ext.r3compatibility:R3Compatibility
+15:qubes.ext.relay = qubes.ext.relay:Relay
+16:qubes.ext.services = qubes.ext.services:ServicesExtension
+17:qubes.ext.supported_features = qubes.ext.supported_features:SupportedFeaturesExtension
+18:qubes.ext.vm_config = qubes.ext.vm_config:VMConfig
+19:qubes.ext.windows = qubes.ext.windows:WindowsFeatures
+[rc=0]
+
+$ systemctl is-active qubesd; systemctl show -p MainPID -p ActiveEnterTimestamp qubesd
+active
+MainPID=1939
+ActiveEnterTimestamp=Sat 2026-12-12 01:49:18 UTC
+[rc=0]
+
+$ qvm-features dom0 | grep -iE 'sriov' || echo 'no sriov features on dom0'
+no sriov features on dom0
+[rc=0]
+
+$ qvm-ls --raw-data --fields NAME,CLASS,STATE,VIRT_MODE
+default-dvm|AppVM|Halted|pvh
+dom0|AdminVM|Running|-
+fedora-44-xfce|TemplateVM|Halted|pvh
+sriov-ctl1|AppVM|Halted|hvm
+sriov-vf1|AppVM|Halted|hvm
+[rc=0]
+
+$ for v in sriov-vf1 sriov-ctl1 fedora-44-xfce default-dvm; do echo "== $v"; qvm-pci list $v; qvm-prefs $v | grep -E '^(maxmem|memory|virt_mode|template_for_dispvms) '; qvm-features $v | grep -iE 'sriov|preload' ; done
+== sriov-vf1
+maxmem                D  0
+memory                -  800
+template_for_dispvms  D  False
+virt_mode             -  hvm
+== sriov-ctl1
+maxmem                D  4000
+memory                -  800
+template_for_dispvms  D  False
+virt_mode             -  hvm
+== fedora-44-xfce
+maxmem                  D  4000
+memory                  D  400
+virt_mode               D  pvh
+== default-dvm
+maxmem                D  4000
+memory                D  400
+template_for_dispvms  -  True
+virt_mode             D  pvh
+[rc=1]
+
+$ cat /sys/bus/pci/devices/0000:01:00.0/sriov_numvfs; readlink /sys/bus/pci/devices/0000:01:00.0/driver; xl pci-assignable-list; qvm-pci list | grep -E '82576'
+2
+../../../../bus/pci/drivers/igb
+0000:01:10.0 
+dom0:00_03.0-00_00.0  Network: Intel Corporation 82576 Gigabit Network Connection                                
+dom0:00_03.0-00_10.0  Network: Intel Corporation 82576 Virtual Function                                          
+dom0:00_03.0-00_10.2  Network: Intel Corporation 82576 Virtual Function                                          
+[rc=0]
+
+$ ls -la /run/qubes/ | head -n 30
+total 32
+drwxrws---  4 root qubes    520 Dec 12 02:06 .
+drwxr-xr-x 38 root root    1100 Dec 12 02:46 ..
+-rw-rw----  1 root qubes      0 Dec 12 02:02 appviewer.lock
+-rw-r--r--  1 root qubes      5 Dec 12 02:05 block-slave-cache-dm-0
+-rw-r--r--  1 root qubes      5 Dec 12 01:49 block-slave-cache-dm-1
+-rw-r--r--  1 root qubes      5 Dec 12 01:49 block-slave-cache-dm-2
+-rw-r--r--  1 root qubes     10 Dec 12 01:49 block-slave-cache-dm-3
+-rw-r--r--  1 root qubes      5 Dec 12 01:49 block-slave-cache-dm-4
+-rw-r--r--  1 root qubes      5 Dec 12 01:49 block-slave-cache-dm-5
+srwxr-xr-x  1 user qubes      0 Dec 12 01:49 device-agent.GUI
+-r--r--r--  1 root qubes      0 Dec 12 01:48 empty
+-rw-------  1 root qubes      0 Dec 12 02:05 guid-booting.1
+srwxr-xr-x  1 user qubes      0 Dec 12 01:49 icon-receiver.sock
+srwxr-xr-x  1 user qubes      0 Dec 12 01:49 policy-agent.sock
+drwxrws---  2 root qubes     40 Dec 12 01:48 policy.d
+srw-rw----  1 root qubes      0 Dec 12 01:49 policy.sock
+-rw-r--r--  1 root qubes     10 Dec 12 02:06 qmemman-avail-mem
+srwxrwxrwx  1 root qubes      0 Dec 12 01:49 qmemman.sock
+-rw-rw-r--  1 root qubes      5 Dec 12 01:49 qubesdb.dom0.pid
+srw-rw-rw-  1 root qubes      0 Dec 12 01:49 qubesdb.dom0.ro.sock
+srw-rw-rw-  1 root qubes      0 Dec 12 01:49 qubesdb.dom0.sock
+lrwxrwxrwx  1 root qubes     35 Dec 12 01:49 qubesdb.ro.sock -> /var/run/qubes/qubesdb.dom0.ro.sock
+lrwxrwxrwx  1 root qubes     32 Dec 12 01:49 qubesdb.sock -> /var/run/qubes/qubesdb.dom0.sock
+drwxr-xr-x  2 root qubes     40 Dec 12 01:48 rpc-config
+-rw-rw----  1 root qubes 397312 Dec 12 01:49 shm.id.0
+-rw-rw----  1 root qubes      0 Dec 12 01:48 xl-lock
+[rc=0]
+
+$ mount | grep -E '9p' || echo 'no 9p mount'; grep -E '9p' /proc/filesystems || echo 'no 9p filesystem registered'; ls /mnt
+no 9p mount
+no 9p filesystem registered
+attachlab-share
+[rc=0]
+# dom0-exec rc=0

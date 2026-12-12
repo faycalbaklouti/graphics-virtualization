@@ -1,0 +1,37 @@
+# Published copy of step7-retryvf-attempt2.txt from the bed run sriov-bed-20261212 (sha256 3fdbd21f4dea1d77181358e9024f0397347ce7a9278e513be462b430974dc8ff): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part retryvf, run 2026-12-12T01:21:57Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ qvm-prefs sriov-vf1 qrexec_timeout 240; (qvm-start sriov-vf1 > /tmp/sriov-vf1-start.log 2>&1; echo qvm-start-rc=$? >> /tmp/sriov-vf1-start.log) & for s in 90 60 60; do sleep $s; date -u +%T; xl vcpu-list sriov-vf1; tail -n 2 /var/log/xen/console/guest-sriov-vf1.log | cut -c1-140; done; wait; cat /tmp/sriov-vf1-start.log
+01:23:39
+Name                                ID  VCPU   CPU State   Time(s) Affinity (Hard / Soft)
+sriov-vf1                            5     0    3   ---       0.0  all / all
+sriov-vf1                            5     1    -   --p       0.0  all / all
+[2026-12-12 00:49:20] [   13.029921] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 30580167144 ns
+[2026-12-12 01:22:51] Logfile Opened
+01:24:43
+sriov-vf1 is an invalid domain identifier (rc=-6)
+Name                                ID  VCPU   CPU State   Time(s) Affinity (Hard / Soft)
+[2026-12-12 00:49:20] [   13.029921] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 30580167144 ns
+[2026-12-12 01:22:51] Logfile Opened
+01:25:46
+sriov-vf1 is an invalid domain identifier (rc=-6)
+Name                                ID  VCPU   CPU State   Time(s) Affinity (Hard / Soft)
+[2026-12-12 00:49:20] [   13.029921] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 30580167144 ns
+[2026-12-12 01:22:51] Logfile Opened
+Error: Start failed: internal error: libxenlight failed to create new domain 'sriov-vf1', see /var/log/libvirt/libxl/libxl-driver.log for details
+qvm-start-rc=1
+[rc=0]
+
+$ xl dmesg | grep -vE '^[(]d[0-9]+[)]' | grep -iE 'fault|dmar|vt-d|iommu|01:10' | tail -n 10
+(XEN) Using APIC driver default
+(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d Snoop Control not enabled.
+(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Posted Interrupt not enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+(XEN) PCI add virtual function 0000:01:10.0
+(XEN) PCI add virtual function 0000:01:10.2
+[rc=0]
+# dom0-exec rc=0

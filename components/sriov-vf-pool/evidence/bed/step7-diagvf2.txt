@@ -1,0 +1,61 @@
+# Published copy of step7-diagvf2.txt from the bed run sriov-bed-20261212 (sha256 1b0b209f0c00beffa8c148de812a8306ae3ec16f279796c6dd1bdfd67c9f10d6): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part diagvf2, run 2026-12-12T01:00:45Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ grep -naE 'xen_pt|pt_|01:10|msi|error|fail|warn|pcifront' /var/log/xen/console/guest-sriov-vf1-dm.log | grep -vE '\] +[?] ' | head -n 30
+13:[2026-12-12 00:48:31] tsc: Fast TSC calibration failed
+111:[2026-12-12 00:48:31] pcifront pci-0: Installing PCI frontend
+112:[2026-12-12 00:48:31] pcifront pci-0: Creating PCI Frontend Bus 0000:00
+113:[2026-12-12 00:48:31] pcifront pci-0: PCI host bridge to bus 0000:00
+120:[2026-12-12 00:48:31] pcifront pci-0: claiming resource 0000:00:00.0/0
+121:[2026-12-12 00:48:31] pcifront pci-0: claiming resource 0000:00:00.0/3
+664:[2026-12-12 00:48:32] qemu: -chardev socket,server,nowait,path=/tmp/qemu.qmp,id=m2: warning: short-form boolean option 'server' deprecated
+666:[2026-12-12 00:48:32] qemu: -chardev socket,server,nowait,path=/tmp/qemu.qmp,id=m2: warning: short-form boolean option 'nowait' deprecated
+680:[2026-12-12 00:48:32] xen be core: xs_mkdir device-model/1/backends/vkbd: failed
+681:[2026-12-12 00:48:32] xen be core: xs_mkdir device-model/1/backends/vkbd: failed
+696:[2026-12-12 00:48:35] from-vchan: {"execute":"device_add","id":2020372736,"arguments":{"driver":"xen-pci-passthrough","id":"pci-pt-01_10.0","hostaddr":"0000:01:10.0"}}
+698:[2026-12-12 00:48:35] [00:06.0] xen_pt_realize: Assigning real physical device 01:10.0 to devfn 0x30
+699:[2026-12-12 00:48:35] [00:06.0] xen_pt_register_regions: IO region 0 registered (size=0x00004000 base_addr=0x380000000000 type: 0x4)
+700:[2026-12-12 00:48:35] [00:06.0] xen_pt_register_regions: IO region 3 registered (size=0x00004000 base_addr=0x380000020000 type: 0x4)
+701:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x0010 mismatch! Emulated=0x0000, host=0x000c, syncing to 0x000c.
+702:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x0014 mismatch! Emulated=0x0000, host=0x3800, syncing to 0x3800.
+703:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x001c mismatch! Emulated=0x0000, host=0x2000c, syncing to 0x2000c.
+704:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x0020 mismatch! Emulated=0x0000, host=0x3800, syncing to 0x3800.
+705:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x00a4 mismatch! Emulated=0x0000, host=0x10008000, syncing to 0x8000.
+706:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x00b2 mismatch! Emulated=0x0000, host=0x0011, syncing to 0x0011.
+707:[2026-12-12 00:48:35] [00:06.0] xen_pt_msix_init: get MSI-X table BAR base 0x380000020000
+708:[2026-12-12 00:48:35] [00:06.0] xen_pt_config_reg_init: Offset 0x0072 mismatch! Emulated=0x0000, host=0x0002, syncing to 0x0002.
+709:[2026-12-12 00:48:35] [00:06.0] xen_pt_realize: no pin interrupt
+710:[2026-12-12 00:48:35] [00:06.0] xen_pt_realize: Real physical device 01:10.0 registered successfully
+727:[2026-12-12 00:58:40] pcifront pci-0: Rescanning PCI Frontend Bus 0000:00
+755:[2026-12-12 00:58:44]  pcifront_free_roots+0xa9/0xcc
+774:[2026-12-12 00:58:44] pcifront pci-0: 22 freeing event channel 4
+[rc=0]
+
+$ xl dmesg | grep -niE 'fault|dmar|vt-d|iommu|01:10|pci' | grep -vE '^[0-9]+:[(]d[0-9]+[)]' | tail -n 25
+46:(XEN) PCI: MCFG area at b0000000 reserved in E820
+47:(XEN) PCI: Using MCFG for segment 0000 bus 00-ff
+48:(XEN) Using APIC driver default
+81:(XEN)   XPTI (64-bit PV only): Dom0 disabled, DomU disabled (with PCID)
+96:(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+97:(XEN) Intel VT-d Snoop Control not enabled.
+98:(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+99:(XEN) Intel VT-d Queued Invalidation enabled.
+100:(XEN) Intel VT-d Interrupt Remapping enabled.
+101:(XEN) Intel VT-d Posted Interrupt not enabled.
+102:(XEN) Intel VT-d Shared EPT tables enabled.
+184:(XEN) PCI add device 0000:00:00.0
+185:(XEN) PCI add device 0000:00:01.0
+186:(XEN) PCI add device 0000:00:02.0
+187:(XEN) PCI add device 0000:00:03.0
+188:(XEN) PCI add device 0000:00:04.0
+189:(XEN) PCI add device 0000:00:05.0
+190:(XEN) PCI add device 0000:00:1f.0
+191:(XEN) PCI add device 0000:00:1f.2
+192:(XEN) PCI add device 0000:00:1f.3
+193:(XEN) PCI add device 0000:01:00.0
+194:(XEN) PCI add virtual function 0000:01:10.0
+195:(XEN) PCI add virtual function 0000:01:10.2
+204:(XEN) HVM d1 save: PCI_IRQ
+206:(XEN) HVM d1 save: PCI_LINK
+[rc=0]
+# dom0-exec rc=0

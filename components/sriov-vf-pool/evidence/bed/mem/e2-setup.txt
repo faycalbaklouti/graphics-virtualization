@@ -1,0 +1,53 @@
+# Published copy of mem/e2-setup.txt from the bed run sriov-bed-20261212 (sha256 89cecf469c73485a9c549f88c8671c53aa1106a6e1434183ed2ff700ef2065bd): nothing replaced; nothing else is changed.
+# sriov-bed proto: e2-setup, run 2026-12-12T06:37:35Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e2-setup.cmds
+
+$ qvm-create --class AppVM --template fedora-44-xfce --label red sriov-edu && qvm-prefs sriov-edu virt_mode hvm && qvm-prefs sriov-edu memory 800 && qvm-prefs sriov-edu qrexec_timeout 3000 && qvm-prefs sriov-edu netvm ''; echo "create rc=$?"
+create rc=0
+[rc=0]
+
+$ P=$(for p in $(qvm-pci list | awk '{print $1}'); do qvm-pci info "$p" 2>/dev/null | grep -q '0x1234:0x11e8' && echo "$p"; done | head -n 1); echo "edu port $P"; qvm-pci assign --required -o no-strict-reset=True sriov-edu "$P"; echo "assign rc=$?"; for p in memory maxmem virt_mode; do echo "$p=$(qvm-prefs sriov-edu $p)"; done
+edu port dom0:00_04.0-00_00.0
+assign rc=0
+memory=800
+maxmem=0
+virt_mode=hvm
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/watch-start.sh sriov-edu 1200 420
+06:37:46 qvm-start sriov-edu in the background (qrexec_timeout 3000); watching up to 1200 s, stall limit 420 s
+06:38:48 +62s domid=1 cpu=63.0 vf_attached=1 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 06:38:48] [   42.112729] mount-dirs.sh[395]: Finished checking /rw
+06:38:54 +68s domid=1 cpu=72.5 vf_attached=1 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 06:38:54] [   48.316657] systemd[1]: Started qubes-qrexec-agent.service - Qubes remote exec agent.
+06:38:54 START_DONE qvm-start sriov-edu rc=0 after 68s: 
+## qubesd lines for sriov-edu since the start:
+2026-12-12T06:37:47+00:00 dom0 qubesd[1873]: INFO: vm.sriov-edu: Starting qube sriov-edu
+## stubdomain PCI passthrough lines since the start:
+[2026-12-12 06:37:51] [00:06.0] xen_pt_realize: Assigning real physical device 02:00.0 to devfn 0x30
+[2026-12-12 06:37:51] [00:06.0] xen_pt_realize: Real physical device 02:00.0 registered successfully
+## guest console PCI and igbvf lines since the start:
+[rc=0]
+
+$ xl list sriov-edu; xl list -l sriov-edu | grep -E '"(max_memkb|target_memkb|passthrough)"'; xenstore-ls /local/domain/$(xl domid sriov-edu)/memory
+Name                                        ID   Mem VCPUs	State	Time(s)
+sriov-edu                                    1   784     2     r-----      72.8
+libxl: warning: libxl_domain.c:2666:retrieve_domain_configuration_end: Domain 1:Device present in JSON but not in xenstore, ignored
+                "max_memkb": 819200,
+                "target_memkb": 819200,
+static-max = "819200"
+target = "802816"
+videoram = "16384"
+[rc=0]
+
+$ qvm-run --no-autostart --pass-io -u root sriov-edu 'cat > /tmp/edudma.ko' < /mnt/attachlab-share/sriov-bed/mem/edudma.ko; echo "copy rc=$?"; sha256sum /mnt/attachlab-share/sriov-bed/mem/edudma.ko
+copy rc=0
+ef7ee5174531bd238b57d62f2badbb9705ed1beda4788491b94fd80147ed10a4  /mnt/attachlab-share/sriov-bed/mem/edudma.ko
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io -u root sriov-edu 'sha256sum /tmp/edudma.ko; uname -r; lspci -nnk -d 1234:11e8; cat /proc/cmdline | tr " " "\n" | grep -iE "sig|lockdown" || echo "no module-signature or lockdown option"; cat /sys/kernel/security/lockdown 2>/dev/null || echo "no lockdown file"'
+ef7ee5174531bd238b57d62f2badbb9705ed1beda4788491b94fd80147ed10a4  /tmp/edudma.ko
+6.18.51-1.qubes.fc41.x86_64
+00:06.0 Unclassified device [00ff]: Device [1234:11e8] (rev 10)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+no module-signature or lockdown option
+[none] integrity confidentiality
+[rc=0]
+# dom0-exec rc=0

@@ -1,0 +1,21 @@
+# Published copy of step7-vtd-snoop.txt from the bed run sriov-bed-20261212 (sha256 7b2bf191e65927e6d031ec4ce37dae24b3cdfaf0e495e9943e0a75fad431e12e): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part vtd, run 2026-12-12T01:50:13Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ xl dmesg | grep -iE 'vt-?d|dmar|intremap|interrupt remap|snoop|shared ept|x2apic'
+(XEN) ACPI: DMAR 7FFE251E, 0090 (r1 BOCHS  BXPC            1 BXPC        1)
+(XEN) Switched to APIC driver x2apic_mixed
+(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d Snoop Control enabled.
+(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Posted Interrupt not enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+(XEN) Interrupt remapping enabled
+[rc=0]
+
+$ xl info | grep -E '^(virt_caps|xen_commandline)'
+virt_caps              : pv hvm hvm_directio pv_directio hap iommu_hap_pt_share gnttab-v1
+xen_commandline        : placeholder console=vga,com1 com1=115200,8n1 loglvl=all guest_loglvl=all spec-ctrl=no noreboot sync_console dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096
+[rc=0]
+# dom0-exec rc=0

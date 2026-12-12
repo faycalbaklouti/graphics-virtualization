@@ -1,0 +1,51 @@
+# Published copy of mem/e10b-ctl1.txt from the bed run sriov-bed-20261212 (sha256 1182a6043085be7b0e760472a25a73f6e4d68a2b8a5d200bf1989ca7cb0409be): nothing replaced; nothing else is changed.
+# sriov-bed proto: e10b-ctl1, run 2026-12-12T06:33:00Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e10b-ctl1.cmds
+
+$ for p in memory maxmem virt_mode; do echo "$p=$(qvm-prefs sriov-ctl1 $p)"; done; echo "ctl1 assignments: [$(qvm-pci list sriov-ctl1 | tr '\n' ' ')]"
+memory=800
+maxmem=4000
+virt_mode=hvm
+ctl1 assignments: []
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/watch-start.sh sriov-ctl1 900 420
+06:33:01 qvm-start sriov-ctl1 in the background (qrexec_timeout 3000); watching up to 900 s, stall limit 420 s
+06:33:45 +44s domid=23 cpu=53.7 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 06:33:45] [   31.140614] systemd[1]: Reached target multi-user.target - Multi-User System.
+06:33:45 START_DONE qvm-start sriov-ctl1 rc=0 after 44s: 
+## qubesd lines for sriov-ctl1 since the start:
+2026-12-12T06:33:01+00:00 dom0 qubesd[8064]: INFO: vm.sriov-ctl1: Starting qube sriov-ctl1
+## stubdomain PCI passthrough lines since the start:
+## guest console PCI and igbvf lines since the start:
+[rc=0]
+
+$ xl list sriov-ctl1; xl list -l sriov-ctl1 | grep -E '"(passthrough|max_memkb|target_memkb)"'; xl pci-assignable-list
+Name                                        ID   Mem VCPUs	State	Time(s)
+sriov-ctl1                                  23   807     2     r-----      53.7
+                "max_memkb": 4096000,
+                "target_memkb": 3838546,
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+
+$ xl pci-attach sriov-ctl1 0000:01:10.2; echo "xl pci-attach to sriov-ctl1 rc=$?"
+libxl: error: libxl_pci.c:1710:libxl__device_pci_add: Domain 23:PCI device 0000:01:10.2 cannot be assigned - no IOMMU?
+libxl: error: libxl_pci.c:1867:device_pci_add_done: Domain 23:libxl__device_pci_add failed for PCI device 0:1:10.2 (rc -1)
+libxl: error: libxl_device.c:1530:device_addrm_aocomplete: unable to add device
+xl pci-attach to sriov-ctl1 rc=1
+[rc=0]
+
+$ echo "pci-list ctl1: [$(xl pci-list sriov-ctl1 | tail -n +2 | tr '\n' ' ')]"; xl pci-assignable-list
+pci-list ctl1: []
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/stop-vm.sh sriov-ctl1
+06:33:51 sriov-ctl1: qvm-shutdown done
+06:33:51 sriov-ctl1 running now: no; domains: Domain-0 
+[rc=0]
+
+$ echo "VT-d fault lines: $(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]')"; xl list | tail -n +2 | awk '{print $1}' | tr '\n' ' '
+VT-d fault lines: 0
+Domain-0 [rc=0]
+# dom0-exec rc=0

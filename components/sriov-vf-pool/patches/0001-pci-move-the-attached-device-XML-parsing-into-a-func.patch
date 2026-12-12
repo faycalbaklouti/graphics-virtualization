@@ -1,0 +1,128 @@
+From ef18cfbaf313e951abc6edb60b29215be27b3236 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 01:17:24 +0000
+Subject: [PATCH 1/3] pci: move the attached-device XML parsing into a function
+
+on_device_list_attached() parses the libvirt domain XML of a running
+qube and builds a PCIDevice for each PCI hostdev. Move the parsing into
+attached_libvirt_names(), which yields only the libvirt node device
+names. Other code can then read the addresses of attached devices
+without the node device lookups that PCIDevice.device_id does, which
+fail for a device that has disappeared from dom0.
+
+No change in behaviour. Add a test for the attached-device listing,
+which had none.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/ext/pci.py           | 44 +++++++++++++++++++++++---------------
+ qubes/tests/devices_pci.py | 27 +++++++++++++++++++++++
+ 2 files changed, 54 insertions(+), 17 deletions(-)
+
+diff --git a/qubes/ext/pci.py b/qubes/ext/pci.py
+index bfcd1873..f2583a6a 100644
+--- a/qubes/ext/pci.py
++++ b/qubes/ext/pci.py
+@@ -132,6 +132,32 @@ def attached_devices(app):
+     return devices
+ 
+ 
++def attached_libvirt_names(vm):
++    """Yield the libvirt names of the PCI devices attached to a running qube.
++
++    The names come from the qube's libvirt domain XML only. Unlike
++    :py:class:`PCIDevice`, they need no node device lookup, so they work for
++    a device which no longer exists in dom0.
++    """
++    xml_desc = lxml.etree.fromstring(vm.libvirt_domain.XMLDesc())
++
++    for hostdev in xml_desc.findall("devices/hostdev"):
++        if hostdev.get("type") != "pci":
++            continue
++        address = hostdev.find("source/address")
++        segment = address.get("domain")[2:]
++        bus = address.get("bus")[2:]
++        device = address.get("slot")[2:]
++        function = address.get("function")[2:]
++
++        yield "pci_{segment}_{bus}_{device}_{function}".format(
++            segment=segment,
++            bus=bus,
++            device=device,
++            function=function,
++        )
++
++
+ def _device_desc(hostdev_xml):
+     return "{devclass}: {vendor} {product}".format(
+         devclass=pcidev_class(hostdev_xml),
+@@ -395,23 +421,7 @@ class PCIDeviceExtension(qubes.ext.Extension):
+         # pylint: disable=unused-argument
+         if not vm.is_running() or isinstance(vm, qubes.vm.adminvm.AdminVM):
+             return
+-        xml_desc = lxml.etree.fromstring(vm.libvirt_domain.XMLDesc())
+-
+-        for hostdev in xml_desc.findall("devices/hostdev"):
+-            if hostdev.get("type") != "pci":
+-                continue
+-            address = hostdev.find("source/address")
+-            segment = address.get("domain")[2:]
+-            bus = address.get("bus")[2:]
+-            device = address.get("slot")[2:]
+-            function = address.get("function")[2:]
+-
+-            libvirt_name = "pci_{segment}_{bus}_{device}_{function}".format(
+-                segment=segment,
+-                bus=bus,
+-                device=device,
+-                function=function,
+-            )
++        for libvirt_name in attached_libvirt_names(vm):
+             yield PCIDevice(
+                 Port(
+                     backend_domain=vm.app.domains[0],
+diff --git a/qubes/tests/devices_pci.py b/qubes/tests/devices_pci.py
+index 42618204..13bce1d2 100644
+--- a/qubes/tests/devices_pci.py
++++ b/qubes/tests/devices_pci.py
+@@ -89,6 +89,22 @@ PCI_BROKEN_XML = """<device>
+ </device>
+ """
+ 
++DOMAIN_XML = """<domain>
++  <devices>
++    <hostdev type='pci' managed='yes'>
++      <source>
++        <address domain='0x0000' bus='0x00' slot='0x14' function='0x0'/>
++      </source>
++    </hostdev>
++    <hostdev type='usb' managed='yes'>
++      <source>
++        <vendor id='0x8086'/>
++      </source>
++    </hostdev>
++  </devices>
++</domain>
++"""
++
+ 
+ def mock_file_open(filename: str, *_args, **_kwargs):
+     if filename == "/usr/share/hwdata/pci.ids":
+@@ -399,3 +415,14 @@ class TC_10_PCI(qubes.tests.QubesTestCase):
+             input=b"00:00.0",
+         )
+         vm.libvirt_domain.detachDevice.assert_called_once_with("<device/>")
++
++    def test_002_list_attached(self):
++        vm = TestVM(name="test-vm", qid=1, app=self.app)
++        vm.libvirt_domain = mock.Mock(**{"XMLDesc.return_value": DOMAIN_XML})
++        devices = list(
++            self.ext.on_device_list_attached(vm, "device-list-attached:pci")
++        )
++        self.assertEqual(
++            [(dev.port_id, options) for dev, options in devices],
++            [("00_14.0", {})],
++        )
+-- 
+2.43.0
+

@@ -1,0 +1,3774 @@
+From 28512ac7cc697174e94290f9b7bd960a3d028715 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 01:17:24 +0000
+Subject: [PATCH 3/3] sriov: lease pool VFs to qubes, and refuse every other
+ route
+
+Give an SR-IOV virtual function of the pool to any qube with the
+sriov-pool feature when it starts, and to an unnamed disposable when it
+is created, as before. The lease is a required assignment with the
+sriov-pool option; it is released when the qube stops.
+
+No interface tells dom0 when the PF driver has finished cleaning a VF
+after a reset, or whether that worked. So a VF is fresh only from its
+creation by qubesd until it is leased, and used from then until the
+next cold boot. Only an AppVM or StandaloneVM with a unique UUID gets
+its own used VF back; no DispVM does, and a removed qube's VFs lose
+their holder.
+
+The lease is the only route for a pool VF, and no qube gets a pool PF.
+Pool devices are the PFs and VFs in the record, the listed PFs, and
+every VF that a listed or recorded PF has or may get, computed from its
+offset and stride; while the pool is disabled, every VF. Each such
+check first audits the record: a PF whose setup did not finish, or
+whose VF count changed, disables the pool. The Admin API permission
+check refuses to assign or attach a pool device, a port * assignment
+that may match one, and any request with the sriov-pool option. It
+also hides leases from Assigned, so qvm-clone neither copies a lease
+nor fails on one. A synchronous handler on QubesVM refuses
+device-pre-attach and domain-pre-start for pool devices, and checks a
+lease that a qube already has, including the type of its VF, before
+the PCI extension binds it; for pre-events the dispatcher visits
+QubesVM before LocalVM. A qube that keeps a lease gets the same
+settings check as a new lease. A lease that breaks a rule fails only
+its own qube's start.
+
+VFs are created once per boot on PFs listed by the dom0 feature
+sriov-vfs.<PF port ID> = xe:<N> or generic:<N>. The xe profile takes
+only root-bus PFs bound to xe, with sriov_admin and no local memory, in
+a dom0 with Linux 7.0 or later. The generic profile does no device
+checks, but takes only a PF bound to its own driver: pciback cannot
+create VFs. Both refuse a VF count above sriov_totalvfs. These checks
+run before anything is written, so a refusal leaves the pool enabled.
+The record of the pool and a boot marker live in
+/run/qubes. Each change is made on a copy, written atomically, and only
+then used; a failed write, a damaged record or any other inconsistency
+disables the pool until a cold boot.
+
+Preloading disposables of a pool template is refused, through the
+features, through default_dispvm and at disposable creation. A
+disposable keeps its creation lease across a qubesd restart, until its
+first start. A raising handler in the dispvm creation test is now
+asynchronous, like real handlers of that event: a synchronous one
+leaves the other handlers' coroutines unawaited.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ qubes/ext/sriov.py       | 1272 +++++++++++++++++++++-
+ qubes/tests/ext_sriov.py | 2229 ++++++++++++++++++++++++++++++++++++--
+ qubes/tests/vm/dispvm.py |    2 +-
+ 3 files changed, 3358 insertions(+), 145 deletions(-)
+
+diff --git a/qubes/ext/sriov.py b/qubes/ext/sriov.py
+index fd43541b..91d3bda6 100644
+--- a/qubes/ext/sriov.py
++++ b/qubes/ext/sriov.py
+@@ -17,30 +17,70 @@
+ # License along with this library; if not, see <https://www.gnu.org/licenses/>.
+ #
+ 
+-"""Pool of SR-IOV virtual functions for disposables.
++"""Pool of SR-IOV virtual functions for qubes.
+ 
+-A disposable template with the ``sriov-pool`` feature set to a
+-``<vendor>:<device>`` selector, for example ``8086:7d55``, gives every new
+-disposable one free SR-IOV virtual function (VF) matching the selector. The VF
+-is assigned to the disposable as ``required``. It becomes free again when the
+-disposable is removed.
++A qube with the ``sriov-pool`` feature set to a ``<vendor>:<device>``
++selector, for example ``8086:7d55``, gets one SR-IOV virtual function (VF)
++of the pool when it starts, an unnamed disposable when it is created. The VF
++is assigned as ``required``, with the ``sriov-pool`` option, which marks it
++as a lease. That lease is the only way a pool VF reaches a qube: static
++assignments, attachments and assignments by device ID with port ``*`` are
++refused before anything is attached.
+ 
+-Creating the VFs is not part of this extension, it depends on the hardware
+-and its driver.
++No interface tells dom0 when the PF driver has finished cleaning a VF after a
++reset, or whether the reset worked. So a VF is fresh only from its creation
++by qubesd until it is leased, and used from then until dom0's next cold
++boot. A used VF goes back only to the AppVM or StandaloneVM which used it
++last, never to another qube or to any DispVM. A halted qube keeps a lease
++only under the same rules; any other lease is refused when the qube starts,
++and released. The record of the pool is kept in :py:data:`STATE_FILE`, next
++to a boot marker in :py:data:`MARKER_FILE`; any inconsistency in it disables
++the pool until the next cold boot, and while it is disabled every VF in dom0
++counts as a pool VF.
++
++VFs are created once per boot on the PFs named by dom0 features
++``sriov-vfs.<PF port ID>``, whose value is ``<profile>:<number of VFs>``.
++The profile ``xe`` takes only integrated Intel GPUs: PFs on a PCI root bus,
++bound to the ``xe`` driver, with its ``sriov_admin`` interface and without
++local memory, in a dom0 with Linux 7.0 or later. The profile ``generic``
++takes any SR-IOV PF that the admin names, without device checks, and gives
++no guarantee about a VF's state after a reset.
+ """
+ 
+-import itertools
++import asyncio
++import contextlib
++import copy
++import json
+ import os
+ import re
+ 
++import libvirt
++
+ import qubes.device_protocol
+ import qubes.exc
+ import qubes.ext
++import qubes.ext.pci
+ import qubes.utils
++import qubes.vm.qubesvm
+ 
+ FEATURE = "sriov-pool"
++VFS_FEATURE_PREFIX = "sriov-vfs."
++STATE_FILE = "/run/qubes/sriov-pool.json"
++MARKER_FILE = "/run/qubes/sriov-pool.boot"
++BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
++XE_MIN_KERNEL = (7, 0)
++OWN_VF_CLASSES = ("AppVM", "StandaloneVM")
++
++LIBVIRT_WAIT_STEP = 0.1
++LIBVIRT_WAIT_STEPS = 100
+ 
+ _SELECTOR = re.compile(r"\A([0-9a-f]{4}):([0-9a-f]{4})\Z", re.IGNORECASE)
++_PF_CONFIG = re.compile(r"\A(xe|generic):([1-9][0-9]{0,2})\Z")
++_VF_ID = re.compile(r"\A[0-9a-f]{4}:[0-9a-f]{4}\Z")
++_SBDF = re.compile(
++    r"\A(?P<segment>[0-9a-f]{4}):(?P<bus>[0-9a-f]{2}):"
++    r"(?P<device>[0-9a-f]{2})\.(?P<function>[0-7])\Z"
++)
+ 
+ 
+ def parse_selector(value):
+@@ -60,14 +100,52 @@ def parse_selector(value):
+     return match.group(1).lower(), match.group(2).lower()
+ 
+ 
+-def _read_id(path):
+-    """Read a PCI vendor or device ID from sysfs, for example ``0x8086``."""
++def _selector_type(value):
++    """Return the ``<vendor>:<device>`` that a selector names, written as
++    the record keeps VF types, or None when the value is not a selector."""
++    try:
++        return "{}:{}".format(*parse_selector(value))
++    except qubes.exc.QubesValueError:
++        return None
++
++
++def _read_sysfs(path):
++    """Read a sysfs attribute, without the trailing newline."""
+     try:
+         with open(path, encoding="ascii") as sysfs_file:
+-            value = sysfs_file.read().strip().lower()
++            return sysfs_file.read().strip()
+     except OSError:
+         return None
+-    return value[2:] if value.startswith("0x") else value
++
++
++def _write_sysfs(path, value):
++    """Write a sysfs attribute. Unlike open(), this never creates a file."""
++    fd = os.open(path, os.O_WRONLY)
++    try:
++        os.write(fd, value.encode("ascii"))
++    finally:
++        os.close(fd)
++
++
++def _read_id(path):
++    """Read a PCI vendor or device ID from sysfs, as four hex digits.
++
++    ``vendor`` and ``device`` hold for example ``0x8086``, while
++    ``sriov_vf_device`` has no prefix and no leading zeros.
++    """
++    value = _read_sysfs(path)
++    try:
++        return "{:04x}".format(int(value, 16))
++    except (TypeError, ValueError):
++        return None
++
++
++def _sysfs_device(port_id):
++    """Path of a PCI device in sysfs, or None for an unknown port."""
++    sbdf = qubes.utils.path_to_sbdf(port_id)
++    if sbdf is None:
++        return None
++    return os.path.join(qubes.utils.SYSFS_BASE, "bus", "pci", "devices", sbdf)
+ 
+ 
+ def find_virtual_functions(vendor, device):
+@@ -105,6 +183,13 @@ def find_virtual_functions(vendor, device):
+     return result
+ 
+ 
++def _has_type(assignment, vendor, device):
++    """Check if the assigned device has the given vendor and device ID."""
++    ids = [part.lower() for part in assignment.device_id.split(":")[:2]]
++    ids = [part[2:] if part.startswith("0x") else part for part in ids]
++    return ids == [vendor, device]
++
++
+ def _holds(assignment, backend, port_id, vendor, device):
+     """Check if the assignment holds the device on the given port."""
+     if assignment.backend_domain != backend:
+@@ -114,85 +199,1158 @@ def _holds(assignment, backend, port_id, vendor, device):
+     if assignment.port_id != "*":
+         return False
+     # Assigned by device ID, any port: it may hold this device too.
+-    ids = [part.lower() for part in assignment.device_id.split(":")[:2]]
+-    ids = [part[2:] if part.startswith("0x") else part for part in ids]
+-    return ids == [vendor, device]
++    return _has_type(assignment, vendor, device)
++
++
++def is_lease(assignment):
++    """Check if the assignment is a lease, made when its qube started."""
++    return FEATURE in assignment.options
+ 
+ 
+ def is_in_use(app, port_id, vendor, device):
+-    """Check if any qube has the device assigned or attached.
++    """Find the qube which has the device assigned or attached.
+ 
+-    Assignments of halted qubes count too.
++    Assignments of halted qubes count too, except leases: a halted qube does
++    not use its lease any more. Attachments are read as addresses from the
++    libvirt domain XML of running qubes, not with ``get_attached_devices()``,
++    which asks libvirt about every attached device and fails for a device
++    which has disappeared.
+ 
+     :param qubes.Qubes app: the application
+     :param str port_id: port ID of the device in dom0
+     :param str vendor: vendor ID of the device
+     :param str device: device ID of the device
+-    :rtype: bool
++    :return: the qube which holds the device, or None
+     """
+     backend = app.domains[0]
++    libvirt_name = _libvirt_name(port_id)
+     for qube in app.domains:
+         if qube == backend:
+             continue
+-        pci = qube.devices["pci"]
+-        for assignment in itertools.chain(
+-            pci.get_assigned_devices(), pci.get_attached_devices()
+-        ):
++        for assignment in qube.devices["pci"].get_assigned_devices():
++            if is_lease(assignment) and not qube.is_running():
++                continue
+             if _holds(assignment, backend, port_id, vendor, device):
+-                return True
+-    return False
++                return qube
++        if qube.is_running() and libvirt_name in _attached_names(qube):
++            return qube
++    return None
+ 
+ 
+-def pick_free_virtual_function(vm, vendor, device):
+-    """Find a virtual function which no qube has.
++def _libvirt_name(port_id):
++    """Return the libvirt node device name of a PCI port, or None."""
++    try:
++        sbdf = qubes.utils.path_to_sbdf(port_id)
++    except ValueError:
++        return None
++    if sbdf is None:
++        return None
++    return "pci_" + sbdf.replace(":", "_").replace(".", "_")
+ 
+-    :param vm: the disposable, used for the application and for logging
+-    :param str vendor: vendor ID, lower case hexadecimal
+-    :param str device: device ID, lower case hexadecimal
+-    :return: the first free device, or None
+-    :rtype: qubes.device_protocol.DeviceInfo | None
++
++def _name_to_sbdf(libvirt_name):
++    segment, bus, device, function = libvirt_name.split("_")[1:]
++    return "{}:{}:{}.{}".format(segment, bus, device, function)
++
++
++def _exists(libvirt_name):
++    """Check if dom0 still has the PCI device of a libvirt node device name."""
++    return os.path.exists(
++        os.path.join(
++            qubes.utils.SYSFS_BASE,
++            "bus",
++            "pci",
++            "devices",
++            _name_to_sbdf(libvirt_name),
++        )
++    )
++
++
++def _attached_names(qube):
++    return set(qubes.ext.pci.attached_libvirt_names(qube))
++
++
++def _vanished_holders(app):
++    """Names of running qubes which hold a PCI device that no longer exists.
++
++    The addresses come from the libvirt domain XML and from the ports of the
++    assignments, never from libvirt node devices, which a vanished device no
++    longer has.
+     """
+-    backend = vm.app.domains[0]
+-    for port_id in find_virtual_functions(vendor, device):
+-        if is_in_use(vm.app, port_id, vendor, device):
++    backend = app.domains[0]
++    holders = set()
++    for qube in app.domains:
++        if qube == backend or not qube.is_running():
+             continue
+-        dev = backend.devices["pci"][port_id]
+-        if isinstance(dev, qubes.device_protocol.UnknownDevice):
+-            vm.log.warning(
+-                "Skipping %s: no information about the device", port_id
++        names = _attached_names(qube)
++        for assignment in qube.devices["pci"].get_assigned_devices():
++            if assignment.port_id != "*":
++                names.add(_libvirt_name(assignment.port_id))
++        if None in names or not all(_exists(name) for name in names - {None}):
++            holders.add(qube.name)
++    return sorted(holders)
++
++
++def _stale_node_devices(app):
++    """Names of PCI node devices which libvirt lists but dom0 no longer has.
++
++    libvirt handles the kernel's remove events in its own thread, some time
++    after the device is gone.
++    """
++    return sorted(
++        dev.name()
++        for dev in app.vmm.libvirt_conn.listAllDevices()
++        if dev.name().startswith("pci_") and not _exists(dev.name())
++    )
++
++
++def _pf_vf_ports(pf_path):
++    """Port IDs of the PF's virtual functions, in VF order."""
++    links = [name for name in os.listdir(pf_path) if name.startswith("virtfn")]
++    links.sort(key=lambda name: int(name[len("virtfn") :]))
++    return [
++        qubes.utils.sbdf_to_path(
++            os.path.basename(os.readlink(os.path.join(pf_path, name)))
++        )
++        for name in links
++    ]
++
++
++def _pool_pf_ports(app):
++    """Port IDs of the PFs which dom0 features name as pool PFs."""
++    return [
++        name[len(VFS_FEATURE_PREFIX) :]
++        for name in app.domains[0].features
++        if name.startswith(VFS_FEATURE_PREFIX)
++    ]
++
++
++def _device_type(port_id, name):
++    """Return ``<vendor>:<device>`` of a PCI device from sysfs, with the
++    device ID read from the file ``name``."""
++    path = _sysfs_device(port_id) or ""
++    return "{}:{}".format(
++        _read_id(os.path.join(path, "vendor")),
++        _read_id(os.path.join(path, name)),
++    )
++
++
++def _read_int(path):
++    try:
++        return int(_read_sysfs(path))
++    except (TypeError, ValueError):
++        return None
++
++
++def _port_sbdf(port_id):
++    """Return the SBDF of a PCI port, also of one which does not exist yet,
++    or None."""
++    try:
++        return qubes.utils.path_to_sbdf(port_id)
++    except ValueError:
++        return None
++
++
++def _is_vf(sbdf):
++    return os.path.lexists(
++        os.path.join(
++            qubes.utils.SYSFS_BASE, "bus", "pci", "devices", sbdf, "physfn"
++        )
++    )
++
++
++def _vf_sbdfs(pf_path):
++    """SBDFs of the PF's virtual functions: those which exist, and every one
++    which the PF can create.
++
++    The second set is computed as the kernel computes VF addresses
++    (``pci_iov_virtfn_bus()``, ``pci_iov_virtfn_devfn()``), from
++    ``sriov_offset``, ``sriov_stride`` and ``sriov_totalvfs``. While a PF has
++    no VFs, those files show the values for zero VFs, so a device whose
++    offset changes with the number of VFs creates VFs elsewhere; the record
++    covers those once they exist.
++    """
++    sbdfs = {
++        os.path.basename(os.readlink(os.path.join(pf_path, name)))
++        for name in os.listdir(pf_path)
++        if name.startswith("virtfn")
++    }
++    pf_sbdf = _SBDF.match(os.path.basename(os.path.realpath(pf_path)))
++    total, offset, stride = (
++        _read_int(os.path.join(pf_path, name))
++        for name in ("sriov_totalvfs", "sriov_offset", "sriov_stride")
++    )
++    if pf_sbdf is None or None in (total, offset, stride):
++        return sbdfs
++    bus = int(pf_sbdf["bus"], 16)
++    devfn = int(pf_sbdf["device"], 16) << 3 | int(pf_sbdf["function"])
++    for index in range(total):
++        routing_id = devfn + offset + stride * index
++        sbdfs.add(
++            "{}:{:02x}:{:02x}.{:x}".format(
++                pf_sbdf["segment"],
++                bus + (routing_id >> 8),
++                (routing_id & 0xFF) >> 3,
++                routing_id & 7,
+             )
++        )
++    return sbdfs
++
++
++def _listed_pfs(app, vendor, device):
++    """Yield the PFs which dom0 features list and which serve the selector.
++
++    :return: port ID, sysfs path, profile and number of VFs of each PF
++    :raises qubes.exc.QubesException: when such a PF has no explicit,
++        valid profile
++    """
++    for name, value in list(app.domains[0].features.items()):
++        if not name.startswith(VFS_FEATURE_PREFIX):
+             continue
+-        return dev
++        pf_port = name[len(VFS_FEATURE_PREFIX) :]
++        pf_path = _sysfs_device(pf_port)
++        if (
++            pf_path is None
++            or _read_id(os.path.join(pf_path, "vendor")) != vendor
++        ):
++            continue
++        if _read_id(os.path.join(pf_path, "sriov_vf_device")) != device:
++            continue
++        config = _PF_CONFIG.match(value)
++        if not config:
++            raise qubes.exc.QubesException(
++                "Invalid dom0 feature {} value {!r}, expected xe:<N> or "
++                "generic:<N>".format(name, value)
++            )
++        yield pf_port, pf_path, config.group(1), int(config.group(2))
++
++
++def _kernel_release():
++    return os.uname().release
++
++
++def _driver(path):
++    """Return the name of the driver bound to a PCI device, or None."""
++    link = os.path.join(path, "driver")
++    return os.path.basename(os.readlink(link)) if os.path.islink(link) else None
++
++
++def _generic_refusal(pf_path):
++    """Return why the ``generic`` profile refuses the PF, or None.
++
++    The PF's own driver in dom0 creates the VFs. pciback cannot, and Qubes
++    binds every network controller to it at boot.
++    """
++    driver = _driver(pf_path)
++    if driver in (None, "pciback"):
++        return "it is bound to {}, not to its own driver".format(
++            driver or "no driver"
++        )
++    return None
++
++
++def _xe_refusal(pf_path):
++    """Return why the ``xe`` profile refuses the PF, or None."""
++    release = _kernel_release()
++    version = re.match(r"(\d+)\.(\d+)", release)
++    parent = os.path.basename(os.path.dirname(os.path.realpath(pf_path)))
++    driver = _driver(pf_path)
++    admin = os.path.join(pf_path, "sriov_admin")
++    if not version or tuple(map(int, version.groups())) < XE_MIN_KERNEL:
++        return "dom0 runs Linux {}, the xe profile needs 7.0 or later".format(
++            release
++        )
++    if not parent.startswith("pci"):
++        return "the xe profile takes only PFs on a PCI root bus"
++    if driver != "xe":
++        return "its driver is {}, the xe profile needs xe".format(driver)
++    if not os.path.isdir(admin):
++        return "it has no sriov_admin directory"
++    if os.path.exists(os.path.join(admin, ".bulk_profile", "vram_quota")):
++        return "it has local memory (vram_quota)"
+     return None
+ 
+ 
++def _count_refusal(pf_path, count):
++    """Return why the PF cannot have ``count`` VFs, or None.
++
++    The kernel refuses more VFs than ``sriov_totalvfs`` with ``ERANGE``, and
++    a PF without that file has no SR-IOV capability.
++    """
++    total = _read_int(os.path.join(pf_path, "sriov_totalvfs")) or 0
++    if count > total:
++        return "it can have at most {} VFs, and the feature asks for {}".format(
++            total, count
++        )
++    return None
++
++
++def _check_pf(app, pf_port, pf_path, profile, count):
++    """Refuse a PF which its profile does not take, a VF count which the PF
++    cannot have, or setting it up while a running qube holds a PCI device
++    which disappeared. Nothing is written before these checks, so a refusal
++    fails only this setup and leaves the pool enabled.
++
++    Xen gives a VF created again at the same address to dom0, while the
++    guest which used the old one may still map its BARs.
++    """
++    refusal = _xe_refusal if profile == "xe" else _generic_refusal
++    reason = refusal(pf_path) or _count_refusal(pf_path, count)
++    if reason is None:
++        vanished = _vanished_holders(app)
++        if not vanished:
++            return
++        reason = "these qubes still hold PCI devices which disappeared: {}"
++        reason = reason.format(", ".join(vanished))
++    raise qubes.exc.QubesException(
++        "Not creating SR-IOV virtual functions on {}: {}".format(
++            pf_port, reason
++        )
++    )
++
++
++def _check_settings(vm):
++    """Refuse settings which do not work with a pool VF.
++
++    Default values are fine: they become ``hvm`` and 0 once a PCI device is
++    assigned. A disposable copies explicit values from its template.
++    """
++    if not vm.property_is_default("virt_mode") and vm.virt_mode != "hvm":
++        raise qubes.exc.QubesException(
++            "Qube {} needs virt_mode hvm for an SR-IOV virtual "
++            "function".format(vm.name)
++        )
++    if not vm.property_is_default("maxmem") and vm.maxmem != 0:
++        raise qubes.exc.QubesException(
++            "Qube {} needs maxmem 0 (no memory balancing) for an SR-IOV "
++            "virtual function".format(vm.name)
++        )
++
++
++def _may_reuse(vm):
++    """Check if the qube may get back the VF that it used last: only a
++    persistent qube, and only while its UUID is unique."""
++    return (
++        vm.klass in OWN_VF_CLASSES
++        and sum(1 for qube in vm.app.domains if qube.uuid == vm.uuid) == 1
++    )
++
++
++def _positive(value):
++    try:
++        return int(value) > 0
++    except (TypeError, ValueError):
++        return False
++
++
++def _is_count(value):
++    return (
++        isinstance(value, int)
++        and not isinstance(value, bool)
++        and 1 <= value <= 999
++    )
++
++
++def _valid_pf_entry(entry):
++    return (
++        isinstance(entry, dict)
++        and set(entry) == {"count", "profile", "state", "vf_id"}
++        and _is_count(entry["count"])
++        and entry["profile"] in ("xe", "generic")
++        and entry["state"] in ("creating", "ready")
++        and isinstance(entry["vf_id"], str)
++        and _VF_ID.match(entry["vf_id"]) is not None
++    )
++
++
++def _valid_vf_entry(entry, pfs):
++    if not (
++        isinstance(entry, dict)
++        and set(entry)
++        == {"sbdf", "pf", "state", "holder", "reuse", "unstarted"}
++        and isinstance(entry["sbdf"], str)
++        and isinstance(entry["pf"], str)
++        and entry["pf"] in pfs
++        and entry["state"] in ("fresh", "used")
++        and (entry["holder"] is None or isinstance(entry["holder"], str))
++        and isinstance(entry["reuse"], bool)
++        and isinstance(entry["unstarted"], bool)
++    ):
++        return False
++    if entry["state"] == "fresh":
++        return entry["holder"] is None and not (
++            entry["reuse"] or entry["unstarted"]
++        )
++    if entry["reuse"] and entry["unstarted"]:
++        return False
++    return entry["holder"] is not None or not (
++        entry["reuse"] or entry["unstarted"]
++    )
++
++
++def _valid_record(saved):
++    """Check every field and type of a record read from
++    :py:data:`STATE_FILE`."""
++    return (
++        isinstance(saved, dict)
++        and set(saved) == {"boot_id", "pfs", "vfs"}
++        and isinstance(saved["boot_id"], str)
++        and isinstance(saved["pfs"], dict)
++        and isinstance(saved["vfs"], dict)
++        and all(_valid_pf_entry(entry) for entry in saved["pfs"].values())
++        and all(
++            _valid_vf_entry(entry, saved["pfs"])
++            for entry in saved["vfs"].values()
++        )
++    )
++
++
++def _libvirt_lists(app, dev):
++    try:
++        app.vmm.libvirt_conn.nodeDeviceLookupByName(dev.libvirt_name)
++    except libvirt.libvirtError as err:
++        if err.get_error_code() == libvirt.VIR_ERR_NO_NODE_DEVICE:
++            return False
++        raise
++    return True
++
++
++async def _wait_for_libvirt(app, devices):
++    """Wait until libvirt lists every device as a node device.
++
++    libvirt learns about a new device in its udev thread, after the write to
++    ``sriov_numvfs`` has returned.
++    """
++    pending = list(devices)
++    for _ in range(LIBVIRT_WAIT_STEPS):
++        pending = [dev for dev in pending if not _libvirt_lists(app, dev)]
++        if not pending:
++            return
++        await asyncio.sleep(LIBVIRT_WAIT_STEP)
++    raise qubes.exc.QubesException(
++        "libvirt does not list the new SR-IOV virtual functions {}".format(
++            ", ".join(dev.port_id for dev in pending)
++        )
++    )
++
++
++async def _wait_for_stale_node_devices(app):
++    """Wait until libvirt lists no PCI device which dom0 no longer has."""
++    for _ in range(LIBVIRT_WAIT_STEPS):
++        stale = _stale_node_devices(app)
++        if not stale:
++            return
++        await asyncio.sleep(LIBVIRT_WAIT_STEP)
++    raise qubes.exc.QubesException(
++        "libvirt still lists removed PCI devices {}".format(", ".join(stale))
++    )
++
++
++async def _write_sysfs_async(path, value):
++    await asyncio.get_running_loop().run_in_executor(
++        None, _write_sysfs, path, value
++    )
++
++
++class VFManager:
++    """Set up PFs and keep the record of the pool.
++
++    The record lists the PFs which qubesd set up in this boot, with the type
++    of their VFs, and every VF which it created, with its state: ``fresh``
++    until it is leased, ``used`` from then on, with the UUID of its holder,
++    whether that holder may get it back, and whether it is the lease of a
++    disposable which has not started yet. :py:data:`MARKER_FILE` holds the
++    boot ID and is written before the first VF of a boot is created. When the
++    two files or sysfs do not agree, the pool is disabled until the next
++    cold boot.
++
++    :ivar str disabled: why the pool is disabled, or None
++    """
++
++    def __init__(self):
++        self.disabled = None
++        self._locks = {}
++        self._creating = set()
++        self._record = None
++
++    @property
++    def record(self):
++        """The record, read from disk at the first use. Change it only with
++        :py:meth:`update`."""
++        if self._record is None:
++            self._record = self._load()
++        return self._record
++
++    def disable(self, reason):
++        """Disable the pool until the next cold boot, keeping the first
++        reason."""
++        if self.disabled is None:
++            self.disabled = reason
++
++    def _read(self, path):
++        """Return a file's text, or None if it does not exist. A file which
++        exists but cannot be read disables the pool."""
++        try:
++            with open(path, encoding="ascii") as state_file:
++                return state_file.read()
++        except FileNotFoundError:
++            return None
++        except (OSError, ValueError) as err:
++            self.disable("cannot read {}: {}".format(path, err))
++            return None
++
++    def _load(self):
++        boot_id = _read_sysfs(BOOT_ID_FILE)
++        empty = {"boot_id": boot_id, "pfs": {}, "vfs": {}}
++        marker = self._read(MARKER_FILE)
++        text = self._read(STATE_FILE)
++        if marker is None and text is None:
++            return empty
++        if marker is None or text is None:
++            self.disable("the record and the boot marker do not agree")
++            return empty
++        try:
++            saved = json.loads(text)
++        except ValueError:
++            saved = None
++        if not _valid_record(saved):
++            self.disable("the record is damaged")
++            return empty
++        if boot_id is None or {marker.strip(), saved["boot_id"]} != {boot_id}:
++            self.disable("the record is from another boot")
++            return empty
++        return saved
++
++    def audit(self):
++        """Disable the pool when the boot ID cannot be read, when a PF's
++        setup did not finish, or when a PF has another number of VFs than
++        the record says. Every check of the pool runs this first."""
++        record = self.record
++        if record["boot_id"] is None:
++            self.disable("cannot read the boot ID")
++        for pf_port, pf_entry in record["pfs"].items():
++            if pf_port in self._creating:
++                continue
++            path = _sysfs_device(pf_port)
++            numvfs = path and _read_sysfs(os.path.join(path, "sriov_numvfs"))
++            if pf_entry["state"] != "ready":
++                self.disable("the setup of {} did not finish".format(pf_port))
++            elif numvfs != str(pf_entry["count"]):
++                self.disable(
++                    "{} has {} VFs, the record says {}".format(
++                        pf_port, numvfs, pf_entry["count"]
++                    )
++                )
++
++    def check(self):
++        """Raise while the pool is disabled, after :py:meth:`audit`."""
++        self.audit()
++        if self.disabled is not None:
++            raise qubes.exc.QubesException(
++                "The SR-IOV pool is disabled until dom0 is cold-booted: "
++                "{}".format(self.disabled)
++            )
++
++    def update(self, change):
++        """Apply ``change`` to a copy of the record, write the copy
++        atomically, and only then use it.
++
++        A failed write disables the pool and leaves the record in memory as
++        it was. The record file is then removed, so that the boot marker
++        without a record keeps the pool disabled after a qubesd restart.
++        """
++        record = copy.deepcopy(self.record)
++        change(record)
++        try:
++            with qubes.utils.replace_file(STATE_FILE, permissions=0o644) as tmp:
++                tmp.write(json.dumps(record, sort_keys=True).encode("ascii"))
++        except Exception as err:
++            self.disable("cannot write the record: {}".format(err))
++            with contextlib.suppress(OSError):
++                os.unlink(STATE_FILE)
++            raise
++        self._record = record
++
++    def is_pool_port(self, app, port_id):
++        """Check if the port is a device of the pool: a VF in the record, a
++        listed PF or a PF in the record, an existing or possible VF of such
++        a PF, or, while the pool is disabled and the record may be lost, any
++        VF. A pool PF must stay on its own driver in dom0, so no qube may
++        have it either."""
++        sbdf = _port_sbdf(port_id)
++        if sbdf is None:
++            return False
++        self.audit()
++        pfs = set(self.record["pfs"]).union(_pool_pf_ports(app))
++        if sbdf in {vf["sbdf"] for vf in self.record["vfs"].values()}:
++            return True
++        if sbdf in map(_port_sbdf, pfs):
++            return True
++        if self.disabled is not None and _is_vf(sbdf):
++            return True
++        return any(
++            sbdf in _vf_sbdfs(path)
++            for path in map(_sysfs_device, pfs)
++            if path is not None and os.path.isdir(path)
++        )
++
++    def could_hold_pool_vf(self, app, port_id, device_id):
++        """Check if an assignment or attachment could give a pool VF.
++
++        An assignment by device ID with port ``*`` could, if its device ID is
++        ``*``, the VF type of a PF in the record or of a listed PF, the type
++        of such a PF itself, or if the pool is disabled.
++        """
++        if port_id != "*":
++            return self.is_pool_port(app, port_id)
++        self.audit()
++        types = {pf["vf_id"] for pf in self.record["pfs"].values()}
++        if self.disabled is not None:
++            return True
++        listed = _pool_pf_ports(app)
++        types.update(_device_type(pf, "sriov_vf_device") for pf in listed)
++        types.update(
++            _device_type(pf, "device")
++            for pf in set(self.record["pfs"]).union(listed)
++        )
++        ids = [part.lower() for part in device_id.split(":")[:2]]
++        ids = [part[2:] if part.startswith("0x") else part for part in ids]
++        return "*" in ids or ":".join(ids) in types
++
++    def take(self, vm, vendor, device):
++        """Choose the qube's own used VF if it may have it back, or else a
++        fresh VF.
++
++        :return: the VF, or None
++        :rtype: qubes.device_protocol.DeviceInfo | None
++        """
++        backend = vm.app.domains[0]
++        vfs = self.record["vfs"]
++        may_reuse = _may_reuse(vm)
++        own, fresh = [], []
++        for port_id in find_virtual_functions(vendor, device):
++            entry = vfs.get(port_id)
++            if entry is None:
++                continue
++            if is_in_use(vm.app, port_id, vendor, device):
++                continue
++            if entry["state"] == "fresh":
++                fresh.append(port_id)
++            elif (
++                may_reuse and entry["reuse"] and entry["holder"] == str(vm.uuid)
++            ):
++                own.append(port_id)
++        for port_id in own + fresh:
++            dev = backend.devices["pci"][port_id]
++            if isinstance(dev, qubes.device_protocol.UnknownDevice):
++                vm.log.warning(
++                    "Skipping %s: no information about the device", port_id
++                )
++                continue
++            return dev
++        return None
++
++    def kept_lease_problem(self, vm, assignment):
++        """Return why the qube may not keep this lease, or None.
++
++        A qube keeps a lease only under the rules for leasing that VF to it
++        again: an AppVM or StandaloneVM with a unique UUID keeps the VF that
++        the record lets it have back, and a disposable keeps the lease made
++        when it was created, until its first start. The VF must also be of
++        the type that the qube's ``sriov-pool`` feature asks for.
++        """
++        if assignment.mode != qubes.device_protocol.AssignmentMode.REQUIRED:
++            return "it is not required"
++        if set(assignment.options) != {FEATURE}:
++            return "it has other options than a lease"
++        entry = self.record["vfs"].get(assignment.port_id)
++        if entry is None or entry["holder"] != str(vm.uuid):
++            return "the record does not give that VF to this qube"
++        if sum(1 for qube in vm.app.domains if qube.uuid == vm.uuid) != 1:
++            return "another qube has the same UUID"
++        if (entry["unstarted"] and vm.klass == "DispVM") or (
++            entry["reuse"] and vm.klass in OWN_VF_CLASSES
++        ):
++            return self._type_problem(vm, entry)
++        return (
++            "only an AppVM or StandaloneVM gets its VF back, and a disposable "
++            "keeps only the VF leased when it was created, until it starts"
++        )
++
++    def _type_problem(self, vm, entry):
++        """Return why the VF is not of the type that the qube asks for, or
++        None. A qube without the feature gives its lease back when it
++        starts."""
++        selector = vm.features.get(FEATURE, None)
++        vf_id = self.record["pfs"][entry["pf"]]["vf_id"]
++        if not selector or _selector_type(selector) == vf_id:
++            return None
++        return "its VF is of type {}, and the qube now asks for {}".format(
++            vf_id, selector
++        )
++
++    def record_lease(self, vm, port_id, unstarted):
++        """Record the VF as used by the qube, before it is assigned."""
++
++        def change(record):
++            record["vfs"][port_id].update(
++                state="used",
++                holder=str(vm.uuid),
++                reuse=_may_reuse(vm),
++                unstarted=unstarted,
++            )
++
++        self.update(change)
++
++    def mark_started(self, port_ids):
++        """Use up the leases which disposables got when they were created."""
++        started = [
++            port_id
++            for port_id in port_ids
++            if self.record["vfs"][port_id]["unstarted"]
++        ]
++        if not started:
++            return
++
++        def change(record):
++            for port_id in started:
++                record["vfs"][port_id]["unstarted"] = False
++
++        self.update(change)
++
++    def forget_holder(self, holder):
++        """Give the VFs of a removed qube to no one."""
++        held = [
++            port_id
++            for port_id, entry in self.record["vfs"].items()
++            if entry["holder"] == holder
++        ]
++        if not held:
++            return
++
++        def change(record):
++            for port_id in held:
++                record["vfs"][port_id].update(
++                    holder=None, reuse=False, unstarted=False
++                )
++
++        self.update(change)
++
++    async def set_up_pf(self, app, vendor, device):
++        """Create the VFs of the first listed PF which serves the selector
++        and which qubesd has not set up in this boot.
++
++        PFs with VFs which qubesd did not create are left alone, and VFs are
++        never created a second time in one boot.
++        """
++        for pf_port, pf_path, profile, count in _listed_pfs(
++            app, vendor, device
++        ):
++            async with self._locks.setdefault(pf_port, asyncio.Lock()):
++                if _read_sysfs(os.path.join(pf_path, "sriov_numvfs")) != "0":
++                    continue
++                _check_pf(app, pf_port, pf_path, profile, count)
++                await _wait_for_stale_node_devices(app)
++                self._creating.add(pf_port)
++                try:
++                    await self._create(
++                        app,
++                        pf_port,
++                        pf_path,
++                        {
++                            "count": count,
++                            "profile": profile,
++                            "state": "creating",
++                            "vf_id": "{}:{}".format(vendor, device),
++                        },
++                    )
++                finally:
++                    self._creating.discard(pf_port)
++                return
++
++    async def _create(self, app, pf_port, pf_path, pf_entry):
++        if not os.path.exists(MARKER_FILE):
++            with qubes.utils.replace_file(
++                MARKER_FILE, permissions=0o644
++            ) as tmp:
++                tmp.write(self.record["boot_id"].encode("ascii"))
++
++        def creating(record):
++            record["pfs"][pf_port] = pf_entry
++
++        self.update(creating)
++        # No dom0 driver may bind the new VFs.
++        await _write_sysfs_async(
++            os.path.join(pf_path, "sriov_drivers_autoprobe"), "0"
++        )
++        await _write_sysfs_async(
++            os.path.join(pf_path, "sriov_numvfs"), str(pf_entry["count"])
++        )
++        # The PCI extension caches ports which did not exist before.
++        qubes.ext.pci._cache_get.cache_clear()  # pylint: disable=protected-access
++        backend = app.domains[0]
++        devices = [
++            backend.devices["pci"][port_id] for port_id in _pf_vf_ports(pf_path)
++        ]
++        await _wait_for_libvirt(app, devices)
++        for dev in devices:
++            qubes.ext.pci.PCIDeviceExtension.bind_pci_to_pciback(app, dev)
++
++        def ready(record):
++            record["pfs"][pf_port]["state"] = "ready"
++            for dev in devices:
++                record["vfs"][dev.port_id] = {
++                    "sbdf": qubes.utils.path_to_sbdf(dev.port_id),
++                    "pf": pf_port,
++                    "state": "fresh",
++                    "holder": None,
++                    "reuse": False,
++                    "unstarted": False,
++                }
++
++        self.update(ready)
++
++
+ class SRIOVPoolExtension(qubes.ext.Extension):
+-    """Assign a free SR-IOV virtual function to new disposables."""
++    """Lease SR-IOV virtual functions to qubes, and refuse every other way
++    of giving them a VF of the pool."""
+ 
+-    @qubes.ext.handler("domain-dispvm-created")
+-    async def on_domain_dispvm_created(self, vm, event, **kwargs):
+-        """Assign a virtual function to a new disposable, if its template has
+-        the ``sriov-pool`` feature.
++    def __init__(self):
++        super().__init__()
++        self.manager = VFManager()
++
++    @qubes.ext.handler(
++        "admin-permission:admin.vm.device.pci.Assign",
++        "admin-permission:admin.vm.device.pci.Attach",
++        "admin-permission:admin.vm.device.pci.Set.assignment",
++    )
++    def on_admin_device_permission(
++        self, vm, event, device, options=None, **kwargs
++    ):
++        """Refuse an Admin API call which would assign or attach a pool VF,
++        or which sets the ``sriov-pool`` option: only qubesd makes leases.
+ 
+-        :raises qubes.exc.QubesException: when there is no free virtual
+-            function, or the feature value is invalid
++        The Admin API fires this before it changes anything. Backup restore
++        assigns devices through it, and goes on when one is refused.
+         """
+         # pylint: disable=unused-argument
++        if options and FEATURE in options:
++            raise qubes.exc.PermissionDenied(
++                "Only qubesd sets the {} option of a device".format(FEATURE)
++            )
++        if self.manager.could_hold_pool_vf(
++            vm.app, device.port_id, device.device_id
++        ):
++            raise qubes.exc.PermissionDenied(
++                "{} is or may match a device of the SR-IOV pool; only the "
++                "sriov-pool feature gives a pool VF to a qube".format(device)
++            )
++
++    @qubes.ext.handler("admin-permission:admin.vm.device.pci.Assigned")
++    def on_admin_device_assigned(self, vm, event, **kwargs):
++        """Hide leases from Admin API clients.
++
++        A lease belongs to qubesd. ``qvm-clone`` copies every assignment
++        that this call lists through ``Assign``, which refuses a lease, and
++        the qube settings would offer a lease as a device to keep.
++        """
++        # pylint: disable=unused-argument
++        yield lambda assignment: not is_lease(assignment)
++
++    @qubes.ext.handler("device-pre-attach:pci", vm=qubes.vm.qubesvm.QubesVM)
++    def on_device_pre_attach(self, vm, event, device, **kwargs):
++        """Refuse to attach a pool VF.
++
++        Registered on ``QubesVM``: for a pre-event, the dispatcher calls the
++        handlers of a qube's classes in method resolution order, and
++        ``QubesVM`` comes before ``LocalVM``, where ``PCIDeviceExtension``
++        attaches the device in this same event. Raising here stops the
++        dispatch before that.
++        """
++        # pylint: disable=unused-argument
++        if self.manager.is_pool_port(vm.app, device.port_id):
++            raise qubes.exc.QubesException(
++                "{} is a device of the SR-IOV pool; only the sriov-pool "
++                "feature gives a pool VF to a qube".format(device.port_id)
++            )
++
++    @qubes.ext.handler("domain-pre-start", vm=qubes.vm.qubesvm.QubesVM)
++    def on_domain_pre_start_check(self, vm, event, **kwargs):
++        """Refuse to start a qube which would get a pool VF by any other way
++        than a lease that it may keep.
++
++        Registered on ``QubesVM``, so that it runs before
++        ``PCIDeviceExtension`` binds the assigned devices in its handler on
++        ``LocalVM``. A refused lease is released by the ``domain-start-failed``
++        handler, so that the next start leases a VF under the rules.
++        """
++        # pylint: disable=unused-argument
++        leases = []
++        for assignment in vm.devices["pci"].get_assigned_devices():
++            if is_lease(assignment):
++                leases.append(assignment)
++            elif self.manager.could_hold_pool_vf(
++                vm.app, assignment.port_id, assignment.device_id
++            ):
++                raise qubes.exc.QubesException(
++                    "Qube {} has an assignment which is or may match a "
++                    "device of the SR-IOV pool ({}); only the sriov-pool "
++                    "feature gives a pool VF to a qube".format(
++                        vm.name, assignment
++                    )
++                )
++        if not leases:
++            return
++        for assignment in leases:
++            problem = self.manager.kept_lease_problem(vm, assignment)
++            if problem is not None:
++                raise qubes.exc.QubesException(
++                    "Qube {} may not keep its lease of SR-IOV virtual "
++                    "function {}: {}. The lease is released; start the qube "
++                    "again".format(vm.name, assignment.port_id, problem)
++                )
++        self.manager.check()
++        self.manager.mark_started([a.port_id for a in leases])
++
++    @qubes.ext.handler("domain-feature-pre-set:preload-dispvm-max")
++    def on_preload_pre_set(self, vm, event, feature, value, **kwargs):
++        """Refuse to preload disposables of a pool template."""
++        # pylint: disable=unused-argument
++        if not _positive(value):
++            return
++        if vm.features.get(FEATURE, None) or (
++            vm.qid == 0
++            and getattr(vm.app, "default_dispvm", None) is not None
++            and vm.app.default_dispvm.features.get(FEATURE, None)
++        ):
++            raise qubes.exc.QubesException(
++                "Disposables of a qube with the sriov-pool feature cannot be "
++                "preloaded"
++            )
++
++    @qubes.ext.handler("domain-feature-pre-set:sriov-pool")
++    def on_pool_pre_set(self, vm, event, feature, value, **kwargs):
++        """Refuse the pool feature on a template whose disposables are
++        preloaded."""
++        # pylint: disable=unused-argument
++        global_max = vm.app.domains[0].features.get("preload-dispvm-max", None)
++        if value and (
++            _positive(vm.features.get("preload-dispvm-max", None))
++            or (
++                vm == getattr(vm.app, "default_dispvm", None)
++                and _positive(global_max)
++            )
++        ):
++            raise qubes.exc.QubesException(
++                "Qube {} preloads disposables, so it cannot have the "
++                "sriov-pool feature".format(vm.name)
++            )
++
++    @qubes.ext.handler("property-pre-set:default_dispvm", system=True)
++    def on_default_dispvm_pre_set(self, app, event, name, newvalue, **kwargs):
++        """Refuse to make a pool template the default disposable template
++        while dom0 preloads disposables of the default one."""
++        # pylint: disable=unused-argument
++        if (
++            newvalue is not None
++            and newvalue.features.get(FEATURE, None)
++            and _positive(app.domains[0].features.get("preload-dispvm-max"))
++        ):
++            raise qubes.exc.QubesException(
++                "Qube {} has the sriov-pool feature, and dom0 preloads "
++                "disposables of the default disposable template".format(
++                    newvalue.name
++                )
++            )
++
++    @qubes.ext.handler("domain-dispvm-created")
++    async def on_domain_dispvm_created(self, vm, event, preload=False, **kw):
++        """Lease a virtual function to a new unnamed disposable of a pool
++        template. If this raises, ``gen_disposable()`` removes the half
++        created disposable."""
++        # pylint: disable=unused-argument
+         selector = vm.template.features.get(FEATURE, None)
+         if not selector:
+             return
+-        vendor, device = parse_selector(selector)
++        if preload:
++            raise qubes.exc.QubesException(
++                "Disposables of {} cannot be preloaded: it has the "
++                "sriov-pool feature".format(vm.template.name)
++            )
++        await self._lease(vm, selector, unstarted=True)
+ 
+-        # There must be no await between choosing the device and assign()
+-        # adding the assignment. Then disposables which are created at the
+-        # same time cannot get the same device.
+-        dev = pick_free_virtual_function(vm, vendor, device)
+-        if dev is None:
++    @qubes.ext.handler("domain-pre-start")
++    async def on_domain_pre_start(self, vm, event, **kwargs):
++        """Lease a virtual function to a qube with the ``sriov-pool`` feature,
++        unless it keeps a lease, which :py:meth:`on_domain_pre_start_check`
++        allowed already. A kept lease gets the same settings check as a new
++        one.
++
++        :raises qubes.exc.QubesException: when there is no usable virtual
++            function, or the qube's settings do not allow one
++        """
++        # pylint: disable=unused-argument
++        selector = vm.features.get(FEATURE, None)
++        if not selector or getattr(vm, "template_for_dispvms", False):
++            if await self._release(vm):
++                vm.app.save()
++            return
++        if getattr(vm, "is_preload", False):
+             raise qubes.exc.QubesException(
+-                "No free SR-IOV virtual function {}:{} for a disposable "
+-                "based on {}".format(vendor, device, vm.template.name)
++                "Qube {} is a preloaded disposable, which cannot get an "
++                "SR-IOV virtual function".format(vm.name)
++            )
++        assigned = list(vm.devices["pci"].get_assigned_devices())
++        if any(is_lease(a) for a in assigned):
++            _check_settings(vm)
++            return
++        vendor, device = parse_selector(selector)
++        if any(_has_type(a, vendor, device) for a in assigned):
++            return
++        await self._lease(vm, selector)
++
++    @qubes.ext.handler("domain-shutdown", "domain-start-failed")
++    async def on_domain_stopped(self, vm, event, **kwargs):
++        """Release the leases of a qube which stopped or failed to start. The
++        VFs stay used."""
++        # pylint: disable=unused-argument
++        if await self._release(vm):
++            vm.app.save()
++
++    @qubes.ext.handler("domain-delete", system=True)
++    def on_domain_delete(self, app, event, vm, **kwargs):
++        """Give the VFs of a removed qube to no one. If the record cannot be
++        written, the pool is disabled, and the qube is removed anyway."""
++        # pylint: disable=unused-argument
++        try:
++            self.manager.forget_holder(str(vm.uuid))
++        except OSError:
++            vm.log.exception(
++                "Cannot record the removal in the SR-IOV pool; it is disabled"
+             )
++
++    @qubes.ext.handler("qubesd-start", system=True)
++    async def on_qubesd_start(self, app, event, **kwargs):
++        """Check the record and its PFs, check the record against running
++        qubes, and release the leases which halted qubes may not keep.
++        qubesd fires this once, before it accepts Admin API calls."""
++        # pylint: disable=unused-argument
++        if app.vmm.offline_mode:
++            return
++        self.manager.audit()
++        vfs = self.manager.record["vfs"]
++        by_sbdf = {entry["sbdf"]: port_id for port_id, entry in vfs.items()}
++        released = False
++        for vm in list(app.domains):
++            if vm.qid == 0:
++                continue
++            if vm.is_running():
++                ports = {
++                    a.port_id
++                    for a in vm.devices["pci"].get_assigned_devices()
++                    if is_lease(a)
++                }
++                ports.update(
++                    by_sbdf[_name_to_sbdf(name)]
++                    for name in _attached_names(vm)
++                    if _name_to_sbdf(name) in by_sbdf
++                )
++                for port_id in sorted(ports):
++                    entry = vfs.get(port_id)
++                    if entry is None or entry["holder"] != str(vm.uuid):
++                        self.manager.disable(
++                            "running qube {} holds {}, which the record does "
++                            "not give to it".format(vm.name, port_id)
++                        )
++                continue
++            async with vm.startup_lock:
++                released = await self._release(vm, keep_valid=True) or released
++        if released:
++            app.save()
++
++    async def _lease(self, vm, selector, unstarted=False):
++        """Choose a VF, record it as used, then assign it as a lease. Undo
++        the lease on any error or cancellation; the VF stays used."""
++        vendor, device = parse_selector(selector)
++        self.manager.check()
++        _check_settings(vm)
++        dev = self.manager.take(vm, vendor, device)
++        if dev is None:
++            await self.manager.set_up_pf(vm.app, vendor, device)
++            self.manager.check()
++            dev = self.manager.take(vm, vendor, device)
++        if dev is None:
++            raise self._no_usable_vf(vm, vendor, device)
++        # Recording the VF as used, with no await since take() chose it, is
++        # what keeps a start running at the same time from choosing it too.
++        self.manager.record_lease(vm, dev.port_id, unstarted)
++        assignment = qubes.device_protocol.DeviceAssignment(
++            dev, mode="required", options={FEATURE: selector}
++        )
+         vm.log.info("Assigning SR-IOV virtual function %s", dev.port_id)
+-        await vm.devices["pci"].assign(
+-            qubes.device_protocol.DeviceAssignment(dev, mode="required")
++        pci = vm.devices["pci"]
++        try:
++            await pci.assign(assignment)
++            vm.app.save()
++            # The PCI extension binds assigned devices to pciback in a
++            # synchronous domain-pre-start handler, which has run already.
++            qubes.ext.pci.PCIDeviceExtension.bind_pci_to_pciback(vm.app, dev)
++        except BaseException:
++            if assignment in pci.get_assigned_devices():
++                await pci.unassign(assignment)
++                vm.app.save()
++            raise
++
++    async def _release(self, vm, keep_valid=False):
++        """Release the qube's leases, unless it still runs; with
++        ``keep_valid``, only those that it may not keep.
++
++        ``domain-start-failed`` can come while the domain still exists,
++        before :py:meth:`qubes.vm.qubesvm.QubesVM.start` kills it. The
++        ``domain-shutdown`` event which follows then releases the lease.
++
++        :return: True when a lease was removed, so qubes.xml needs saving
++        """
++        if vm.is_running():
++            return False
++        pci = vm.devices["pci"]
++        leases = [
++            a
++            for a in pci.get_assigned_devices()
++            if is_lease(a)
++            and not (
++                keep_valid and self.manager.kept_lease_problem(vm, a) is None
++            )
++        ]
++        for assignment in leases:
++            vm.log.info(
++                "Releasing SR-IOV virtual function %s", assignment.port_id
++            )
++            await pci.unassign(assignment)
++        return bool(leases)
++
++    def _no_usable_vf(self, vm, vendor, device):
++        """Build the error for an empty pool, with the counts that matter."""
++        holders = set()
++        used = unknown = 0
++        vfs = self.manager.record["vfs"]
++        for port_id in find_virtual_functions(vendor, device):
++            holder = is_in_use(vm.app, port_id, vendor, device)
++            if holder is not None:
++                holders.add(holder.name)
++            elif port_id not in vfs:
++                unknown += 1
++            elif vfs[port_id]["state"] == "used":
++                used += 1
++        return qubes.exc.QubesException(
++            "No usable SR-IOV virtual function {}:{} for qube {}; held by: "
++            "{}; used, dirty until dom0 cold boot: {}; unknown history: "
++            "{}".format(
++                vendor,
++                device,
++                vm.name,
++                ", ".join(sorted(holders)) or "none",
++                used,
++                unknown,
++            )
+         )
+diff --git a/qubes/tests/ext_sriov.py b/qubes/tests/ext_sriov.py
+index 20e58430..c27ce004 100644
+--- a/qubes/tests/ext_sriov.py
++++ b/qubes/tests/ext_sriov.py
+@@ -18,20 +18,35 @@
+ # License along with this library; if not, see <https://www.gnu.org/licenses/>.
+ 
+ import asyncio
++import copy
++import errno
++import json
+ import os
++import shutil
+ import tempfile
++import threading
++import types
++import uuid
+ from unittest import mock
+ 
++import libvirt
++
++import qubes
++import qubes.api.admin
+ import qubes.device_protocol
+ import qubes.exc
++import qubes.ext.pci
+ import qubes.ext.sriov
+ import qubes.tests
++import qubes.utils
+ import qubes.vm
++import qubes.vm.qubesvm
+ from qubes.device_protocol import (
+     AssignmentMode,
+     DeviceAssignment,
+     DeviceInfo,
+     Port,
++    VirtualDevice,
+ )
+ 
+ VF_DEVICE_ID = "0x8086:0x7d55::p030000"
+@@ -49,6 +64,11 @@ class FakePCI:
+         return list(self.assigned)
+ 
+     def get_attached_devices(self):
++        # Like DeviceCollection.get_attached_devices(), which looks up every
++        # attached device in libvirt: that fails for a device which is gone.
++        for name in getattr(getattr(self, "owner", None), "attached_names", ()):
++            if not sbdf_exists(name_to_sbdf(name)):
++                raise NoNodeDevice(name)
+         return list(self.attached)
+ 
+     async def assign(self, assignment):
+@@ -57,16 +77,109 @@ class FakePCI:
+         self.assigned.append(assignment)
+         await asyncio.sleep(0)
+ 
++    async def unassign(self, assignment):
++        self.assigned.remove(assignment)
++        await asyncio.sleep(0)
++
++
++class FakePCIDevice(DeviceInfo):
++    """A PCI device as dom0 lists it; libvirt names it after its address."""
++
++    @property
++    def libvirt_name(self):
++        sbdf = qubes.utils.path_to_sbdf(self.port_id)
++        return "pci_" + sbdf.replace(":", "_").replace(".", "_")
++
+ 
+ class FakeBackendPCI:
+-    """PCI devices exposed by dom0."""
++    """PCI devices exposed by dom0, with the IDs from the fake sysfs."""
+ 
+     def __init__(self, dom0):
+         self.dom0 = dom0
+ 
+     def __getitem__(self, port_id):
+         port = Port(self.dom0, port_id, "pci")
+-        return DeviceInfo(port, device_id=VF_DEVICE_ID)
++        path = os.path.join(
++            qubes.utils.SYSFS_BASE,
++            "bus",
++            "pci",
++            "devices",
++            qubes.utils.path_to_sbdf(port_id),
++        )
++        try:
++            device_id = "{}:{}::p030000".format(
++                read(os.path.join(path, "vendor")),
++                read(os.path.join(path, "device")),
++            )
++        except OSError:
++            device_id = VF_DEVICE_ID
++        return FakePCIDevice(port, device_id=device_id)
++
++
++class NoNodeDevice(libvirt.libvirtError):
++    def get_error_code(self):
++        return libvirt.VIR_ERR_NO_NODE_DEVICE
++
++
++class FakeNodeDevice:
++    def __init__(self, conn, name):
++        self.conn = conn
++        self._name = name
++
++    def name(self):
++        return self._name
++
++    def dettach(self):
++        self.conn.detached.append(self._name)
++
++
++class FakeLibvirtConn:
++    """Like libvirt, whose udev thread sees the kernel's changes late: a
++    device named in ``lag`` is missing for that many lookups, and a removed
++    device named in ``stale`` is still listed for that many listings."""
++
++    def __init__(self):
++        self.lag = {}
++        self.stale = {}
++        self.detached = []
++
++    def nodeDeviceLookupByName(self, name):
++        # pylint: disable=invalid-name
++        if self.lag.get(name, 0) > 0:
++            self.lag[name] -= 1
++            raise NoNodeDevice(name)
++        return FakeNodeDevice(self, name)
++
++    def listAllDevices(self, flags=0):
++        # pylint: disable=invalid-name,unused-argument
++        base = os.path.join(qubes.utils.SYSFS_BASE, "bus", "pci", "devices")
++        names = [
++            "pci_" + sbdf.replace(":", "_").replace(".", "_")
++            for sbdf in sorted(os.listdir(base))
++        ]
++        for name, count in self.stale.items():
++            if count > 0:
++                self.stale[name] = count - 1
++                names.append(name)
++        return [FakeNodeDevice(self, name) for name in names]
++
++
++class FakeLibvirtDomain:
++    """The libvirt domain of a qube, with its attached PCI devices."""
++
++    def __init__(self, vm):
++        self.vm = vm
++
++    def XMLDesc(self):
++        # pylint: disable=invalid-name
++        hostdevs = "".join(
++            '<hostdev type="pci"><source><address domain="0x{}" bus="0x{}" '
++            'slot="0x{}" function="0x{}"/></source></hostdev>'.format(
++                *name.split("_")[1:]
++            )
++            for name in self.vm.attached_names
++        )
++        return "<domain><devices>{}</devices></domain>".format(hostdevs)
+ 
+ 
+ class FakeVM:
+@@ -79,11 +192,34 @@ class FakeVM:
+         self.template = template
+         self.features = features or {}
+         self.log = mock.Mock()
++        self.uuid = uuid.uuid4()
++        self.running = False
++        self.startup_lock = asyncio.Lock()
++        self.template_for_dispvms = False
++        self.virt_mode = "hvm"
++        self.maxmem = 0
++        self.explicit = set()
++        self.klass = "AppVM"
++        self.is_preload = False
++        self.attached_names = []
++        self.libvirt_domain = FakeLibvirtDomain(self)
++        self.devices["pci"].owner = self
++
++    def is_running(self):
++        return self.running
++
++    def property_is_default(self, name):
++        return name not in self.explicit
+ 
+ 
+ class FakeApp:
+     def __init__(self):
+         self.domains = []
++        self.default_dispvm = None
++        self.save = mock.Mock()
++        self.vmm = types.SimpleNamespace(
++            libvirt_conn=FakeLibvirtConn(), offline_mode=False
++        )
+ 
+ 
+ def write(path, content):
+@@ -92,6 +228,22 @@ def write(path, content):
+         f_out.write(content)
+ 
+ 
++def read(path):
++    with open(path, encoding="ascii") as f_in:
++        return f_in.read().strip()
++
++
++def name_to_sbdf(name):
++    segment, bus, device, function = name.split("_")[1:]
++    return "{}:{}:{}.{}".format(segment, bus, device, function)
++
++
++def sbdf_exists(sbdf):
++    return os.path.exists(
++        os.path.join(qubes.utils.SYSFS_BASE, "bus", "pci", "devices", sbdf)
++    )
++
++
+ class TC_00_Helpers(qubes.tests.QubesTestCase):
+     def setUp(self):
+         super().setUp()
+@@ -184,9 +336,10 @@ class TC_10_InUse(qubes.tests.QubesTestCase):
+         self.assertTrue(self.in_use("00_02.2"))
+ 
+     def test_001_attached(self):
+-        self.qube.devices["pci"].attached.append(
+-            self.assignment("00_02.1", mode="manual")
+-        )
++        # Attachments come from the libvirt domain XML of a running qube.
++        self.qube.attached_names.append("pci_0000_00_02_1")
++        self.assertFalse(self.in_use())
++        self.qube.running = True
+         self.assertTrue(self.in_use())
+ 
+     def test_002_assigned_any_port(self):
+@@ -202,118 +355,2020 @@ class TC_10_InUse(qubes.tests.QubesTestCase):
+         self.assertFalse(self.in_use())
+ 
+ 
+-class TC_20_Extension(qubes.tests.QubesTestCase):
++class SRIOVTestCase(qubes.tests.QubesTestCase):
++    """A fake sysfs tree, kernel, libvirt and record files, dom0 and the
++    extension."""
++
+     def setUp(self):
+         super().setUp()
+         tmp = tempfile.TemporaryDirectory()
+         self.addCleanup(tmp.cleanup)
+-        self.sysfs = tmp.name
+-        patcher = mock.patch("qubes.utils.SYSFS_BASE", self.sysfs)
+-        patcher.start()
++        self.sysfs = os.path.join(tmp.name, "sys")
++        self.state_file = os.path.join(tmp.name, "run", "sriov-pool.json")
++        self.marker_file = os.path.join(tmp.name, "run", "sriov-pool.boot")
++        self.boot_id = os.path.join(tmp.name, "boot_id")
++        write(self.boot_id, "boot-1\n")
++        os.makedirs(os.path.dirname(self.state_file))
++        for patcher in (
++            mock.patch("qubes.utils.SYSFS_BASE", self.sysfs),
++            mock.patch("qubes.ext.sriov.LIBVIRT_WAIT_STEP", 0),
++            mock.patch("qubes.ext.sriov.STATE_FILE", self.state_file),
++            mock.patch("qubes.ext.sriov.MARKER_FILE", self.marker_file),
++            mock.patch("qubes.ext.sriov.BOOT_ID_FILE", self.boot_id),
++            mock.patch("libvirt.VIR_ERR_NO_NODE_DEVICE", 51, create=True),
++        ):
++            patcher.start()
++            self.addCleanup(patcher.stop)
++        patcher = mock.patch(
++            "qubes.ext.sriov._kernel_release",
++            return_value="7.3.4-1.qubes.fc41.x86_64",
++        )
++        self.kernel = patcher.start()
+         self.addCleanup(patcher.stop)
+         os.makedirs(os.path.join(self.sysfs, "devices", "pci0000:00"))
+-        for function in (1, 2):
+-            path = os.path.join(
+-                self.sysfs, "bus", "pci", "devices", f"0000:00:02.{function}"
+-            )
+-            write(os.path.join(path, "vendor"), "0x8086\n")
+-            write(os.path.join(path, "device"), "0x7d55\n")
+-            write(os.path.join(path, "physfn"), "")
+-
++        os.makedirs(os.path.join(self.sysfs, "bus", "pci", "devices"))
+         self.app = FakeApp()
++        self.libvirt = self.app.vmm.libvirt_conn
+         self.dom0 = FakeVM(self.app, "dom0", 0)
+         self.dom0.devices["pci"] = FakeBackendPCI(self.dom0)
+-        self.template = FakeVM(
+-            self.app, "gpu-dvm", 10, features={"sriov-pool": "8086:7d55"}
++        self.app.domains = [self.dom0]
++        self.ext = qubes.ext.sriov.SRIOVPoolExtension()
++        self.writes = []
++        self.stale_at_write = None
++        self.marker_at_write = None
++        self.record_at_write = None
++        self.kernel_lock = threading.Lock()
++        self.write_sysfs = qubes.ext.sriov._write_sysfs
++        for target, new in (
++            ("qubes.ext.sriov._write_sysfs", self.kernel_write),
++            ("qubes.ext.pci._cache_get", mock.Mock()),
++        ):
++            patcher = mock.patch(target, new)
++            patcher.start()
++            self.addCleanup(patcher.stop)
++        self.cache = qubes.ext.pci._cache_get
++
++    def new_qube(self, name, selector="8086:7d55", **properties):
++        features = {"sriov-pool": selector} if selector else {}
++        qube = FakeVM(self.app, name, len(self.app.domains), features=features)
++        for prop, value in properties.items():
++            setattr(qube, prop, value)
++            qube.explicit.add(prop)
++        self.app.domains.append(qube)
++        return qube
++
++    async def run_start(self, qube, created=True):
++        """Fire domain-pre-start like QubesVM.start() does, under its
++        startup lock, the synchronous QubesVM handler first. The domain
++        runs afterwards if it was created."""
++        async with qube.startup_lock:
++            self.ext.on_domain_pre_start_check(qube, "domain-pre-start")
++            await self.ext.on_domain_pre_start(qube, "domain-pre-start")
++            qube.running = created
++
++    def start(self, *qubes_to_start):
++        self.loop.run_until_complete(
++            asyncio.gather(*(self.run_start(qube) for qube in qubes_to_start))
++        )
++
++    def stop(self, qube, event="domain-shutdown"):
++        qube.running = False
++        self.loop.run_until_complete(self.ext.on_domain_stopped(qube, event))
++
++    @staticmethod
++    def ports(qube):
++        return [a.port_id for a in qube.devices["pci"].assigned]
++
++    def assignment(self, port_id, options=None, device_id=VF_DEVICE_ID, **kw):
++        return DeviceAssignment(
++            VirtualDevice(Port(self.dom0, port_id, "pci"), device_id),
++            mode=kw.get("mode", "required"),
++            options=options,
++        )
++
++    def lease(self, port_id):
++        return self.assignment(port_id, {"sriov-pool": "8086:7d55"})
++
++    def assert_handles(self, event, handler, emitter=qubes.vm.LocalVM):
++        self.assertIn(handler, emitter.__handlers__[event])
++
++    def vf(self, port_id):
++        return self.ext.manager.record["vfs"][port_id]
++
++    def set_vf(self, port_id, **fields):
++        self.ext.manager.update(
++            lambda record: record["vfs"][port_id].update(fields)
+         )
+-        self.holder = FakeVM(self.app, "holder", 11)
+-        self.app.domains = [self.dom0, self.holder, self.template]
++
++    def saved(self):
++        with open(self.state_file, encoding="ascii") as state_file:
++            return json.load(state_file)
++
++    def fail_writes(self):
++        """Make every write of the record fail as on a full tmpfs."""
++        replace_file = qubes.utils.replace_file
++
++        def fail(path, **kwargs):
++            if path == self.state_file:
++                raise OSError(errno.ENOSPC, "No space left on device")
++            return replace_file(path, **kwargs)
++
++        patcher = mock.patch("qubes.utils.replace_file", fail)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++
++    def restart_qubesd(self):
+         self.ext = qubes.ext.sriov.SRIOVPoolExtension()
+ 
+-    def test_900_handler_registered(self):
+-        # gen_disposable() fires this event, see qubes.tests.vm.dispvm
+-        self.assertIn(
+-            self.ext.on_domain_dispvm_created,
+-            qubes.vm.LocalVM.__handlers__["domain-dispvm-created"],
++    def link(self, path):
++        """Add the bus/pci/devices link of a device under devices/."""
++        real = os.path.join(self.sysfs, "devices", path)
++        link = os.path.join(
++            self.sysfs, "bus", "pci", "devices", os.path.basename(path)
++        )
++        os.symlink(os.path.relpath(real, os.path.dirname(link)), link)
++        return link
++
++    def add_pf(self, path, device="7d55", vf_device=None, **kwargs):
++        real = os.path.join(self.sysfs, "devices", path)
++        for name, value in (
++            ("vendor", "0x8086"),
++            ("device", "0x" + device),
++            ("sriov_vf_device", (vf_device or device).lstrip("0")),
++            ("sriov_totalvfs", "7"),
++            ("sriov_offset", str(kwargs.get("offset", 1))),
++            ("sriov_stride", str(kwargs.get("stride", 1))),
++            ("sriov_numvfs", "0"),
++            ("sriov_drivers_autoprobe", "1"),
++        ):
++            write(os.path.join(real, name), value + "\n")
++        if kwargs.get("admin", True):
++            os.makedirs(os.path.join(real, "sriov_admin", ".bulk_profile"))
++        os.symlink(
++            "../../../../bus/pci/drivers/" + kwargs.get("driver", "xe"),
++            os.path.join(real, "driver"),
++        )
++        return self.link(path)
++
++    def add_bridge(self, path, secondary_bus):
++        write(
++            os.path.join(self.sysfs, "devices", path, "secondary_bus_number"),
++            "{}\n".format(secondary_bus),
++        )
++        self.link(path)
++
++    def kernel_write(self, path, value):
++        """Write like the kernel: VFs appear and disappear with sriov_numvfs,
++        more VFs than sriov_totalvfs fail, and enabling VFs twice fails."""
++        with self.kernel_lock:
++            self.writes.append((os.path.relpath(path, self.sysfs), value))
++            pf_path, name = os.path.split(path)
++            if name == "sriov_numvfs":
++                total = read(os.path.join(pf_path, "sriov_totalvfs"))
++                if int(value) > int(total):
++                    raise OSError(errno.ERANGE, os.strerror(errno.ERANGE), path)
++                if value != "0" and read(path) != "0":
++                    raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), path)
++                self.stale_at_write = sorted(
++                    stale
++                    for stale, count in self.libvirt.stale.items()
++                    if count
++                )
++                self.marker_at_write = os.path.exists(self.marker_file)
++                self.record_at_write = self.saved()
++                self.set_vfs(pf_path, int(value))
++            self.write_sysfs(path, value)
++
++    def set_vfs(self, pf_path, count):
++        pf_real = os.path.realpath(pf_path)
++        for name in os.listdir(pf_real):
++            if name.startswith("virtfn"):
++                link = os.path.join(pf_real, name)
++                vf_real = os.path.realpath(link)
++                os.unlink(
++                    os.path.join(
++                        self.sysfs,
++                        "bus",
++                        "pci",
++                        "devices",
++                        os.path.basename(vf_real),
++                    )
++                )
++                shutil.rmtree(vf_real)
++                os.unlink(link)
++        device = "{:04x}".format(
++            int(read(os.path.join(pf_real, "sriov_vf_device")), 16)
++        )
++        segment, bus, slot = os.path.basename(pf_real).split(":")
++        devfn = int(slot[:2], 16) << 3 | int(slot[3])
++        offset = int(read(os.path.join(pf_real, "sriov_offset")))
++        stride = int(read(os.path.join(pf_real, "sriov_stride")))
++        for index in range(count):
++            routing_id = devfn + offset + stride * index
++            sbdf = "{}:{}:{:02x}.{}".format(
++                segment, bus, routing_id >> 3, routing_id & 7
++            )
++            vf_real = os.path.join(os.path.dirname(pf_real), sbdf)
++            write(os.path.join(vf_real, "vendor"), "0x8086\n")
++            write(os.path.join(vf_real, "device"), "0x{}\n".format(device))
++            os.symlink(
++                "../" + os.path.basename(pf_real),
++                os.path.join(vf_real, "physfn"),
++            )
++            self.link(
++                os.path.relpath(vf_real, os.path.join(self.sysfs, "devices"))
++            )
++            os.symlink(
++                "../" + sbdf, os.path.join(pf_real, "virtfn{}".format(index))
++            )
++
++    def reset_pf(self, pf_path):
++        """A PF reset or driver unbind: the VFs disappear."""
++        self.set_vfs(pf_path, 0)
++        write(os.path.join(pf_path, "sriov_numvfs"), "0\n")
++
++    def add_device(self, sbdf, device="7d55"):
++        """A PCI device which is no pool VF."""
++        real = os.path.join(self.sysfs, "devices", "pci0000:00", sbdf)
++        write(os.path.join(real, "vendor"), "0x8086\n")
++        write(os.path.join(real, "device"), "0x{}\n".format(device))
++        self.link(os.path.join("pci0000:00", sbdf))
++
++
++class FreshVFsTestCase(SRIOVTestCase):
++    """An xe PF which qubesd set up in this boot, with two fresh VFs."""
++
++    def setUp(self):
++        super().setUp()
++        self.pf = self.add_pf("pci0000:00/0000:00:02.0")
++        self.dom0.features["sriov-vfs.00_02.0"] = "xe:2"
++        self.set_vfs(self.pf, 2)
++        write(os.path.join(self.pf, "sriov_numvfs"), "2\n")
++
++        def fresh_pool(record):
++            record["pfs"]["00_02.0"] = {
++                "count": 2,
++                "profile": "xe",
++                "state": "ready",
++                "vf_id": "8086:7d55",
++            }
++            for function in (1, 2):
++                record["vfs"]["00_02.{}".format(function)] = {
++                    "sbdf": "0000:00:02.{}".format(function),
++                    "pf": "00_02.0",
++                    "state": "fresh",
++                    "holder": None,
++                    "reuse": False,
++                    "unstarted": False,
++                }
++
++        self.ext.manager.update(fresh_pool)
++        write(self.marker_file, "boot-1\n")
++
++
++class TC_30_Start(FreshVFsTestCase):
++    """Leases at qube start."""
++
++    def test_100_start_leases_first_fresh_vf(self):
++        self.assert_handles("domain-pre-start", self.ext.on_domain_pre_start)
++        work = self.new_qube("work")
++        pci = work.devices["pci"]
++        assign = pci.assign
++        on_disk = []
++
++        async def assign_after_record(assignment):
++            on_disk.append(self.saved()["vfs"]["00_02.1"]["state"])
++            await assign(assignment)
++
++        pci.assign = assign_after_record
++        self.start(work)
++        self.assertEqual(on_disk, ["used"])
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        assignment = work.devices["pci"].assigned[0]
++        self.assertEqual(assignment.mode, AssignmentMode.REQUIRED)
++        self.assertEqual(assignment.options, {"sriov-pool": "8086:7d55"})
++        self.assertEqual(self.libvirt.detached, ["pci_0000_00_02_1"])
++        self.app.save.assert_called_once_with()
++        self.assertEqual(
++            self.vf("00_02.1"),
++            {
++                "sbdf": "0000:00:02.1",
++                "pf": "00_02.0",
++                "state": "used",
++                "holder": str(work.uuid),
++                "reuse": True,
++                "unstarted": False,
++            },
+         )
+ 
+-    def new_dispvm(self, name="disp1"):
+-        dispvm = FakeVM(self.app, name, 100, template=self.template)
+-        self.app.domains.append(dispvm)
+-        return dispvm
++    def test_101_feature_not_set(self):
++        other = self.new_qube("other", selector=None)
++        self.start(other)
++        self.assertEqual(self.ports(other), [])
++        self.app.save.assert_not_called()
+ 
+-    def fire(self, dispvm):
++    def test_102_disposable_template_gets_no_vf(self):
++        dvm = self.new_qube("gpu-dvm", template_for_dispvms=True)
++        self.start(dvm)
++        self.assertEqual(self.ports(dvm), [])
++
++    def test_103_named_dispvm_gets_vf_at_its_start(self):
++        named = self.new_qube("named", klass="DispVM")
++        self.start(named)
++        self.assertEqual(self.ports(named), ["00_02.1"])
++        self.assertFalse(self.vf("00_02.1")["reuse"])
++
++    def test_104_preload_start_refused(self):
++        disp = self.new_qube("disp1", klass="DispVM", is_preload=True)
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "is a preloaded disposable"
++        ):
++            self.start(disp)
++        self.assertEqual(self.ports(disp), [])
++        self.assertEqual(self.vf("00_02.1")["state"], "fresh")
++
++    def test_110_shutdown_releases_lease(self):
++        self.assert_handles("domain-shutdown", self.ext.on_domain_stopped)
++        work = self.new_qube("work")
++        self.start(work)
++        self.app.save.reset_mock()
++        self.stop(work)
++        self.assertEqual(self.ports(work), [])
++        self.app.save.assert_called_once_with()
++        self.assertEqual(self.vf("00_02.1")["state"], "used")
++
++    def test_111_appvm_gets_its_own_vf_back(self):
++        work = self.new_qube("work")
++        self.start(work)
++        self.stop(work)
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        self.assertEqual(self.vf("00_02.2")["state"], "fresh")
++
++    def test_112_standalone_gets_its_own_vf_back(self):
++        work = self.new_qube("work", klass="StandaloneVM")
++        self.start(work)
++        self.stop(work)
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++    def test_113_dispvm_never_gets_its_vf_back(self):
++        named = self.new_qube("named", klass="DispVM")
++        self.start(named)
++        self.stop(named)
++        self.start(named)
++        self.assertEqual(self.ports(named), ["00_02.2"])
++
++    def test_114_template_never_gets_its_vf_back(self):
++        template = self.new_qube("tpl", klass="TemplateVM")
++        self.start(template)
++        self.stop(template)
++        self.start(template)
++        self.assertEqual(self.ports(template), ["00_02.2"])
++
++    def test_115_duplicate_uuid_gets_no_vf_back(self):
++        work = self.new_qube("work")
++        self.start(work)
++        self.stop(work)
++        twin = self.new_qube("twin", selector=None)
++        twin.uuid = work.uuid
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.2"])
++
++    def test_116_removed_qube_vf_not_given_back(self):
++        self.assert_handles(
++            "domain-delete", self.ext.on_domain_delete, emitter=qubes.Qubes
++        )
++        work = self.new_qube("work")
++        self.start(work)
++        self.stop(work)
++        self.app.domains.remove(work)
++        self.ext.on_domain_delete(self.app, "domain-delete", vm=work)
++        self.assertFalse(self.saved()["vfs"]["00_02.1"]["reuse"])
++        self.assertIsNone(self.saved()["vfs"]["00_02.1"]["holder"])
++        again = self.new_qube("again")
++        again.uuid = work.uuid
++        self.start(again)
++        self.assertEqual(self.ports(again), ["00_02.2"])
++
++    def test_118_own_vf_without_reuse_not_given_back(self):
++        work = self.new_qube("work")
++        self.set_vf("00_02.1", state="used", holder=str(work.uuid))
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.2"])
++
++    def test_117_used_vf_not_given_to_another_qube(self):
++        work, other, third = (
++            self.new_qube(name) for name in ("work", "other", "third")
++        )
++        self.start(work)
++        self.stop(work)
++        self.start(other)
++        self.assertEqual(self.ports(other), ["00_02.2"])
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            r"held by: other; used, dirty until dom0 cold boot: 1; unknown "
++            r"history: 0\Z",
++        ):
++            self.start(third)
++        self.assertEqual(self.ports(third), [])
++
++    def test_120_failed_start_keeps_vf_used(self):
++        self.assert_handles("domain-start-failed", self.ext.on_domain_stopped)
++        work, other = self.new_qube("work"), self.new_qube("other")
++        self.loop.run_until_complete(self.run_start(work, created=False))
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        self.stop(work, "domain-start-failed")
++        self.assertEqual(self.ports(work), [])
++        self.assertEqual(self.saved()["vfs"]["00_02.1"]["state"], "used")
++        self.start(other)
++        self.assertEqual(self.ports(other), ["00_02.2"])
++
++    def test_121_failed_start_of_existing_domain_keeps_lease(self):
++        # QubesVM.start() fires domain-start-failed before it kills a domain
++        # which exists already; domain-shutdown follows the kill.
++        work = self.new_qube("work")
++        self.start(work)
+         self.loop.run_until_complete(
+-            self.ext.on_domain_dispvm_created(
+-                dispvm, "domain-dispvm-created", preload=False
++            self.ext.on_domain_stopped(work, "domain-start-failed")
++        )
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        self.stop(work)
++        self.assertEqual(self.ports(work), [])
++
++    def test_130_starts_at_the_same_time(self):
++        first, second = self.new_qube("first"), self.new_qube("second")
++        self.start(first, second)
++        self.assertCountEqual(
++            self.ports(first) + self.ports(second), ["00_02.1", "00_02.2"]
++        )
++
++    def test_131_cancelled_start_undoes_lease_and_keeps_vf_used(self):
++        work = self.new_qube("work")
++        pci = work.devices["pci"]
++        gate = asyncio.Event()
++
++        async def assign_and_wait(assignment):
++            pci.assigned.append(assignment)
++            await gate.wait()
++
++        pci.assign = assign_and_wait
++        task = self.loop.create_task(self.run_start(work))
++        self.loop.run_until_complete(asyncio.sleep(0))
++        self.assertEqual(self.vf("00_02.1")["holder"], str(work.uuid))
++        task.cancel()
++        with self.assertRaises(asyncio.CancelledError):
++            self.loop.run_until_complete(task)
++        self.assertEqual(self.ports(work), [])
++        self.assertEqual(self.vf("00_02.1")["state"], "used")
++
++    def test_140_empty_pool(self):
++        first, second = self.new_qube("first"), self.new_qube("second")
++        self.start(first, second)
++        third = self.new_qube("third")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            r"\ANo usable SR-IOV virtual function 8086:7d55 for qube third; "
++            r"held by: first, second; used, dirty until dom0 cold boot: 0; "
++            r"unknown history: 0\Z",
++        ):
++            self.start(third)
++        self.assertEqual(self.ports(third), [])
++        self.assertNotIn(
++            str(third.uuid),
++            [vf["holder"] for vf in self.ext.manager.record["vfs"].values()],
++        )
++
++    def test_141_pool_drains_until_cold_boot(self):
++        for name in ("first", "second"):
++            qube = self.new_qube(name)
++            self.start(qube)
++            self.stop(qube)
++        third = self.new_qube("third")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            r"held by: none; used, dirty until dom0 cold boot: 2; unknown "
++            r"history: 0\Z",
++        ):
++            self.start(third)
++
++    def test_150_stale_lease_does_not_hold_vf(self):
++        old = self.new_qube("old")
++        old.devices["pci"].assigned.append(self.lease("00_02.1"))
++        work = self.new_qube("work")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++    def test_151_lease_without_feature_refused_then_released(self):
++        old = self.new_qube("old", selector=None)
++        old.devices["pci"].assigned.append(self.lease("00_02.2"))
++        self.start_refused(old, "may not keep its lease")
++        self.assertEqual(self.ports(old), [])
++        self.app.save.assert_called_once_with()
++        self.start(old)
++        self.assertEqual(self.ports(old), [])
++
++    def test_158_valid_lease_without_feature_released_at_start(self):
++        old = self.new_qube("old", selector=None)
++        old.devices["pci"].assigned.append(self.lease("00_02.2"))
++        self.set_vf("00_02.2", state="used", holder=str(old.uuid), reuse=True)
++        self.start(old)
++        self.assertEqual(self.ports(old), [])
++        self.app.save.assert_called_once_with()
++
++    def test_152_kept_lease_after_cancelled_start(self):
++        work = self.new_qube("work")
++        work.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.set_vf("00_02.1", state="used", holder=str(work.uuid), reuse=True)
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        self.app.save.assert_not_called()
++
++    def start_refused(self, qube, message):
++        """Start the qube, expect the refusal, and fire domain-start-failed
++        as QubesVM.start() does."""
++        with self.assertRaisesRegex(qubes.exc.QubesException, message):
++            self.start(qube)
++        self.stop(qube, "domain-start-failed")
++
++    def test_153_lease_not_in_record_refused_without_disabling_pool(self):
++        work = self.new_qube("work")
++        work.devices["pci"].assigned.append(self.lease("00_02.2"))
++        self.start_refused(
++            work,
++            r"\AQube work may not keep its lease of SR-IOV virtual function "
++            r"00_02.2: the record does not give that VF to this qube\. The "
++            r"lease is released",
++        )
++        self.assertIsNone(self.ext.manager.disabled)
++        self.assertEqual(self.ports(work), [])
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++    def test_154_kept_lease_with_duplicate_uuid_refused(self):
++        work = self.new_qube("work")
++        work.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.set_vf("00_02.1", state="used", holder=str(work.uuid), reuse=True)
++        twin = self.new_qube("twin", selector=None)
++        twin.uuid = work.uuid
++        self.start_refused(work, "another qube has the same UUID")
++        self.assertIsNone(self.ext.manager.disabled)
++
++    def test_155_kept_lease_of_removed_holder_refused(self):
++        work = self.new_qube("work")
++        self.start(work)
++        self.stop(work)
++        self.app.domains.remove(work)
++        self.ext.on_domain_delete(self.app, "domain-delete", vm=work)
++        again = self.new_qube("again")
++        again.uuid = work.uuid
++        again.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.start_refused(
++            again, "the record does not give that VF to this qube"
++        )
++
++    def test_156_dispvm_cannot_keep_lease(self):
++        named = self.new_qube("named", klass="DispVM")
++        self.set_vf("00_02.1", state="used", holder=str(named.uuid))
++        named.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.start_refused(named, "only an AppVM or StandaloneVM gets its")
++        self.start(named)
++        self.assertEqual(self.ports(named), ["00_02.2"])
++
++    def test_157_kept_lease_must_be_a_plain_required_lease(self):
++        for options, mode, message in (
++            ({"permissive": "True"}, "required", "other options than a lease"),
++            ({"no-strict-reset": "True"}, "required", "other options"),
++            ({}, "auto-attach", "it is not required"),
++        ):
++            with self.subTest(options=options, mode=mode):
++                work = self.new_qube("work-{}".format(len(self.app.domains)))
++                self.set_vf(
++                    "00_02.1", state="used", holder=str(work.uuid), reuse=True
++                )
++                work.devices["pci"].assigned.append(
++                    self.assignment(
++                        "00_02.1",
++                        dict(options, **{"sriov-pool": "8086:7d55"}),
++                        mode=mode,
++                    )
++                )
++                self.start_refused(work, message)
++                self.assertEqual(self.ports(work), [])
++
++    def test_159_kept_lease_without_reuse_refused(self):
++        work = self.new_qube("work")
++        work.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.set_vf("00_02.1", state="used", holder=str(work.uuid))
++        self.start_refused(work, "only an AppVM or StandaloneVM gets its")
++
++    def test_161_kept_lease_gets_the_settings_check(self):
++        work = self.new_qube("work", maxmem=4000)
++        work.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.set_vf("00_02.1", state="used", holder=str(work.uuid), reuse=True)
++        self.start_refused(work, "needs maxmem 0")
++        self.assertEqual(self.ports(work), [])
++        work.maxmem = 0
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++    def test_162_kept_lease_must_be_of_the_asked_type(self):
++        work = self.new_qube("work", selector="8086:7d56")
++        work.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.set_vf("00_02.1", state="used", holder=str(work.uuid), reuse=True)
++        self.start_refused(
++            work,
++            "its VF is of type 8086:7d55, and the qube now asks for 8086:7d56",
++        )
++        self.assertEqual(self.ports(work), [])
++        same = self.new_qube("same", selector="8086:7D55")
++        same.devices["pci"].assigned.append(self.lease("00_02.2"))
++        self.set_vf("00_02.2", state="used", holder=str(same.uuid), reuse=True)
++        self.start(same)
++        self.assertEqual(self.ports(same), ["00_02.2"])
++
++    def test_160_static_vf_outside_the_pool_gets_no_second_one(self):
++        self.add_device("0000:00:05.1")
++        work = self.new_qube("work")
++        work.devices["pci"].assigned.append(self.assignment("00_05.1"))
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_05.1"])
++
++    def test_170_needs_hvm(self):
++        work = self.new_qube("work", virt_mode="pvh")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "needs virt_mode hvm"
++        ):
++            self.start(work)
++        self.assertEqual(self.vf("00_02.1")["state"], "fresh")
++        # A default virt_mode becomes hvm once a PCI device is assigned.
++        other = self.new_qube("other")
++        other.virt_mode = "pvh"
++        self.start(other)
++        self.assertEqual(self.ports(other), ["00_02.1"])
++
++    def test_171_needs_memory_balancing_off(self):
++        work = self.new_qube("work", maxmem=4000)
++        with self.assertRaisesRegex(qubes.exc.QubesException, "needs maxmem 0"):
++            self.start(work)
++        self.assertEqual(self.vf("00_02.1")["state"], "fresh")
++
++    def test_180_vanished_attached_vf_is_not_looked_up(self):
++        lost = self.new_qube("lost", selector=None)
++        lost.running = True
++        lost.attached_names.append("pci_0000_00_02_3")
++        with self.assertRaises(libvirt.libvirtError):
++            lost.devices["pci"].get_attached_devices()
++        work = self.new_qube("work")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++
++class TC_35_Record(FreshVFsTestCase):
++    """The record, the boot marker, and the pool disabled until a cold
++    boot."""
++
++    def test_300_failed_write_keeps_memory_and_latches(self):
++        before = copy.deepcopy(self.ext.manager.record)
++        self.fail_writes()
++        work = self.new_qube("work")
++        with self.assertRaisesRegex(OSError, "No space left"):
++            self.start(work)
++        self.assertEqual(self.ports(work), [])
++        self.assertEqual(self.ext.manager.record, before)
++        self.assertFalse(os.path.exists(self.state_file))
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "disabled until dom0 is cold-booted: cannot write the record: "
++            r"\[Errno 28\] No space left on device",
++        ):
++            self.start(self.new_qube("other"))
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the record and the boot marker"
++        ):
++            self.start(self.new_qube("third"))
++
++    def test_310_failed_delete_write_disables_without_raising(self):
++        work = self.new_qube("work")
++        self.start(work)
++        self.stop(work)
++        self.fail_writes()
++        self.app.domains.remove(work)
++        self.ext.on_domain_delete(self.app, "domain-delete", vm=work)
++        self.assertIn("cannot write the record", self.ext.manager.disabled)
++        self.assertEqual(self.vf("00_02.1")["holder"], str(work.uuid))
++
++    def test_311_record_fields_checked(self):
++        self.set_vf("00_02.1", state="used", holder="u")
++        good = self.saved()
++        delete = object()
++        for path, value in (
++            (("vfs", "00_02.1", "holder"), delete),
++            (("vfs", "00_02.1", "holder"), 5),
++            (("vfs", "00_02.1", "pf"), "00_09.0"),
++            (("vfs", "00_02.1", "pf"), ["00_02.0"]),
++            (("vfs", "00_02.1", "unstarted"), 1),
++            (("vfs", "00_02.1", "reuse"), "yes"),
++            (("vfs", "00_02.1", "state"), "dirty"),
++            (("vfs", "00_02.1", "sbdf"), 7),
++            (("vfs", "00_02.1"), []),
++            (("vfs",), []),
++            (("pfs", "00_02.0", "count"), True),
++            (("pfs", "00_02.0", "count"), 0),
++            (("pfs", "00_02.0", "count"), 1000),
++            (("pfs", "00_02.0", "vf_id"), "8086:7d55:0"),
++            (("pfs", "00_02.0", "vf_id"), 8086),
++            (("pfs", "00_02.0", "profile"), "gpu"),
++            (("pfs", "00_02.0", "state"), "done"),
++            (("pfs", "00_02.0", "extra"), 1),
++            (("pfs",), []),
++            (("boot_id",), 1),
++            (("extra",), {}),
++        ):
++            with self.subTest(path=path, value=value):
++                record = copy.deepcopy(good)
++                target = record
++                for key in path[:-1]:
++                    target = target[key]
++                if value is delete:
++                    del target[path[-1]]
++                else:
++                    target[path[-1]] = value
++                write(self.state_file, json.dumps(record))
++                self.restart_qubesd()
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException, "the record is damaged"
++                ):
++                    self.start(self.new_qube("work"))
++
++    def test_312_used_vf_invariants_checked(self):
++        good = self.saved()
++        for fields in (
++            {"state": "used", "holder": None, "reuse": True},
++            {"state": "used", "holder": None, "unstarted": True},
++            {"state": "used", "holder": "u", "reuse": True, "unstarted": True},
++            {"holder": "u"},
++            {"unstarted": True},
++        ):
++            with self.subTest(fields=fields):
++                record = copy.deepcopy(good)
++                record["vfs"]["00_02.1"].update(fields)
++                write(self.state_file, json.dumps(record))
++                self.restart_qubesd()
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException, "the record is damaged"
++                ):
++                    self.start(self.new_qube("work"))
++        record = copy.deepcopy(good)
++        record["vfs"]["00_02.1"].update(state="used", holder=None)
++        write(self.state_file, json.dumps(record))
++        self.restart_qubesd()
++        self.start(self.new_qube("work"))
++
++    def test_301_damaged_record_disables_pool(self):
++        write(self.state_file, "{")
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "disabled until dom0 is cold-booted: the record is damaged",
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_302_record_without_marker_disables_pool(self):
++        os.unlink(self.marker_file)
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the record and the boot marker"
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_303_marker_without_record_disables_pool(self):
++        os.unlink(self.state_file)
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the record and the boot marker"
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_304_record_of_another_boot_disables_pool(self):
++        write(self.boot_id, "boot-2\n")
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the record is from another boot"
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_305_unfinished_setup_disables_pool(self):
++        record = self.saved()
++        record["pfs"]["00_02.0"]["state"] = "creating"
++        write(self.state_file, json.dumps(record))
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the setup of 00_02.0 did not finish"
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_306_changed_numvfs_disables_pool_until_cold_boot(self):
++        self.reset_pf(self.pf)
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "00_02.0 has 0 VFs, the record says 2",
++        ):
++            self.start(self.new_qube("work"))
++        self.set_vfs(self.pf, 2)
++        write(os.path.join(self.pf, "sriov_numvfs"), "2\n")
++        with self.assertRaisesRegex(qubes.exc.QubesException, "disabled"):
++            self.start(self.new_qube("other"))
++        self.assertEqual(self.writes, [])
++
++    def test_307_record_survives_qubesd_restart(self):
++        work, other = self.new_qube("work"), self.new_qube("other")
++        self.start(work)
++        self.stop(work)
++        self.restart_qubesd()
++        self.start(other)
++        self.assertEqual(self.ports(other), ["00_02.2"])
++        self.stop(other)
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++    def test_309_unreadable_record_disables_pool(self):
++        os.unlink(self.state_file)
++        os.mkdir(self.state_file)
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "cannot read .*sriov-pool.json"
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_308_record_of_wrong_shape_disables_pool(self):
++        record = self.saved()
++        record["vfs"] = ["00_02.1"]
++        write(self.state_file, json.dumps(record))
++        self.restart_qubesd()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the record is damaged"
++        ):
++            self.start(self.new_qube("work"))
++
++
++class TC_37_QubesdStart(FreshVFsTestCase):
++    """The scan when qubesd starts."""
++
++    def run_qubesd_start(self):
++        self.loop.run_until_complete(
++            self.ext.on_qubesd_start(self.app, "qubesd-start")
++        )
++
++    def test_350_releases_leases_of_halted_qubes(self):
++        self.assert_handles(
++            "qubesd-start", self.ext.on_qubesd_start, emitter=qubes.Qubes
++        )
++        old = self.new_qube("old")
++        old.devices["pci"].assigned.append(self.lease("00_02.1"))
++        live = self.new_qube("live")
++        live.running = True
++        live.devices["pci"].assigned.append(self.lease("00_02.2"))
++        self.set_vf("00_02.2", state="used", holder=str(live.uuid))
++        self.run_qubesd_start()
++        self.assertEqual(self.ports(old), [])
++        self.assertEqual(self.ports(live), ["00_02.2"])
++        self.app.save.assert_called_once_with()
++        self.assertIsNone(self.ext.manager.disabled)
++
++    def test_351_offline_mode_does_nothing(self):
++        self.app.vmm.offline_mode = True
++        old = self.new_qube("old")
++        old.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.run_qubesd_start()
++        self.assertEqual(self.ports(old), ["00_02.1"])
++        self.app.save.assert_not_called()
++
++    def test_352_running_qube_with_a_vf_not_its_own_disables_pool(self):
++        live = self.new_qube("live", selector=None)
++        live.running = True
++        live.attached_names.append("pci_0000_00_02_1")
++        self.run_qubesd_start()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "running qube live holds 00_02.1, which the record does not give",
++        ):
++            self.start(self.new_qube("work"))
++
++    def test_354_running_lease_not_in_record_disables_pool(self):
++        live = self.new_qube("live")
++        live.running = True
++        live.devices["pci"].assigned.append(self.lease("00_02.1"))
++        self.run_qubesd_start()
++        self.assertIn(
++            "running qube live holds 00_02.1", self.ext.manager.disabled
++        )
++
++    def test_353_scan_compares_addresses_of_vanished_vfs(self):
++        shutil.rmtree(os.path.realpath(self.pf + "/virtfn0"))
++        live = self.new_qube("live", selector=None)
++        live.running = True
++        live.attached_names.append("pci_0000_00_02_1")
++        self.run_qubesd_start()
++        self.assertIn(
++            "running qube live holds 00_02.1", self.ext.manager.disabled
++        )
++
++    def test_355_failed_setup_disables_pool_at_qubesd_start(self):
++        self.ext.manager.update(
++            lambda record: record["pfs"]["00_02.0"].update(state="creating")
++        )
++        self.restart_qubesd()
++        self.run_qubesd_start()
++        self.assertEqual(
++            self.ext.manager.disabled, "the setup of 00_02.0 did not finish"
++        )
++
++
++class TC_40_XePF(SRIOVTestCase):
++    """The xe profile: an integrated Intel GPU."""
++
++    def setUp(self):
++        super().setUp()
++        self.pf = self.add_pf("pci0000:00/0000:00:02.0")
++        self.dom0.features["sriov-vfs.00_02.0"] = "xe:2"
++
++    def test_200_creates_vfs(self):
++        work = self.new_qube("work")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        pf = "bus/pci/devices/0000:00:02.0/"
++        self.assertEqual(
++            self.writes,
++            [(pf + "sriov_drivers_autoprobe", "0"), (pf + "sriov_numvfs", "2")],
++        )
++        self.cache.cache_clear.assert_called_once_with()
++        self.assertEqual(
++            self.libvirt.detached,
++            ["pci_0000_00_02_1", "pci_0000_00_02_2", "pci_0000_00_02_1"],
++        )
++        record = self.saved()
++        self.assertEqual(
++            record["pfs"],
++            {
++                "00_02.0": {
++                    "count": 2,
++                    "profile": "xe",
++                    "state": "ready",
++                    "vf_id": "8086:7d55",
++                }
++            },
++        )
++        self.assertEqual(record["vfs"]["00_02.1"]["holder"], str(work.uuid))
++        self.assertEqual(record["vfs"]["00_02.2"]["state"], "fresh")
++        self.assertEqual(read(self.marker_file), "boot-1")
++        self.assertTrue(self.marker_at_write)
++        self.assertEqual(
++            self.record_at_write["pfs"]["00_02.0"]["state"], "creating"
++        )
++
++    def test_201_waits_for_libvirt(self):
++        self.libvirt.lag.update({"pci_0000_00_02_1": 3, "pci_0000_00_02_2": 1})
++        work = self.new_qube("work")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        self.assertEqual(
++            self.libvirt.lag, {"pci_0000_00_02_1": 0, "pci_0000_00_02_2": 0}
++        )
++
++    def test_202_failed_setup_disables_pool(self):
++        self.libvirt.lag["pci_0000_00_02_2"] = 10**6
++        work = self.new_qube("work")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            r"libvirt does not list the new SR-IOV virtual functions 00_02.2\Z",
++        ):
++            self.start(work)
++        self.assertEqual(self.ports(work), [])
++        self.assertEqual(self.libvirt.detached, [])
++        self.assertEqual(self.saved()["pfs"]["00_02.0"]["state"], "creating")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the setup of 00_02.0 did not finish"
++        ):
++            self.start(self.new_qube("other"))
++
++    def test_203_driver_not_xe_refused(self):
++        os.unlink(os.path.join(self.pf, "driver"))
++        os.symlink(
++            "../../../../bus/pci/drivers/i915", os.path.join(self.pf, "driver")
++        )
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "on 00_02.0: its driver is i915"
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_204_pf_behind_a_bridge_refused(self):
++        self.add_bridge("pci0000:00/0000:00:01.0", 1)
++        self.add_pf("pci0000:00/0000:00:01.0/0000:01:00.0", device="0b0b")
++        self.dom0.features = {"sriov-vfs.00_01.0-00_00.0": "xe:2"}
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "on 00_01.0-00_00.0: the xe profile takes only PFs on a PCI root",
++        ):
++            self.start(self.new_qube("work", selector="8086:0b0b"))
++        self.assertEqual(self.writes, [])
++
++    def test_205_pf_not_listed(self):
++        self.dom0.features = {"gui-default-trayicon-mode": "bg"}
++        with self.assertRaisesRegex(qubes.exc.QubesException, "held by: none"):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_206_starts_at_the_same_time(self):
++        first, second = self.new_qube("first"), self.new_qube("second")
++        self.start(first, second)
++        self.assertCountEqual(
++            self.ports(first) + self.ports(second), ["00_02.1", "00_02.2"]
++        )
++        self.assertEqual(
++            [w for w in self.writes if w[0].endswith("sriov_numvfs")],
++            [("bus/pci/devices/0000:00:02.0/sriov_numvfs", "2")],
++        )
++
++    def test_207_pf_without_sriov_admin_refused(self):
++        shutil.rmtree(os.path.join(self.pf, "sriov_admin"))
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "it has no sriov_admin directory"
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_208_pf_with_local_memory_refused(self):
++        write(
++            os.path.join(self.pf, "sriov_admin", ".bulk_profile", "vram_quota"),
++            "",
++        )
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, r"it has local memory \(vram_quota\)"
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_209_vanished_attached_device_blocks_setup(self):
++        lost = self.new_qube("lost", selector=None)
++        lost.running = True
++        lost.attached_names.append("pci_0000_00_02_1")
++        with self.assertRaises(libvirt.libvirtError):
++            lost.devices["pci"].get_attached_devices()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "still hold PCI devices which disappeared: lost",
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_210_vanished_assigned_port_blocks_setup(self):
++        lost = self.new_qube("lost", selector=None)
++        lost.running = True
++        lost.devices["pci"].assigned.append(
++            self.assignment("00_07.1", device_id="*")
++        )
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "still hold PCI devices which disappeared: lost",
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_211_waits_for_stale_node_devices(self):
++        self.libvirt.stale["pci_0000_00_02_1"] = 3
++        work = self.new_qube("work")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++        self.assertEqual(self.stale_at_write, [])
++
++    def test_212_stale_node_device_never_removed(self):
++        self.libvirt.stale["pci_0000_00_02_1"] = 10**6
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            r"libvirt still lists removed PCI devices pci_0000_00_02_1\Z",
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_213_vfs_never_created_twice_in_a_boot(self):
++        first, second = self.new_qube("first"), self.new_qube("second")
++        self.start(first, second)
++        self.stop(first)
++        self.stop(second)
++        self.reset_pf(self.pf)
++        del self.writes[:]
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "00_02.0 has 0 VFs, the record says 2"
++        ):
++            self.start(self.new_qube("third"))
++        self.assertEqual(self.writes, [])
++
++    def test_214_vfs_created_per_pf(self):
++        self.add_pf("pci0000:00/0000:00:03.0")
++        self.dom0.features["sriov-vfs.00_03.0"] = "xe:1"
++        first, second, third = (
++            self.new_qube(name) for name in ("first", "second", "third")
++        )
++        self.start(first, second)
++        self.start(third)
++        self.assertEqual(self.ports(third), ["00_03.1"])
++
++    def test_215_vf_device_id_without_leading_zeros(self):
++        self.add_pf("pci0000:00/0000:00:04.0", device="0b0b")
++        self.dom0.features = {"sriov-vfs.00_04.0": "xe:1"}
++        work = self.new_qube("work", selector="8086:0b0b")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_04.1"])
++
++    def test_216_vfs_not_created_by_qubesd_left_alone(self):
++        self.set_vfs(self.pf, 2)
++        write(os.path.join(self.pf, "sriov_numvfs"), "2\n")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, r"unknown history: 2\Z"
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_217_profile_must_be_explicit(self):
++        for value in ("2", "foo:2", "xe:0", "xe:", "xe:2 "):
++            with self.subTest(value=value):
++                self.dom0.features["sriov-vfs.00_02.0"] = value
++                work = self.new_qube("work-{}".format(len(self.app.domains)))
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException,
++                    "expected xe:<N> or generic:<N>",
++                ):
++                    self.start(work)
++        self.assertEqual(self.writes, [])
++
++    def test_218_xe_needs_linux_7(self):
++        self.kernel.return_value = "6.19.3-1.qubes.fc41.x86_64"
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "dom0 runs Linux 6.19.3-1.qubes.fc41.x86_64, the xe profile needs "
++            "7.0 or later",
++        ):
++            self.start(self.new_qube("work"))
++        self.assertEqual(self.writes, [])
++
++    def test_219_failed_record_write_creates_no_vfs(self):
++        self.fail_writes()
++        work = self.new_qube("work")
++        with self.assertRaisesRegex(OSError, "No space left"):
++            self.start(work)
++        self.assertEqual(self.writes, [])
++        self.assertEqual(self.ports(work), [])
++        self.assertRegex(self.ext.manager.disabled, "cannot write the record")
++
++    def test_220_vfs_of_failed_setup_stay_pool_vfs(self):
++        self.libvirt.lag["pci_0000_00_02_2"] = 10**6
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "libvirt does not list"
++        ):
++            self.start(self.new_qube("work"))
++        del self.dom0.features["sriov-vfs.00_02.0"]
++        vf = VirtualDevice(Port(self.dom0, "00_02.2", "pci"), VF_DEVICE_ID)
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ext.on_admin_device_permission(
++                self.dom0,
++                "admin-permission:admin.vm.device.pci.Assign",
++                dest=self.dom0,
++                arg="00_02.2",
++                device=vf,
+             )
++        static = self.new_qube("static", selector=None)
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "00_02.2 is a device of the SR-IOV pool"
++        ):
++            self.ext.on_device_pre_attach(
++                static, "device-pre-attach:pci", device=vf, options={}
++            )
++        static.devices["pci"].assigned.append(
++            self.assignment("00_02.1", {"permissive": "True"})
++        )
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "may match a device of the SR-IOV pool"
++        ):
++            self.start(static)
++
++    def test_221_vf_count_which_the_pf_cannot_have_refused(self):
++        totalvfs = os.path.join(self.pf, "sriov_totalvfs")
++        for value, total in (("xe:8", 7), ("xe:2", 0)):
++            with self.subTest(value=value):
++                self.dom0.features["sriov-vfs.00_02.0"] = value
++                if not total:
++                    os.unlink(totalvfs)
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException,
++                    "Not creating SR-IOV virtual functions on 00_02.0: it can "
++                    "have at most {} VFs, and the feature asks for {}".format(
++                        total, value[3:]
++                    ),
++                ):
++                    self.start(self.new_qube("work" + value[3:]))
++        self.assertEqual(self.writes, [])
++        self.assertIsNone(self.ext.manager.disabled)
++        self.assertFalse(os.path.exists(self.marker_file))
++        self.assertFalse(os.path.exists(self.state_file))
++        write(totalvfs, "7\n")
++        self.dom0.features["sriov-vfs.00_02.0"] = "xe:7"
++        work = self.new_qube("work")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_02.1"])
++
++
++class TC_45_GenericPF(SRIOVTestCase):
++    """The generic profile: any SR-IOV PF that the admin names, here an
++    Intel 82576 NIC (igb) behind a bridge, as QEMU emulates it."""
++
++    def setUp(self):
++        super().setUp()
++        self.add_bridge("pci0000:00/0000:00:01.0", 1)
++        self.pf = self.add_pf(
++            "pci0000:00/0000:00:01.0/0000:01:00.0",
++            device="10c9",
++            vf_device="10ca",
++            driver="igb",
++            admin=False,
++            offset=128,
++            stride=2,
++        )
++        self.dom0.features["sriov-vfs.00_01.0-00_00.0"] = "generic:2"
++
++    def test_400_generic_pf_creates_vfs(self):
++        self.kernel.return_value = "6.12.59-1.qubes.fc41.x86_64"
++        work = self.new_qube("work", selector="8086:10ca")
++        self.start(work)
++        self.assertEqual(self.ports(work), ["00_01.0-00_10.0"])
++        pf = "bus/pci/devices/0000:01:00.0/"
++        self.assertEqual(
++            self.writes,
++            [(pf + "sriov_drivers_autoprobe", "0"), (pf + "sriov_numvfs", "2")],
++        )
++        self.assertEqual(self.vf("00_01.0-00_10.2")["state"], "fresh")
++
++    def test_401_generic_pf_keeps_the_common_checks(self):
++        lost = self.new_qube("lost", selector=None)
++        lost.running = True
++        lost.attached_names.append("pci_0000_01_00_1")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            "still hold PCI devices which disappeared: lost",
++        ):
++            self.start(self.new_qube("work", selector="8086:10ca"))
++        self.assertEqual(self.writes, [])
++
++    def test_402_generic_vfs_are_not_reused(self):
++        work, other, third = (
++            self.new_qube(name, selector="8086:10ca")
++            for name in ("work", "other", "third")
+         )
++        self.start(work)
++        self.stop(work)
++        self.start(other)
++        self.assertEqual(self.ports(other), ["00_01.0-00_10.2"])
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException,
++            r"dirty until dom0 cold boot: 1; unknown history: 0\Z",
++        ):
++            self.start(third)
+ 
+-    def hold(self, port_id):
+-        self.holder.devices["pci"].assigned.append(
+-            DeviceAssignment(
+-                qubes.device_protocol.VirtualDevice(
+-                    Port(self.dom0, port_id, "pci"), VF_DEVICE_ID
++    def test_404_predicted_vfs_are_pool_vfs_before_setup(self):
++        manager = self.ext.manager
++        for port_id in (
++            "00_01.0-00_10.0",
++            "00_01.0-00_10.2",
++            "00_01.0-00_11.4",
++        ):
++            with self.subTest(port_id=port_id):
++                self.assertTrue(manager.is_pool_port(self.app, port_id))
++        for port_id in ("00_01.0-00_10.1", "00_01.0-00_11.6", "00_01.0"):
++            with self.subTest(port_id=port_id):
++                self.assertFalse(manager.is_pool_port(self.app, port_id))
++
++    def test_405_generic_pf_must_stay_on_its_own_driver(self):
++        link = os.path.join(self.pf, "driver")
++        for driver in ("pciback", None):
++            with self.subTest(driver=driver):
++                os.unlink(link)
++                if driver:
++                    os.symlink("../../../../bus/pci/drivers/" + driver, link)
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException,
++                    "on 00_01.0-00_00.0: it is bound to {}, not to its own "
++                    "driver".format(driver or "no driver"),
++                ):
++                    self.start(
++                        self.new_qube(
++                            "work-{}".format(driver), selector="8086:10ca"
++                        )
++                    )
++                self.assertEqual(self.writes, [])
++                self.assertIsNone(self.ext.manager.disabled)
++                self.assertFalse(os.path.exists(self.state_file))
++                if not driver:
++                    os.symlink("../../../../bus/pci/drivers/igb", link)
++
++    def test_406_pool_pf_itself_is_refused(self):
++        def ask(port_id, device_id):
++            self.ext.on_admin_device_permission(
++                self.dom0,
++                "admin-permission:admin.vm.device.pci.Assign",
++                dest=self.dom0,
++                arg=port_id,
++                device=VirtualDevice(
++                    Port(self.dom0, port_id, "pci"), device_id
+                 ),
+-                mode="required",
++            )
++
++        for port_id in ("00_01.0-00_00.0", "*"):
++            with self.subTest(port_id=port_id):
++                with self.assertRaises(qubes.exc.PermissionDenied):
++                    ask(port_id, "0x8086:0x10c9::p020000")
++        ask("*", "0x8086:0x10d3::p020000")
++        net = self.new_qube("sys-net", selector=None)
++        net.devices["pci"].assigned.append(
++            self.assignment(
++                "00_01.0-00_00.0", device_id="0x8086:0x10c9::p020000"
+             )
+         )
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "may match a device of the SR-IOV pool"
++        ):
++            self.start(net)
+ 
+-    def assigned_ports(self, dispvm):
+-        return [a.port_id for a in dispvm.devices["pci"].assigned]
++    def test_403_xe_profile_refuses_the_same_pf(self):
++        self.dom0.features["sriov-vfs.00_01.0-00_00.0"] = "xe:2"
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "the xe profile takes only PFs"
++        ):
++            self.start(self.new_qube("work", selector="8086:10ca"))
++        self.assertEqual(self.writes, [])
+ 
+-    def test_000_assign_first_free(self):
+-        dispvm = self.new_dispvm()
+-        self.fire(dispvm)
+-        self.assertEqual(self.assigned_ports(dispvm), ["00_02.1"])
+-        assignment = dispvm.devices["pci"].assigned[0]
+-        self.assertEqual(assignment.mode, AssignmentMode.REQUIRED)
+-        self.assertEqual(assignment.device_id, VF_DEVICE_ID)
+-        self.assertIs(assignment.backend_domain, self.dom0)
+ 
+-    def test_001_skip_held(self):
+-        self.hold("00_02.1")
+-        dispvm = self.new_dispvm()
+-        self.fire(dispvm)
+-        self.assertEqual(self.assigned_ports(dispvm), ["00_02.2"])
++class TC_55_Routes(FreshVFsTestCase):
++    """The lease is the only route for a pool VF."""
++
++    EVENTS = (
++        "admin-permission:admin.vm.device.pci.Assign",
++        "admin-permission:admin.vm.device.pci.Attach",
++        "admin-permission:admin.vm.device.pci.Set.assignment",
++    )
+ 
+-    def test_002_no_free(self):
+-        self.hold("00_02.1")
+-        self.hold("00_02.2")
+-        dispvm = self.new_dispvm()
++    def ask(self, event, port_id, device_id=VF_DEVICE_ID):
++        device = VirtualDevice(Port(self.dom0, port_id, "pci"), device_id)
++        self.ext.on_admin_device_permission(
++            self.dom0, event, dest=self.dom0, arg=port_id, device=device
++        )
++
++    def test_500_admin_api_refuses_pool_vf(self):
++        for event in self.EVENTS:
++            with self.subTest(event=event):
++                self.assert_handles(event, self.ext.on_admin_device_permission)
++                with self.assertRaises(qubes.exc.PermissionDenied):
++                    self.ask(event, "00_02.1")
++
++    def test_501_admin_api_refuses_wildcard_that_may_match(self):
++        for device_id in (VF_DEVICE_ID, "*"):
++            with self.subTest(device_id=device_id):
++                with self.assertRaises(qubes.exc.PermissionDenied):
++                    self.ask(self.EVENTS[0], "*", device_id)
++        self.ask(self.EVENTS[0], "*", "0x10de:0x1234::p030000")
++
++    def test_502_admin_api_allows_other_devices(self):
++        self.add_device("0000:00:05.1")
++        for event in self.EVENTS:
++            self.ask(event, "00_05.1")
++
++    def test_503_vf_of_listed_pf_is_pool_vf_before_it_is_recorded(self):
++        vf_real = os.path.join(
++            self.sysfs, "devices", "pci0000:00", "0000:00:02.3"
++        )
++        os.makedirs(vf_real)
++        os.symlink("../0000:00:02.0", os.path.join(vf_real, "physfn"))
++        self.link("pci0000:00/0000:00:02.3")
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[1], "00_02.3")
++
++    def test_506_recorded_vf_stays_pool_vf_after_pf_unlisted(self):
++        del self.dom0.features["sriov-vfs.00_02.0"]
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[1], "00_02.1")
++
++    def test_507_wildcard_of_recorded_vf_type_refused(self):
++        write(os.path.join(self.pf, "device"), "0x7d51\n")
++        del self.dom0.features["sriov-vfs.00_02.0"]
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "*", VF_DEVICE_ID)
++        other = self.new_qube("other", selector=None)
++        other.devices["pci"].assigned.append(
++            self.assignment("*", {"permissive": "True"})
++        )
+         with self.assertRaisesRegex(
+-            qubes.exc.QubesException,
+-            "No free SR-IOV virtual function 8086:7d55 .* gpu-dvm",
++            qubes.exc.QubesException, "may match a device of the SR-IOV pool"
+         ):
+-            self.fire(dispvm)
+-        self.assertEqual(self.assigned_ports(dispvm), [])
++            self.start(other)
+ 
+-    def test_003_invalid_selector(self):
+-        self.template.features["sriov-pool"] = "gpu"
+-        dispvm = self.new_dispvm()
+-        with self.assertRaises(qubes.exc.QubesValueError):
+-            self.fire(dispvm)
+-        self.assertEqual(self.assigned_ports(dispvm), [])
++    def test_508_every_vf_counts_while_the_pool_is_disabled(self):
++        write(self.state_file, "{")
++        self.restart_qubesd()
++        del self.dom0.features["sriov-vfs.00_02.0"]
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "00_02.2")
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "*", "0x10de:0x1234::p030000")
++        self.add_device("0000:00:05.1")
++        self.ask(self.EVENTS[0], "00_05.1")
+ 
+-    def test_004_feature_not_set(self):
+-        for value in (None, ""):
+-            with self.subTest(value=value):
+-                if value is None:
+-                    self.template.features.pop("sriov-pool", None)
+-                else:
+-                    self.template.features["sriov-pool"] = value
+-                dispvm = self.new_dispvm()
+-                self.fire(dispvm)
+-                self.assertEqual(self.assigned_ports(dispvm), [])
+-
+-    def test_010_disposables_at_the_same_time(self):
+-        first = self.new_dispvm("disp1")
+-        second = self.new_dispvm("disp2")
++    def test_509_pool_option_from_outside_refused(self):
++        self.add_device("0000:00:05.1")
++        device = VirtualDevice(Port(self.dom0, "00_05.1", "pci"), VF_DEVICE_ID)
++        for event in self.EVENTS[:2]:
++            with self.subTest(event=event):
++                with self.assertRaises(qubes.exc.PermissionDenied):
++                    self.ext.on_admin_device_permission(
++                        self.dom0,
++                        event,
++                        dest=self.dom0,
++                        arg="00_05.1",
++                        device=device,
++                        mode="required",
++                        options={"sriov-pool": "8086:7d55"},
++                    )
++        self.ext.on_admin_device_permission(
++            self.dom0,
++            self.EVENTS[0],
++            dest=self.dom0,
++            arg="00_05.1",
++            device=device,
++            mode="required",
++            options={"permissive": "True"},
++        )
++
++    def test_510_vfs_of_listed_pf_refused_before_setup(self):
++        self.add_pf("pci0000:00/0000:00:03.0", device="0b0a", vf_device="0b0b")
++        self.dom0.features["sriov-vfs.00_03.0"] = "xe:2"
++        for port_id in ("00_03.1", "00_03.7"):
++            with self.subTest(port_id=port_id):
++                with self.assertRaises(qubes.exc.PermissionDenied):
++                    self.ask(self.EVENTS[0], port_id)
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "*", "0x8086:0x0b0b::p030000")
++        self.ask(self.EVENTS[0], "00_04.0")
++
++    def test_504_start_with_other_route_to_pool_vf_refused(self):
++        self.assert_handles(
++            "domain-pre-start",
++            self.ext.on_domain_pre_start_check,
++            emitter=qubes.vm.qubesvm.QubesVM,
++        )
++        for assignment in (
++            self.assignment("00_02.1"),
++            self.assignment("00_02.1", mode="auto-attach"),
++            self.assignment("*"),
++        ):
++            with self.subTest(assignment=assignment):
++                static = self.new_qube("static", selector=None)
++                static.devices["pci"].assigned.append(assignment)
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException,
++                    "has an assignment which is or may match a device of the",
++                ):
++                    self.start(static)
++                self.app.domains.remove(static)
++        self.assertEqual(self.vf("00_02.1")["state"], "fresh")
++
++    def test_505_attach_of_pool_vf_refused(self):
++        self.assert_handles(
++            "device-pre-attach:pci",
++            self.ext.on_device_pre_attach,
++            emitter=qubes.vm.qubesvm.QubesVM,
++        )
++        running = self.new_qube("running", selector=None)
++        running.running = True
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "00_02.1 is a device of the SR-IOV pool"
++        ):
++            self.ext.on_device_pre_attach(
++                running,
++                "device-pre-attach:pci",
++                device=self.dom0.devices["pci"]["00_02.1"],
++                options={},
++            )
++        self.add_device("0000:00:05.1")
++        self.ext.on_device_pre_attach(
++            running,
++            "device-pre-attach:pci",
++            device=self.dom0.devices["pci"]["00_05.1"],
++            options={},
++        )
++
++    def test_511_possible_vfs_of_recorded_pf_stay_pool_vfs(self):
++        del self.dom0.features["sriov-vfs.00_02.0"]
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "00_02.3")
++        self.assertIsNone(self.ext.manager.disabled)
++
++    def test_512_failed_setup_disables_pool_at_port_check(self):
++        other = self.add_pf(
++            "pci0000:00/0000:00:05.0", device="0b0a", vf_device="0b0b"
++        )
++        self.set_vfs(other, 1)
++        self.ask(self.EVENTS[0], "00_05.1")
++        self.ext.manager.update(
++            lambda record: record["pfs"]["00_02.0"].update(state="creating")
++        )
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "00_05.1")
++        self.assertEqual(
++            self.ext.manager.disabled, "the setup of 00_02.0 did not finish"
++        )
++
++    def test_513_changed_numvfs_disables_pool_at_wildcard_check(self):
++        device_id = "0x10de:0x1234::p030000"
++        self.ask(self.EVENTS[0], "*", device_id)
++        write(os.path.join(self.pf, "sriov_numvfs"), "3\n")
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "*", device_id)
++        self.assertEqual(
++            self.ext.manager.disabled, "00_02.0 has 3 VFs, the record says 2"
++        )
++
++    def test_514_recorded_vf_outside_the_pf_offsets_stays_pool_vf(self):
++        self.reset_pf(self.pf)
++        write(os.path.join(self.pf, "sriov_offset"), "8\n")
++        with self.assertRaises(qubes.exc.PermissionDenied):
++            self.ask(self.EVENTS[0], "00_02.1")
++
++
++class TC_57_Disposables(FreshVFsTestCase):
++    """Unnamed disposables are leased at creation, and preloads are
++    refused."""
++
++    def new_disposable(self, name="disp1"):
++        dvm = self.new_qube("gpu-dvm", template_for_dispvms=True)
++        return self.new_qube(name, selector=None, klass="DispVM", template=dvm)
++
++    def create(self, disp, preload=False):
++        self.loop.run_until_complete(
++            self.ext.on_domain_dispvm_created(
++                disp, "domain-dispvm-created", preload=preload
++            )
++        )
++
++    def test_600_disposable_leased_at_creation(self):
++        self.assert_handles(
++            "domain-dispvm-created", self.ext.on_domain_dispvm_created
++        )
++        disp = self.new_disposable()
++        self.create(disp)
++        self.assertEqual(self.ports(disp), ["00_02.1"])
++        self.assertEqual(
++            self.saved()["vfs"]["00_02.1"],
++            {
++                "sbdf": "0000:00:02.1",
++                "pf": "00_02.0",
++                "state": "used",
++                "holder": str(disp.uuid),
++                "reuse": False,
++                "unstarted": True,
++            },
++        )
++
++    def test_601_preloaded_disposable_refused_at_creation(self):
++        disp = self.new_disposable()
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "of gpu-dvm cannot be preloaded"
++        ):
++            self.create(disp, preload=True)
++        self.assertEqual(self.ports(disp), [])
++        self.assertEqual(self.vf("00_02.1")["state"], "fresh")
++
++    def test_602_empty_pool_fails_creation(self):
++        self.start(self.new_qube("first"), self.new_qube("second"))
++        disp = self.new_disposable()
++        with self.assertRaisesRegex(qubes.exc.QubesException, "No usable"):
++            self.create(disp)
++        self.assertEqual(self.ports(disp), [])
++
++    def test_603_disposable_start_keeps_its_creation_lease(self):
++        disp = self.new_disposable()
++        disp.features["sriov-pool"] = "8086:7d55"
++        self.create(disp)
++        self.app.save.reset_mock()
++        self.start(disp)
++        self.assertEqual(self.ports(disp), ["00_02.1"])
++        self.app.save.assert_not_called()
++
++    def test_609_default_dispvm_refused_while_dom0_preloads(self):
++        self.assert_handles(
++            "property-pre-set:default_dispvm",
++            self.ext.on_default_dispvm_pre_set,
++            emitter=qubes.Qubes,
++        )
++        dvm = self.new_qube("gpu-dvm", template_for_dispvms=True)
++        plain = self.new_qube("plain", selector=None, template_for_dispvms=True)
++
++        def set_default(newvalue):
++            self.ext.on_default_dispvm_pre_set(
++                self.app,
++                "property-pre-set:default_dispvm",
++                name="default_dispvm",
++                newvalue=newvalue,
++                oldvalue=None,
++            )
++
++        self.dom0.features["preload-dispvm-max"] = "2"
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "dom0 preloads disposables"
++        ):
++            set_default(dvm)
++        set_default(plain)
++        set_default(None)
++        self.dom0.features["preload-dispvm-max"] = "0"
++        set_default(dvm)
++
++    def test_610_disposable_keeps_its_creation_lease_only_once(self):
++        disp = self.new_disposable()
++        disp.features["sriov-pool"] = "8086:7d55"
++        self.create(disp)
++        self.start(disp)
++        self.assertFalse(self.saved()["vfs"]["00_02.1"]["unstarted"])
++        disp.running = False
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "only an AppVM or StandaloneVM gets its"
++        ):
++            self.start(disp)
++
++    def test_611_creation_lease_survives_qubesd_restart(self):
++        disp = self.new_disposable()
++        disp.features["sriov-pool"] = "8086:7d55"
++        self.create(disp)
++        self.restart_qubesd()
+         self.loop.run_until_complete(
+-            asyncio.gather(
+-                self.ext.on_domain_dispvm_created(first, "event"),
+-                self.ext.on_domain_dispvm_created(second, "event"),
++            self.ext.on_qubesd_start(self.app, "qubesd-start")
++        )
++        self.assertEqual(self.ports(disp), ["00_02.1"])
++        self.start(disp)
++        self.assertEqual(self.ports(disp), ["00_02.1"])
++        self.assertEqual(self.saved()["vfs"]["00_02.2"]["state"], "fresh")
++
++    def test_604_preload_feature_refused_on_pool_template(self):
++        dvm = self.new_qube("gpu-dvm", template_for_dispvms=True)
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "cannot be preloaded"
++        ):
++            self.ext.on_preload_pre_set(
++                dvm,
++                "domain-feature-pre-set:preload-dispvm-max",
++                feature="preload-dispvm-max",
++                value="2",
+             )
++
++    def test_605_pool_feature_refused_on_preloading_template(self):
++        dvm = self.new_qube("dvm", selector=None, template_for_dispvms=True)
++        dvm.features["preload-dispvm-max"] = "1"
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "dvm preloads disposables"
++        ):
++            self.ext.on_pool_pre_set(
++                dvm,
++                "domain-feature-pre-set:sriov-pool",
++                feature="sriov-pool",
++                value="8086:7d55",
++            )
++
++    def test_606_global_preload_refused_with_pool_default_dispvm(self):
++        self.app.default_dispvm = self.new_qube(
++            "gpu-dvm", template_for_dispvms=True
++        )
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "cannot be preloaded"
++        ):
++            self.ext.on_preload_pre_set(
++                self.dom0,
++                "domain-feature-pre-set:preload-dispvm-max",
++                feature="preload-dispvm-max",
++                value="3",
++            )
++
++    def test_607_pool_feature_refused_on_default_dispvm_with_global_preload(
++        self,
++    ):
++        dvm = self.new_qube("dvm", selector=None, template_for_dispvms=True)
++        self.app.default_dispvm = dvm
++        self.dom0.features["preload-dispvm-max"] = "2"
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "dvm preloads disposables"
++        ):
++            self.ext.on_pool_pre_set(
++                dvm,
++                "domain-feature-pre-set:sriov-pool",
++                feature="sriov-pool",
++                value="8086:7d55",
++            )
++
++    def test_608_settings_without_preloads_allowed(self):
++        self.assert_handles(
++            "domain-feature-pre-set:preload-dispvm-max",
++            self.ext.on_preload_pre_set,
++        )
++        self.assert_handles(
++            "domain-feature-pre-set:sriov-pool", self.ext.on_pool_pre_set
++        )
++        dvm = self.new_qube("gpu-dvm", template_for_dispvms=True)
++        for value in ("0", ""):
++            self.ext.on_preload_pre_set(
++                dvm,
++                "domain-feature-pre-set:preload-dispvm-max",
++                feature="preload-dispvm-max",
++                value=value,
++            )
++        plain = self.new_qube("plain", selector=None, template_for_dispvms=True)
++        self.ext.on_pool_pre_set(
++            plain,
++            "domain-feature-pre-set:sriov-pool",
++            feature="sriov-pool",
++            value="8086:7d55",
++        )
++
++    def test_612_creation_lease_gets_the_settings_check(self):
++        disp = self.new_disposable()
++        disp.features["sriov-pool"] = "8086:7d55"
++        self.create(disp)
++        disp.virt_mode = "pv"
++        disp.explicit.add("virt_mode")
++        with self.assertRaisesRegex(
++            qubes.exc.QubesException, "needs virt_mode hvm"
++        ):
++            self.start(disp)
++        self.stop(disp, "domain-start-failed")
++        self.assertEqual(self.ports(disp), [])
++
++
++class TC_70_Dispatch(FreshVFsTestCase):
++    """Through the real core-admin dispatcher, the refusal in
++    device-pre-attach:pci runs before PCIDeviceExtension attaches."""
++
++    def test_700_refusal_runs_before_pci_attach(self):
++        qubes.ext.pci.PCIDeviceExtension()
++
++        class Qube(qubes.vm.qubesvm.QubesVM):
++            # pylint: disable=abstract-method
++            qid = 5
++            virt_mode = "hvm"
++            libvirt_domain = None
++
++            def is_running(self):
++                return True
++
++        Qube.libvirt_domain = mock.Mock()
++        real_exists = os.path.exists
++        qube = Qube.__new__(Qube)
++        qube.events_enabled = True
++        qube.app = self.app
++        self.app.env = mock.Mock()
++        self.add_device("0000:00:05.1")
++        try:
++            with mock.patch(
++                "qubes.ext.pci.PCIDeviceExtension.bind_pci_to_pciback"
++            ) as bind:
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException, "00_02.1 is a device of the SR"
++                ):
++                    qube._fire_event(  # pylint: disable=protected-access
++                        "device-pre-attach:pci",
++                        {
++                            "device": self.dom0.devices["pci"]["00_02.1"],
++                            "options": {},
++                        },
++                        pre_event=True,
++                    )
++                bind.assert_not_called()
++                Qube.libvirt_domain.attachDevice.assert_not_called()
++                # PCIDeviceExtension looks for the device in the real /sys.
++                with mock.patch(
++                    "os.path.exists",
++                    side_effect=lambda path: path
++                    == "/sys/bus/pci/devices/0000:00:05.1"
++                    or real_exists(path),
++                ):
++                    qube._fire_event(  # pylint: disable=protected-access
++                        "device-pre-attach:pci",
++                        {
++                            "device": self.dom0.devices["pci"]["00_05.1"],
++                            "options": {},
++                        },
++                        pre_event=True,
++                    )
++                bind.assert_called_once()
++                Qube.libvirt_domain.attachDevice.assert_called_once()
++        finally:
++            # The core-admin test teardown fails on any qube left alive.
++            Qube.libvirt_domain = None
++            self.app.env = None
++            del qube
++
++    def test_701_kept_lease_check_runs_before_pci_binding(self):
++        pci_ext = qubes.ext.pci.PCIDeviceExtension()
++
++        class Qube(qubes.vm.qubesvm.QubesVM):
++            # pylint: disable=abstract-method
++            qid = 6
++            name = "qube6"
++
++        allowed = {
++            self.ext.on_domain_pre_start_check,
++            pci_ext.on_domain_pre_start,
++        }
++        for cls in Qube.__mro__:
++            handlers = cls.__dict__.get("__handlers__")
++            if handlers is not None and "domain-pre-start" in handlers:
++                patcher = mock.patch.dict(
++                    handlers,
++                    {
++                        "domain-pre-start": handlers["domain-pre-start"]
++                        & allowed
++                    },
++                )
++                patcher.start()
++                self.addCleanup(patcher.stop)
++        self.add_device("0000:00:05.1")
++        qube = Qube.__new__(Qube)
++        qube.events_enabled = True
++        qube.app = self.app
++        lease = self.assignment(
++            "00_02.1", {"sriov-pool": "8086:7d55", "permissive": "True"}
++        )
++        qube.devices = {"pci": FakePCI(assigned=[lease])}
++        try:
++            with mock.patch(
++                "qubes.ext.pci.PCIDeviceExtension.bind_pci_to_pciback"
++            ) as bind:
++                with self.assertRaisesRegex(
++                    qubes.exc.QubesException, "may not keep its lease"
++                ):
++                    qube._fire_event(  # pylint: disable=protected-access
++                        "domain-pre-start", {}, pre_event=True
++                    )
++                bind.assert_not_called()
++                qube.devices["pci"].assigned[:] = [self.assignment("00_05.1")]
++                qube._fire_event(  # pylint: disable=protected-access
++                    "domain-pre-start", {}, pre_event=True
++                )
++                bind.assert_called_once()
++        finally:
++            del qube
++
++
++class TC_90_Qubesd(qubes.tests.QubesTestCase):
++    """qubesd fires qubesd-start once, before it accepts Admin API calls."""
++
++    def test_900_qubesd_start_before_admin_api(self):
++        # pylint: disable=import-outside-toplevel
++        import qubes.tools.qubesd
++
++        calls = []
++
++        class Stop(Exception):
++            pass
++
++        async def stop_storage():
++            calls.append("stop_storage")
++
++        async def fire_event_async(event, **kwargs):
++            # pylint: disable=unused-argument
++            calls.append(event)
++
++        async def create_servers(*args, **kwargs):
++            # pylint: disable=unused-argument
++            calls.append("servers")
++            raise Stop()
++
++        app = mock.Mock(stop_storage=stop_storage)
++        app.fire_event_async = fire_event_async
++        app.register_event_handlers.side_effect = lambda: calls.append(
++            "handlers"
++        )
++        args = types.SimpleNamespace(app=app, debug=False)
++        with mock.patch.object(
++            qubes.tools.qubesd.parser, "parse_args", return_value=args
++        ), mock.patch.object(
++            qubes.tools.qubesd.asyncio, "new_event_loop", return_value=self.loop
++        ), mock.patch.object(
++            qubes.tools.qubesd, "libvirtaio"
++        ), mock.patch(
++            "qubes.api.create_servers", create_servers
++        ):
++            with self.assertRaises(Stop):
++                qubes.tools.qubesd.main([])
++        self.assertEqual(
++            calls, ["handlers", "stop_storage", "qubesd-start", "servers"]
++        )
++
++
++class TC_95_RealApp(qubes.tests.QubesTestCase):
++    """A real qubes.Qubes with a lease in qubes.xml."""
++
++    QUBES_XML = """<?xml version="1.0" encoding="utf-8" ?>
++<qubes version="3.0">
++    <labels>
++        <label id="label-1" color="#cc0000">red</label>
++    </labels>
++    <pools>
++        <pool driver="file" dir_path="/tmp/qubes-test" name="default"/>
++    </pools>
++    <domains>
++        <domain class="AdminVM" id="domain-0">
++            <properties>
++                <property name="label" ref="label-1" />
++            </properties>
++        </domain>
++        <domain class="StandaloneVM" id="domain-1">
++            <properties>
++                <property name="qid">1</property>
++                <property name="name">gpu</property>
++                <property name="label" ref="label-1" />
++                <property name="uuid">1d6aab41-3262-400a-b3d3-21aae8fdbec8</property>
++            </properties>
++            <features>
++                <feature name="sriov-pool">8086:7d55</feature>
++            </features>
++            <devices class="pci">
++                <device backend-domain="dom0" id="00_02.1" mode="required"
++                        identity="0x8086:0x7d55::p030000">
++                    <option name="sriov-pool">8086:7d55</option>
++                </device>
++            </devices>
++        </domain>
++    </domains>
++</qubes>
++"""
++
++    def setUp(self):
++        super().setUp()
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.xml_path = os.path.join(tmp.name, "qubes.xml")
++        write(self.xml_path, self.QUBES_XML)
++        sysfs = os.path.join(tmp.name, "sys")
++        os.makedirs(os.path.join(sysfs, "devices", "pci0000:00"))
++        for target, value in (
++            ("qubes.utils.SYSFS_BASE", sysfs),
++            ("qubes.ext.sriov.STATE_FILE", os.path.join(tmp.name, "r.json")),
++            ("qubes.ext.sriov.MARKER_FILE", os.path.join(tmp.name, "r.boot")),
++        ):
++            patcher = mock.patch(target, value)
++            patcher.start()
++            self.addCleanup(patcher.stop)
++        self.ext = qubes.ext.sriov.SRIOVPoolExtension()
++
++    def load(self):
++        app = qubes.Qubes(self.xml_path, offline_mode=True)
++        self.addCleanup(app.close)
++        return app
++
++    @staticmethod
++    def leases(app):
++        return [
++            (assignment.port_id, assignment.options)
++            for assignment in app.domains["gpu"]
++            .devices["pci"]
++            .get_assigned_devices()
++            if qubes.ext.sriov.is_lease(assignment)
++        ]
++
++    def test_950_offline_load_keeps_leases(self):
++        mtime = os.stat(self.xml_path).st_mtime_ns
++        app = self.load()
++        lease = [("00_02.1", {"sriov-pool": "8086:7d55"})]
++        self.assertEqual(self.leases(app), lease)
++        self.loop.run_until_complete(app.fire_event_async("qubesd-start"))
++        self.assertEqual(self.leases(app), lease)
++        self.assertEqual(os.stat(self.xml_path).st_mtime_ns, mtime)
++
++    def test_951_qubesd_start_saves_qubes_xml_without_stale_leases(self):
++        app = self.load()
++        with mock.patch.object(
++            app.vmm, "_offline_mode", False
++        ), mock.patch.object(
++            qubes.vm.qubesvm.QubesVM, "is_running", return_value=False
++        ):
++            self.loop.run_until_complete(app.fire_event_async("qubesd-start"))
++        self.assertEqual(self.leases(self.load()), [])
++
++    def test_952_admin_api_lists_no_leases(self):
++        app = self.load()
++        self.assertEqual(
++            self.leases(app), [("00_02.1", {"sriov-pool": "8086:7d55"})]
++        )
++        api = qubes.api.admin.QubesAdminAPI(
++            app, b"dom0", b"admin.vm.device.pci.Assigned", b"gpu", b""
++        )
++        self.assertEqual(
++            self.loop.run_until_complete(api.execute(untrusted_payload=b"")),
++            "",
+         )
+-        ports = self.assigned_ports(first) + self.assigned_ports(second)
+-        self.assertCountEqual(ports, ["00_02.1", "00_02.2"])
+diff --git a/qubes/tests/vm/dispvm.py b/qubes/tests/vm/dispvm.py
+index 14f8534a..bef3d661 100644
+--- a/qubes/tests/vm/dispvm.py
++++ b/qubes/tests/vm/dispvm.py
+@@ -528,7 +528,7 @@ class TC_00_DispVM(qubes.tests.QubesTestCase):
+         mock_storage.return_value.create.side_effect = self.mock_coro
+         self.appvm.template_for_dispvms = True
+ 
+-        def handler(vm, event, **kwargs):
++        async def handler(vm, event, **kwargs):
+             raise qubes.exc.QubesException("no device for " + vm.name)
+ 
+         self._add_dispvm_handler("domain-dispvm-created", handler)
+-- 
+2.43.0
+

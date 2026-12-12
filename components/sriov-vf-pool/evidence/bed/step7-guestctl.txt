@@ -1,0 +1,63 @@
+# Published copy of step7-guestctl.txt from the bed run sriov-bed-20261212 (sha256 177d7591b94b2dbb06d950c8ba91456cb60547df9ef27e0ab96e524dc4b1a418): MAC addresses replaced by <mac> (1); nothing else is changed.
+# sriov-bed step 7 part guestctl, run 2026-12-12T01:10:24Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+# guest script (sent base64-encoded through qvm-run):
+#   echo "## guest kernel"; uname -r
+#   echo "## guest lspci -nnk"; if command -v lspci >/dev/null; then lspci -nnk; else echo "lspci not installed"; fi
+#   echo "## guest PCI devices from sysfs (vendor:device driver)"
+#   n=0; vf=0
+#   for d in /sys/bus/pci/devices/*; do
+#     v=$(cat "$d/vendor"); p=$(cat "$d/device"); drv=$(readlink "$d/driver")
+#     printf '%s %s:%s driver=%s\n' "${d##*/}" "$v" "$p" "${drv##*/}"
+#     n=$((n + 1)); if [ "$v:$p" = "0x8086:0x10ca" ]; then vf=$((vf + 1)); fi
+#   done
+#   echo "pci_devices_total=$n vf_8086_10ca_count=$vf"
+#   echo "## guest igbvf"; lsmod | grep -E '^igbvf ' || echo "igbvf module not loaded"
+#   ls /sys/bus/pci/drivers/igbvf 2>/dev/null | grep -E '^[0-9a-f]{4}:' || echo "no device bound to igbvf"
+#   echo "## guest links"; ip -br link
+#   echo "## guest kernel log"; dmesg | grep -iE 'igbvf|10ca|iommu|dmar|msi-x|msix' | tail -n 20
+
+$ qvm-run --pass-io --no-gui -u root sriov-ctl1 'echo ZWNobyAiIyMgZ3Vlc3Qga2VybmVsIjsgdW5hbWUgLXIKZWNobyAiIyMgZ3Vlc3QgbHNwY2kgLW5uayI7IGlmIGNvbW1hbmQgLXYgbHNwY2kgPi9kZXYvbnVsbDsgdGhlbiBsc3BjaSAtbm5rOyBlbHNlIGVjaG8gImxzcGNpIG5vdCBpbnN0YWxsZWQiOyBmaQplY2hvICIjIyBndWVzdCBQQ0kgZGV2aWNlcyBmcm9tIHN5c2ZzICh2ZW5kb3I6ZGV2aWNlIGRyaXZlcikiCm49MDsgdmY9MApmb3IgZCBpbiAvc3lzL2J1cy9wY2kvZGV2aWNlcy8qOyBkbwogIHY9JChjYXQgIiRkL3ZlbmRvciIpOyBwPSQoY2F0ICIkZC9kZXZpY2UiKTsgZHJ2PSQocmVhZGxpbmsgIiRkL2RyaXZlciIpCiAgcHJpbnRmICclcyAlczolcyBkcml2ZXI9JXNcbicgIiR7ZCMjKi99IiAiJHYiICIkcCIgIiR7ZHJ2IyMqL30iCiAgbj0kKChuICsgMSkpOyBpZiBbICIkdjokcCIgPSAiMHg4MDg2OjB4MTBjYSIgXTsgdGhlbiB2Zj0kKCh2ZiArIDEpKTsgZmkKZG9uZQplY2hvICJwY2lfZGV2aWNlc190b3RhbD0kbiB2Zl84MDg2XzEwY2FfY291bnQ9JHZmIgplY2hvICIjIyBndWVzdCBpZ2J2ZiI7IGxzbW9kIHwgZ3JlcCAtRSAnXmlnYnZmICcgfHwgZWNobyAiaWdidmYgbW9kdWxlIG5vdCBsb2FkZWQiCmxzIC9zeXMvYnVzL3BjaS9kcml2ZXJzL2lnYnZmIDI+L2Rldi9udWxsIHwgZ3JlcCAtRSAnXlswLTlhLWZdezR9OicgfHwgZWNobyAibm8gZGV2aWNlIGJvdW5kIHRvIGlnYnZmIgplY2hvICIjIyBndWVzdCBsaW5rcyI7IGlwIC1iciBsaW5rCmVjaG8gIiMjIGd1ZXN0IGtlcm5lbCBsb2ciOyBkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnwxMGNhfGlvbW11fGRtYXJ8bXNpLXh8bXNpeCcgfCB0YWlsIC1uIDIw | base64 -d | bash'
+## guest kernel
+6.18.51-1.qubes.fc41.x86_64
+## guest lspci -nnk
+00:00.0 Host bridge [0600]: Intel Corporation 440FX - 82441FX PMC [Natoma] [8086:1237] (rev 02)
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+	Kernel modules: intel_agp
+00:01.0 ISA bridge [0601]: Intel Corporation 82371SB PIIX3 ISA [Natoma/Triton II] [8086:7000]
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+00:01.1 IDE interface [0101]: Intel Corporation 82371SB PIIX3 IDE [Natoma/Triton II] [8086:7010]
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+	Kernel driver in use: ata_piix
+	Kernel modules: pata_acpi, ata_generic
+00:01.3 Bridge [0680]: Intel Corporation 82371AB/EB/MB PIIX4 ACPI [8086:7113] (rev 03)
+	Subsystem: Red Hat, Inc. Qemu virtual machine [1af4:1100]
+	Kernel modules: i2c_piix4
+00:02.0 Unassigned class [ff80]: XenSource, Inc. Xen Platform Device [5853:0001] (rev 01)
+	Subsystem: XenSource, Inc. Xen Platform Device [5853:0001]
+	Kernel driver in use: xen-platform-pci
+00:04.0 VGA compatible controller [0300]: Device [1234:1111] (rev 02)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel modules: bochs
+00:05.0 USB controller [0c03]: Intel Corporation 82801DB/DBM (ICH4/ICH4-M) USB2 EHCI Controller [8086:24cd] (rev 10)
+	Subsystem: Red Hat, Inc. QEMU Virtual Machine [1af4:1100]
+	Kernel driver in use: ehci-pci
+	Kernel modules: ehci_pci
+## guest PCI devices from sysfs (vendor:device driver)
+0000:00:00.0 0x8086:0x1237 driver=
+0000:00:01.0 0x8086:0x7000 driver=
+0000:00:01.1 0x8086:0x7010 driver=ata_piix
+0000:00:01.3 0x8086:0x7113 driver=
+0000:00:02.0 0x5853:0x0001 driver=xen-platform-pci
+0000:00:04.0 0x1234:0x1111 driver=
+0000:00:05.0 0x8086:0x24cd driver=ehci-pci
+pci_devices_total=7 vf_8086_10ca_count=0
+## guest igbvf
+igbvf module not loaded
+no device bound to igbvf
+## guest links
+lo               UNKNOWN        <mac> <LOOPBACK,UP,LOWER_UP> 
+## guest kernel log
+[   10.038506] iommu: Default domain type: Translated
+[   10.039151] iommu: DMA domain TLB invalidation policy: lazy mode
+[rc=0]
+# dom0-exec rc=0

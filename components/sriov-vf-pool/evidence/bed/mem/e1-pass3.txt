@@ -1,0 +1,81 @@
+# Published copy of mem/e1-pass3.txt from the bed run sriov-bed-20261212 (sha256 380a8a64436138c0ca0e625fa07bc0777125f8cd592ae40f6227a90d69fccd38): MAC addresses replaced by <mac> (7); IPv6 addresses replaced by <ipv6-masked> (2); nothing else is changed.
+# sriov-bed proto: e1-pass3, run 2026-12-12T06:24:58Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e1-pass3.cmds
+
+$ ip addr add 192.168.77.1/24 dev enp1s0; ip -br addr show enp1s0
+enp1s0           UP             192.168.77.1/24 <ipv6-masked>/64 <ipv6-masked>/64 
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io -u root sriov-vf1 'ip link set ens6 up; ip addr add 192.168.77.2/24 dev ens6; sleep 3; ping -c 2 -W 2 192.168.77.1 | tail -n 2'
+2 packets transmitted, 2 received, 0% packet loss, time 1004ms
+rtt min/avg/max/mdev = 7.235/7.356/7.477/0.121 ms
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/mem/e1-counters.sh "baseline, no traffic"
+## counters: baseline, no traffic at 06:25:13, xl list Mem 784 MiB
+VF ens6 (guest sysfs): rx_packets=9 tx_packets=12 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 
+PF enp1s0 (dom0 sysfs): rx_packets=39973 tx_packets=39948 rx_errors=516 tx_errors=0 rx_dropped=0 tx_dropped=0 
+ethtool not installed in dom0
+VT-d fault lines: 0
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'echo c2V0c2lkIG5vaHVwIHBpbmcgLWkgMC4wNSAtdyA0MDAwIDE5Mi4xNjguNzcuMSA+IC90bXAvZTEtcGluZy5sb2cgMj4mMSA8IC9kZXYvbnVsbCAmCmVjaG8gJCEgPiAvdG1wL2UxLXBpbmcucGlkCnNsZWVwIDMKZWNobyAicGluZyBwaWQgJChjYXQgL3RtcC9lMS1waW5nLnBpZCksIHJlcGxpZXMgc28gZmFyICQoZ3JlcCAtYyAnYnl0ZXMgZnJvbScgL3RtcC9lMS1waW5nLmxvZykiCmlwIC1zIGxpbmsgc2hvdyBlbnM2Cg== | base64 -d | bash'
+ping pid 1094, replies so far 58
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+          6452      67      0       0       0      22 
+    TX:  bytes packets errors dropped carrier collsns           
+          6636      70      0       0       0       0 
+    altname enp0s6
+[rc=0]
+
+$ sleep 180; bash /mnt/attachlab-share/sriov-bed/mem/e1-counters.sh "after 180 s of ping traffic without ballooning"
+## counters: after 180 s of ping traffic without ballooning at 06:28:25, xl list Mem 784 MiB
+VF ens6 (guest sysfs): rx_packets=3153 tx_packets=3156 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 
+PF enp1s0 (dom0 sysfs): rx_packets=43119 tx_packets=43093 rx_errors=534 tx_errors=0 rx_dropped=0 tx_dropped=0 
+ethtool not installed in dom0
+VT-d fault lines: 0
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/mem/e1-balloon.sh sriov-vf1 650 800 5 150
+06:28:27 start: xl list Mem 784 MiB, xenstore target 802816 KiB, static-max 819200 KiB
+06:29:04 cycle 1: down to 660 MiB in 27 s, up to 784 MiB in 10 s
+06:30:03 cycle 2: down to 657 MiB in 50 s, up to 782 MiB in 9 s
+06:30:50 cycle 3: down to 654 MiB in 37 s, up to 783 MiB in 10 s
+06:31:30 cycle 4: down to 654 MiB in 21 s, up to 780 MiB in 19 s
+06:32:03 cycle 5: down to 657 MiB in 24 s, up to 784 MiB in 9 s
+06:32:03 BALLOON_DONE cycles=5 failed_waits=0 end: xl list Mem 784 MiB, xenstore target 802816 KiB
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/mem/e1-counters.sh "after 5 balloon cycles with ping traffic"
+## counters: after 5 balloon cycles with ping traffic at 06:32:03, xl list Mem 784 MiB
+VF ens6 (guest sysfs): rx_packets=6678 tx_packets=6680 rx_errors=0 tx_errors=0 rx_dropped=0 tx_dropped=0 
+PF enp1s0 (dom0 sysfs): rx_packets=46643 tx_packets=46617 rx_errors=558 tx_errors=0 rx_dropped=0 tx_dropped=0 
+ethtool not installed in dom0
+VT-d fault lines: 0
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'echo cD0kKGNhdCAvdG1wL2UxLXBpbmcucGlkKQpraWxsIC1JTlQgIiRwIgpmb3IgXyBpbiAxIDIgMyA0IDU7IGRvIGtpbGwgLTAgIiRwIiAyPi9kZXYvbnVsbCB8fCBicmVhazsgc2xlZXAgMTsgZG9uZQp0YWlsIC1uIDMgL3RtcC9lMS1waW5nLmxvZwplY2hvICJyZXBseSBsaW5lczogJChncmVwIC1jICdieXRlcyBmcm9tJyAvdG1wL2UxLXBpbmcubG9nKSIKaXAgLXMgbGluayBzaG93IGVuczYKaWYgY29tbWFuZCAtdiBldGh0b29sID4vZGV2L251bGw7IHRoZW4gZXRodG9vbCAtUyBlbnM2IHwgZ3JlcCAtaUUgJ2Vycnxkcm9wfG1pc3N8ZmFpbCc7IGVsc2UgZWNobyAiZXRodG9vbCBub3QgaW5zdGFsbGVkIjsgZmkKZ3JlcCAtaUUgJ2lnYnZmfGVuczYnIC9wcm9jL2ludGVycnVwdHMgfCB0ciAtcyAnICcgfCBjdXQgLWMxLTEyMApkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnxiYWxsb29ufERNQVJ8ZmF1bHQnIHwgdGFpbCAtbiA2Cg== | base64 -d | bash'
+--- 192.168.77.1 ping statistics ---
+6657 packets transmitted, 6657 received, 0% packet loss, time 402025ms
+rtt min/avg/max/mdev = 0.274/8.037/883.786/35.418 ms, pipe 3
+reply lines: 6657
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+        654524    6688      0       0       0      23 
+    TX:  bytes packets errors dropped carrier collsns           
+        654220    6690      0       0       0       0 
+    altname enp0s6
+ethtool not installed
+ 69: 0 10071 PCI-MSIX-0000:00:06.0 0-edge ens6-tx-0
+ 70: 10610 0 PCI-MSIX-0000:00:06.0 1-edge ens6-rx-0
+ 71: 0 0 PCI-MSIX-0000:00:06.0 2-edge ens6
+[   17.870010] igbvf 0000:00:06.0: MAC address not assigned by administrator.
+[   17.873696] igbvf 0000:00:06.0: Assigning random MAC address.
+[   17.922120] igbvf 0000:00:06.0: Intel(R) 82576 Virtual Function
+[   17.923027] igbvf 0000:00:06.0: Address: <mac>
+[   18.298974] igbvf 0000:00:06.0 ens6: renamed from eth0
+[  170.336272] igbvf 0000:00:06.0: Link is Up 1000 Mbps Full Duplex
+[rc=0]
+# dom0-exec rc=0

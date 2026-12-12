@@ -1,0 +1,164 @@
+# Published copy of proto/r6-case-g.txt from the bed run sriov-bed-20261212 (sha256 ded1cc7b588eff8aa280bc8bac80523e058ffa09e306308fdd78eb5689e0e088): nothing replaced; nothing else is changed.
+# sriov-bed proto: r6-case-g, run 2026-12-12T04:03:08Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/r6-case-g.cmds
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/watch-start.sh sriov-ctl1 1200 420
+04:03:09 qvm-start sriov-ctl1 in the background (qrexec_timeout 3000); watching up to 1200 s, stall limit 420 s
+04:04:28 +74s domid=5 cpu=42.1 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:03:11] Logfile Opened
+04:06:09 +166s domid=5 cpu=98.0 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:07:40 +264s domid=5 cpu=165.8 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:08:57 +344s domid=5 cpu=229.3 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:10:12 +421s domid=5 cpu=291.6 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:11:24 +495s domid=5 cpu=352.9 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:12:33 +564s domid=5 cpu=412.6 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:13:48 +635s domid=5 cpu=474.2 vf_attached=0 guest_pci_10ca=0 guest_igbvf=0 | [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 
+04:13:48 GUEST_CONSOLE_STALLED for 469s at: [2026-12-12 04:05:28] [   94.713843] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns:  (qvm-start still waiting)
+## qubesd lines for sriov-ctl1 since the start:
+2026-12-12T04:03:09+00:00 dom0 qubesd[4306]: INFO: vm.sriov-ctl1: Starting qube sriov-ctl1
+## stubdomain PCI passthrough lines since the start:
+## guest console PCI and igbvf lines since the start:
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=eeebbda679e1b83b
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": "184e20f4-1ed0-4818-8e0a-72e73187adfd",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.2",
+            "state": "used",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;sriov-ctl1 5;sriov-ctl1-dm 6;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:59:54+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Releasing SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T04:00:57+00:00 dom0 qubesd[4306]: ERROR: vm.sriov-c: Start failed: No usable SR-IOV virtual function 8086:10ca for qube sriov-c; held by: none; used, dirty until dom0 cold boot: 2; unknown history: 0
+## xl dmesg lines: 665, fault lines: 0
+[rc=0]
+
+$ timeout 300 qvm-run --no-autostart --pass-io --no-gui -u root sriov-ctl1 'echo ZWNobyAiIyMgZ3Vlc3QgJChob3N0bmFtZSkga2VybmVsICQodW5hbWUgLXIpIgplY2hvICIjIyBndWVzdCBsc3BjaSAtbm5rIgppZiBjb21tYW5kIC12IGxzcGNpID4vZGV2L251bGw7IHRoZW4gbHNwY2kgLW5uazsgZWxzZSBlY2hvICJsc3BjaSBub3QgaW5zdGFsbGVkIjsgZmkKbj0wCnZmPTAKZm9yIGQgaW4gL3N5cy9idXMvcGNpL2RldmljZXMvKjsgZG8KICB2PSQoY2F0ICIkZC92ZW5kb3IiKQogIHA9JChjYXQgIiRkL2RldmljZSIpCiAgZHJ2PSQocmVhZGxpbmsgIiRkL2RyaXZlciIpCiAgbj0kKChuICsgMSkpCiAgaWYgWyAiJHY6JHAiID0gIjB4ODA4NjoweDEwY2EiIF07IHRoZW4KICAgIHZmPSQoKHZmICsgMSkpCiAgICBlY2hvICJWRiAke2QjIyovfSAkdjokcCBkcml2ZXI9JHtkcnYjIyovfSIKICBmaQpkb25lCmVjaG8gInBjaV9kZXZpY2VzX3RvdGFsPSRuIHZmXzgwODZfMTBjYV9jb3VudD0kdmYiCmVjaG8gIiMjIGlnYnZmIgpsc21vZCB8IGdyZXAgLUUgJ15pZ2J2ZiAnIHx8IGVjaG8gImlnYnZmIG1vZHVsZSBub3QgbG9hZGVkIgpscyAvc3lzL2J1cy9wY2kvZHJpdmVycy9pZ2J2ZiAyPi9kZXYvbnVsbCB8IGdyZXAgLUUgJ15bMC05YS1mXXs0fTonIHx8IGVjaG8gIm5vIGRldmljZSBib3VuZCB0byBpZ2J2ZiIKZWNobyAiIyMgVkYgbGlua3MiCmZvdW5kPTAKZm9yIGQgaW4gL3N5cy9idXMvcGNpL2RyaXZlcnMvaWdidmYvMDAwMDoqOyBkbwogIFsgLWUgIiRkIiBdIHx8IGNvbnRpbnVlCiAgZm9yIG5kIGluICIkZCIvbmV0Lyo7IGRvCiAgICBbIC1lICIkbmQiIF0gfHwgY29udGludWUKICAgIGZvdW5kPTEKICAgIGVjaG8gIiR7ZCMjKi99IC0+ICR7bmQjIyovfSIKICAgIGlwIGxpbmsgc2hvdyAiJHtuZCMjKi99IgogIGRvbmUKZG9uZQpbICIkZm91bmQiID0gMSBdIHx8IGVjaG8gIm5vIGlnYnZmIG5ldHdvcmsgaW50ZXJmYWNlIgplY2hvICIjIyBndWVzdCBrZXJuZWwgbG9nIgpkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnwxMGNhJyB8IHRhaWwgLW4gOAo= | base64 -d | bash'; echo "guest check rc=$?"
+guest check rc=124
+[rc=0]
+
+$ qvm-pci assign --required sriov-ctl1 dom0:00_03.0-00_10.2; echo "qvm-pci assign VF rc=$?"
+Error: Got empty response from qubesd. See journalctl in dom0 for details.
+qvm-pci assign VF rc=1
+[rc=0]
+
+$ qvm-pci assign --required sriov-ctl1 dom0:00_03.0-00_00.0; echo "qvm-pci assign PF rc=$?"
+Error: Got empty response from qubesd. See journalctl in dom0 for details.
+qvm-pci assign PF rc=1
+[rc=0]
+
+$ python3 /mnt/attachlab-share/sriov-bed/bin/api-attach.py sriov-ctl1 00_03.0-00_10.2; echo "Admin API Attach rc=$?"
+device dom0+00_03.0-00_10.2:0x8086:0x10ca::p020000
+ATTACH_REFUSED qubesadmin.exc.QubesValueError: PCI devices cannot be attached manually, did you mean `qvm-pci assign --required ...`
+Admin API Attach rc=1
+[rc=0]
+
+$ echo "pool-port assignments in qubes.xml: $(grep -c 'id="00_03.0-00_' /var/lib/qubes/qubes.xml)"; qvm-pci list sriov-ctl1
+pool-port assignments in qubes.xml: 0
+[rc=0]
+
+$ journalctl -u qubesd --since '-5min' --no-pager -o short-iso | grep -E 'SR-IOV|sriov-pool|PermissionDenied|denied' | cut -c1-240 | tail -n 8; echo journal-scan-done
+2026-12-12T04:19:04+00:00 dom0 qubesd[4306]: WARNING: permission denied for call b'admin.vm.device.pci.Assign'+b'dom0+00_03.0-00_10.2+0x8086+0x10ca++p020000' (b'dom0' → b'sriov-ctl1') with payload of 142 bytes
+2026-12-12T04:19:05+00:00 dom0 qubesd[4306]: WARNING: permission denied for call b'admin.vm.device.pci.Assign'+b'dom0+00_03.0-00_00.0+0x8086+0x10c9++p020000' (b'dom0' → b'sriov-ctl1') with payload of 142 bytes
+journal-scan-done
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/stop-vm.sh sriov-ctl1
+qvm-shutdown: error: Failed to shut down: sriov-ctl1
+04:21:37 sriov-ctl1: qvm-shutdown failed or timed out; qvm-kill
+04:21:41 sriov-ctl1 running now: no; domains: Domain-0 
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=eeebbda679e1b83b
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": "184e20f4-1ed0-4818-8e0a-72e73187adfd",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.2",
+            "state": "used",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+## xl dmesg lines: 681, fault lines: 0
+[rc=0]
+# dom0-exec rc=0

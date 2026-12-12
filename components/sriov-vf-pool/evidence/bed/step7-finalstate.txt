@@ -1,0 +1,44 @@
+# Published copy of step7-finalstate.txt from the bed run sriov-bed-20261212 (sha256 829718e1e5026ea4cf0731ccbafaeb717b87c11e298f65391b85d90f07a3fbba): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part finalstate, run 2026-12-12T01:36:23Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ xl list
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  4080     4     r-----    6432.2
+[rc=0]
+
+$ xl pci-assignable-list
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+
+$ lspci -nnk -d 8086:10ca
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: pciback
+	Kernel modules: igbvf
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: pciback
+	Kernel modules: igbvf
+[rc=0]
+
+$ xl dmesg | grep -E '^[(]d7[)]' | tail -n 6; xl dmesg | grep -E 'd[0-9]+v0: upcall'
+(d7) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@5,6
+(d7) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@5,6
+(d7) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@5,7
+(d7) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@5,7
+(d7) Searching bios-geometry for: /pci@i0cf8/*@3/*@0/*@6,0
+(d7) Searching bootorder for: /pci@i0cf8/*@3/*@0/*@6,0
+(XEN) d1v0: upcall vector f3
+(XEN) d3v0: upcall vector f3
+[rc=0]
+
+$ echo xl_dmesg_lines=$(xl dmesg | wc -l) fault_lines=$(xl dmesg | grep -ciE 'fault') dmar_dma_lines=$(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)')
+xl_dmesg_lines=686 fault_lines=0 dmar_dma_lines=0
+[rc=0]
+
+$ rpm -q xen-hvm-stubdom-linux xen-hvm-stubdom-linux-full 2>&1
+xen-hvm-stubdom-linux-4.3.4-1.fc41.x86_64
+xen-hvm-stubdom-linux-full-4.3.4-1.fc41.x86_64
+[rc=0]
+# dom0-exec rc=0

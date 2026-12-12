@@ -1,0 +1,92 @@
+# Published copy of step7-diagvf.txt from the bed run sriov-bed-20261212 (sha256 80a25dac489ef57f74a21cda58c0da8ce61c63d5602e8df98b390059125f2e1f): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part diagvf, run 2026-12-12T00:59:28Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ ls -la /var/log/xen/console/ | grep -E 'sriov' ; wc -l /var/log/xen/console/guest-sriov-vf1.log
+-rw-r--r-- 1 root qubes  51509 Dec 12 00:58 guest-sriov-vf1-dm.log
+-rw-r--r-- 1 root qubes  12547 Dec 12 00:49 guest-sriov-vf1.log
+127 /var/log/xen/console/guest-sriov-vf1.log
+[rc=0]
+
+$ grep -aiE 'igbvf|10ca|iommu|dmar|msi|error|fail|panic|timeout|blocked|call trace|qrexec|Reached target|login' /var/log/xen/console/guest-sriov-vf1.log | tail -n 40
+[2026-12-12 00:49:19] [    0.001458] tsc: Fast TSC calibration failed
+[rc=0]
+
+$ tail -n 15 /var/log/xen/console/guest-sriov-vf1.log
+[2026-12-12 00:49:20] [    0.479272] rcu: RCU calculated value of scheduler-enlistment delay is 100 jiffies.
+[2026-12-12 00:49:20] [    0.479273] rcu: Adjusting geometry for rcu_fanout_leaf=16, nr_cpu_ids=2
+[2026-12-12 00:49:20] [    0.479280] RCU Tasks: Setting shift to 1 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=2.
+[2026-12-12 00:49:20] [    0.479282] RCU Tasks Rude: Setting shift to 1 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=2.
+[2026-12-12 00:49:20] [    0.479283] RCU Tasks Trace: Setting shift to 1 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=2.
+[2026-12-12 00:49:20] [    0.484534] NR_IRQS: 524544, nr_irqs: 512, preallocated irqs: 16
+[2026-12-12 00:49:20] [    0.484777] xen:events: Using FIFO-based ABI
+[2026-12-12 00:49:20] [    0.488315] xen:events: Xen HVM callback vector for event delivery is enabled
+[2026-12-12 00:49:20] [    0.490653] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[2026-12-12 00:49:20] [    0.490657] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 1911260446275000 ns
+[2026-12-12 00:49:20] [    0.490782] kfence: initialized - using 2097152 bytes for 255 objects at 0x(____ptrval____)-0x(____ptrval____)
+[2026-12-12 00:49:20] [   11.750958] Console: colour VGA+ 80x25
+[2026-12-12 00:49:20] [   11.751276] printk: legacy console [hvc0] enabled
+[2026-12-12 00:49:20] [   12.990974] ACPI: Core revision 20250807
+[2026-12-12 00:49:20] [   13.029921] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 30580167144 ns
+[rc=0]
+
+$ tail -n 25 /var/log/xen/console/guest-sriov-vf1-dm.log 2>&1
+[2026-12-12 00:58:44]  ? exc_invalid_op+0x13/0x59
+[2026-12-12 00:58:44]  ? asm_exc_invalid_op+0x16/0x20
+[2026-12-12 00:58:44]  ? sysfs_remove_group+0x3a/0x6f
+[2026-12-12 00:58:44]  device_del+0x7d/0x2c1
+[2026-12-12 00:58:44]  device_unregister+0xa/0x14
+[2026-12-12 00:58:44]  pcifront_free_roots+0xa9/0xcc
+[2026-12-12 00:58:44]  free_pdev+0x9/0x58
+[2026-12-12 00:58:44]  xenbus_dev_remove+0x58/0x9d
+[2026-12-12 00:58:44]  device_release_driver_internal+0xa3/0x10d
+[2026-12-12 00:58:44]  bus_remove_device+0xc5/0xe6
+[2026-12-12 00:58:44]  device_del+0x194/0x2c1
+[2026-12-12 00:58:44]  ? bus_for_each_dev+0x91/0xa3
+[2026-12-12 00:58:44]  device_unregister+0xa/0x14
+[2026-12-12 00:58:44]  xenbus_dev_changed+0x94/0x18b
+[2026-12-12 00:58:44]  ? list_del+0x3e/0x3e
+[2026-12-12 00:58:44]  xenwatch_thread+0xcd/0xee
+[2026-12-12 00:58:44]  ? prepare_to_wait+0x42/0x42
+[2026-12-12 00:58:44]  kthread+0xa6/0xae
+[2026-12-12 00:58:44]  ? kthread_complete_and_exit+0x16/0x16
+[2026-12-12 00:58:44]  ret_from_fork+0x1c/0x2e
+[2026-12-12 00:58:44]  ? kthread_complete_and_exit+0x16/0x16
+[2026-12-12 00:58:44]  ret_from_fork_asm+0x11/0x20
+[2026-12-12 00:58:44]  </TASK>
+[2026-12-12 00:58:44] ---[ end trace 0000000000000000 ]---
+[2026-12-12 00:58:44] pcifront pci-0: 22 freeing event channel 4
+[rc=0]
+
+$ xl dmesg | grep -vE '^[(]d[0-9]+[)]' | tail -n 30
+(XEN) HVM d1v0 save: LAPIC_REGS
+(XEN) HVM d1v1 save: LAPIC_REGS
+(XEN) HVM d1 save: PCI_IRQ
+(XEN) HVM d1 save: ISA_IRQ
+(XEN) HVM d1 save: PCI_LINK
+(XEN) HVM d1 save: PIT
+(XEN) HVM d1 save: RTC
+(XEN) HVM d1 save: HPET
+(XEN) HVM d1 save: PMTIMER
+(XEN) HVM d1v0 save: MTRR
+(XEN) HVM d1v1 save: MTRR
+(XEN) HVM d1 save: VIRIDIAN_DOMAIN
+(XEN) HVM d1v0 save: CPU_XSAVE
+(XEN) HVM d1v1 save: CPU_XSAVE
+(XEN) HVM d1v0 save: VIRIDIAN_VCPU
+(XEN) HVM d1v1 save: VIRIDIAN_VCPU
+(XEN) HVM d1v0 save: VMCE_VCPU
+(XEN) HVM d1v1 save: VMCE_VCPU
+(XEN) HVM d1v0 save: TSC_ADJUST
+(XEN) HVM d1v1 save: TSC_ADJUST
+(XEN) HVM d1v0 save: CPU_MSR
+(XEN) HVM d1v1 save: CPU_MSR
+(XEN) HVM restore d1: CPU 0
+(XEN) memory_map:add: dom1 gfn=380000000 mfn=380000000 nr=4
+(XEN) memory_map:add: dom1 gfn=380000021 mfn=380000021 nr=3
+(XEN) memory_map:remove: dom1 gfn=380000000 mfn=380000000 nr=4
+(XEN) memory_map:remove: dom1 gfn=380000021 mfn=380000021 nr=3
+(XEN) memory_map:add: dom1 gfn=3800f2010 mfn=380000000 nr=4
+(XEN) memory_map:add: dom1 gfn=3800f2015 mfn=380000021 nr=3
+(XEN) d1v0: upcall vector f3
+[rc=0]
+# dom0-exec rc=0

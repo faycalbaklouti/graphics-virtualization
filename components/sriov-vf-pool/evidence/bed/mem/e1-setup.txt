@@ -1,0 +1,105 @@
+# Published copy of mem/e1-setup.txt from the bed run sriov-bed-20261212 (sha256 395ebd9eac888ebb233fc85d31efeeeaad8dec5acd3e9c9349c2a626699a6df5): MAC addresses replaced by <mac> (1); IPv6 addresses replaced by <ipv6-masked> (4); nothing else is changed.
+# sriov-bed proto: e1-setup, run 2026-12-12T04:35:55Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e1-setup.cmds
+
+$ date -u +%FT%TZ; xl info | grep -E '^(xen_version|virt_caps|xen_commandline|total_memory|free_memory)' | cut -c1-200; uname -r; rpm -q qubes-core-dom0 xen-hypervisor; ls /var/lib/qubes/vm-kernels/
+2026-12-12T04:35:56Z
+virt_caps              : pv hvm hvm_directio pv_directio hap iommu_hap_pt_share gnttab-v1
+total_memory           : 8191
+free_memory            : 4025
+xen_version            : 4.19.5
+xen_commandline        : placeholder console=vga,com1 com1=115200,8n1 loglvl=all guest_loglvl=all spec-ctrl=no noreboot sync_console dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max
+6.18.51-1.qubes.fc41.x86_64
+qubes-core-dom0-4.3.51-1.fc41.noarch
+xen-hypervisor-4.19.5-2.fc41.x86_64
+6.18.51-1.fc41
+7.4.0-rc4-next-20261127-virtgpu-guest
+[rc=0]
+
+$ xl dmesg | grep -E 'VT-d (Snoop|Queued|Interrupt|Shared|Dom0)|Interrupt remapping'
+[rc=1]
+
+$ lspci -nnk -d 8086:10ca | grep -E '^[0-9a-f]|driver in use'; echo "sriov_numvfs=$(cat /sys/bus/pci/devices/0000:01:00.0/sriov_numvfs)"; xl pci-assignable-list
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+sriov_numvfs=2
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+
+$ qvm-pci assign --required sriov-vf1 dom0:00_03.0-00_10.0; echo "assign rc=$?"; qvm-prefs sriov-vf1 qrexec_timeout 3000; for p in memory maxmem virt_mode qrexec_timeout; do echo "$p=$(qvm-prefs sriov-vf1 $p)"; done; qvm-features sriov-vf1
+assign rc=0
+memory=800
+maxmem=0
+virt_mode=hvm
+qrexec_timeout=3000
+menu-items  qubes-run-terminal.desktop thunar.desktop org.mozilla.firefox.desktop xfce-settings-manager.desktop
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/watch-start.sh sriov-vf1 1200 420
+04:35:57 qvm-start sriov-vf1 in the background (qrexec_timeout 3000); watching up to 1200 s, stall limit 420 s
+04:37:02 +65s domid=11 cpu=68.6 vf_attached=1 guest_pci_10ca=1 guest_igbvf=5 | [2026-12-12 04:37:02] [   54.465546] qubes-gui[652]: Waiting on /var/run/xf86-qubes-socket socket...
+04:37:02 START_DONE qvm-start sriov-vf1 rc=0 after 65s: 
+## qubesd lines for sriov-vf1 since the start:
+2026-12-12T04:35:57+00:00 dom0 qubesd[8064]: INFO: vm.sriov-vf1: Starting qube sriov-vf1
+## stubdomain PCI passthrough lines since the start:
+[2026-12-12 04:35:58] [00:06.0] xen_pt_realize: Assigning real physical device 01:10.0 to devfn 0x30
+[2026-12-12 04:35:58] [00:06.0] xen_pt_realize: Real physical device 01:10.0 registered successfully
+## guest console PCI and igbvf lines since the start:
+[2026-12-12 04:36:09] [    3.577633] pci 0000:00:06.0: [8086:10ca] type 00 class 0x020000 PCIe Endpoint
+[2026-12-12 04:36:50] [   44.004209] igbvf: Intel(R) Gigabit Virtual Function Network Driver
+[2026-12-12 04:36:50] [   44.005110] igbvf: Copyright (c) 2009 - 2012 Intel Corporation.
+[2026-12-12 04:36:50] [   44.265671] igbvf 0000:00:06.0: MAC address not assigned by administrator.
+[2026-12-12 04:36:50] [   44.268622] igbvf 0000:00:06.0: Assigning random MAC address.
+[2026-12-12 04:36:50] [   44.299372] igbvf 0000:00:06.0: Intel(R) 82576 Virtual Function
+[2026-12-12 04:36:50] [   44.300396] igbvf 0000:00:06.0: Address: <mac>
+[2026-12-12 04:36:50] [   44.580115] igbvf 0000:00:06.0 ens6: renamed from eth0
+[rc=0]
+
+$ xl list sriov-vf1; xl list -l sriov-vf1 | grep -E '"(passthrough|max_memkb|target_memkb|claim_mode|type)"' | head -n 8
+Name                                        ID   Mem VCPUs	State	Time(s)
+sriov-vf1                                   11   784     2     r-----      68.7
+libxl: warning: libxl_domain.c:2666:retrieve_domain_configuration_end: Domain 11:Device present in JSON but not in xenstore, ignored
+                "type": "hvm",
+                "max_memkb": 819200,
+                "target_memkb": 819200,
+[rc=0]
+
+$ d=$(xl domid sriov-vf1); xenstore-ls /local/domain/$d/memory; xenstore-read /local/domain/$d/device/qubes-meminfo 2>&1 | head -n 2; grep -c sriov-vf1 /var/log/qubes/qmemman.log 2>/dev/null; tail -n 3 /var/log/qubes/qmemman.log 2>/dev/null | cut -c1-160
+static-max = "819200"
+target = "802816"
+videoram = "16384"
+xenstore-read: couldn't read path /local/domain/11/device/qubes-meminfo
+[rc=0]
+
+$ nft list ruleset 2>/dev/null | grep -nE 'chain (input|INPUT)|policy' | head -n 8
+[rc=0]
+
+$ ip addr add 192.168.77.1/24 dev enp1s0; ip link set enp1s0 up; ip -br addr show enp1s0
+enp1s0           UP             192.168.77.1/24 <ipv6-masked>/64 <ipv6-masked>/64 
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'ip link set ens6 up; ip addr add 192.168.77.2/24 dev ens6; sleep 3; ip -br addr show ens6; ping -c 4 -W 2 192.168.77.1; echo guest-ping-rc=$?'
+ens6             UP             192.168.77.2/24 <ipv6-masked>/64 <ipv6-masked>/64 
+PING 192.168.77.1 (192.168.77.1) 56(84) bytes of data.
+64 bytes from 192.168.77.1: icmp_seq=1 ttl=64 time=2.43 ms
+64 bytes from 192.168.77.1: icmp_seq=2 ttl=64 time=2.49 ms
+64 bytes from 192.168.77.1: icmp_seq=3 ttl=64 time=3.63 ms
+64 bytes from 192.168.77.1: icmp_seq=4 ttl=64 time=2.71 ms
+
+--- 192.168.77.1 ping statistics ---
+4 packets transmitted, 4 received, 0% packet loss, time 3007ms
+rtt min/avg/max/mdev = 2.430/2.814/3.631/0.482 ms
+guest-ping-rc=0
+[rc=0]
+
+$ ping -c 4 -W 2 192.168.77.2; echo dom0-ping-rc=$?
+PING 192.168.77.2 (192.168.77.2) 56(84) bytes of data.
+
+--- 192.168.77.2 ping statistics ---
+4 packets transmitted, 0 received, 100% packet loss, time 3051ms
+
+dom0-ping-rc=1
+[rc=0]
+# dom0-exec rc=0

@@ -1,0 +1,18 @@
+# Published copy of step7-diagvf3.txt from the bed run sriov-bed-20261212 (sha256 cd1de616aad8be8769b1ba94a8867169f3d52597ea791ccfcd42d85120a3b8c1): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part diagvf3, run 2026-12-12T01:26:31Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ grep -aE 'error|fail|cannot|warn' /var/log/libvirt/libxl/libxl-driver.log | tail -n 14 | cut -c1-230
+[rc=0]
+
+$ qvm-kill sriov-ctl1; xl list
+Name                                        ID   Mem VCPUs	State	Time(s)
+Domain-0                                     0  4080     4     r-----    5355.4
+[rc=0]
+
+$ xl info | grep -E '^(total_memory|free_memory)'; xl pci-assignable-list
+total_memory           : 8191
+free_memory            : 4025
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+# dom0-exec rc=0

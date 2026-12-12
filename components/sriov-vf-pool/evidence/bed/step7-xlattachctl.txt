@@ -1,0 +1,49 @@
+# Published copy of step7-xlattachctl.txt from the bed run sriov-bed-20261212 (sha256 5a00c0da59acfad60382a13d0087e53b03772b162463356bf1d35dceacbf06e6): nothing replaced; nothing else is changed.
+# sriov-bed step 7 part xlattachctl, run 2026-12-12T01:16:48Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+
+$ xl pci-assignable-add 0000:01:10.2; xl pci-assignable-list
+0000:01:10.2 
+0000:01:10.0 
+[rc=0]
+
+$ xl pci-attach sriov-ctl1 0000:01:10.2
+libxl: error: libxl_pci.c:1710:libxl__device_pci_add: Domain 3:PCI device 0000:01:10.2 cannot be assigned - no IOMMU?
+libxl: error: libxl_pci.c:1867:device_pci_add_done: Domain 3:libxl__device_pci_add failed for PCI device 0:1:10.2 (rc -1)
+libxl: error: libxl_device.c:1530:device_addrm_aocomplete: unable to add device
+[rc=1]
+
+$ xl pci-list sriov-ctl1
+[rc=0]
+
+$ tail -n 8 /var/log/xen/console/guest-sriov-ctl1-dm.log | cut -c1-150
+[2026-12-12 01:01:43] qubes_gui/init[613]: version sent, waiting for xorg conf
+[2026-12-12 01:01:43] {"return": {}}
+[2026-12-12 01:02:15] {"timestamp": {"seconds": 1797037335, "microseconds": 316970}, "event": "DEVICE_DELETED", "data": {"path": "/machine/unattached/
+[2026-12-12 01:02:15] {"timestamp": {"seconds": 1797037335, "microseconds": 317560}, "event": "DEVICE_DELETED", "data": {"path": "/machine/unattached/
+[2026-12-12 01:02:15] {"timestamp": {"seconds": 1797037335, "microseconds": 317634}, "event": "DEVICE_DELETED", "data": {"path": "/machine/unattached/
+[2026-12-12 01:02:15] {"timestamp": {"seconds": 1797037335, "microseconds": 317823}, "event": "DEVICE_DELETED", "data": {"path": "/machine/peripheral-
+[2026-12-12 01:02:15] {"timestamp": {"seconds": 1797037335, "microseconds": 317852}, "event": "DEVICE_DELETED", "data": {"path": "/machine/peripheral-
+[2026-12-12 01:04:02] clocksource: Long readout interval, skipping watchdog check: cs_nsec: 1080003761 wd_nsec: 1080004344
+[rc=0]
+
+$ sleep 45; grep -aE '10ca|igbvf|acpiphp|pci 0000:00:[0-9a-f]{2}[.]0: [[]' /var/log/xen/console/guest-sriov-ctl1.log | tail -n 12 | cut -c1-150
+[2026-12-12 01:02:26] [    9.723151] pci 0000:00:00.0: [8086:1237] type 00 class 0x060000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.749151] pci 0000:00:01.0: [8086:7000] type 00 class 0x060100 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.847794] pci 0000:00:02.0: [5853:0001] type 00 class 0xff8000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.885304] pci 0000:00:04.0: [1234:1111] type 00 class 0x030000 conventional PCI endpoint
+[2026-12-12 01:02:26] [    9.920687] pci 0000:00:05.0: [8086:24cd] type 00 class 0x0c0320 conventional PCI endpoint
+[rc=0]
+
+$ xl dmesg | grep -vE '^[(]d[0-9]+[)]' | grep -iE 'fault|dmar|vt-d|iommu|01:10' | tail -n 10
+(XEN) Using APIC driver default
+(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d Snoop Control not enabled.
+(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Posted Interrupt not enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+(XEN) PCI add virtual function 0000:01:10.0
+(XEN) PCI add virtual function 0000:01:10.2
+[rc=0]
+# dom0-exec rc=0

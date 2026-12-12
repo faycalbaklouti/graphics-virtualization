@@ -1,0 +1,154 @@
+# Published copy of proto/r6-case-ce.txt from the bed run sriov-bed-20261212 (sha256 b060cda3a7c84e31c24b901e63d0af2ffb3807cccb58d901add6bc937b85ed84): nothing replaced; nothing else is changed.
+# sriov-bed proto: r6-case-ce, run 2026-12-12T04:00:56Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/r6-case-ce.cmds
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/start-sample.sh sriov-c
+04:00:56 qvm-start sriov-c
+04:00:58 qvm-start sriov-c rc=1 output: Error: No usable SR-IOV virtual function 8086:10ca for qube sriov-c; held by: none; used, dirty until dom0 cold boot: 2; unknown history: 0 
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=eeebbda679e1b83b
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": "184e20f4-1ed0-4818-8e0a-72e73187adfd",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.2",
+            "state": "used",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:51:42+00:00 dom0 qubesd[1993]: ERROR: vm.sriov-a: Start failed: Not creating SR-IOV virtual functions on 00_03.0-00_00.0: it is bound to pciback, not to its own driver
+2026-12-12T03:52:14+00:00 dom0 qubesd[1993]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:57:46+00:00 dom0 qubesd[3904]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:58:03+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Assigning SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T03:59:54+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Releasing SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T04:00:57+00:00 dom0 qubesd[4306]: ERROR: vm.sriov-c: Start failed: No usable SR-IOV virtual function 8086:10ca for qube sriov-c; held by: none; used, dirty until dom0 cold boot: 2; unknown history: 0
+## xl dmesg lines: 688, fault lines: 0
+[rc=0]
+
+$ qvm-ls --raw-list | sort > /tmp/sriov-qubes-before.txt; echo "qubes before: $(wc -l < /tmp/sriov-qubes-before.txt)"
+qubes before: 9
+[rc=0]
+
+$ timeout 900 qvm-run --dispvm=sriov-dvm --pass-io --no-gui 'echo disposable-started'; echo "qvm-run --dispvm=sriov-dvm rc=$?"
+@dispvm:sriov-dvm: No usable SR-IOV virtual function 8086:10ca for qube disp268; held by: none; used, dirty until dom0 cold boot: 2; unknown history: 0
+qvm-run --dispvm=sriov-dvm rc=255
+[rc=0]
+
+$ qvm-ls --raw-list | sort | diff /tmp/sriov-qubes-before.txt - && echo NO_DISPOSABLE_LEFT_BEHIND
+NO_DISPOSABLE_LEFT_BEHIND
+[rc=0]
+
+$ journalctl -u qubesd --since '-10min' --no-pager -o short-iso | grep -E 'disp[0-9]+|SR-IOV|sriov-pool' | cut -c1-240 | tail -n 12
+2026-12-12T03:57:46+00:00 dom0 qubesd[3904]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:58:03+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Assigning SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T03:59:54+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Releasing SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T04:00:57+00:00 dom0 qubesd[4306]: ERROR: vm.sriov-c: Start failed: No usable SR-IOV virtual function 8086:10ca for qube sriov-c; held by: none; used, dirty until dom0 cold boot: 2; unknown history: 0
+2026-12-12T04:01:09+00:00 dom0 qubesd[4306]: INFO: vm.disp268: Creating directory: /var/lib/qubes/appvms/disp268
+2026-12-12T04:01:09+00:00 dom0 qubesd[4306]: INFO: Updating appmenus for 'disp268' in 'dom0'
+2026-12-12T04:01:09+00:00 dom0 qubesd[4306]: INFO: Updating appmenus for 'disp268' in 'dom0'
+2026-12-12T04:01:29+00:00 dom0 qubesd[4306]: INFO: Removing appmenus for 'disp268' in 'dom0'
+2026-12-12T04:01:41+00:00 dom0 qubesd[4306]: INFO: vm.disp268: Removing volume root: qubes_dom0/vm-disp268-root
+2026-12-12T04:01:41+00:00 dom0 qubesd[4306]: INFO: vm.disp268: Removing volume private: qubes_dom0/vm-disp268-private
+2026-12-12T04:01:41+00:00 dom0 qubesd[4306]: INFO: vm.disp268: Removing volume volatile: qubes_dom0/vm-disp268-volatile
+2026-12-12T04:01:41+00:00 dom0 qubesd[4306]: INFO: vm.disp268: Removing volume kernel: 6.18.51-1.fc41
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=eeebbda679e1b83b
+{
+    "boot_id": "1c7fb96d-fba0-49e6-9ac2-0caf2b474411",
+    "pfs": {
+        "00_03.0-00_00.0": {
+            "count": 2,
+            "profile": "generic",
+            "state": "ready",
+            "vf_id": "8086:10ca"
+        }
+    },
+    "vfs": {
+        "00_03.0-00_10.0": {
+            "holder": "e343a300-48be-42bf-8eb0-78ef8366f8ae",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.0",
+            "state": "used",
+            "unstarted": false
+        },
+        "00_03.0-00_10.2": {
+            "holder": "184e20f4-1ed0-4818-8e0a-72e73187adfd",
+            "pf": "00_03.0-00_00.0",
+            "reuse": true,
+            "sbdf": "0000:01:10.2",
+            "state": "used",
+            "unstarted": false
+        }
+    }
+}
+## marker=1c7fb96d-fba0-49e6-9ac2-0caf2b474411 boot_id=1c7fb96d-fba0-49e6-9ac2-0caf2b474411
+## PF 01:00.0 driver=igb sriov_numvfs=2 sriov_drivers_autoprobe=0
+## VFs in dom0:
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Kernel driver in use: pciback
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:10.2  0000:01:10.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:51:42+00:00 dom0 qubesd[1993]: ERROR: vm.sriov-a: Start failed: Not creating SR-IOV virtual functions on 00_03.0-00_00.0: it is bound to pciback, not to its own driver
+2026-12-12T03:52:14+00:00 dom0 qubesd[1993]: INFO: vm.sriov-a: Assigning SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:57:46+00:00 dom0 qubesd[3904]: INFO: vm.sriov-a: Releasing SR-IOV virtual function 00_03.0-00_10.0
+2026-12-12T03:58:03+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Assigning SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T03:59:54+00:00 dom0 qubesd[4306]: INFO: vm.sriov-b: Releasing SR-IOV virtual function 00_03.0-00_10.2
+2026-12-12T04:00:57+00:00 dom0 qubesd[4306]: ERROR: vm.sriov-c: Start failed: No usable SR-IOV virtual function 8086:10ca for qube sriov-c; held by: none; used, dirty until dom0 cold boot: 2; unknown history: 0
+## xl dmesg lines: 688, fault lines: 0
+[rc=0]
+# dom0-exec rc=0

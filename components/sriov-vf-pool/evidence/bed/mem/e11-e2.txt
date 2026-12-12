@@ -1,0 +1,52 @@
+# Published copy of mem/e11-e2.txt from the bed run sriov-bed-20261212 (sha256 46f0f69047e50ab6a2fc698d19f557fd9e1a83587c88824b1b83875f885a5421): nothing replaced; nothing else is changed.
+# sriov-bed proto: e11-e2, run 2026-12-12T06:39:23Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e11-e2.cmds
+
+$ echo "before E11: VT-d fault lines $(xl dmesg | grep -cE '\[VT-D\]DMAR:\[DMA')"
+before E11: VT-d fault lines 0
+[rc=0]
+
+$ timeout 300 qvm-run --no-autostart --pass-io -u root sriov-edu 'dmesg -C; insmod /tmp/edudma.ko mode=e11; echo "insmod rc=$?"; dmesg | grep EDUDMA; echo "tainted=$(cat /proc/sys/kernel/tainted)"'
+insmod: ERROR: could not insert module /tmp/edudma.ko: Operation canceled
+insmod rc=1
+[   81.545393] EDUDMA: edu 0000:00:06.0 id 0x10000ed
+[   81.546209] EDUDMA: mode=e11 src gfn=0x120 g gfn=0x125 dma addr 0x125000, neighbours gfn 0x124 0x126 0x127
+[   81.761400] EDUDMA: control DMA to populated g: rc=0, bytes of 0x5a in g=4096 of 4096
+[   81.762640] EDUDMA: XENMEM_exchange of 1 extent at gfn 0x125 returned -95
+[   81.982401] EDUDMA: DMA to g after the exchange call: rc=0, bytes of 0x6b in g=4096 of 4096
+[   81.984095] EDUDMA: neighbour pages hold 0x4e: 4096 4096 4096 of 4096 each
+[   81.985735] EDUDMA: done, result 0
+tainted=12288
+[rc=0]
+
+$ echo "after E11: VT-d fault lines $(xl dmesg | grep -cE '\[VT-D\]DMAR:\[DMA')"
+after E11: VT-d fault lines 0
+[rc=0]
+
+$ timeout 300 qvm-run --no-autostart --pass-io -u root sriov-edu 'dmesg -C; insmod /tmp/edudma.ko mode=e2; echo "insmod rc=$?"; dmesg | grep EDUDMA'
+insmod: ERROR: could not insert module /tmp/edudma.ko: Operation canceled
+insmod rc=1
+[   82.703608] EDUDMA: edu 0000:00:06.0 id 0x10000ed
+[   82.704582] EDUDMA: mode=e2 src gfn=0x121 g gfn=0x129 dma addr 0x129000, neighbours gfn 0x128 0x12a 0x12b
+[   82.919507] EDUDMA: control DMA to populated g: rc=0, bytes of 0x5a in g=4096 of 4096
+[   82.998269] EDUDMA: XENMEM_decrease_reservation of gfn 0x129 returned 1
+[   83.227263] EDUDMA: DMA to removed g done: rc=0 (the IOMMU fault, if any, is in dom0's xl dmesg)
+[   83.230731] EDUDMA: XENMEM_populate_physmap of gfn 0x129 returned 1
+[   83.231978] EDUDMA: repopulated g holds 0 bytes of 0x7c of 4096
+[   83.232712] EDUDMA: neighbour pages hold 0x4e: 4096 4096 4096 of 4096 each
+[   83.233758] EDUDMA: done, result 0
+[rc=0]
+
+$ echo "after E2: VT-d fault lines $(xl dmesg | grep -cE '\[VT-D\]DMAR:\[DMA')"; xl dmesg | grep -E '\[VT-D\]' | tail -n 6
+after E2: VT-d fault lines 1
+(XEN) [VT-D]DMAR:[DMA Write] Request device [0000:02:00.0] fault addr 129000
+(XEN) [VT-D]DMAR: reason 05 - PTE Write access is not set
+[rc=0]
+
+$ xl list sriov-edu; timeout 60 qvm-run --no-autostart --pass-io -u root sriov-edu 'echo guest-alive; free -m | head -n 2'
+Name                                        ID   Mem VCPUs	State	Time(s)
+sriov-edu                                    1   784     2     r-----     107.5
+guest-alive
+               total        used        free      shared  buff/cache   available
+Mem:             701         341         188           1         281         360
+[rc=0]
+# dom0-exec rc=0

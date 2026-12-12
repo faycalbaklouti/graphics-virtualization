@@ -1,0 +1,85 @@
+# Published copy of mem/e1-pass2.txt from the bed run sriov-bed-20261212 (sha256 63fdcdc6ddadd857830d7157000f10f7578617be6c76ddb043ccd8facb5162a3): MAC addresses replaced by <mac> (11); nothing else is changed.
+# sriov-bed proto: e1-pass2, run 2026-12-12T05:24:26Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e1-pass2.cmds
+
+$ echo "before pass 2: VT-d fault lines $(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]')"; ip -s link show enp1s0 | head -n 6
+before pass 2: VT-d fault lines 0
+2: enp1s0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+       1629052   16655    174       0       0      30 
+    TX:  bytes packets errors dropped carrier collsns           
+       1626126   16643      0       0       0       0 
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'echo c2V0c2lkIG5vaHVwIHBpbmcgLWkgMC4wNSAtdyA0MDAwIDE5Mi4xNjguNzcuMSA+IC90bXAvZTEtcGluZy5sb2cgMj4mMSA8IC9kZXYvbnVsbCAmCmVjaG8gJCEgPiAvdG1wL2UxLXBpbmcucGlkCnNsZWVwIDMKZWNobyAicGluZyBwaWQgJChjYXQgL3RtcC9lMS1waW5nLnBpZCksIHJlcGxpZXMgc28gZmFyICQoZ3JlcCAtYyAnYnl0ZXMgZnJvbScgL3RtcC9lMS1waW5nLmxvZykiCmlwIC1zIGxpbmsgc2hvdyBlbnM2Cg== | base64 -d | bash'
+ping pid 1163, replies so far 12
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+       1629996   16666      0       0       0      11 
+    TX:  bytes packets errors dropped carrier collsns           
+       1628498   16669      0       0       0       0 
+    altname enp0s6
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/mem/e1-balloon.sh sriov-vf1 650 800 20 150
+05:24:46 start: xl list Mem 784 MiB, xenstore target 802816 KiB, static-max 819200 KiB
+05:26:26 cycle 1: down to 659 MiB in 84 s, up to 784 MiB in 15 s
+05:27:27 cycle 2: down to 659 MiB in 37 s, up to 784 MiB in 24 s
+05:28:05 cycle 3: down to 656 MiB in 28 s, up to 784 MiB in 10 s
+05:28:55 cycle 4: down to 657 MiB in 39 s, up to 784 MiB in 11 s
+05:29:27 cycle 5: down to 659 MiB in 22 s, up to 784 MiB in 10 s
+05:30:19 cycle 6: down to 659 MiB in 36 s, up to 784 MiB in 16 s
+05:31:00 cycle 7: down to 658 MiB in 29 s, up to 782 MiB in 12 s
+05:33:42 cycle 8: down to 659 MiB in 85 s, up to 782 MiB in 76 s
+05:35:44 cycle 9: down to 659 MiB in 88 s, up to 783 MiB in 32 s
+05:39:31 cycle 10: down to TIMEOUT_AT_727 MiB in 151 s, up to 782 MiB in 76 s
+05:42:57 cycle 11: down to TIMEOUT_AT_746 MiB in 154 s, up to 780 MiB in 52 s
+05:46:26 cycle 12: down to TIMEOUT_AT_733 MiB in 152 s, up to 781 MiB in 57 s
+05:49:55 cycle 13: down to TIMEOUT_AT_740 MiB in 153 s, up to 781 MiB in 55 s
+05:53:27 cycle 14: down to TIMEOUT_AT_720 MiB in 151 s, up to 780 MiB in 61 s
+05:56:24 cycle 15: down to TIMEOUT_AT_725 MiB in 150 s, up to 784 MiB in 27 s
+06:01:28 cycle 16: down to TIMEOUT_AT_687 MiB in 152 s, up to TIMEOUT_AT_744 MiB in 151 s
+06:05:14 cycle 17: down to TIMEOUT_AT_728 MiB in 153 s, up to 784 MiB in 73 s
+06:08:12 cycle 18: down to TIMEOUT_AT_717 MiB in 151 s, up to 782 MiB in 27 s
+06:09:43 cycle 19: down to 657 MiB in 79 s, up to 780 MiB in 12 s
+06:11:44 cycle 20: down to 660 MiB in 84 s, up to 782 MiB in 37 s
+06:11:44 BALLOON_DONE cycles=20 failed_waits=10 end: xl list Mem 782 MiB, xenstore target 802816 KiB
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'echo cD0kKGNhdCAvdG1wL2UxLXBpbmcucGlkKQpraWxsIC1JTlQgIiRwIgpmb3IgXyBpbiAxIDIgMyA0IDU7IGRvIGtpbGwgLTAgIiRwIiAyPi9kZXYvbnVsbCB8fCBicmVhazsgc2xlZXAgMTsgZG9uZQp0YWlsIC1uIDMgL3RtcC9lMS1waW5nLmxvZwplY2hvICJyZXBseSBsaW5lczogJChncmVwIC1jICdieXRlcyBmcm9tJyAvdG1wL2UxLXBpbmcubG9nKSIKaXAgLXMgbGluayBzaG93IGVuczYKaWYgY29tbWFuZCAtdiBldGh0b29sID4vZGV2L251bGw7IHRoZW4gZXRodG9vbCAtUyBlbnM2IHwgZ3JlcCAtaUUgJ2Vycnxkcm9wfG1pc3N8ZmFpbCc7IGVsc2UgZWNobyAiZXRodG9vbCBub3QgaW5zdGFsbGVkIjsgZmkKZ3JlcCAtaUUgJ2lnYnZmfGVuczYnIC9wcm9jL2ludGVycnVwdHMgfCB0ciAtcyAnICcgfCBjdXQgLWMxLTEyMApkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnxiYWxsb29ufERNQVJ8ZmF1bHQnIHwgdGFpbCAtbiA2Cg== | base64 -d | bash'
+--- 192.168.77.1 ping statistics ---
+23132 packets transmitted, 23132 received, 0% packet loss, time 2827466ms
+rtt min/avg/max/mdev = 0.266/55.013/2267.030/114.843 ms, pipe 13
+reply lines: 23132
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+       3906606   39961      0       0       0      18 
+    TX:  bytes packets errors dropped carrier collsns           
+       3901314   39957      0       0       0       0 
+    altname enp0s6
+ethtool not installed
+ 69: 0 48980 PCI-MSIX-0000:00:06.0 0-edge ens6-tx-0
+ 70: 51405 0 PCI-MSIX-0000:00:06.0 1-edge ens6-rx-0
+ 71: 0 0 PCI-MSIX-0000:00:06.0 2-edge ens6
+[   44.265671] igbvf 0000:00:06.0: MAC address not assigned by administrator.
+[   44.268622] igbvf 0000:00:06.0: Assigning random MAC address.
+[   44.299372] igbvf 0000:00:06.0: Intel(R) 82576 Virtual Function
+[   44.300396] igbvf 0000:00:06.0: Address: <mac>
+[   44.580115] igbvf 0000:00:06.0 ens6: renamed from eth0
+[   58.658311] igbvf 0000:00:06.0: Link is Up 1000 Mbps Full Duplex
+[rc=0]
+
+$ echo "after pass 2: VT-d fault lines $(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]')"; ip -s link show enp1s0 | head -n 6; xl list sriov-vf1
+after pass 2: VT-d fault lines 0
+2: enp1s0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+       3906898   39963    512       0       0      44 
+    TX:  bytes packets errors dropped carrier collsns           
+       3900160   39944      0       0       0       0 
+Name                                        ID   Mem VCPUs	State	Time(s)
+sriov-vf1                                   11   784     2     r-----    5117.4
+[rc=0]
+# dom0-exec rc=0

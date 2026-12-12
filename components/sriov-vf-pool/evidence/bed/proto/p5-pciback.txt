@@ -1,0 +1,89 @@
+# Published copy of proto/p5-pciback.txt from the bed run sriov-bed-20261212 (sha256 f930406c8c44e71ad3fdd5219553c743a8aa5c155b1f3e12d6625171746d930e): nothing replaced; nothing else is changed.
+# sriov-bed proto: p5-pciback, run 2026-12-12T03:04:58Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/proto/cmds/p5-pciback.cmds
+
+$ echo 0000:01:00.0 > /sys/bus/pci/drivers/igb/unbind; echo 0000:01:00.0 > /sys/bus/pci/drivers/pciback/new_slot; echo 0000:01:00.0 > /sys/bus/pci/drivers/pciback/bind; d=$(readlink /sys/bus/pci/devices/0000:01:00.0/driver); echo "PF driver=${d##*/} sriov_numvfs=$(cat /sys/bus/pci/devices/0000:01:00.0/sriov_numvfs)"
+PF driver=pciback sriov_numvfs=0
+[rc=0]
+
+$ for v in $(qvm-ls --raw-list); do qvm-pci list "$v" 2>/dev/null | grep -q '00_03.0-00_00.0' && echo "PF assigned to $v"; done; echo "PF assignments in qubes.xml: $(grep -c 'id="00_03.0-00_00.0"' /var/lib/qubes/qubes.xml)"
+PF assigned to dom0
+PF assignments in qubes.xml: 0
+[rc=0]
+
+$ qvm-features dom0 sriov-vfs.00_03.0-00_00.0 generic:2; qvm-features dom0 | grep -E '^sriov'
+sriov-vfs.00_03.0-00_00.0  generic:2
+[rc=0]
+
+$ for v in sriov-a sriov-b sriov-c; do qvm-create --class AppVM --template fedora-44-xfce --label red $v && qvm-prefs $v virt_mode hvm && qvm-prefs $v memory 800 && qvm-prefs $v maxmem 0 && qvm-prefs $v qrexec_timeout 600 && qvm-prefs $v netvm '' && qvm-features $v sriov-pool 8086:10ca || echo "SETUP_FAIL $v"; done
+[rc=0]
+
+$ qvm-create --class AppVM --template fedora-44-xfce --label red sriov-dvm && qvm-prefs sriov-dvm template_for_dispvms True && qvm-prefs sriov-dvm virt_mode hvm && qvm-prefs sriov-dvm memory 800 && qvm-prefs sriov-dvm maxmem 0 && qvm-prefs sriov-dvm qrexec_timeout 600 && qvm-prefs sriov-dvm netvm '' && qvm-features sriov-dvm sriov-pool 8086:10ca || echo "SETUP_FAIL sriov-dvm"
+[rc=0]
+
+$ for v in sriov-a sriov-b sriov-c sriov-dvm sriov-ctl1; do echo "$v: $(qvm-prefs $v virt_mode) maxmem=$(qvm-prefs $v maxmem) memory=$(qvm-prefs $v memory) netvm=$(qvm-prefs $v netvm) dvm=$(qvm-prefs $v template_for_dispvms) sriov-pool=$(qvm-features $v sriov-pool 2>/dev/null || echo unset)"; done
+sriov-a: hvm maxmem=0 memory=800 netvm= dvm=False sriov-pool=8086:10ca
+sriov-b: hvm maxmem=0 memory=800 netvm= dvm=False sriov-pool=8086:10ca
+sriov-c: hvm maxmem=0 memory=800 netvm= dvm=False sriov-pool=8086:10ca
+sriov-dvm: hvm maxmem=0 memory=800 netvm= dvm=True sriov-pool=8086:10ca
+sriov-ctl1: hvm maxmem=4000 memory=800 netvm= dvm=False sriov-pool=unset
+[rc=0]
+
+$ grep -nE '_default_with_template\(.(virt_mode|maxmem|memory|kernel).' /usr/lib/python3.13/site-packages/qubes/vm/qubesvm.py | head -n 6
+294:    return _default_with_template("maxmem", default_maxmem)(self)
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=
+no record file
+## marker=none boot_id=8b36308f-2ac2-4129-8cf6-efc1339771dd
+## PF 01:00.0 driver=pciback sriov_numvfs=0 sriov_drivers_autoprobe=1
+## VFs in dom0:
+no VFs
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+qvm-pci list sriov-dvm: none
+qvm-pci list sriov-vf1: none
+## xl pci-assignable-list: 0000:01:00.0  
+## qubesd journal, SR-IOV lines in the last 15 min:
+2026-12-12T03:05:48+00:00 dom0 qubesd[4261]: INFO: vm.sriov-a: Creating directory: /var/lib/qubes/appvms/sriov-a
+2026-12-12T03:05:55+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-a' in 'dom0'
+2026-12-12T03:06:14+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-a' in 'dom0'
+2026-12-12T03:07:18+00:00 dom0 qubesd[4261]: INFO: vm.sriov-b: Creating directory: /var/lib/qubes/appvms/sriov-b
+2026-12-12T03:07:25+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-b' in 'dom0'
+2026-12-12T03:07:48+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-b' in 'dom0'
+2026-12-12T03:09:01+00:00 dom0 qubesd[4261]: INFO: vm.sriov-c: Creating directory: /var/lib/qubes/appvms/sriov-c
+2026-12-12T03:09:08+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-c' in 'dom0'
+2026-12-12T03:09:28+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-c' in 'dom0'
+2026-12-12T03:10:28+00:00 dom0 qubesd[4261]: INFO: vm.sriov-dvm: Creating directory: /var/lib/qubes/appvms/sriov-dvm
+2026-12-12T03:10:37+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-dvm' in 'dom0'
+2026-12-12T03:11:17+00:00 dom0 qubesd[4261]: INFO: Updating appmenus for 'sriov-dvm' in 'dom0'
+## xl dmesg lines: 456, fault lines: 0
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/start-sample.sh sriov-a
+03:14:24 qvm-start sriov-a
+03:14:30 qvm-start sriov-a rc=1 output: Error: Not creating SR-IOV virtual functions on 00_03.0-00_00.0: it is bound to pciback, not to its own driver 
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/bin/pool-state.sh
+## record sha256=
+no record file
+## marker=none boot_id=8b36308f-2ac2-4129-8cf6-efc1339771dd
+## PF 01:00.0 driver=pciback sriov_numvfs=0 sriov_drivers_autoprobe=1
+## VFs in dom0:
+no VFs
+## pool-relevant assignments in qubes.xml:
+none
+## running domains:
+Domain-0 0;
+qvm-pci list sriov-a: none
+qvm-pci list sriov-b: none
+qvm-pci list sriov-c: none
+qvm-pci list sriov-ctl1: none
+# dom0-exec rc=124

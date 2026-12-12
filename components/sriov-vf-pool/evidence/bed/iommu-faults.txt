@@ -1,0 +1,30 @@
+IOMMU fault lines in the bed's saved Xen logs (xl dmesg), counted for this publication.
+A fault line matches the regular expression: DMAR:|DMA (Read|Write)|IOMMU fault
+Every line that contains the word fault, in any case, is listed as well.
+
+step7-savedmesg.txt, run 1, saved at the end of run 1: 691 lines (sha256 d807aa5900396305bb1133b371e1f8741988a503332bc74e79c6b84e54423176); fault lines: 0; lines with the word fault: none
+step7-savedmesg-snoop-boot.txt, run 2, saved after the bed booted: 198 lines (sha256 23a2f23a703f94ff427fdb067c618afee2f8025020309412f95482685120ba5f); fault lines: 0; lines with the word fault: (XEN) Using APIC driver default
+step7-savedmesg-snoop.txt, run 2, saved at the end of run 2: 459 lines (sha256 5f6e74230b92b6845fdd17287ed54d70af915cb65b275608209f7483c9071acc); fault lines: 0; lines with the word fault: (XEN) Using APIC driver default
+
+The three logs are in receipt.tar.xz under bed/, each with a first line that says what was masked.
+By the end of run 1 the console ring had dropped its oldest lines, so run 1's saved log may not cover
+its first boot attempt. step7-diagvf2.txt has the check that ran right after that attempt, and
+step7-finalstate.txt and step7-finalstate-snoop.txt have the counts at the end of each run.
+
+The pool's run on the bed (records in proto/): each record that checks Xen's log prints a line
+## xl dmesg lines: <n>, fault lines: <m>, where <m> counts the lines of xl dmesg that match, in any case,
+DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]  (receipt.tar.xz: bed/proto/dom0run.sh).
+proto/p5-pciback.txt (sha256 f930406c8c44e71ad3fdd5219553c743a8aa5c155b1f3e12d6625171746d930e): 1 check, fault lines 0
+proto/p6-rebind.txt (sha256 c7d776e78c3fbb0791727b13ff2214dcfb0c3b9b30ce665e3493068240bb0da1): 1 check, fault lines 0
+proto/case-a.txt (sha256 540809ba5becd82ec3a82cfc617b9f24e8872ec43066edcd1f0ee8054a070e9b): 1 check, fault lines 0
+proto/r6-boot.txt (sha256 d9c1c829495c63c4d17f782eca042aae0df36c6df5e89606de1fb43667adec8c): 2 checks, fault lines 0, 0
+proto/r6-case-a.txt (sha256 fce1e157641d03d66e6b129bd387c5b89430c69ad3f7f03f177ccded101132da): 1 check, fault lines 0
+proto/r6-case-f.txt (sha256 a9e91f8bfb8342315db9b0eb7c110c5e16b4089286eb6097dcb66b16c55e9843): 1 check, fault lines 0
+proto/r6-stop-a1.txt (sha256 0a41b1feb9c9d93cf5d440f8fcb16c0b882ff72b2726ff6ab2947ee47b0e9645): 1 check, fault lines 0
+proto/r6-case-b.txt (sha256 0eaad030b13c484f2467b7c804f936539ffb878cc11e8c4fd5a0981af9628a76): 2 checks, fault lines 0, 0
+proto/r6-case-ce.txt (sha256 b060cda3a7c84e31c24b901e63d0af2ffb3807cccb58d901add6bc937b85ed84): 2 checks, fault lines 0, 0
+proto/r6-case-g.txt (sha256 ded1cc7b588eff8aa280bc8bac80523e058ffa09e306308fdd78eb5689e0e088): 2 checks, fault lines 0, 0
+proto/r6-case-g3.txt (sha256 bec13b66d35ff990a8b582828e047d9c902cddfc0e98d0dac4ae542a00d6593b): 1 check, fault lines 0
+proto/r6-case-d.txt (sha256 5fe27e7fc11cab68f5e37bf647430cbfa0927c56106cf041801e22bd66d8462e): 3 checks, fault lines 0, 0, 0
+proto/restore.txt (sha256 1e43954ff9911568fcbac6cd2ef514fe4b027a49e9a019476c05aa714afac024): 1 check, fault lines 0
+Total: 19 checks in 13 records; checks with fault lines above 0: 0

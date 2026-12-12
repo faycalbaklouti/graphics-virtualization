@@ -1,0 +1,47 @@
+# Published copy of mem/e1-run.txt from the bed run sriov-bed-20261212 (sha256 a4e4312cfcc1fb3664a9ca81d088f08e9082a84ec70c58f28e53ed1556bab796): MAC addresses replaced by <mac> (5); nothing else is changed.
+# sriov-bed proto: e1-run, run 2026-12-12T04:40:47Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e1-run.cmds
+
+$ journalctl -u qubes-qmemman -b --no-pager -o cat | grep -c sriov-vf1; journalctl -u qubes-qmemman -b --no-pager -o cat | tail -n 2 | cut -c1-160; xenstore-ls /local/domain/$(xl domid sriov-vf1)/memory
+0
+Starting qubes-qmemman.service - Qubes memory management daemon...
+Started qubes-qmemman.service - Qubes memory management daemon.
+static-max = "819200"
+target = "802816"
+videoram = "16384"
+[rc=0]
+
+$ echo "before: VT-d fault lines $(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]')"; ip -s link show enp1s0 | head -n 6
+before: VT-d fault lines 0
+2: enp1s0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+          1674      17      4       0       0      16 
+    TX:  bytes packets errors dropped carrier collsns           
+          1048      12      0       0       0       0 
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'echo c2V0c2lkIG5vaHVwIHBpbmcgLWkgMC4wNSAtdyAxNTAwIDE5Mi4xNjguNzcuMSA+IC90bXAvZTEtcGluZy5sb2cgMj4mMSA8IC9kZXYvbnVsbCAmCmVjaG8gJCEgPiAvdG1wL2UxLXBpbmcucGlkCnNsZWVwIDMKZWNobyAicGluZyBwaWQgJChjYXQgL3RtcC9lMS1waW5nLnBpZCksIHJlcGxpZXMgc28gZmFyICQoZ3JlcCAtYyAnYnl0ZXMgZnJvbScgL3RtcC9lMS1waW5nLmxvZykiCmlwIC1zIGxpbmsgc2hvdyBlbnM2CmlmIGNvbW1hbmQgLXYgZXRodG9vbCA+L2Rldi9udWxsOyB0aGVuIGV0aHRvb2wgLVMgZW5zNiB8IGdyZXAgLWlFICdlcnJ8ZHJvcHxtaXNzfGZhaWwnOyBlbHNlIGVjaG8gImV0aHRvb2wgbm90IGluc3RhbGxlZCI7IGZpCg== | base64 -d | bash'
+ping pid 1013, replies so far 44
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+          5852      61      0       0       0       4 
+    TX:  bytes packets errors dropped carrier collsns           
+          6654      71      0       0       0       0 
+    altname enp0s6
+ethtool not installed
+[rc=0]
+
+$ bash /mnt/attachlab-share/sriov-bed/mem/e1-balloon.sh sriov-vf1 400 800 20
+04:40:53 start: xl list Mem 784 MiB, xenstore target 802816 KiB, static-max 819200 KiB
+04:44:09 cycle 1: down to TIMEOUT_AT_768 MiB in 181 s, up to 784 MiB in 14 s
+04:48:34 cycle 2: down to TIMEOUT_AT_589 MiB in 180 s, up to 783 MiB in 85 s
+04:53:47 cycle 3: down to TIMEOUT_AT_573 MiB in 181 s, up to 782 MiB in 132 s
+04:57:02 cycle 4: down to TIMEOUT_AT_622 MiB in 181 s, up to 780 MiB in 14 s
+05:00:32 cycle 5: down to TIMEOUT_AT_432 MiB in 180 s, up to 784 MiB in 30 s
+05:04:01 cycle 6: down to TIMEOUT_AT_432 MiB in 180 s, up to 784 MiB in 29 s
+05:08:27 cycle 7: down to TIMEOUT_AT_461 MiB in 181 s, up to 781 MiB in 85 s
+05:11:50 cycle 8: down to TIMEOUT_AT_441 MiB in 180 s, up to 784 MiB in 23 s
+05:15:16 cycle 9: down to TIMEOUT_AT_440 MiB in 180 s, up to 784 MiB in 26 s
+05:18:42 cycle 10: down to TIMEOUT_AT_440 MiB in 180 s, up to 784 MiB in 26 s
+# dom0-exec rc=124

@@ -1,0 +1,42 @@
+# Published copy of mem/e1-collect.txt from the bed run sriov-bed-20261212 (sha256 1dc5a7d87fc065f19263fa5cdae33f6f5fede7314339a7b3316cc51ad00efa90): MAC addresses replaced by <mac> (6); nothing else is changed.
+# sriov-bed proto: e1-collect, run 2026-12-12T05:21:52Z through attachlab/bin/dom0-exec-locked.sh (hvc1); command list /srv/qubes-lab/runs/sriov-bed-20261212/mem/cmds/e1-collect.cmds
+
+$ xl mem-set sriov-vf1 800m; for i in $(seq 1 120); do m=$(xl list sriov-vf1 | awk 'NR == 2 {print $3}'); [ "$m" -ge 780 ] && break; sleep 1; done; echo "$(date -u +%T) target back to 800m: xl list Mem $(xl list sriov-vf1 | awk 'NR == 2 {print $3}') MiB"
+05:22:48 target back to 800m: xl list Mem 782 MiB
+[rc=0]
+
+$ timeout 120 qvm-run --no-autostart --pass-io --no-gui -u root sriov-vf1 'echo cD0kKGNhdCAvdG1wL2UxLXBpbmcucGlkKQpraWxsIC1JTlQgIiRwIgpmb3IgXyBpbiAxIDIgMyA0IDU7IGRvIGtpbGwgLTAgIiRwIiAyPi9kZXYvbnVsbCB8fCBicmVhazsgc2xlZXAgMTsgZG9uZQp0YWlsIC1uIDMgL3RtcC9lMS1waW5nLmxvZwplY2hvICJyZXBseSBsaW5lczogJChncmVwIC1jICdieXRlcyBmcm9tJyAvdG1wL2UxLXBpbmcubG9nKSIKaXAgLXMgbGluayBzaG93IGVuczYKaWYgY29tbWFuZCAtdiBldGh0b29sID4vZGV2L251bGw7IHRoZW4gZXRodG9vbCAtUyBlbnM2IHwgZ3JlcCAtaUUgJ2Vycnxkcm9wfG1pc3N8ZmFpbCc7IGVsc2UgZWNobyAiZXRodG9vbCBub3QgaW5zdGFsbGVkIjsgZmkKZ3JlcCAtaUUgJ2lnYnZmfGVuczYnIC9wcm9jL2ludGVycnVwdHMgfCB0ciAtcyAnICcgfCBjdXQgLWMxLTEyMApkbWVzZyB8IGdyZXAgLWlFICdpZ2J2ZnxiYWxsb29ufERNQVJ8ZmF1bHQnIHwgdGFpbCAtbiA2Cg== | base64 -d | bash'
+bash: line 2: kill: (1013) - No such process
+--- 192.168.77.1 ping statistics ---
+16546 packets transmitted, 16546 received, 0% packet loss, time 1499956ms
+rtt min/avg/max/mdev = 0.264/30.998/1241.295/87.373 ms, pipe 4
+reply lines: 16546
+2: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac> permaddr <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+       1628710   16653      0       0       0      10 
+    TX:  bytes packets errors dropped carrier collsns           
+       1627322   16657      0       0       0       0 
+    altname enp0s6
+ethtool not installed
+ 69: 0 21918 PCI-MSIX-0000:00:06.0 0-edge ens6-tx-0
+ 70: 23268 0 PCI-MSIX-0000:00:06.0 1-edge ens6-rx-0
+ 71: 0 0 PCI-MSIX-0000:00:06.0 2-edge ens6
+[   44.265671] igbvf 0000:00:06.0: MAC address not assigned by administrator.
+[   44.268622] igbvf 0000:00:06.0: Assigning random MAC address.
+[   44.299372] igbvf 0000:00:06.0: Intel(R) 82576 Virtual Function
+[   44.300396] igbvf 0000:00:06.0: Address: <mac>
+[   44.580115] igbvf 0000:00:06.0 ens6: renamed from eth0
+[   58.658311] igbvf 0000:00:06.0: Link is Up 1000 Mbps Full Duplex
+[rc=0]
+
+$ echo "after E1 pass 1: VT-d fault lines $(xl dmesg | grep -ciE 'DMAR:|DMA (Read|Write)|IOMMU fault|\[VT-D\]')"; ip -s link show enp1s0 | head -n 6
+after E1 pass 1: VT-d fault lines 0
+2: enp1s0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP mode DEFAULT group default qlen 1000
+    link/ether <mac> brd <mac>
+    RX:  bytes packets errors dropped  missed   mcast           
+       1628942   16654    174       0       0      28 
+    TX:  bytes packets errors dropped carrier collsns           
+       1626126   16643      0       0       0       0 
+[rc=0]
+# dom0-exec rc=0

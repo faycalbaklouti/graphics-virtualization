@@ -1,0 +1,114 @@
+# Published copy of step5b-dom0.txt from the bed run sriov-bed-20261212 (sha256 15467c5667670e80b5532f08439ae2413dee4b6d9efe092d82722fa216645345): MAC addresses replaced by <mac> (3); nothing else is changed.
+# sriov-bed step 5b, run 2026-12-12T00:41:46Z through attachlab/bin/dom0-exec-locked.sh (hvc1)
+# why: at boot Qubes bound the igb PF to pciback, and pciback cannot create VFs (sriov_numvfs write gave ENOENT in step5-dom0.txt)
+
+$ tr " " "\n" < /proc/cmdline | grep -iE "pciback|hide" || echo "no pciback or hide option on the dom0 kernel command line"
+no pciback or hide option on the dom0 kernel command line
+[rc=0]
+
+$ f=$(ls /usr/lib/dracut/modules.d/*qubes-pciback*/*.sh 2>/dev/null | head -n 1); echo "$f"; grep -nE "lspci|02|pciback" "$f" | head -n 12
+/usr/lib/dracut/modules.d/90qubes-pciback/module-setup.sh
+11:    inst_hook cmdline 02 "$moddir/qubes-pciback.sh"
+12:    inst lspci
+29:    for mod in pciback xen-pciback; do
+[rc=0]
+
+$ readlink /sys/bus/pci/devices/0000:01:00.0/driver
+../../../../bus/pci/drivers/pciback
+[rc=0]
+
+$ modprobe igb && echo 0000:01:00.0 > /sys/bus/pci/drivers/pciback/unbind && echo 0000:01:00.0 > /sys/bus/pci/drivers/pciback/remove_slot && echo 0000:01:00.0 > /sys/bus/pci/drivers/igb/bind; readlink /sys/bus/pci/devices/0000:01:00.0/driver
+../../../../bus/pci/drivers/igb
+[rc=0]
+
+$ echo 2 > /sys/bus/pci/devices/0000:01:00.0/sriov_numvfs; cat /sys/bus/pci/devices/0000:01:00.0/sriov_numvfs
+2
+[rc=0]
+
+$ lspci -nnk -d 8086:10ca
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+[rc=0]
+
+$ qvm-pci list | grep -E "82576"
+dom0:00_03.0-00_00.0  Network: Intel Corporation 82576 Gigabit Network Connection                                
+dom0:00_03.0-00_10.0  Network: Intel Corporation 82576 Virtual Function                                          
+dom0:00_03.0-00_10.2  Network: Intel Corporation 82576 Virtual Function                                          
+[rc=0]
+
+$ VF=$(lspci -D -d 8086:10ca | cut -d" " -f1 | head -n 1); echo "VF=$VF"; xl pci-assignable-add $VF
+VF=0000:01:10.0
+[rc=0]
+
+$ xl pci-assignable-list
+0000:01:10.0 
+[rc=0]
+
+$ lspci -nnk -d 8086:10ca
+01:10.0 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: pciback
+	Kernel modules: igbvf
+01:10.2 Ethernet controller [0200]: Intel Corporation 82576 Virtual Function [8086:10ca] (rev 01)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel driver in use: igbvf
+	Kernel modules: igbvf
+[rc=0]
+
+$ xl dmesg | tail -n 20
+(XEN) that all output is synchronously delivered on the serial line.
+(XEN) However it can introduce SIGNIFICANT latencies and affect
+(XEN) timekeeping. It is NOT recommended for production use!
+(XEN) ***************************************************
+(XEN) 3... 2... 1... 
+(XEN) Xen is relinquishing VGA console.
+(XEN) *** Serial input to DOM0 (type 'CTRL-a' three times to switch input)
+(XEN) Freed 672kB init memory
+(XEN) PCI add device 0000:00:00.0
+(XEN) PCI add device 0000:00:01.0
+(XEN) PCI add device 0000:00:02.0
+(XEN) PCI add device 0000:00:03.0
+(XEN) PCI add device 0000:00:04.0
+(XEN) PCI add device 0000:00:05.0
+(XEN) PCI add device 0000:00:1f.0
+(XEN) PCI add device 0000:00:1f.2
+(XEN) PCI add device 0000:00:1f.3
+(XEN) PCI add device 0000:01:00.0
+(XEN) PCI add virtual function 0000:01:10.0
+(XEN) PCI add virtual function 0000:01:10.2
+[rc=0]
+
+$ dmesg | grep -iE 'igb|pciback|sr-iov|virtfn|dmar|iommu' | tail -n 25
+[  344.877430] pciback 0000:01:00.0: driver does not support SR-IOV configuration via sysfs
+[  429.620120] igb 0000:01:00.0: added PHC on eth0
+[  429.627319] igb 0000:01:00.0: Intel(R) Gigabit Ethernet Network Connection
+[  429.635634] igb 0000:01:00.0: eth0: (PCIe:2.5Gb/s:Width x1) <mac>
+[  429.637579] igb 0000:01:00.0 enp1s0: renamed from eth0
+[  429.652136] igb 0000:01:00.0: enp1s0: PBA No: 1040FF-0FF
+[  429.658688] igb 0000:01:00.0: Using MSI-X interrupts. 4 rx queue(s), 4 tx queue(s)
+[  430.442685] igb 0000:01:00.0: 2 VFs allocated
+[  432.907748] igbvf: Intel(R) Gigabit Virtual Function Network Driver
+[  432.924506] igbvf: Copyright (c) 2009 - 2012 Intel Corporation.
+[  432.964607] igbvf 0000:01:10.0: enabling device (0000 -> 0002)
+[  433.085991] igbvf 0000:01:10.0: PF still in reset state. Is the PF interface up?
+[  433.105977] igbvf 0000:01:10.0: Assigning random MAC address.
+[  433.155916] igbvf 0000:01:10.0: PF still resetting
+[  433.162279] igbvf 0000:01:10.0: Intel(R) 82576 Virtual Function
+[  433.183257] igbvf 0000:01:10.0: Address: <mac>
+[  433.217956] igbvf 0000:01:10.2: enabling device (0000 -> 0002)
+[  433.264889] igbvf 0000:01:10.2: PF still in reset state. Is the PF interface up?
+[  433.301552] igbvf 0000:01:10.2: Assigning random MAC address.
+[  433.359004] igbvf 0000:01:10.2: PF still resetting
+[  433.373669] igbvf 0000:01:10.2: Intel(R) 82576 Virtual Function
+[  433.409643] igbvf 0000:01:10.2: Address: <mac>
+[  433.723784] igbvf 0000:01:10.2 enp1s0v1: renamed from eth1
+[  434.184820] igbvf 0000:01:10.0 enp1s0v0: renamed from eth0
+[  454.471733] pciback 0000:01:10.0: xen_pciback: seizing device
+[rc=0]
+# dom0-exec rc=0
