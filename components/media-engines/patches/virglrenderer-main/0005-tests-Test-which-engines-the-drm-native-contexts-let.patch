@@ -1,0 +1,370 @@
+From d154b00a43177560d9da4a0a2452db81ff5dd58e Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:31:10 +0000
+Subject: [PATCH 05/11] tests: Test which engines the drm native contexts let
+ guests use
+
+Check, without a GPU, which engines the amdgpu and i915 native contexts
+let a guest use and see: the engine checks, the answers to queries
+about the media engines, and the replies that are filtered. The
+expectations follow -Ddrm-media-engines, so the test covers builds with
+and without the option.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ tests/meson.build              |  10 +
+ tests/test_virgl_drm_engines.c | 321 +++++++++++++++++++++++++++++++++
+ 2 files changed, 331 insertions(+)
+ create mode 100644 tests/test_virgl_drm_engines.c
+
+diff --git a/tests/meson.build b/tests/meson.build
+index fc4b9412..6dca1292 100644
+--- a/tests/meson.build
++++ b/tests/meson.build
+@@ -75,6 +75,16 @@ foreach t : tests
+    test(t[0], test_virgl)
+ endforeach
+ 
++if with_drm_amdgpu or with_drm_i915
++   test_virgl_drm_engines = executable(
++      'test_virgl_drm_engines',
++      'test_virgl_drm_engines.c',
++      c_args : with_drm_media_engines ? ['-DTEST_DRM_MEDIA_ENGINES'] : [],
++      dependencies : [test_depends, drm_uapi_dep, virgl_depends]
++   )
++   test('test_virgl_drm_engines', test_virgl_drm_engines)
++endif
++
+ # For some unknown reason running this test in paralel with the others
+ # breaks some tests, so run it sequentially until we figure out what
+ # goes wrong
+diff --git a/tests/test_virgl_drm_engines.c b/tests/test_virgl_drm_engines.c
+new file mode 100644
+index 00000000..0b8d3b44
+--- /dev/null
++++ b/tests/test_virgl_drm_engines.c
+@@ -0,0 +1,321 @@
++/*
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "config.h"
++
++#include <check.h>
++#include <errno.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#ifdef ENABLE_DRM_AMDGPU
++#include "drm/amdgpu/amdgpu_renderer.h"
++#endif
++
++#ifdef ENABLE_DRM_I915
++#include "drm/i915/i915_ccmd.h"
++#endif
++
++#if defined(TEST_DRM_MEDIA_ENGINES) != defined(ENABLE_DRM_MEDIA_ENGINES)
++#error "config.h does not follow -Ddrm-media-engines"
++#endif
++
++#ifdef ENABLE_DRM_MEDIA_ENGINES
++#define MEDIA true
++#else
++#define MEDIA false
++#endif
++
++#ifdef ENABLE_DRM_AMDGPU
++
++static const uint32_t amdgpu_media_ip_types[] = {
++   AMDGPU_HW_IP_UVD,     AMDGPU_HW_IP_VCE,     AMDGPU_HW_IP_UVD_ENC, AMDGPU_HW_IP_VCN_DEC,
++   AMDGPU_HW_IP_VCN_ENC, AMDGPU_HW_IP_VCN_JPEG, AMDGPU_HW_IP_VPE,
++};
++
++START_TEST(amdgpu_engines)
++{
++   ck_assert(amdgpu_renderer_ip_type_allowed(AMDGPU_HW_IP_GFX));
++   ck_assert(amdgpu_renderer_ip_type_allowed(AMDGPU_HW_IP_COMPUTE));
++   ck_assert(amdgpu_renderer_ip_type_allowed(AMDGPU_HW_IP_DMA));
++
++   for (unsigned i = 0; i < sizeof(amdgpu_media_ip_types) / sizeof(amdgpu_media_ip_types[0]); i++)
++      ck_assert_int_eq(amdgpu_renderer_ip_type_allowed(amdgpu_media_ip_types[i]), MEDIA);
++
++   ck_assert(!amdgpu_renderer_ip_type_allowed(AMDGPU_HW_IP_NUM));
++   ck_assert(!amdgpu_renderer_ip_type_allowed(UINT32_MAX));
++}
++END_TEST
++
++static bool
++amdgpu_hidden(uint32_t query, uint32_t arg, int *ret)
++{
++   struct drm_amdgpu_info info;
++
++   memset(&info, 0, sizeof(info));
++   info.query = query;
++   switch (query) {
++   case AMDGPU_INFO_FW_VERSION:
++      info.query_fw.fw_type = arg;
++      break;
++   case AMDGPU_INFO_VIDEO_CAPS:
++      info.video_cap.type = arg;
++      break;
++   default:
++      info.query_hw_ip.type = arg;
++      break;
++   }
++
++   *ret = 12345;
++   return amdgpu_renderer_info_query_hidden(&info, ret);
++}
++
++START_TEST(amdgpu_info_queries)
++{
++   int ret;
++
++   for (unsigned i = 0; i < sizeof(amdgpu_media_ip_types) / sizeof(amdgpu_media_ip_types[0]); i++) {
++      ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_HW_IP_INFO, amdgpu_media_ip_types[i], &ret), !MEDIA);
++      if (!MEDIA)
++         ck_assert_int_eq(ret, 0);
++      ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_HW_IP_COUNT, amdgpu_media_ip_types[i], &ret), !MEDIA);
++      if (!MEDIA)
++         ck_assert_int_eq(ret, 0);
++   }
++
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_HW_IP_INFO, AMDGPU_HW_IP_GFX, &ret));
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_HW_IP_COUNT, AMDGPU_HW_IP_DMA, &ret));
++   ck_assert(amdgpu_hidden(AMDGPU_INFO_HW_IP_INFO, AMDGPU_HW_IP_NUM, &ret));
++   ck_assert_int_eq(ret, 0);
++
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_NUM_HANDLES, AMDGPU_HW_IP_UVD, &ret), !MEDIA);
++   if (!MEDIA)
++      ck_assert_int_eq(ret, -EINVAL);
++
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_UVD, &ret), !MEDIA);
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VCE, &ret), !MEDIA);
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VCN, &ret), !MEDIA);
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VPE, &ret), !MEDIA);
++   if (!MEDIA)
++      ck_assert_int_eq(ret, 0);
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_GFX_ME, &ret));
++
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_DECODE, &ret), !MEDIA);
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_ENCODE, &ret), !MEDIA);
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, 7, &ret));
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VCE_CLOCK_TABLE, 0, &ret), !MEDIA);
++
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_DEV_INFO, 0, &ret));
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_MEMORY, 0, &ret));
++}
++END_TEST
++
++START_TEST(amdgpu_info_results)
++{
++   struct drm_amdgpu_info info;
++   struct drm_amdgpu_info_device dev_info;
++   uint32_t max_ibs[AMDGPU_HW_IP_NUM + 2];
++
++   memset(&info, 0, sizeof(info));
++   info.query = AMDGPU_INFO_DEV_INFO;
++   memset(&dev_info, 0, sizeof(dev_info));
++   amdgpu_renderer_hide_engines_in_info(&info, &dev_info, sizeof(dev_info));
++   ck_assert_uint_eq(dev_info.vce_harvest_config, MEDIA ? 0 : 3);
++
++   memset(&dev_info, 0, sizeof(dev_info));
++   amdgpu_renderer_hide_engines_in_info(&info, &dev_info,
++                                        offsetof(struct drm_amdgpu_info_device, vce_harvest_config));
++   ck_assert_uint_eq(dev_info.vce_harvest_config, 0);
++
++   info.query = AMDGPU_INFO_MAX_IBS;
++   for (unsigned i = 0; i < sizeof(max_ibs) / sizeof(max_ibs[0]); i++)
++      max_ibs[i] = 7;
++   amdgpu_renderer_hide_engines_in_info(&info, max_ibs, sizeof(max_ibs));
++   for (unsigned i = 0; i < sizeof(max_ibs) / sizeof(max_ibs[0]); i++) {
++      bool kept = i <= AMDGPU_HW_IP_DMA || (MEDIA && i < AMDGPU_HW_IP_NUM);
++      ck_assert_uint_eq(max_ibs[i], kept ? 7 : 0);
++   }
++}
++END_TEST
++
++#endif /* ENABLE_DRM_AMDGPU */
++
++#ifdef ENABLE_DRM_I915
++
++START_TEST(i915_engine_classes)
++{
++   ck_assert(i915_engine_class_allowed(I915_ENGINE_CLASS_RENDER));
++   ck_assert(i915_engine_class_allowed(I915_ENGINE_CLASS_COPY));
++   ck_assert(i915_engine_class_allowed(I915_ENGINE_CLASS_COMPUTE));
++   ck_assert_int_eq(i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO), MEDIA);
++   ck_assert_int_eq(i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO_ENHANCE), MEDIA);
++   ck_assert(!i915_engine_class_allowed(5));
++   ck_assert(!i915_engine_class_allowed((uint16_t)I915_ENGINE_CLASS_INVALID));
++}
++END_TEST
++
++START_TEST(i915_engine_maps)
++{
++   struct {
++      uint64_t extensions;
++      struct i915_engine_class_instance engines[3];
++   } map;
++
++   memset(&map, 0, sizeof(map));
++   map.engines[0].engine_class = I915_ENGINE_CLASS_RENDER;
++   map.engines[1].engine_class = I915_ENGINE_CLASS_COPY;
++   map.engines[2].engine_class = I915_ENGINE_CLASS_COMPUTE;
++   ck_assert(i915_context_engines_allowed(&map, sizeof(map)));
++
++   map.engines[1].engine_class = I915_ENGINE_CLASS_VIDEO;
++   map.engines[1].engine_instance = 1;
++   ck_assert_int_eq(i915_context_engines_allowed(&map, sizeof(map)), MEDIA);
++
++   map.engines[1].engine_class = I915_ENGINE_CLASS_VIDEO_ENHANCE;
++   ck_assert_int_eq(i915_context_engines_allowed(&map, sizeof(map)), MEDIA);
++
++   map.engines[1].engine_class = (uint16_t)I915_ENGINE_CLASS_INVALID;
++   map.engines[1].engine_instance = (uint16_t)I915_ENGINE_CLASS_INVALID_NONE;
++   ck_assert(!i915_context_engines_allowed(&map, sizeof(map)));
++
++   map.engines[1].engine_class = I915_ENGINE_CLASS_COPY;
++   map.engines[2].engine_class = 5;
++   ck_assert(!i915_context_engines_allowed(&map, sizeof(map)));
++
++   ck_assert(i915_context_engines_allowed(&map, sizeof(uint64_t)));
++   ck_assert(!i915_context_engines_allowed(&map, sizeof(uint32_t)));
++   ck_assert(!i915_context_engines_allowed(&map, sizeof(uint64_t) + 2));
++}
++END_TEST
++
++START_TEST(i915_legacy_rings)
++{
++   ck_assert(i915_exec_ring_allowed(I915_EXEC_DEFAULT, false));
++   ck_assert(i915_exec_ring_allowed(I915_EXEC_RENDER, false));
++   ck_assert(i915_exec_ring_allowed(I915_EXEC_BLT | I915_EXEC_NO_RELOC, false));
++   ck_assert_int_eq(i915_exec_ring_allowed(I915_EXEC_BSD, false), MEDIA);
++   ck_assert_int_eq(i915_exec_ring_allowed(I915_EXEC_BSD | I915_EXEC_BSD_RING2, false), MEDIA);
++   ck_assert_int_eq(i915_exec_ring_allowed(I915_EXEC_VEBOX, false), MEDIA);
++   ck_assert(!i915_exec_ring_allowed(5, false));
++   ck_assert(!i915_exec_ring_allowed(I915_EXEC_RING_MASK, false));
++
++   ck_assert(i915_exec_ring_allowed(2, true));
++   ck_assert(i915_exec_ring_allowed(4, true));
++   ck_assert(i915_exec_ring_allowed(I915_EXEC_RING_MASK, true));
++}
++END_TEST
++
++#define ENGINE_INFO_COUNT 6
++
++START_TEST(i915_engine_info)
++{
++   static const uint16_t classes[ENGINE_INFO_COUNT] = {
++      I915_ENGINE_CLASS_RENDER, I915_ENGINE_CLASS_COPY,          I915_ENGINE_CLASS_VIDEO,
++      I915_ENGINE_CLASS_VIDEO,  I915_ENGINE_CLASS_VIDEO_ENHANCE, I915_ENGINE_CLASS_COMPUTE,
++   };
++   const size_t header = sizeof(struct drm_i915_query_engine_info);
++   const size_t entry = sizeof(struct drm_i915_engine_info);
++   const int32_t length = header + ENGINE_INFO_COUNT * entry;
++   uint64_t buf[(sizeof(struct drm_i915_query_engine_info) +
++                 ENGINE_INFO_COUNT * sizeof(struct drm_i915_engine_info)) / sizeof(uint64_t)];
++   struct drm_i915_query_engine_info *info = (void *)buf;
++
++   memset(buf, 0, sizeof(buf));
++   info->num_engines = ENGINE_INFO_COUNT;
++   for (unsigned i = 0; i < ENGINE_INFO_COUNT; i++) {
++      info->engines[i].engine.engine_class = classes[i];
++      info->engines[i].engine.engine_instance = i == 3;
++      info->engines[i].capabilities = 0x100 + i;
++   }
++
++   int32_t left = i915_engine_info_hide_engines(info, length);
++
++   if (MEDIA) {
++      ck_assert_int_eq(left, length);
++      ck_assert_uint_eq(info->num_engines, ENGINE_INFO_COUNT);
++   } else {
++      ck_assert_int_eq(left, header + 3 * entry);
++      ck_assert_uint_eq(info->num_engines, 3);
++      ck_assert_uint_eq(info->engines[0].engine.engine_class, I915_ENGINE_CLASS_RENDER);
++      ck_assert_uint_eq(info->engines[1].engine.engine_class, I915_ENGINE_CLASS_COPY);
++      ck_assert_uint_eq(info->engines[2].engine.engine_class, I915_ENGINE_CLASS_COMPUTE);
++      ck_assert_uint_eq(info->engines[2].capabilities, 0x105);
++      for (size_t byte = header + 3 * entry; byte < (size_t)length; byte++)
++         ck_assert_uint_eq(((const uint8_t *)buf)[byte], 0);
++   }
++
++   memset(buf, 0, sizeof(buf));
++   info->num_engines = 100;
++   info->engines[0].engine.engine_class = I915_ENGINE_CLASS_VIDEO;
++   left = i915_engine_info_hide_engines(info, header + entry);
++   ck_assert_uint_eq(info->num_engines, MEDIA ? 1 : 0);
++   ck_assert_int_eq(left, header + (MEDIA ? entry : 0));
++
++   ck_assert_int_eq(i915_engine_info_hide_engines(info, header - 1), header - 1);
++}
++END_TEST
++
++static void
++i915_check_param(int32_t param, int value, int expected_value, int32_t expected_ret)
++{
++   int32_t ret = 0;
++
++   i915_getparam_hide_engines(param, &value, &ret);
++   ck_assert_int_eq(value, expected_value);
++   ck_assert_int_eq(ret, expected_ret);
++}
++
++START_TEST(i915_getparams)
++{
++   i915_check_param(I915_PARAM_HAS_BSD, 1, MEDIA ? 1 : 0, 0);
++   i915_check_param(I915_PARAM_HAS_BSD2, 1, MEDIA ? 1 : 0, 0);
++   i915_check_param(I915_PARAM_HAS_VEBOX, 1, MEDIA ? 1 : 0, 0);
++   i915_check_param(I915_PARAM_HUC_STATUS, 1, MEDIA ? 1 : 0, MEDIA ? 0 : ENODEV);
++   i915_check_param(I915_PARAM_HAS_CONTEXT_ISOLATION, 0x1f, MEDIA ? 0x1f : 0x13, 0);
++   i915_check_param(I915_PARAM_HAS_CONTEXT_ISOLATION, 0x20, 0, 0);
++   i915_check_param(I915_PARAM_HAS_BLT, 1, 1, 0);
++   i915_check_param(I915_PARAM_CHIPSET_ID, 0x1234, 0x1234, 0);
++}
++END_TEST
++
++#endif /* ENABLE_DRM_I915 */
++
++static Suite *
++drm_engines_suite(void)
++{
++   Suite *s = suite_create("drm_engines");
++   TCase *tc = tcase_create("drm_engines");
++
++#ifdef ENABLE_DRM_AMDGPU
++   tcase_add_test(tc, amdgpu_engines);
++   tcase_add_test(tc, amdgpu_info_queries);
++   tcase_add_test(tc, amdgpu_info_results);
++#endif
++#ifdef ENABLE_DRM_I915
++   tcase_add_test(tc, i915_engine_classes);
++   tcase_add_test(tc, i915_engine_maps);
++   tcase_add_test(tc, i915_legacy_rings);
++   tcase_add_test(tc, i915_engine_info);
++   tcase_add_test(tc, i915_getparams);
++#endif
++
++   suite_add_tcase(s, tc);
++   return s;
++}
++
++int
++main(void)
++{
++   SRunner *sr = srunner_create(drm_engines_suite());
++   int failed;
++
++   srunner_run_all(sr, CK_NORMAL);
++   failed = srunner_ntests_failed(sr);
++   srunner_free(sr);
++
++   return failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
++}
+-- 
+2.43.0
+

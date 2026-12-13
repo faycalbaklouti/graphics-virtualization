@@ -1,0 +1,50 @@
+From 873c3731f50b3c64d2b8d0ad8b5a042d6766896d Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 21:06:12 +0000
+Subject: [PATCH 11/11] drm/i915: Hide the context frequency hint from the
+ guest
+
+Guest Mesa reads I915_PARAM_HAS_CONTEXT_FREQ_HINT whenever iris, crocus
+or ANV starts (src/intel/dev/i915/intel_device_info.c:632 in Mesa
+26.2.8). If it is 1 and the drirc option force_guc_low_latency is on,
+ANV adds I915_CONTEXT_PARAM_LOW_LATENCY to every context it creates
+(src/intel/vulkan/i915/anv_queue.c:68-70). The native context does not
+pass that parameter on: the guest's
+i915_virtio_gem_context_create_ext() refuses it, and so does
+i915_ccmd_gem_context_create(), so vkCreateDevice fails.
+
+Answer 0, as a kernel does when the GPU takes no frequency hints, the
+way the MMAP_GTT_VERSION answer above hides partial mappings. ANV then
+creates its contexts without the parameter, with the option off and on.
+
+Refusing the parameter would give Mesa the same result, but a refused
+parameter is logged at error level, once for every guest driver start.
+Passing the context parameter on would need a guest Mesa change as
+well, and would let a guest ask the GuC for faster frequency scaling of
+a GPU that others share.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/i915/i915_ccmd.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/drm/i915/i915_ccmd.c b/src/drm/i915/i915_ccmd.c
+index 17277ac1..cd4c1545 100644
+--- a/src/drm/i915/i915_ccmd.c
++++ b/src/drm/i915/i915_ccmd.c
+@@ -452,6 +452,12 @@ i915_ccmd_getparam(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    if (gp.param == I915_PARAM_MMAP_GTT_VERSION && value >= 5)
+       value = 4;
+ 
++   /* The native context does not pass I915_CONTEXT_PARAM_LOW_LATENCY on, so
++    * the guest must not learn that the kernel takes frequency hints.
++    */
++   if (gp.param == I915_PARAM_HAS_CONTEXT_FREQ_HINT)
++      value = 0;
++
+    if (!rsp->ret)
+       i915_getparam_hide_engines(gp.param, &value);
+ 
+-- 
+2.43.0
+

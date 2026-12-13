@@ -1,0 +1,69 @@
+From 6d9fc6a70d34e9abf09e96563ed342586cbd5116 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 17:56:55 +0000
+Subject: [PATCH 2/2] rutabaga_gfx: refuse the cross-domain capset in any mask
+ without the feature
+
+Without the cross_domain feature, a capset mask that asks for the
+cross-domain capset and a 3D capset, such as DRM, built a Rutabaga
+without cross-domain and without an error: the check looked only at the
+default component, which is the 3D one. Refuse every mask that asks for
+the cross-domain capset when the component is not built.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/rutabaga_core.rs | 28 ++++++++++++++++++++--------
+ 1 file changed, 20 insertions(+), 8 deletions(-)
+
+diff --git a/src/rutabaga_core.rs b/src/rutabaga_core.rs
+index a423f42..74f1d04 100644
+--- a/src/rutabaga_core.rs
++++ b/src/rutabaga_core.rs
+@@ -1499,7 +1499,9 @@ impl RutabagaBuilder {
+             return Err(RutabagaError::InvalidRutabagaBuild);
+         }
+         #[cfg(not(feature = "cross_domain"))]
+-        if self.default_component == RutabagaComponentType::CrossDomain {
++        if self.default_component == RutabagaComponentType::CrossDomain
++            || capset_enabled(RUTABAGA_CAPSET_CROSS_DOMAIN)
++        {
+             return Err(RutabagaError::InvalidRutabagaBuild);
+         }
+ 
+@@ -1592,16 +1594,26 @@ mod tests {
+ 
+     #[test]
+     fn cross_domain_capset_needs_the_cross_domain_feature() {
+-        let result = RutabagaBuilder::new(
+-            1 << RUTABAGA_CAPSET_CROSS_DOMAIN,
+-            RutabagaHandler::new(|_| {}),
+-        )
+-        .build();
++        let build =
++            |capset_mask| RutabagaBuilder::new(capset_mask, RutabagaHandler::new(|_| {})).build();
+ 
+         #[cfg(feature = "cross_domain")]
+-        assert_eq!(result.unwrap().get_num_capsets(), 1);
++        assert_eq!(
++            build(1 << RUTABAGA_CAPSET_CROSS_DOMAIN)
++                .unwrap()
++                .get_num_capsets(),
++            1
++        );
+         #[cfg(not(feature = "cross_domain"))]
+-        assert!(matches!(result, Err(RutabagaError::InvalidRutabagaBuild)));
++        for capset_mask in [
++            1 << RUTABAGA_CAPSET_CROSS_DOMAIN,
++            (1 << RUTABAGA_CAPSET_CROSS_DOMAIN) | (1 << RUTABAGA_CAPSET_DRM),
++        ] {
++            assert!(matches!(
++                build(capset_mask),
++                Err(RutabagaError::InvalidRutabagaBuild)
++            ));
++        }
+     }
+ 
+     #[test]
+-- 
+2.43.0
+

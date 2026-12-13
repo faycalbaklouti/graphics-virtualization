@@ -1,0 +1,64 @@
+From d727f05c64850777e1f47d1dc4dea4d399977457 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 17:56:55 +0000
+Subject: [PATCH 08/11] drm/i915: Refuse engine maps with extensions in the
+ engine check
+
+i915_context_engines_allowed() checks the engines in a map but not its
+extensions, which name engines of their own (load balancing, bonding,
+parallel submission). Its only caller refuses extensions before the
+check, so no guest gets past it today. Make the check refuse them too,
+so that it holds on its own.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/i915/i915_ccmd.c       | 8 +++++++-
+ tests/test_virgl_drm_engines.c | 4 ++++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/drm/i915/i915_ccmd.c b/src/drm/i915/i915_ccmd.c
+index c389a74d..4a86ea6c 100644
+--- a/src/drm/i915/i915_ccmd.c
++++ b/src/drm/i915/i915_ccmd.c
+@@ -49,16 +49,22 @@ i915_engine_class_allowed(uint16_t engine_class)
+ }
+ 
+ /* Checks the value of I915_CONTEXT_PARAM_ENGINES: a __u64 of extensions,
+- * then the engines of the map.
++ * then the engines of the map. Extensions (load balancing, bonding, parallel
++ * submission) name engines of their own, so a map may have none.
+  */
+ bool
+ i915_context_engines_allowed(const void *param, uint32_t size)
+ {
+    const size_t engine_size = sizeof(struct i915_engine_class_instance);
++   uint64_t extensions;
+ 
+    if (size < sizeof(uint64_t) || (size - sizeof(uint64_t)) % engine_size)
+       return false;
+ 
++   memcpy(&extensions, param, sizeof(extensions));
++   if (extensions)
++      return false;
++
+    for (size_t offset = sizeof(uint64_t); offset < size; offset += engine_size) {
+       struct i915_engine_class_instance engine;
+ 
+diff --git a/tests/test_virgl_drm_engines.c b/tests/test_virgl_drm_engines.c
+index a940cadf..644a2cda 100644
+--- a/tests/test_virgl_drm_engines.c
++++ b/tests/test_virgl_drm_engines.c
+@@ -181,6 +181,10 @@ START_TEST(i915_engine_maps)
+    map.engines[2].engine_class = I915_ENGINE_CLASS_COMPUTE;
+    ck_assert(i915_context_engines_allowed(&map, sizeof(map)));
+ 
++   map.extensions = 1;
++   ck_assert(!i915_context_engines_allowed(&map, sizeof(map)));
++   map.extensions = 0;
++
+    map.engines[1].engine_class = I915_ENGINE_CLASS_VIDEO;
+    map.engines[1].engine_instance = 1;
+    ck_assert_int_eq(i915_context_engines_allowed(&map, sizeof(map)), MEDIA);
+-- 
+2.43.0
+

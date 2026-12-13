@@ -1,0 +1,289 @@
+From d4a6cac18e94d8958c3522accca2e85bf714ae92 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:43:17 +0000
+Subject: [PATCH 10/11] drm/i915: Forward only the parameters and queries that
+ guests ask for
+
+GETPARAM and QUERYPARAM passed every parameter and query item to the
+kernel, so one that a newer kernel adds reached it before virglrenderer
+knew about it.
+
+Forward only those that Mesa 26.2.8 asks for through the native
+context, and answer EINVAL to any other, as a kernel that does not know
+it does. This holds with -Ddrm-media-engines=true too. HAS_BSD,
+HAS_BSD2, HAS_VEBOX and HUC_STATUS are now refused, so
+i915_getparam_hide_engines() keeps only HAS_CONTEXT_ISOLATION.
+
+Where Mesa 26.2.8 asks for each parameter (src/intel/ unless noted):
+
+  HAS_EXECBUF2              vulkan/i915/anv_device.c:81
+  HAS_WAIT_TIMEOUT          vulkan/i915/anv_device.c:75
+  MMAP_VERSION              vulkan/i915/anv_device.c:88
+  REVISION                  dev/i915/intel_device_info.c:574
+  EU_TOTAL                  dev/i915/intel_device_info.c:275
+  HAS_EXEC_SOFTPIN          vulkan/i915/anv_device.c:94
+  MMAP_GTT_VERSION          dev/i915/intel_device_info.c:624
+  HAS_EXEC_ASYNC            vulkan/i915/anv_device.c:106
+  HAS_EXEC_CAPTURE          vulkan/i915/anv_device.c:112
+  SLICE_MASK                dev/i915/intel_device_info.c:271
+  SUBSLICE_MASK             dev/i915/intel_device_info.c:279
+  HAS_EXEC_FENCE_ARRAY      vulkan/i915/anv_device.c:100
+  HAS_CONTEXT_ISOLATION     dev/i915/intel_device_info.c:630
+  CS_TIMESTAMP_FREQUENCY    dev/i915/intel_device_info.c:567
+  HAS_EXEC_TIMELINE_FENCES  vulkan/i915/anv_device.c:118
+  HAS_USERPTR_PROBE         dev/i915/intel_device_info.c:628
+  PXP_STATUS                common/i915/intel_gem.c:281
+  HAS_CONTEXT_FREQ_HINT     dev/i915/intel_device_info.c:632
+
+and each query item:
+
+  TOPOLOGY_INFO             dev/i915/intel_device_info.c:301
+  ENGINE_INFO               common/i915/intel_engine.c:72
+  MEMORY_REGIONS            dev/i915/intel_device_info.c:333
+  HWCONFIG_BLOB             dev/i915/intel_device_info.c:558
+  GEOMETRY_SUBSLICES        dev/i915/intel_device_info.c:307
+  GUC_SUBMISSION_VERSION    common/i915/intel_engine.c:104
+
+Iris, crocus and ANV route these through the native context once they
+have registered the render node (intel_virtio_init_fd()). Mesa asks for
+other parameters only where they do not reach it: CHIPSET_ID on the
+primary node (vulkan/anv_physical_device.c:3080), PERF_REVISION only
+when performance metrics are available, which they are not on virtio
+(perf/intel_perf.c:757), and CMD_PARSER_VERSION in hasvk, which does
+not register the render node.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/i915/i915_ccmd.c       | 84 ++++++++++++++++++++++++++--------
+ src/drm/i915/i915_ccmd.h       |  6 ++-
+ tests/test_virgl_drm_engines.c | 64 ++++++++++++++++++++------
+ 3 files changed, 120 insertions(+), 34 deletions(-)
+
+diff --git a/src/drm/i915/i915_ccmd.c b/src/drm/i915/i915_ccmd.c
+index 4a86ea6c..17277ac1 100644
+--- a/src/drm/i915/i915_ccmd.c
++++ b/src/drm/i915/i915_ccmd.c
+@@ -131,30 +131,63 @@ i915_engine_info_hide_engines(void *data, int32_t length)
+    return sizeof(*info) + kept * sizeof(info->engines[0]);
+ }
+ 
+-/* Hides the engines that the guest may not use, and the HuC firmware that
+- * serves the video engines, in the parameters that tell about them.
++/* Guests may ask for the parameters and query items that Mesa's drivers ask
++ * for through the native context. Any other, such as one that a newer kernel
++ * adds, gets EINVAL, the answer of a kernel that does not know it.
++ */
++bool
++i915_getparam_allowed(uint32_t param)
++{
++   switch (param) {
++   case I915_PARAM_HAS_EXECBUF2:
++   case I915_PARAM_HAS_WAIT_TIMEOUT:
++   case I915_PARAM_MMAP_VERSION:
++   case I915_PARAM_REVISION:
++   case I915_PARAM_EU_TOTAL:
++   case I915_PARAM_HAS_EXEC_SOFTPIN:
++   case I915_PARAM_MMAP_GTT_VERSION:
++   case I915_PARAM_HAS_EXEC_ASYNC:
++   case I915_PARAM_HAS_EXEC_CAPTURE:
++   case I915_PARAM_SLICE_MASK:
++   case I915_PARAM_SUBSLICE_MASK:
++   case I915_PARAM_HAS_EXEC_FENCE_ARRAY:
++   case I915_PARAM_HAS_CONTEXT_ISOLATION:
++   case I915_PARAM_CS_TIMESTAMP_FREQUENCY:
++   case I915_PARAM_HAS_EXEC_TIMELINE_FENCES:
++   case I915_PARAM_HAS_USERPTR_PROBE:
++   case I915_PARAM_PXP_STATUS:
++   case I915_PARAM_HAS_CONTEXT_FREQ_HINT:
++      return true;
++   default:
++      return false;
++   }
++}
++
++bool
++i915_query_allowed(uint32_t query_id)
++{
++   switch (query_id) {
++   case DRM_I915_QUERY_TOPOLOGY_INFO:
++   case DRM_I915_QUERY_ENGINE_INFO:
++   case DRM_I915_QUERY_MEMORY_REGIONS:
++   case DRM_I915_QUERY_HWCONFIG_BLOB:
++   case DRM_I915_QUERY_GEOMETRY_SUBSLICES:
++   case DRM_I915_QUERY_GUC_SUBMISSION_VERSION:
++      return true;
++   default:
++      return false;
++   }
++}
++
++/* Hides the engines that the guest may not use in the parameters that tell
++ * about them.
+  */
+ void
+-i915_getparam_hide_engines(int32_t param, int *value, int32_t *ret)
++i915_getparam_hide_engines(int32_t param, int *value)
+ {
+    uint32_t allowed_classes = 0;
+ 
+    switch (param) {
+-   case I915_PARAM_HAS_BSD:
+-   case I915_PARAM_HAS_BSD2:
+-      if (!i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO))
+-         *value = 0;
+-      break;
+-   case I915_PARAM_HAS_VEBOX:
+-      if (!i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO_ENHANCE))
+-         *value = 0;
+-      break;
+-   case I915_PARAM_HUC_STATUS:
+-      if (!i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO)) {
+-         *value = 0;
+-         *ret = ENODEV;
+-      }
+-      break;
+    case I915_PARAM_HAS_CONTEXT_ISOLATION:
+       /* A bit for each engine class that isolates contexts. */
+       for (unsigned engine_class = 0; engine_class < 32; engine_class++) {
+@@ -360,6 +393,12 @@ i915_ccmd_queryparam(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    if (!rsp)
+       return -ENOMEM;
+ 
++   if (!i915_query_allowed(req->query_id)) {
++      drm_err("query %u, which the guest may not make", req->query_id);
++      rsp->length = -EINVAL;
++      return 0;
++   }
++
+    if (req->query_id == DRM_I915_QUERY_ENGINE_INFO) {
+       i915_query_engine_info(dctx, req, rsp);
+       return 0;
+@@ -402,14 +441,19 @@ i915_ccmd_getparam(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    gp.param = req->param;
+    gp.value = &value;
+ 
+-   rsp->ret = intel_ioctl(dctx->fd, DRM_IOCTL_I915_GETPARAM, &gp);
++   if (i915_getparam_allowed(req->param)) {
++      rsp->ret = intel_ioctl(dctx->fd, DRM_IOCTL_I915_GETPARAM, &gp);
++   } else {
++      drm_err("parameter %u, which the guest may not ask for", req->param);
++      rsp->ret = EINVAL;
++   }
+ 
+    /* disable partial mapping unsupported by virtio-gpu */
+    if (gp.param == I915_PARAM_MMAP_GTT_VERSION && value >= 5)
+       value = 4;
+ 
+    if (!rsp->ret)
+-      i915_getparam_hide_engines(gp.param, &value, &rsp->ret);
++      i915_getparam_hide_engines(gp.param, &value);
+ 
+    rsp->value = value;
+ 
+diff --git a/src/drm/i915/i915_ccmd.h b/src/drm/i915/i915_ccmd.h
+index 8a9ff6c2..e22cd657 100644
+--- a/src/drm/i915/i915_ccmd.h
++++ b/src/drm/i915/i915_ccmd.h
+@@ -23,6 +23,10 @@ bool i915_exec_ring_allowed(uint64_t flags, bool user_engines);
+ 
+ int32_t i915_engine_info_hide_engines(void *data, int32_t length);
+ 
+-void i915_getparam_hide_engines(int32_t param, int *value, int32_t *ret);
++bool i915_getparam_allowed(uint32_t param);
++
++bool i915_query_allowed(uint32_t query_id);
++
++void i915_getparam_hide_engines(int32_t param, int *value);
+ 
+ #endif /* I915_RENDERER_CCMD_H_ */
+diff --git a/tests/test_virgl_drm_engines.c b/tests/test_virgl_drm_engines.c
+index 81f1e688..62134ec5 100644
+--- a/tests/test_virgl_drm_engines.c
++++ b/tests/test_virgl_drm_engines.c
+@@ -317,25 +317,61 @@ START_TEST(i915_engine_info)
+ END_TEST
+ 
+ static void
+-i915_check_param(int32_t param, int value, int expected_value, int32_t expected_ret)
++i915_check_param(int32_t param, int value, int expected_value)
+ {
+-   int32_t ret = 0;
+-
+-   i915_getparam_hide_engines(param, &value, &ret);
++   i915_getparam_hide_engines(param, &value);
+    ck_assert_int_eq(value, expected_value);
+-   ck_assert_int_eq(ret, expected_ret);
+ }
+ 
+ START_TEST(i915_getparams)
+ {
+-   i915_check_param(I915_PARAM_HAS_BSD, 1, MEDIA ? 1 : 0, 0);
+-   i915_check_param(I915_PARAM_HAS_BSD2, 1, MEDIA ? 1 : 0, 0);
+-   i915_check_param(I915_PARAM_HAS_VEBOX, 1, MEDIA ? 1 : 0, 0);
+-   i915_check_param(I915_PARAM_HUC_STATUS, 1, MEDIA ? 1 : 0, MEDIA ? 0 : ENODEV);
+-   i915_check_param(I915_PARAM_HAS_CONTEXT_ISOLATION, 0x1f, MEDIA ? 0x1f : 0x13, 0);
+-   i915_check_param(I915_PARAM_HAS_CONTEXT_ISOLATION, 0x20, 0, 0);
+-   i915_check_param(I915_PARAM_HAS_BLT, 1, 1, 0);
+-   i915_check_param(I915_PARAM_CHIPSET_ID, 0x1234, 0x1234, 0);
++   i915_check_param(I915_PARAM_HAS_CONTEXT_ISOLATION, 0x1f, MEDIA ? 0x1f : 0x13);
++   i915_check_param(I915_PARAM_HAS_CONTEXT_ISOLATION, 0x20, 0);
++   i915_check_param(I915_PARAM_HAS_EXECBUF2, 1, 1);
++   i915_check_param(I915_PARAM_REVISION, 0x1234, 0x1234);
++}
++END_TEST
++
++/* Parameters that Mesa does not ask for through the native context, among
++ * them those that tell about the video engines and HuC.
++ */
++static const uint32_t i915_refused_params[] = {
++   0,
++   I915_PARAM_CHIPSET_ID,
++   I915_PARAM_HAS_BSD,
++   I915_PARAM_HAS_BLT,
++   I915_PARAM_HAS_VEBOX,
++   I915_PARAM_HUC_STATUS,
++   I915_PARAM_HAS_BSD2,
++   I915_PARAM_CMD_PARSER_VERSION,
++   I915_PARAM_PERF_REVISION,
++};
++
++START_TEST(i915_getparam_allow_list)
++{
++   ck_assert(i915_getparam_allowed(I915_PARAM_HAS_EXECBUF2));
++   ck_assert(i915_getparam_allowed(I915_PARAM_CS_TIMESTAMP_FREQUENCY));
++   ck_assert(i915_getparam_allowed(I915_PARAM_HAS_CONTEXT_FREQ_HINT));
++
++   for (unsigned i = 0; i < sizeof(i915_refused_params) / sizeof(i915_refused_params[0]); i++)
++      ck_assert(!i915_getparam_allowed(i915_refused_params[i]));
++   for (uint32_t param = I915_PARAM_HAS_CONTEXT_FREQ_HINT + 1; param < 1024; param++)
++      ck_assert(!i915_getparam_allowed(param));
++   ck_assert(!i915_getparam_allowed(UINT32_MAX));
++}
++END_TEST
++
++START_TEST(i915_query_allow_list)
++{
++   ck_assert(i915_query_allowed(DRM_I915_QUERY_TOPOLOGY_INFO));
++   ck_assert(i915_query_allowed(DRM_I915_QUERY_ENGINE_INFO));
++   ck_assert(i915_query_allowed(DRM_I915_QUERY_GUC_SUBMISSION_VERSION));
++
++   ck_assert(!i915_query_allowed(0));
++   ck_assert(!i915_query_allowed(DRM_I915_QUERY_PERF_CONFIG));
++   for (uint32_t query_id = DRM_I915_QUERY_GUC_SUBMISSION_VERSION + 1; query_id < 256; query_id++)
++      ck_assert(!i915_query_allowed(query_id));
++   ck_assert(!i915_query_allowed(UINT32_MAX));
+ }
+ END_TEST
+ 
+@@ -360,6 +396,8 @@ drm_engines_suite(void)
+    tcase_add_test(tc, i915_legacy_rings);
+    tcase_add_test(tc, i915_engine_info);
+    tcase_add_test(tc, i915_getparams);
++   tcase_add_test(tc, i915_getparam_allow_list);
++   tcase_add_test(tc, i915_query_allow_list);
+ #endif
+ 
+    suite_add_tcase(s, tc);
+-- 
+2.43.0
+

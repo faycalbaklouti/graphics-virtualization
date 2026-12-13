@@ -1,0 +1,177 @@
+From e6a26d84705a8c10830c0dd8048b99c822b14489 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:24:44 +0000
+Subject: [PATCH 02/11] drm/amdgpu: Hide the media engines from the guest
+
+When the guest may not use the media engines, it should not see them
+either. Otherwise its drivers offer video decoding and encoding that
+fails at the first submission.
+
+Answer the queries about an engine that the guest may not use as the
+kernel does on a GPU without that engine: no rings and no instances in
+HW_IP_INFO and HW_IP_COUNT, no firmware version, no codecs in
+VIDEO_CAPS, an empty VCE clock table, and EINVAL for NUM_HANDLES. In
+the replies that cover all engines, MAX_IBS gives no IBs for those
+engines, and DEV_INFO and the capset report both VCE instances as
+harvested.
+
+Engine types that this build does not know count as engines that the
+guest may not use, so a newer kernel's engines stay hidden as well.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/amdgpu/amdgpu_renderer.c | 109 ++++++++++++++++++++++++++++++-
+ src/drm/amdgpu/amdgpu_renderer.h |   5 ++
+ 2 files changed, 113 insertions(+), 1 deletion(-)
+
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index 28472410..a44ce0b1 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -119,6 +119,104 @@ amdgpu_renderer_ip_type_allowed(uint32_t ip_type)
+    }
+ }
+ 
++/* Both VCE instances fused off: the kernel's AMDGPU_VCE_HARVEST_VCE0 and
++ * AMDGPU_VCE_HARVEST_VCE1.
++ */
++#define AMDGPU_VCE_HARVEST_ALL ((1u << 0) | (1u << 1))
++
++/* Returns true if the query is about an engine that the guest may not use.
++ * The guest then gets what the kernel answers on a GPU without that engine:
++ * *ret, and a result of zeros.
++ */
++bool
++amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
++{
++   uint32_t ip_type;
++
++   switch (info->query) {
++   case AMDGPU_INFO_HW_IP_INFO:
++   case AMDGPU_INFO_HW_IP_COUNT:
++      ip_type = info->query_hw_ip.type;
++      *ret = 0;
++      break;
++   case AMDGPU_INFO_NUM_HANDLES:
++      ip_type = info->query_hw_ip.type;
++      *ret = -EINVAL;
++      break;
++   case AMDGPU_INFO_FW_VERSION:
++      switch (info->query_fw.fw_type) {
++      case AMDGPU_INFO_FW_UVD:
++         ip_type = AMDGPU_HW_IP_UVD;
++         break;
++      case AMDGPU_INFO_FW_VCE:
++         ip_type = AMDGPU_HW_IP_VCE;
++         break;
++      case AMDGPU_INFO_FW_VCN:
++         ip_type = AMDGPU_HW_IP_VCN_DEC;
++         break;
++      case AMDGPU_INFO_FW_VPE:
++         ip_type = AMDGPU_HW_IP_VPE;
++         break;
++      default:
++         return false;
++      }
++      *ret = 0;
++      break;
++   case AMDGPU_INFO_VCE_CLOCK_TABLE:
++      ip_type = AMDGPU_HW_IP_VCE;
++      *ret = 0;
++      break;
++   case AMDGPU_INFO_VIDEO_CAPS:
++      switch (info->video_cap.type) {
++      case AMDGPU_INFO_VIDEO_CAPS_DECODE:
++         ip_type = AMDGPU_HW_IP_VCN_DEC;
++         break;
++      case AMDGPU_INFO_VIDEO_CAPS_ENCODE:
++         ip_type = AMDGPU_HW_IP_VCN_ENC;
++         break;
++      default:
++         return false;
++      }
++      *ret = 0;
++      break;
++   default:
++      return false;
++   }
++
++   return !amdgpu_renderer_ip_type_allowed(ip_type);
++}
++
++/* Removes the engines that the guest may not use from a result that also
++ * describes other engines. 'size' is the size of the result.
++ */
++void
++amdgpu_renderer_hide_engines_in_info(const struct drm_amdgpu_info *info, void *value,
++                                     size_t size)
++{
++   switch (info->query) {
++   case AMDGPU_INFO_DEV_INFO: {
++      struct drm_amdgpu_info_device *dev_info = value;
++
++      if (!amdgpu_renderer_ip_type_allowed(AMDGPU_HW_IP_VCE) &&
++          size >= offsetof(struct drm_amdgpu_info_device, vce_harvest_config) +
++                  sizeof(dev_info->vce_harvest_config))
++         dev_info->vce_harvest_config = AMDGPU_VCE_HARVEST_ALL;
++      break;
++   }
++   case AMDGPU_INFO_MAX_IBS: {
++      uint32_t *max_ibs = value;
++
++      for (size_t ip_type = 0; ip_type < size / sizeof(*max_ibs); ip_type++) {
++         if (!amdgpu_renderer_ip_type_allowed(ip_type))
++            max_ibs[ip_type] = 0;
++      }
++      break;
++   }
++   default:
++      break;
++   }
++}
++
+ int
+ amdgpu_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset)
+ {
+@@ -135,6 +233,8 @@ amdgpu_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset)
+                                       &capset->u.amdgpu.alignments);
+    amdgpu_query_gpu_info(dev,
+                          &capset->u.amdgpu.gpu_info);
++   if (!amdgpu_renderer_ip_type_allowed(AMDGPU_HW_IP_VCE))
++      capset->u.amdgpu.gpu_info.vce_harvest_config = AMDGPU_VCE_HARVEST_ALL;
+    strncpy(capset->u.amdgpu.marketing_name,
+            amdgpu_get_marketing_name(dev),
+            sizeof(capset->u.amdgpu.marketing_name) - 1);
+@@ -512,7 +612,14 @@ amdgpu_ccmd_query_info(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    memcpy(&request, &req->info, sizeof(request));
+    request.return_pointer = (uintptr_t)value;
+ 
+-   int r = drmCommandWrite(amdgpu_device_get_fd(ctx->dev), DRM_AMDGPU_INFO, &request, sizeof(request));
++   int r;
++   if (amdgpu_renderer_info_query_hidden(&request, &r)) {
++      print(2, "query 0x%x is about an engine that the guest may not use", request.query);
++   } else {
++      r = drmCommandWrite(amdgpu_device_get_fd(ctx->dev), DRM_AMDGPU_INFO, &request, sizeof(request));
++      if (r == 0)
++         amdgpu_renderer_hide_engines_in_info(&request, value, return_size);
++   }
+ 
+    rsp->hdr.ret = r;
+ 
+diff --git a/src/drm/amdgpu/amdgpu_renderer.h b/src/drm/amdgpu/amdgpu_renderer.h
+index d9e04be1..86860705 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.h
++++ b/src/drm/amdgpu/amdgpu_renderer.h
+@@ -23,4 +23,9 @@ struct virgl_context *amdgpu_renderer_create(int fd, size_t debug_len, const cha
+ 
+ bool amdgpu_renderer_ip_type_allowed(uint32_t ip_type);
+ 
++bool amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret);
++
++void amdgpu_renderer_hide_engines_in_info(const struct drm_amdgpu_info *info, void *value,
++                                          size_t size);
++
+ #endif /* AMDGPU_RENDERER_H_ */
+-- 
+2.43.0
+

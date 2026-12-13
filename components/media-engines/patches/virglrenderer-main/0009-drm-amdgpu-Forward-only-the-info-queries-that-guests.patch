@@ -1,0 +1,284 @@
+From 191c66fa8e65f4a5304fec0b3de39b1ce110fe2e Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:43:17 +0000
+Subject: [PATCH 09/11] drm/amdgpu: Forward only the info queries that guests
+ make
+
+A guest could send any DRM_AMDGPU_INFO query, and each one that this
+code did not handle went to the kernel. So a query that a newer kernel
+adds reached it before virglrenderer knew about it, as
+AMDGPU_INFO_UQ_FW_AREAS did, and so did the firmware types that
+amdgpu_drm.h leaves unassigned, 0x00 and 0x09.
+
+Forward only the queries and firmware types that Mesa 26.2.8 makes
+through the native context, and answer -EINVAL to any other, as a
+kernel that does not know the query does. This holds with
+-Ddrm-media-engines=true too; the engine checks stay as they were.
+AMDGPU_INFO_NUM_HANDLES, AMDGPU_INFO_VCE_CLOCK_TABLE,
+AMDGPU_INFO_UQ_FW_AREAS and the VPE firmware type are now refused, so
+their special cases and the fallback define go.
+
+Where Mesa 26.2.8 makes each query (src/amd/common/ unless noted):
+
+  HW_IP_INFO                ac_linux_drm.c:614
+  HW_IP_COUNT               ac_linux_drm.c:596
+  TIMESTAMP                 vulkan/winsys/amdgpu/radv_amdgpu_winsys.c:40
+  FW_VERSION                ac_linux_drm.c:635
+  NUM_BYTES_MOVED           vulkan/winsys/amdgpu/radv_amdgpu_winsys.c:43
+  VRAM_USAGE                ac_linux_drm.c:782
+  GTT_USAGE                 ac_linux_drm.c:791
+  VRAM_GTT                  ac_linux_drm.c:763
+  READ_MMR_REG              ac_linux_drm.c:576
+  DEV_INFO                  ac_gpu_info.c:1493
+  VIS_VRAM_USAGE            ac_linux_drm.c:779
+  NUM_EVICTIONS             vulkan/winsys/amdgpu/radv_amdgpu_winsys.c:46
+  MEMORY                    ac_gpu_info.c:1581
+  SENSOR                    ac_linux_drm.c:810
+  NUM_VRAM_CPU_PAGE_FAULTS  vulkan/winsys/amdgpu/radv_amdgpu_winsys.c:49
+  VIDEO_CAPS                ac_linux_drm.c:827
+  MAX_IBS                   ac_gpu_info.c:1673
+  GPUVM_FAULT               ac_linux_drm.c:844
+
+The vulkan/ paths are under src/amd/; radeonsi makes the same four
+queries in src/gallium/winsys/amdgpu/drm/amdgpu_winsys.c:212-229. The
+firmware types are GFX_ME, GFX_MEC, GFX_PFP, VCN, VCE and UVD
+(ac_gpu_info.c:1521, 1528, 1535, 1543, 1555, 1564).
+
+Mesa sends two other queries, but never through the native context:
+RADV sends AMDGPU_INFO_ACCEL_WORKING to the primary node
+(src/amd/vulkan/radv_physical_device.c:2629), and
+ac_drm_query_uq_fw_area_info() sends AMDGPU_INFO_UQ_FW_AREAS with an
+ioctl on its own file descriptor (ac_linux_drm.c:673).
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/amdgpu/amdgpu_renderer.c | 55 ++++++++++++++-----------
+ src/drm/amdgpu/amdgpu_renderer.h |  5 ---
+ tests/test_virgl_drm_engines.c   | 71 ++++++++++++++++++++++++++------
+ 3 files changed, 88 insertions(+), 43 deletions(-)
+
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index 4c732ada..1611b007 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -124,11 +124,12 @@ amdgpu_renderer_ip_type_allowed(uint32_t ip_type)
+  */
+ #define AMDGPU_VCE_HARVEST_ALL ((1u << 0) | (1u << 1))
+ 
+-/* Returns true if the query is about an engine that the guest may not use.
+- * The guest then gets what the kernel answers on a GPU without that engine:
+- * *ret, and a result of zeros. Video and firmware queries of a type that this
+- * code does not know count as such, as engine types that a newer kernel adds
+- * do; they get the kernel's answer to a type that it does not know.
++/* Returns true if the guest gets *ret, and a result of zeros, instead of the
++ * kernel's answer. Guests may make the queries that Mesa's drivers make through
++ * the native context; any other query, such as one that a newer kernel adds,
++ * gets -EINVAL, the answer of a kernel that does not know it. A query about an
++ * engine that the guest may not use gets what the kernel answers on a GPU
++ * without that engine.
+  */
+ bool
+ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+@@ -141,13 +142,12 @@ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+       ip_type = info->query_hw_ip.type;
+       *ret = 0;
+       break;
+-   case AMDGPU_INFO_NUM_HANDLES:
+-   case AMDGPU_INFO_UQ_FW_AREAS:
+-      ip_type = info->query_hw_ip.type;
+-      *ret = -EINVAL;
+-      break;
+    case AMDGPU_INFO_FW_VERSION:
+       switch (info->query_fw.fw_type) {
++      case AMDGPU_INFO_FW_GFX_ME:
++      case AMDGPU_INFO_FW_GFX_PFP:
++      case AMDGPU_INFO_FW_GFX_MEC:
++         return false;
+       case AMDGPU_INFO_FW_UVD:
+          ip_type = AMDGPU_HW_IP_UVD;
+          break;
+@@ -157,23 +157,12 @@ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+       case AMDGPU_INFO_FW_VCN:
+          ip_type = AMDGPU_HW_IP_VCN_DEC;
+          break;
+-      case AMDGPU_INFO_FW_VPE:
+-         ip_type = AMDGPU_HW_IP_VPE;
+-         break;
+       default:
+-         /* AMDGPU_INFO_FW_VPE is the last type in amdgpu_drm.h. */
+-         if (info->query_fw.fw_type > AMDGPU_INFO_FW_VPE) {
+-            *ret = -EINVAL;
+-            return true;
+-         }
+-         return false;
++         *ret = -EINVAL;
++         return true;
+       }
+       *ret = 0;
+       break;
+-   case AMDGPU_INFO_VCE_CLOCK_TABLE:
+-      ip_type = AMDGPU_HW_IP_VCE;
+-      *ret = 0;
+-      break;
+    case AMDGPU_INFO_VIDEO_CAPS:
+       switch (info->video_cap.type) {
+       case AMDGPU_INFO_VIDEO_CAPS_DECODE:
+@@ -188,8 +177,24 @@ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+       }
+       *ret = 0;
+       break;
+-   default:
++   case AMDGPU_INFO_TIMESTAMP:
++   case AMDGPU_INFO_NUM_BYTES_MOVED:
++   case AMDGPU_INFO_VRAM_USAGE:
++   case AMDGPU_INFO_GTT_USAGE:
++   case AMDGPU_INFO_VRAM_GTT:
++   case AMDGPU_INFO_READ_MMR_REG:
++   case AMDGPU_INFO_DEV_INFO:
++   case AMDGPU_INFO_VIS_VRAM_USAGE:
++   case AMDGPU_INFO_NUM_EVICTIONS:
++   case AMDGPU_INFO_MEMORY:
++   case AMDGPU_INFO_SENSOR:
++   case AMDGPU_INFO_NUM_VRAM_CPU_PAGE_FAULTS:
++   case AMDGPU_INFO_MAX_IBS:
++   case AMDGPU_INFO_GPUVM_FAULT:
+       return false;
++   default:
++      *ret = -EINVAL;
++      return true;
+    }
+ 
+    return !amdgpu_renderer_ip_type_allowed(ip_type);
+@@ -623,7 +628,7 @@ amdgpu_ccmd_query_info(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ 
+    int r;
+    if (amdgpu_renderer_info_query_hidden(&request, &r)) {
+-      print(2, "query 0x%x is about an engine that the guest may not use", request.query);
++      print(2, "query 0x%x answered without the kernel", request.query);
+    } else {
+       r = drmCommandWrite(amdgpu_device_get_fd(ctx->dev), DRM_AMDGPU_INFO, &request, sizeof(request));
+       if (r == 0)
+diff --git a/src/drm/amdgpu/amdgpu_renderer.h b/src/drm/amdgpu/amdgpu_renderer.h
+index 1f6e1972..86860705 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.h
++++ b/src/drm/amdgpu/amdgpu_renderer.h
+@@ -17,11 +17,6 @@
+ #include "amdgpu_drm.h"
+ #include "drm_hw.h"
+ 
+-/* Newer than the copy of amdgpu_drm.h in src/drm/drm-uapi. */
+-#ifndef AMDGPU_INFO_UQ_FW_AREAS
+-#define AMDGPU_INFO_UQ_FW_AREAS 0x24
+-#endif
+-
+ int amdgpu_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset);
+ 
+ struct virgl_context *amdgpu_renderer_create(int fd, size_t debug_len, const char *debug_name);
+diff --git a/tests/test_virgl_drm_engines.c b/tests/test_virgl_drm_engines.c
+index 644a2cda..81f1e688 100644
+--- a/tests/test_virgl_drm_engines.c
++++ b/tests/test_virgl_drm_engines.c
+@@ -92,21 +92,9 @@ START_TEST(amdgpu_info_queries)
+    ck_assert(amdgpu_hidden(AMDGPU_INFO_HW_IP_INFO, AMDGPU_HW_IP_NUM, &ret));
+    ck_assert_int_eq(ret, 0);
+ 
+-   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_NUM_HANDLES, AMDGPU_HW_IP_UVD, &ret), !MEDIA);
+-   if (!MEDIA)
+-      ck_assert_int_eq(ret, -EINVAL);
+-
+-   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_UQ_FW_AREAS, AMDGPU_HW_IP_VCN_DEC, &ret), !MEDIA);
+-   if (!MEDIA)
+-      ck_assert_int_eq(ret, -EINVAL);
+-   ck_assert(!amdgpu_hidden(AMDGPU_INFO_UQ_FW_AREAS, AMDGPU_HW_IP_GFX, &ret));
+-   ck_assert(amdgpu_hidden(AMDGPU_INFO_UQ_FW_AREAS, AMDGPU_HW_IP_NUM, &ret));
+-   ck_assert_int_eq(ret, -EINVAL);
+-
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_UVD, &ret), !MEDIA);
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VCE, &ret), !MEDIA);
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VCN, &ret), !MEDIA);
+-   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VPE, &ret), !MEDIA);
+    if (!MEDIA)
+       ck_assert_int_eq(ret, 0);
+    ck_assert(!amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_GFX_ME, &ret));
+@@ -117,13 +105,68 @@ START_TEST(amdgpu_info_queries)
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_ENCODE, &ret), !MEDIA);
+    ck_assert(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_ENCODE + 1, &ret));
+    ck_assert_int_eq(ret, -EINVAL);
+-   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VCE_CLOCK_TABLE, 0, &ret), !MEDIA);
+ 
+    ck_assert(!amdgpu_hidden(AMDGPU_INFO_DEV_INFO, 0, &ret));
+    ck_assert(!amdgpu_hidden(AMDGPU_INFO_MEMORY, 0, &ret));
+ }
+ END_TEST
+ 
++/* Queries that Mesa does not make through the native context, among them
++ * AMDGPU_INFO_UQ_FW_AREAS (0x24), and IDs that the kernel has not assigned.
++ */
++static const uint32_t amdgpu_refused_queries[] = {
++   AMDGPU_INFO_ACCEL_WORKING, AMDGPU_INFO_CRTC_FROM_ID, 0x04,
++   AMDGPU_INFO_GDS_CONFIG,    AMDGPU_INFO_VCE_CLOCK_TABLE, AMDGPU_INFO_VBIOS,
++   AMDGPU_INFO_NUM_HANDLES,   AMDGPU_INFO_VRAM_LOST_COUNTER, AMDGPU_INFO_RAS_ENABLED_FEATURES,
++   0x24,
++};
++
++START_TEST(amdgpu_query_allow_list)
++{
++   int ret;
++
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_VRAM_GTT, 0, &ret));
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_READ_MMR_REG, 0, &ret));
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_GPUVM_FAULT, 0, &ret));
++
++   for (unsigned i = 0; i < sizeof(amdgpu_refused_queries) / sizeof(amdgpu_refused_queries[0]); i++) {
++      ck_assert(amdgpu_hidden(amdgpu_refused_queries[i], AMDGPU_HW_IP_GFX, &ret));
++      ck_assert_int_eq(ret, -EINVAL);
++   }
++   for (uint32_t query = 0x25; query <= 0xff; query++) {
++      ck_assert(amdgpu_hidden(query, AMDGPU_HW_IP_GFX, &ret));
++      ck_assert_int_eq(ret, -EINVAL);
++   }
++}
++END_TEST
++
++/* Firmware types that Mesa does not ask for, among them the unassigned 0x00
++ * and 0x09.
++ */
++static const uint32_t amdgpu_refused_firmware[] = {
++   0x00, 0x09, AMDGPU_INFO_FW_GMC, AMDGPU_INFO_FW_GFX_CE, AMDGPU_INFO_FW_GFX_RLC,
++   AMDGPU_INFO_FW_SMC, AMDGPU_INFO_FW_SDMA, AMDGPU_INFO_FW_SOS, AMDGPU_INFO_FW_TA,
++   AMDGPU_INFO_FW_VPE,
++};
++
++START_TEST(amdgpu_firmware_allow_list)
++{
++   int ret;
++
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_GFX_PFP, &ret));
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_GFX_MEC, &ret));
++
++   for (unsigned i = 0; i < sizeof(amdgpu_refused_firmware) / sizeof(amdgpu_refused_firmware[0]); i++) {
++      ck_assert(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, amdgpu_refused_firmware[i], &ret));
++      ck_assert_int_eq(ret, -EINVAL);
++   }
++   for (uint32_t type = AMDGPU_INFO_FW_VPE + 1; type <= 0xff; type++) {
++      ck_assert(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, type, &ret));
++      ck_assert_int_eq(ret, -EINVAL);
++   }
++}
++END_TEST
++
+ START_TEST(amdgpu_info_results)
+ {
+    struct drm_amdgpu_info info;
+@@ -307,6 +350,8 @@ drm_engines_suite(void)
+ #ifdef ENABLE_DRM_AMDGPU
+    tcase_add_test(tc, amdgpu_engines);
+    tcase_add_test(tc, amdgpu_info_queries);
++   tcase_add_test(tc, amdgpu_query_allow_list);
++   tcase_add_test(tc, amdgpu_firmware_allow_list);
+    tcase_add_test(tc, amdgpu_info_results);
+ #endif
+ #ifdef ENABLE_DRM_I915
+-- 
+2.43.0
+

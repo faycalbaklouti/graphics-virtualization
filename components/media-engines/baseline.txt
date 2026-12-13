@@ -1,0 +1,85 @@
+Media-engine refusal: the checks that fail before the series (lane secnative, round 4, 2026-12-13)
+Tier: container builds on the build host aws3 (boot_id b09c74d7-8e85-44e6-8f77-eae7f8c6831a); i915 against a TEST DOUBLE of the kernel driver, no Intel GPU.
+Paths are under the lane's directory on that host. Each block is copied from the named log without changes.
+
+== i915 test double on the unpatched pin 7b0f9d6a (the 'before' library), with and without a compute engine
+   file r4/logs/verify-final.log, sha256 5304b633b6f430d72549505fec57565b5dc2d308377feccd13144deb682d8b55, written 2026-12-13T21:08:52Z UTC; the lines that match '^i915 before', unchanged:
+
+i915 before-native: 7 PASS, 12 FAIL, SUMMARY FAIL failed=12 exit: 1
+i915 before-native-no-compute: 7 PASS, 12 FAIL, SUMMARY FAIL failed=12 exit: 1
+
+== i915 test double on unpatched virglrenderer main 9dd17211
+   file r4/logs/finish-main.log, sha256 5ba4dc4d62f6d34c334e601608c748ee54b6b89a9c79645cf09983c30ad0988f, written 2026-12-13T21:10:16Z UTC; the lines that match 'main-base', unchanged:
+
+build main-base-native: rc: 0 warnings: 0
+i915 test double on main-base-native: exit 1 7 PASS 12 FAIL
+
+== check-product.sh on r9's server and library as the control: 6 checks must fail
+   file r4/logs/finish-check-r9.log, 1435 bytes, sha256 ac92a3ac80a326ff3b62d9215181d83d7b1a4ccf2ee1136eba1b97c84418f6b9, written 2026-12-13T21:10:33Z UTC; copied unchanged:
+
+r9 server base 9841a48
+r9 build rc 0
+CHECK native-build-has-no-rutabaga-cross-domain PASS native 0, default 1 (control), virgl_renderer 1
+CHECK server-has-no-ci-virgl-feature PASS features: cross-domain default native-contexts xen
+CHECK native-help-offers-only-drm FAIL native capsets 'crossdomain,drm', default 'crossdomain,drm' (control)
+CHECK native-refuses-capset-cross-domain FAIL exit 124
+CHECK native-refuses-capset-virgl PASS exit 2
+CHECK native-binary-lacks:WAYLAND_DISPLAY FAIL native 1, default 1 (control)
+CHECK native-binary-lacks:XDG_RUNTIME_DIR FAIL native 1, default 1 (control)
+CHECK native-binary-lacks:invalid cross domain command FAIL native 1, default 1 (control)
+CHECK native-binary-lacks:max cross domain identifiers exceeded FAIL native 1, default 1 (control)
+CHECK virglrenderer-has-no-legacy-renderers PASS vrend_ 0, venus 0, virgl_video 0
+CHECK virglrenderer-media-engines-off PASS no ENABLE_DRM_MEDIA_ENGINES in config.h, policy messages present
+CHECK native-refuses-a-device-that-is-not-a-gpu PASS exit 1: [2026-12-13T21:10:33Z ERROR qubes_virtgpu_host] Failed to read the driver of the GPU device: Inappropriate ioctl for dev
+CHECK native-refuses-to-start-without-a-gpu-device PASS exit 1: [2026-12-13T21:10:33Z ERROR qubes_virtgpu_host] Native contexts need the GPU device that they render on
+SUMMARY FAIL failed=6
+control: check-product.sh exit 1 (expected 1), SUMMARY FAIL failed=6 (expected failed=6)
+
+== rutabaga_gfx's new test on the crate without the fix
+   file r4/logs/finish-rutabaga.log, sha256 2c3245d025477b7d9ef379f782f1153d81817fb149c4f50986dcc009002179f3, written 2026-12-13T21:10:41Z UTC; the lines that match '^rutabaga before', unchanged:
+
+rutabaga before default: rc 101 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... FAILED test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga before product: rc 101 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... FAILED test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga before virgl: rc 101 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... FAILED test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+== the frequency-hint check (patch 0011's test) on round 3's libraries: before = the pin, after and media = round 3 without 0011
+   file r4/proof-freq-hint/round3-libs-before-nc0.log, sha256 a6f1ccde72d673b4961a18514f21a1a145ea72a7aab6104ef8623d5f35418129, written 2026-12-13T21:07:32Z UTC; the lines that match 'low-latency|^SUMMARY', unchanged:
+
+CHECK i915-anv-context-low-latency-off PASS
+CHECK i915-anv-context-low-latency-on FAIL
+SUMMARY FAIL failed=12
+
+== the frequency-hint check (patch 0011's test) on round 3's libraries: before = the pin, after and media = round 3 without 0011
+   file r4/proof-freq-hint/round3-libs-before-nc1.log, sha256 7b7a5f58daba4503d1fa8129bcb0593f211bc3be424aeeea1e0d9f32b5b091f1, written 2026-12-13T21:07:32Z UTC; the lines that match 'low-latency|^SUMMARY', unchanged:
+
+CHECK i915-anv-context-low-latency-off PASS
+CHECK i915-anv-context-low-latency-on FAIL
+SUMMARY FAIL failed=12
+
+== the frequency-hint check (patch 0011's test) on round 3's libraries: before = the pin, after and media = round 3 without 0011
+   file r4/proof-freq-hint/round3-libs-after-nc0.log, sha256 ca2c9e9114825a8a619ccc8200af15efe10e5db660c0feaa221016cb54b1e78e, written 2026-12-13T21:07:32Z UTC; the lines that match 'low-latency|^SUMMARY', unchanged:
+
+CHECK i915-anv-context-low-latency-off PASS
+CHECK i915-anv-context-low-latency-on FAIL
+SUMMARY FAIL failed=1
+
+== the frequency-hint check (patch 0011's test) on round 3's libraries: before = the pin, after and media = round 3 without 0011
+   file r4/proof-freq-hint/round3-libs-after-nc1.log, sha256 915f2c7f1e250ee5633b14ab94083b3161a9273802c22336adc42a539c474fa4, written 2026-12-13T21:07:32Z UTC; the lines that match 'low-latency|^SUMMARY', unchanged:
+
+CHECK i915-anv-context-low-latency-off PASS
+CHECK i915-anv-context-low-latency-on FAIL
+SUMMARY FAIL failed=1
+
+== the frequency-hint check (patch 0011's test) on round 3's libraries: before = the pin, after and media = round 3 without 0011
+   file r4/proof-freq-hint/round3-libs-media-nc0.log, sha256 b0f4e9839a8e536d927f61f7aa6cbe954885a1be2a347982e630bb3d595f73b4, written 2026-12-13T21:07:32Z UTC; the lines that match 'low-latency|^SUMMARY', unchanged:
+
+CHECK i915-anv-context-low-latency-off PASS
+CHECK i915-anv-context-low-latency-on FAIL
+SUMMARY FAIL failed=8
+
+== the frequency-hint check (patch 0011's test) on round 3's libraries: before = the pin, after and media = round 3 without 0011
+   file r4/proof-freq-hint/round3-libs-media-nc1.log, sha256 5fa805f22600bf0773fe5b1de767b9913f598c588021bbabfd9490e1da22a9b7, written 2026-12-13T21:07:32Z UTC; the lines that match 'low-latency|^SUMMARY', unchanged:
+
+CHECK i915-anv-context-low-latency-off PASS
+CHECK i915-anv-context-low-latency-on FAIL
+SUMMARY FAIL failed=8

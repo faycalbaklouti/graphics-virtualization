@@ -1,0 +1,193 @@
+From 002f78d670d871d467b8a68198a9b370c9c77082 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:28:05 +0000
+Subject: [PATCH 04/11] drm/i915: Hide the video engines from the guest
+
+When the guest may not use the video and video enhancement engines, it
+should not see them either. Otherwise its drivers set up video queues
+that the native context then refuses.
+
+Answer DRM_I915_QUERY_ENGINE_INFO with only the engines that the guest
+may use, and give the length of that answer when the guest asks for the
+length first. Report I915_PARAM_HAS_BSD, I915_PARAM_HAS_BSD2 and
+I915_PARAM_HAS_VEBOX as 0 and I915_PARAM_HUC_STATUS as ENODEV, as on
+hardware without those engines and their HuC firmware, and leave the
+classes that the guest may not use out of
+I915_PARAM_HAS_CONTEXT_ISOLATION.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/i915/i915_ccmd.c | 122 +++++++++++++++++++++++++++++++++++++++
+ src/drm/i915/i915_ccmd.h |   4 ++
+ 2 files changed, 126 insertions(+)
+
+diff --git a/src/drm/i915/i915_ccmd.c b/src/drm/i915/i915_ccmd.c
+index e0189885..c389a74d 100644
+--- a/src/drm/i915/i915_ccmd.c
++++ b/src/drm/i915/i915_ccmd.c
+@@ -96,6 +96,72 @@ i915_exec_ring_allowed(uint64_t flags, bool user_engines)
+    }
+ }
+ 
++/* Removes the engines that the guest may not use from the result of
++ * DRM_I915_QUERY_ENGINE_INFO, and returns the length of what is left.
++ */
++int32_t
++i915_engine_info_hide_engines(void *data, int32_t length)
++{
++   struct drm_i915_query_engine_info *info = data;
++
++   if (length < (int32_t)sizeof(*info))
++      return length;
++
++   uint32_t count = (length - sizeof(*info)) / sizeof(info->engines[0]);
++   if (info->num_engines < count)
++      count = info->num_engines;
++
++   uint32_t kept = 0;
++   for (uint32_t i = 0; i < count; i++) {
++      if (!i915_engine_class_allowed(info->engines[i].engine.engine_class))
++         continue;
++      if (kept != i)
++         info->engines[kept] = info->engines[i];
++      kept++;
++   }
++   memset(&info->engines[kept], 0, (count - kept) * sizeof(info->engines[0]));
++   info->num_engines = kept;
++
++   return sizeof(*info) + kept * sizeof(info->engines[0]);
++}
++
++/* Hides the engines that the guest may not use, and the HuC firmware that
++ * serves the video engines, in the parameters that tell about them.
++ */
++void
++i915_getparam_hide_engines(int32_t param, int *value, int32_t *ret)
++{
++   uint32_t allowed_classes = 0;
++
++   switch (param) {
++   case I915_PARAM_HAS_BSD:
++   case I915_PARAM_HAS_BSD2:
++      if (!i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO))
++         *value = 0;
++      break;
++   case I915_PARAM_HAS_VEBOX:
++      if (!i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO_ENHANCE))
++         *value = 0;
++      break;
++   case I915_PARAM_HUC_STATUS:
++      if (!i915_engine_class_allowed(I915_ENGINE_CLASS_VIDEO)) {
++         *value = 0;
++         *ret = ENODEV;
++      }
++      break;
++   case I915_PARAM_HAS_CONTEXT_ISOLATION:
++      /* A bit for each engine class that isolates contexts. */
++      for (unsigned engine_class = 0; engine_class < 32; engine_class++) {
++         if (i915_engine_class_allowed(engine_class))
++            allowed_classes |= 1u << engine_class;
++      }
++      *value = (int)((uint32_t)*value & allowed_classes);
++      break;
++   default:
++      break;
++   }
++}
++
+ static void
+ i915_context_set_user_engines(struct i915_context *ictx, uint32_t ctx_id, bool user_engines)
+ {
+@@ -229,6 +295,54 @@ i915_ccmd_ioctl_simple(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    return 0;
+ }
+ 
++/* Answers DRM_I915_QUERY_ENGINE_INFO with only the engines that the guest may
++ * use, also when the guest asks for the length first.
++ */
++static void
++i915_query_engine_info(struct drm_context *dctx, const struct i915_ccmd_queryparam_req *req,
++                       struct i915_ccmd_queryparam_rsp *rsp)
++{
++   struct drm_i915_query_item item = {
++      .query_id = DRM_I915_QUERY_ENGINE_INFO,
++      .flags = req->flags,
++   };
++   struct drm_i915_query query = {
++      .num_items = 1,
++      .items_ptr = (uintptr_t)&item,
++   };
++   void *data = NULL;
++
++   rsp->ret = intel_ioctl(dctx->fd, DRM_IOCTL_I915_QUERY, &query);
++   if (!rsp->ret && item.length > 0) {
++      data = calloc(1, item.length);
++      if (!data) {
++         rsp->ret = ENOMEM;
++         return;
++      }
++      item.data_ptr = (uintptr_t)data;
++      rsp->ret = intel_ioctl(dctx->fd, DRM_IOCTL_I915_QUERY, &query);
++   }
++
++   if (rsp->ret || item.length <= 0) {
++      rsp->length = item.length;
++      free(data);
++      return;
++   }
++
++   int32_t length = i915_engine_info_hide_engines(data, item.length);
++
++   if (req->length == 0) {
++      rsp->length = length;
++   } else if (req->length < (uint32_t)length) {
++      rsp->length = -EINVAL;
++   } else {
++      memcpy(rsp->payload, data, length);
++      rsp->length = length;
++   }
++
++   free(data);
++}
++
+ static int
+ i915_ccmd_queryparam(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ {
+@@ -240,6 +354,11 @@ i915_ccmd_queryparam(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    if (!rsp)
+       return -ENOMEM;
+ 
++   if (req->query_id == DRM_I915_QUERY_ENGINE_INFO) {
++      i915_query_engine_info(dctx, req, rsp);
++      return 0;
++   }
++
+    if (req->length)
+       buffer = rsp->payload;
+ 
+@@ -283,6 +402,9 @@ i915_ccmd_getparam(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    if (gp.param == I915_PARAM_MMAP_GTT_VERSION && value >= 5)
+       value = 4;
+ 
++   if (!rsp->ret)
++      i915_getparam_hide_engines(gp.param, &value, &rsp->ret);
++
+    rsp->value = value;
+ 
+    return 0;
+diff --git a/src/drm/i915/i915_ccmd.h b/src/drm/i915/i915_ccmd.h
+index 9e5849c6..8a9ff6c2 100644
+--- a/src/drm/i915/i915_ccmd.h
++++ b/src/drm/i915/i915_ccmd.h
+@@ -21,4 +21,8 @@ bool i915_context_engines_allowed(const void *param, uint32_t size);
+ 
+ bool i915_exec_ring_allowed(uint64_t flags, bool user_engines);
+ 
++int32_t i915_engine_info_hide_engines(void *data, int32_t length);
++
++void i915_getparam_hide_engines(int32_t param, int *value, int32_t *ret);
++
+ #endif /* I915_RENDERER_CCMD_H_ */
+-- 
+2.43.0
+

@@ -1,0 +1,141 @@
+From bbe5b3f1a37fae5089e37a67789daa1941476e33 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:59:23 +0000
+Subject: [PATCH 1/2] rutabaga_gfx: make the cross-domain component optional
+
+A VMM that serves only GPU contexts, such as DRM native contexts, never
+offers the cross-domain capset. Yet rutabaga_gfx always builds the
+cross-domain component and starts it with every 3D component. Qubes OS
+keeps a qube's Wayland channel out of the process that holds the render
+node, so that process should not contain the code that forwards Wayland
+at all.
+
+Put the component behind a cross_domain feature, on by default so that
+nothing changes for existing users. Without it, a build that asks for
+the cross-domain capset fails with InvalidRutabagaBuild, like a build
+that asks for any other component that is not built.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.toml            |  2 ++
+ src/context_common.rs |  1 +
+ src/lib.rs            |  1 +
+ src/rutabaga_core.rs  | 37 ++++++++++++++++++++++++++++++-------
+ 4 files changed, 34 insertions(+), 7 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 22d0da6..64adc38 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -27,6 +27,8 @@ license = "BSD-3-Clause"
+ repository = "https://github.com/magma-gpu/rutabaga_gfx"
+ 
+ [features]
++cross_domain = []
++default = ["cross_domain"]
+ gbm = []
+ gfxstream = []
+ virgl_renderer = []
+diff --git a/src/context_common.rs b/src/context_common.rs
+index e47d9ca..e3d9c17 100644
+--- a/src/context_common.rs
++++ b/src/context_common.rs
+@@ -10,6 +10,7 @@ use crate::handle::RutabagaHandle;
+ 
+ use crate::rutabaga_utils::RutabagaIovec;
+ 
++#[cfg_attr(not(feature = "cross_domain"), allow(dead_code))]
+ pub struct ContextResource {
+     pub handle: Option<Arc<RutabagaHandle>>,
+     pub backing_iovecs: Option<Vec<RutabagaIovec>>,
+diff --git a/src/lib.rs b/src/lib.rs
+index 09ac2b8..8bcca96 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,7 @@
+ //! swapchain allocation and mapping.
+ 
+ mod context_common;
++#[cfg(feature = "cross_domain")]
+ mod cross_domain;
+ mod generated;
+ mod gfxstream;
+diff --git a/src/rutabaga_core.rs b/src/rutabaga_core.rs
+index f549f48..a423f42 100644
+--- a/src/rutabaga_core.rs
++++ b/src/rutabaga_core.rs
+@@ -19,6 +19,7 @@ use magma_gpu::util::MAGMA_GPU_HANDLE_TYPE_MEM_SHM;
+ use serde::Deserialize;
+ use serde::Serialize;
+ 
++#[cfg(feature = "cross_domain")]
+ use crate::cross_domain::CrossDomain;
+ #[cfg(feature = "gfxstream")]
+ use crate::gfxstream::Gfxstream;
+@@ -1291,6 +1292,7 @@ pub struct RutabagaBuilder {
+     debug_handler: Option<RutabagaDebugHandler>,
+     renderer_features: Option<String>,
+     server_descriptor: Option<OwnedDescriptor>,
++    #[cfg_attr(not(feature = "cross_domain"), allow(dead_code))]
+     virtiofs_lookup: Option<Arc<dyn VirtioFsLookup>>,
+ }
+ 
+@@ -1496,6 +1498,10 @@ impl RutabagaBuilder {
+         if self.default_component == RutabagaComponentType::Gfxstream {
+             return Err(RutabagaError::InvalidRutabagaBuild);
+         }
++        #[cfg(not(feature = "cross_domain"))]
++        if self.default_component == RutabagaComponentType::CrossDomain {
++            return Err(RutabagaError::InvalidRutabagaBuild);
++        }
+ 
+         if self.default_component != RutabagaComponentType::Rutabaga2D {
+             #[cfg(feature = "virgl_renderer")]
+@@ -1542,13 +1548,16 @@ impl RutabagaBuilder {
+                 push_capset(RUTABAGA_CAPSET_MAGMA);
+             }
+ 
+-            let cross_domain = CrossDomain::init(
+-                self.paths.clone(),
+-                self.fence_handler.clone(),
+-                self.virtiofs_lookup.clone(),
+-            )?;
+-            rutabaga_components.insert(RutabagaComponentType::CrossDomain, cross_domain);
+-            push_capset(RUTABAGA_CAPSET_CROSS_DOMAIN);
++            #[cfg(feature = "cross_domain")]
++            {
++                let cross_domain = CrossDomain::init(
++                    self.paths.clone(),
++                    self.fence_handler.clone(),
++                    self.virtiofs_lookup.clone(),
++                )?;
++                rutabaga_components.insert(RutabagaComponentType::CrossDomain, cross_domain);
++                push_capset(RUTABAGA_CAPSET_CROSS_DOMAIN);
++            }
+         }
+ 
+         if self.default_component == RutabagaComponentType::Rutabaga2D {
+@@ -1581,6 +1590,20 @@ mod tests {
+             .unwrap()
+     }
+ 
++    #[test]
++    fn cross_domain_capset_needs_the_cross_domain_feature() {
++        let result = RutabagaBuilder::new(
++            1 << RUTABAGA_CAPSET_CROSS_DOMAIN,
++            RutabagaHandler::new(|_| {}),
++        )
++        .build();
++
++        #[cfg(feature = "cross_domain")]
++        assert_eq!(result.unwrap().get_num_capsets(), 1);
++        #[cfg(not(feature = "cross_domain"))]
++        assert!(matches!(result, Err(RutabagaError::InvalidRutabagaBuild)));
++    }
++
+     #[test]
+     fn snapshot_restore_2d_no_resources() {
+         let mut snapshot_dir = std::env::temp_dir();
+-- 
+2.43.0
+

@@ -1,0 +1,538 @@
+From d16921a020a71ce7943fa81859a0766db19669ea Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:59:23 +0000
+Subject: [PATCH] Make cross-domain support a default-on build feature
+
+The server offers native contexts, which render on the GPU's render
+node, and cross-domain contexts, which connect to the host's Wayland
+socket. Qubes OS keeps the render node and the Wayland socket out of
+one process (https://github.com/QubesOS/qubes-issues/issues/8552), and
+a server for native contexts has no use for the cross-domain code.
+
+Put cross-domain support behind a cross-domain feature that is on by
+default, as native contexts already are. A build without it does not
+accept --capset cross-domain, refuses the capset in GpuConfigBuilder,
+gives rutabaga_gfx no host socket and builds rutabaga_gfx without its
+cross-domain component. The tests that use cross-domain contexts,
+because those need no GPU, run in builds that have them.
+
+Build a native-only server with:
+
+  cargo build --no-default-features --features native-contexts,xen
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-device-gpu/Cargo.toml              |  5 ++-
+ vhost-device-gpu/src/device.rs           |  2 +-
+ vhost-device-gpu/src/lib.rs              | 25 ++++++++++-
+ vhost-device-gpu/src/main.rs             |  1 +
+ vhost-device-gpu/src/renderer.rs         | 24 +++++++----
+ vhost-device-gpu/tests/frontend.rs       |  1 +
+ vhost-device-gpu/tests/guest_backing.rs  |  1 +
+ vhost-device-gpu/tests/memory_entries.rs |  1 +
+ vhost-device-gpu/tests/startup.rs        | 24 +++++++++++
+ vhost-device-gpu/tests/vhost_user.rs     | 53 ++++++++++++++++++++++++
+ 10 files changed, 125 insertions(+), 12 deletions(-)
+
+diff --git a/vhost-device-gpu/Cargo.toml b/vhost-device-gpu/Cargo.toml
+index 03baf38..4a00150 100644
+--- a/vhost-device-gpu/Cargo.toml
++++ b/vhost-device-gpu/Cargo.toml
+@@ -13,7 +13,8 @@ edition = "2021"
+ resolver = "2"
+ 
+ [features]
+-default = ["native-contexts"]
++default = ["cross-domain", "native-contexts"]
++cross-domain = ["rutabaga_gfx/cross_domain"]
+ native-contexts = ["rutabaga_gfx/virgl_renderer"]
+ xen = ["vm-memory/xen", "vhost/xen", "vhost-user-backend/xen"]
+ 
+@@ -22,7 +23,7 @@ clap = { version = "4.6", features = ["derive"] }
+ env_logger = "0.11.10"
+ libc = "0.2"
+ log = "0.4"
+-rutabaga_gfx = "0.1.85"
++rutabaga_gfx = { version = "0.1.85", default-features = false }
+ thiserror = "2.0.18"
+ vhost = { workspace = true }
+ vhost-user-backend = { workspace = true }
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index a29e4de..1b399f8 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -1227,7 +1227,7 @@ impl VhostUserGpuBackend {
+     }
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, feature = "cross-domain"))]
+ mod tests {
+     use std::{io, os::unix::net::UnixStream, thread, time::Duration};
+ 
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 8294962..f04e125 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -46,6 +46,9 @@ use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
+ 
+ use crate::{device::VhostUserGpuBackend, renderer::PAGE_SIZE};
+ 
++#[cfg(not(any(feature = "cross-domain", feature = "native-contexts")))]
++compile_error!("qubes-virtgpu-host needs the cross-domain or the native-contexts feature");
++
+ /// The size of the shared memory window that Qubes OS gives a virtio-GPU device. The host-visible
+ /// region is placed in the device's window, so it must fit.
+ pub const DEFAULT_HOST_VISIBLE_SIZE: u64 = 1 << 30;
+@@ -197,6 +200,10 @@ impl GpuConfigBuilder {
+         if capset != GpuCapset::CROSS_DOMAIN || self.gpu_device.is_some() {
+             return Err(GpuConfigError::CrossDomainOnly);
+         }
++        #[cfg(not(feature = "cross-domain"))]
++        if capset.contains(GpuCapset::CROSS_DOMAIN) {
++            return Err(GpuConfigError::NativeOnly);
++        }
+         #[cfg(feature = "native-contexts")]
+         if capset.contains(GpuCapset::DRM) {
+             check_native_only(virglrenderer_capset_size)?;
+@@ -258,6 +265,9 @@ pub enum GpuConfigError {
+     #[cfg(not(feature = "native-contexts"))]
+     #[error("This build supports only cross-domain and does not use a GPU device")]
+     CrossDomainOnly,
++    #[cfg(not(feature = "cross-domain"))]
++    #[error("This build supports only native contexts and has no cross-domain capset")]
++    NativeOnly,
+     #[error("Failed to open GPU device '{0}': {1}")]
+     InvalidGpuDevice(PathBuf, std::io::Error),
+     #[error("Native contexts need the GPU device that they render on")]
+@@ -414,7 +424,7 @@ mod test_child {
+ 
+ /// TEST instrumentation of the global allocator: the largest allocation that a thread makes while
+ /// it counts.
+-#[cfg(test)]
++#[cfg(all(test, feature = "cross-domain"))]
+ pub(crate) mod largest_allocation {
+     use std::{
+         alloc::{GlobalAlloc, Layout, System},
+@@ -481,6 +491,7 @@ mod tests {
+     use super::*;
+ 
+     #[test]
++    #[cfg(feature = "cross-domain")]
+     fn a_capset_must_be_chosen() {
+         for builder in [
+             GpuConfigBuilder::default(),
+@@ -550,7 +561,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(feature = "native-contexts")]
++    #[cfg(all(feature = "cross-domain", feature = "native-contexts"))]
+     fn a_gpu_device_goes_with_native_contexts() {
+         let drm = GpuConfigBuilder::default().set_capset(GpuCapset::DRM);
+         assert_matches!(drm.build(), Err(GpuConfigError::NoGpuDevice));
+@@ -564,6 +575,7 @@ mod tests {
+     }
+ 
+     #[test]
++    #[cfg(feature = "cross-domain")]
+     fn the_host_visible_size_is_a_positive_number_of_pages() {
+         let build = |size| {
+             GpuConfigBuilder::default()
+@@ -589,4 +601,13 @@ mod tests {
+         }
+         assert!(GpuCapset::ALL_CAPSETS.contains_id(RUTABAGA_CAPSET_CROSS_DOMAIN));
+     }
++
++    #[test]
++    #[cfg(not(feature = "cross-domain"))]
++    fn a_native_only_build_refuses_the_cross_domain_capset() {
++        for capset in [GpuCapset::CROSS_DOMAIN, GpuCapset::ALL_CAPSETS] {
++            let config = GpuConfigBuilder::default().set_capset(capset).build();
++            assert_matches!(config, Err(GpuConfigError::NativeOnly), "{capset}");
++        }
++    }
+ }
+diff --git a/vhost-device-gpu/src/main.rs b/vhost-device-gpu/src/main.rs
+index 2f7c26e..74c98c3 100644
+--- a/vhost-device-gpu/src/main.rs
++++ b/vhost-device-gpu/src/main.rs
+@@ -17,6 +17,7 @@ use qubes_virtgpu_host::{
+ #[repr(u64)]
+ pub enum CapsetName {
+     /// Cross-domain UNIX sockets for Wayland et al
++    #[cfg(feature = "cross-domain")]
+     CrossDomain = GpuCapset::CROSS_DOMAIN.bits(),
+ 
+     /// GPU native contexts (vDRM)
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 4f77ed1..2b5748d 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -7,10 +7,8 @@
+ 
+ use std::{
+     collections::{BTreeMap, BTreeSet},
+-    env,
+     ffi::c_void,
+     os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _},
+-    path::PathBuf,
+     sync::{Arc, Mutex},
+ };
+ 
+@@ -20,7 +18,7 @@ use rutabaga_gfx::{
+     RutabagaIntoRawDescriptor as _, RutabagaIovec, RutabagaPath,
+     RUTABAGA_CONTEXT_INIT_CAPSET_ID_MASK, RUTABAGA_HANDLE_TYPE_MEM_DMABUF,
+     RUTABAGA_MAP_ACCESS_MASK, RUTABAGA_MAP_ACCESS_READ, RUTABAGA_MAP_ACCESS_RW,
+-    RUTABAGA_MAP_CACHE_MASK, RUTABAGA_PATH_TYPE_WAYLAND,
++    RUTABAGA_MAP_CACHE_MASK,
+ };
+ use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+@@ -343,7 +341,12 @@ fn check_capsets(configured: GpuCapset, offered: Vec<u32>) -> Result<(), Rendere
+ 
+ /// The host sockets that cross-domain contexts may connect to. Native contexts use none, so
+ /// without the cross-domain capset rutabaga gets no path at all.
++#[cfg(feature = "cross-domain")]
+ fn host_channels(capsets: GpuCapset) -> Option<Vec<RutabagaPath>> {
++    use std::{env, path::PathBuf};
++
++    use rutabaga_gfx::RUTABAGA_PATH_TYPE_WAYLAND;
++
+     if !capsets.contains(GpuCapset::CROSS_DOMAIN) {
+         return None;
+     }
+@@ -365,6 +368,12 @@ fn host_channels(capsets: GpuCapset) -> Option<Vec<RutabagaPath>> {
+     }])
+ }
+ 
++/// A build without cross-domain gives rutabaga no host socket.
++#[cfg(not(feature = "cross-domain"))]
++fn host_channels(_capsets: GpuCapset) -> Option<Vec<RutabagaPath>> {
++    None
++}
++
+ impl Renderer {
+     pub fn new(queue_ctl: &VringRwLock, gpu_config: &GpuConfig) -> Result<Self, RendererError> {
+         Self::with_fence_state(queue_ctl, gpu_config, Arc::default())
+@@ -730,13 +739,13 @@ impl Renderer {
+     }
+ 
+     /// How many commands wait for their fence.
+-    #[cfg(test)]
++    #[cfg(all(test, feature = "cross-domain"))]
+     pub(crate) fn waiting_for_fences(&self) -> usize {
+         self.fence_state.lock().unwrap().descs.len()
+     }
+ 
+     /// How many SUBMIT_3D commands reached the renderer.
+-    #[cfg(test)]
++    #[cfg(all(test, feature = "cross-domain"))]
+     pub(crate) fn submitted_commands(&self) -> usize {
+         self.submitted
+     }
+@@ -992,14 +1001,15 @@ fn host_visible_mapping(
+     })
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, feature = "cross-domain"))]
+ mod tests {
+-    use std::{io, os::unix::net::UnixStream, thread, time::Duration};
++    use std::{io, os::unix::net::UnixStream, path::PathBuf, thread, time::Duration};
+ 
+     use assert_matches::assert_matches;
+     use rutabaga_gfx::{
+         RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_CAPSET_DRM, RUTABAGA_CAPSET_VIRGL2,
+         RUTABAGA_FLAG_FENCE, RUTABAGA_FLAG_INFO_RING_IDX, RUTABAGA_MAP_ACCESS_WRITE,
++        RUTABAGA_PATH_TYPE_WAYLAND,
+     };
+     use vhost::vhost_user::{Backend, FrontendReqHandler, HandlerResult};
+     use virtio_bindings::virtio_gpu::{
+diff --git a/vhost-device-gpu/tests/frontend.rs b/vhost-device-gpu/tests/frontend.rs
+index 0a06d99..ae200d0 100644
+--- a/vhost-device-gpu/tests/frontend.rs
++++ b/vhost-device-gpu/tests/frontend.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++#![cfg(feature = "cross-domain")]
+ use qubes_virtgpu_host::{
+     device::VhostUserGpuBackend,
+     protocol::{
+diff --git a/vhost-device-gpu/tests/guest_backing.rs b/vhost-device-gpu/tests/guest_backing.rs
+index 6fda05e..2bd1909 100644
+--- a/vhost-device-gpu/tests/guest_backing.rs
++++ b/vhost-device-gpu/tests/guest_backing.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++#![cfg(feature = "cross-domain")]
+ use assert_matches::assert_matches;
+ use qubes_virtgpu_host::{protocol::GpuResponse, renderer::Renderer, GpuCapset, GpuConfigBuilder};
+ use rutabaga_gfx::{RutabagaError, RUTABAGA_CAPSET_CROSS_DOMAIN};
+diff --git a/vhost-device-gpu/tests/memory_entries.rs b/vhost-device-gpu/tests/memory_entries.rs
+index 10baf00..bbb5177 100644
+--- a/vhost-device-gpu/tests/memory_entries.rs
++++ b/vhost-device-gpu/tests/memory_entries.rs
+@@ -3,6 +3,7 @@
+ //! fit in the resource, one by one and together, before the server maps anything for them. The
+ //! renderer runs with rutabaga's cross-domain component, which needs no GPU. The guest's memory is
+ //! the test's own: a TEST DOUBLE of the guest.
++#![cfg(feature = "cross-domain")]
+ 
+ use assert_matches::assert_matches;
+ use qubes_virtgpu_host::{
+diff --git a/vhost-device-gpu/tests/startup.rs b/vhost-device-gpu/tests/startup.rs
+index b20d994..aeaecc2 100644
+--- a/vhost-device-gpu/tests/startup.rs
++++ b/vhost-device-gpu/tests/startup.rs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+ //! Starts the server binary and checks what it does before it accepts a frontend.
++#![cfg_attr(not(feature = "cross-domain"), allow(dead_code, unused_imports))]
+ use std::{
+     io,
+     os::{
+@@ -90,6 +91,23 @@ fn refuses_to_start_without_a_capset() {
+     assert!(!socket.exists());
+ }
+ 
++/// A build without the cross-domain feature does not know the cross-domain capset: the server
++/// stops at its arguments, before it listens.
++#[test]
++#[cfg(not(feature = "cross-domain"))]
++fn a_native_only_build_refuses_the_cross_domain_capset() {
++    let dir = tempfile::tempdir().unwrap();
++    let socket = dir.path().join("gpu.sock");
++    let run = run(server(&socket).args(["--capset", "cross-domain"]));
++    assert_eq!(run.code, Some(2), "{}", run.stderr);
++    assert!(
++        run.stderr.contains("invalid value 'cross-domain'"),
++        "{}",
++        run.stderr
++    );
++    assert!(!socket.exists());
++}
++
+ #[test]
+ #[cfg(feature = "native-contexts")]
+ #[ignore = "needs unprivileged user namespaces (unshare -Urm) and the AMD GPU's render node"]
+@@ -117,6 +135,7 @@ fn notify_socket(address: &SocketAddr) -> UnixDatagram {
+     socket
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// The cross-domain server, started with the file descriptor 3 open on /dev/null, a TEST DOUBLE of
+ /// the grant device, which it gets as systemd passes it: LISTEN_PID, LISTEN_FDS=1 and
+ /// LISTEN_FDNAMES=`name`.
+@@ -153,6 +172,7 @@ fn ready(
+     (message, connected)
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ #[test]
+ fn ready_once_the_socket_accepts_connections() {
+     let dir = tempfile::tempdir().unwrap();
+@@ -166,6 +186,7 @@ fn ready_once_the_socket_accepts_connections() {
+     connected.unwrap();
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ #[test]
+ fn ready_through_an_abstract_notification_socket() {
+     let dir = tempfile::tempdir().unwrap();
+@@ -179,6 +200,7 @@ fn ready_through_an_abstract_notification_socket() {
+     connected.unwrap();
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ #[test]
+ fn a_server_that_cannot_listen_is_never_ready() {
+     let dir = tempfile::tempdir().unwrap();
+@@ -195,6 +217,7 @@ fn a_server_that_cannot_listen_is_never_ready() {
+     assert_eq!(nothing.kind(), io::ErrorKind::WouldBlock);
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ #[test]
+ #[cfg(feature = "xen")]
+ fn takes_the_grant_device_that_systemd_passes() {
+@@ -208,6 +231,7 @@ fn takes_the_grant_device_that_systemd_passes() {
+     connected.unwrap();
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ #[test]
+ fn refuses_passed_file_descriptors_without_the_grant_device() {
+     let dir = tempfile::tempdir().unwrap();
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 154935a..d472399 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -6,6 +6,7 @@
+ //! host. None of this involves Xen.
+ 
+ #![cfg(feature = "native-contexts")]
++#![cfg_attr(not(feature = "cross-domain"), allow(dead_code, unused_imports))]
+ 
+ mod common;
+ 
+@@ -1062,6 +1063,44 @@ fn a_frontend_that_never_answers_ends_the_session() {
+     assert_eq!(status.code(), Some(1), "{}", frontend.log());
+ }
+ 
++/// A server for native contexts offers the DRM capset and nothing else: the device announces one
++/// capset, GET_CAPSET_INFO names the DRM capset at index 0 and none at index 1, and the guest
++/// cannot create a cross-domain context. Built without the cross-domain feature, this is the
++/// product's binary.
++#[test]
++#[ignore = "needs the AMD GPU's render node"]
++fn a_native_server_offers_only_the_drm_capset() {
++    let mut frontend = FrontendDouble::start(&["--capset", "drm", "--gpu-device", GPU]);
++    frontend.activate();
++    let mut vu = frontend.vu.clone();
++    let (_, config) = vu
++        .get_config(0, 16, VhostUserConfigFlags::empty(), &[0; 16])
++        .unwrap();
++    assert_eq!(config[12..16], 1u32.to_le_bytes(), "num_capsets");
++
++    frontend.send(&capset_info(0), CAPSET_INFO_LEN);
++    let (type_, info) = frontend.response();
++    assert_eq!(type_, OK_CAPSET_INFO, "{}", frontend.log());
++    assert_eq!(
++        info[..4],
++        RUTABAGA_CAPSET_DRM.to_le_bytes(),
++        "{}",
++        frontend.log()
++    );
++    let type_ = frontend.command(&capset_info(1), CAPSET_INFO_LEN);
++    assert_ne!(type_, OK_CAPSET_INFO, "{}", frontend.log());
++
++    let create = ctx_create(1, RUTABAGA_CAPSET_CROSS_DOMAIN, CONTEXT);
++    assert_ne!(
++        frontend.command(&create, HDR_LEN),
++        OK_NODATA,
++        "{}",
++        frontend.log()
++    );
++    assert!(frontend.running(), "{}", frontend.log());
++}
++
++#[cfg(feature = "cross-domain")]
+ /// While the guest keeps its control queue full, as Linux does with EVENT_IDX, stopping the rings
+ /// and resetting the device each end within BOUND. Every request that the server took is returned
+ /// before it reports the ring stopped, so the guest's used index is the reported base, and none is
+@@ -1109,6 +1148,7 @@ fn a_guest_that_keeps_its_queue_full_cannot_hold_off_a_stop_or_a_reset() {
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// The guest's mistakes do not end the server's worker. A request whose response does not fit
+ /// gets VIRTIO_GPU_RESP_ERR_UNSPEC where that fits, and its buffers back without a response where
+ /// not even that fits: room for 1 to 23 bytes. A request that the server cannot read gets
+@@ -1160,6 +1200,7 @@ fn a_malformed_request_gets_an_error_or_no_response_and_the_server_goes_on() {
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// When the worker thread ends from an internal error, here because the frontend's call eventfd
+ /// is full and refuses the notification, the server ends the session: it exits with status 1, and
+ /// the RESET_DEVICE that the frontend sends next is not acknowledged.
+@@ -1181,6 +1222,7 @@ fn a_server_whose_worker_ended_ends_the_session() {
+     );
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A reset leaves the server no mapping of the guest's grants: the server forgets the guest's
+ /// memory, which the frontend lets it map in advance, until the next SET_MEM_TABLE. The grant
+ /// device is a TEST DOUBLE, /dev/zero with the preloaded ioctl() of tests/gntdev-double.c, and its
+@@ -1199,6 +1241,7 @@ fn after_a_reset_the_server_keeps_no_mapping_of_the_guests_grants() {
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A reset forgets every context and resource: on the same connection, the guest sets the device
+ /// up again and creates them with the same ids, and the server goes on.
+ #[test]
+@@ -1295,6 +1338,7 @@ fn oversized_requests() -> [Vec<u8>; 4] {
+     ]
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A request that declares more entries, in-fences or command bytes than it carries gets
+ /// VIRTIO_GPU_RESP_ERR_UNSPEC, and the server goes on. Each request goes to its own server, which
+ /// has 2 GiB of address space, as in a dom0 with little memory, where allocating what such a
+@@ -1359,6 +1403,7 @@ fn global_fences(args: &[&str]) {
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ #[test]
+ fn three_hundred_requests_with_global_fences_all_return() {
+     global_fences(&["--capset", "cross-domain"]);
+@@ -1370,6 +1415,7 @@ fn three_hundred_requests_with_global_fences_all_return_on_the_gpu() {
+     global_fences(&["--capset", "drm", "--gpu-device", GPU]);
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A fence that the renderer refuses, here of a context that does not exist, is not waited for:
+ /// the request returns at once with the renderer's error and its fence, and the server goes on.
+ #[test]
+@@ -1397,6 +1443,7 @@ fn get_capset(capset_id: u32) -> Vec<u8> {
+     )
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A capset that does not fit in the room for the response: the guest gets
+ /// VIRTIO_GPU_RESP_ERR_UNSPEC, and the used ring counts only the bytes written. With room for it,
+ /// the capset arrives whole.
+@@ -1482,6 +1529,7 @@ fn cross_domain_channel(
+     compositor.accept().unwrap().0
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A command that waits for a fence returns to the ring that it came from, never to a ring that
+ /// the frontend started again since. The fence is one of a cross-domain context's channel ring,
+ /// which rutabaga completes when the context is destroyed: the channel goes to a TEST DOUBLE of
+@@ -1530,6 +1578,7 @@ fn move_cursor() -> Vec<u8> {
+     )
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// The cursor queue has descriptors of its own. While a command of the control queue waits for
+ /// its fence in descriptor 0, 1000 cursor commands in descriptor 0 of the cursor queue each
+ /// return, and the control queue's command still returns when its fence completes. The fence is
+@@ -1567,6 +1616,7 @@ fn cursor_commands_return_while_a_control_command_in_the_same_descriptor_waits()
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// The cursor queue has no fences: a cursor command that asks for one returns at once, on the
+ /// cursor queue, and the control queue never gets its descriptor. Here the fence would be a
+ /// cross-domain channel ring's, which completes only when the context is destroyed.
+@@ -1659,6 +1709,7 @@ fn submit_3d_with_a_global_fence_leaves_no_effect_on_the_gpu() {
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A fence of a context's ring stays the renderer's to complete after SUBMIT_3D: the request
+ /// returns only once the renderer signals the fence. On a native context, virglrenderer signals a
+ /// ring's fence when the ring's last job is done, here at once, since no job runs. A cross-domain
+@@ -1710,6 +1761,7 @@ fn submit_3d_with_a_ring_fence_returns_once_the_renderer_signals_it_on_the_gpu()
+     assert!(frontend.running(), "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// A capset that does not fit in the room for it, whatever that room from the header to one byte
+ /// short of the capset: the guest gets VIRTIO_GPU_RESP_ERR_UNSPEC alone, the used length counts
+ /// the 24 bytes written, and the rest of the room holds what the guest left there. With room for
+@@ -1934,6 +1986,7 @@ fn a_shareable_host_blob_without_use_mappable_is_not_mapped_on_the_gpu() {
+     assert_host_blob_without_use_mappable_is_not_mapped(VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE);
+ }
+ 
++#[cfg(feature = "cross-domain")]
+ /// RESOURCE_MAP_BLOB maps a host blob only if the guest created it with USE_MAPPABLE, though the
+ /// server can export the object of each one here: rutabaga's cross-domain context allocates them
+ /// from system memory, so this needs no GPU.
+-- 
+2.43.0
+

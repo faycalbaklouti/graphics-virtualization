@@ -1,0 +1,126 @@
+From 1fcb537a3f3b49fe9308eedc3826034b3fcc052f Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 17:56:55 +0000
+Subject: [PATCH 07/11] drm/amdgpu: Hide the media engines from the remaining
+ info queries
+
+AMDGPU_INFO_VIDEO_CAPS and AMDGPU_INFO_FW_VERSION hid only the types that
+this code knows, and AMDGPU_INFO_UQ_FW_AREAS, which takes an IP type like
+AMDGPU_INFO_HW_IP_INFO does, was not checked at all. A type that a newer
+kernel adds would reach the kernel even when it describes an engine that
+the guest may not use.
+
+Treat them as the engine types that a newer kernel adds are treated: every
+VIDEO_CAPS type is about the video engines, a firmware type after
+AMDGPU_INFO_FW_VPE may serve a new engine, and UQ_FW_AREAS is checked
+against the allowed IP types. These queries get the answer of a kernel
+that does not know the type, -EINVAL. Linux 7.3 gives that answer to all
+of them already, so current guests see no change.
+
+The copy of amdgpu_drm.h predates AMDGPU_INFO_UQ_FW_AREAS, so define it
+until the copy is updated.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/amdgpu/amdgpu_renderer.c | 13 +++++++++++--
+ src/drm/amdgpu/amdgpu_renderer.h |  5 +++++
+ tests/test_virgl_drm_engines.c   | 12 +++++++++++-
+ 3 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index 993788a3..4c732ada 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -126,7 +126,9 @@ amdgpu_renderer_ip_type_allowed(uint32_t ip_type)
+ 
+ /* Returns true if the query is about an engine that the guest may not use.
+  * The guest then gets what the kernel answers on a GPU without that engine:
+- * *ret, and a result of zeros.
++ * *ret, and a result of zeros. Video and firmware queries of a type that this
++ * code does not know count as such, as engine types that a newer kernel adds
++ * do; they get the kernel's answer to a type that it does not know.
+  */
+ bool
+ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+@@ -140,6 +142,7 @@ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+       *ret = 0;
+       break;
+    case AMDGPU_INFO_NUM_HANDLES:
++   case AMDGPU_INFO_UQ_FW_AREAS:
+       ip_type = info->query_hw_ip.type;
+       *ret = -EINVAL;
+       break;
+@@ -158,6 +161,11 @@ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+          ip_type = AMDGPU_HW_IP_VPE;
+          break;
+       default:
++         /* AMDGPU_INFO_FW_VPE is the last type in amdgpu_drm.h. */
++         if (info->query_fw.fw_type > AMDGPU_INFO_FW_VPE) {
++            *ret = -EINVAL;
++            return true;
++         }
+          return false;
+       }
+       *ret = 0;
+@@ -175,7 +183,8 @@ amdgpu_renderer_info_query_hidden(const struct drm_amdgpu_info *info, int *ret)
+          ip_type = AMDGPU_HW_IP_VCN_ENC;
+          break;
+       default:
+-         return false;
++         *ret = -EINVAL;
++         return true;
+       }
+       *ret = 0;
+       break;
+diff --git a/src/drm/amdgpu/amdgpu_renderer.h b/src/drm/amdgpu/amdgpu_renderer.h
+index 86860705..1f6e1972 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.h
++++ b/src/drm/amdgpu/amdgpu_renderer.h
+@@ -17,6 +17,11 @@
+ #include "amdgpu_drm.h"
+ #include "drm_hw.h"
+ 
++/* Newer than the copy of amdgpu_drm.h in src/drm/drm-uapi. */
++#ifndef AMDGPU_INFO_UQ_FW_AREAS
++#define AMDGPU_INFO_UQ_FW_AREAS 0x24
++#endif
++
+ int amdgpu_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset);
+ 
+ struct virgl_context *amdgpu_renderer_create(int fd, size_t debug_len, const char *debug_name);
+diff --git a/tests/test_virgl_drm_engines.c b/tests/test_virgl_drm_engines.c
+index 0b8d3b44..a940cadf 100644
+--- a/tests/test_virgl_drm_engines.c
++++ b/tests/test_virgl_drm_engines.c
+@@ -96,6 +96,13 @@ START_TEST(amdgpu_info_queries)
+    if (!MEDIA)
+       ck_assert_int_eq(ret, -EINVAL);
+ 
++   ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_UQ_FW_AREAS, AMDGPU_HW_IP_VCN_DEC, &ret), !MEDIA);
++   if (!MEDIA)
++      ck_assert_int_eq(ret, -EINVAL);
++   ck_assert(!amdgpu_hidden(AMDGPU_INFO_UQ_FW_AREAS, AMDGPU_HW_IP_GFX, &ret));
++   ck_assert(amdgpu_hidden(AMDGPU_INFO_UQ_FW_AREAS, AMDGPU_HW_IP_NUM, &ret));
++   ck_assert_int_eq(ret, -EINVAL);
++
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_UVD, &ret), !MEDIA);
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VCE, &ret), !MEDIA);
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VCN, &ret), !MEDIA);
+@@ -103,10 +110,13 @@ START_TEST(amdgpu_info_queries)
+    if (!MEDIA)
+       ck_assert_int_eq(ret, 0);
+    ck_assert(!amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_GFX_ME, &ret));
++   ck_assert(amdgpu_hidden(AMDGPU_INFO_FW_VERSION, AMDGPU_INFO_FW_VPE + 1, &ret));
++   ck_assert_int_eq(ret, -EINVAL);
+ 
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_DECODE, &ret), !MEDIA);
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_ENCODE, &ret), !MEDIA);
+-   ck_assert(!amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, 7, &ret));
++   ck_assert(amdgpu_hidden(AMDGPU_INFO_VIDEO_CAPS, AMDGPU_INFO_VIDEO_CAPS_ENCODE + 1, &ret));
++   ck_assert_int_eq(ret, -EINVAL);
+    ck_assert_int_eq(amdgpu_hidden(AMDGPU_INFO_VCE_CLOCK_TABLE, 0, &ret), !MEDIA);
+ 
+    ck_assert(!amdgpu_hidden(AMDGPU_INFO_DEV_INFO, 0, &ret));
+-- 
+2.43.0
+

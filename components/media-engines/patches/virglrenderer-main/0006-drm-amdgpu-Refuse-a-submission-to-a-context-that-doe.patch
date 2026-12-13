@@ -1,0 +1,38 @@
+From ff696743e251bebd4b370d256e53521bd5e7f9df Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:09:13 +0000
+Subject: [PATCH 06/11] drm/amdgpu: Refuse a submission to a context that does
+ not exist
+
+CS_SUBMIT looks up the hardware context that the guest names, but
+passes the handle to amdgpu_cs_submit_raw2() without checking that the
+lookup found one. libdrm dereferences the NULL handle, so a guest that
+names a context that does not exist crashes the host process.
+
+Refuse such a submission, as SET_PSTATE and CS_QUERY_FENCE_STATUS
+already do for a context that does not exist.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/amdgpu/amdgpu_renderer.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index a44ce0b1..993788a3 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -990,6 +990,11 @@ amdgpu_ccmd_cs_submit(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ 
+    amdgpu_context_handle actx = _mesa_hash_table_u64_search(ctx->id_to_ctx,
+                                                             (uintptr_t)req->ctx_id);
++   if (actx == NULL) {
++      print(0, "Couldn't find amdgpu_context with id %d", req->ctx_id);
++      r = -EINVAL;
++      goto end;
++   }
+ 
+    struct desc {
+       uint16_t chunk_id;
+-- 
+2.43.0
+

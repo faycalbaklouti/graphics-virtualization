@@ -1,0 +1,135 @@
+Media-engine refusal: results with the series (lane secnative, round 4, 2026-12-13)
+Heads: virglrenderer 35de3f34b9aa189858dc0c6ae7d9492016822a99 on 7b0f9d6ad3a8aca067f086fd9999a37a167d3a6e; main twin 873c3731f50b3c64d2b8d0ad8b5a042d6766896d on 9dd172116e7939ebb570b2b2f32633c968ca35e3;
+       rutabaga_gfx 6d9fc6a70d34e9abf09e96563ed342586cbd5116; qubes-virtgpu-host d16921a020a71ce7943fa81859a0766db19669ea.
+Libraries: native 761cf923aba0817ff43f0f12aaae99436dbb233df1972513214d87fafc83e188, media option on 5a599e2c07e12ceae316d4b7d478e8cb575cb27868dd486072e90958c8f02658.
+Tier: container builds and tests on the build host aws3 (boot_id b09c74d7-8e85-44e6-8f77-eae7f8c6831a); i915 against a TEST DOUBLE of the kernel driver, no Intel GPU.
+Paths are under the lane's directory on that host. Each block is copied from the named log without changes.
+
+== builds, virglrenderer's unit tests (option off and on), the i915 test double, mutants
+   file r4/logs/verify-final.log, 1290 bytes, sha256 5304b633b6f430d72549505fec57565b5dc2d308377feccd13144deb682d8b55, written 2026-12-13T21:08:52Z UTC; copied unchanged:
+
+host-sha: 49b356c9b75b (aws3, hostname masked) boot_id: b09c74d7-8e85-44e6-8f77-eae7f8c6831a
+2026-12-13T21:08:14Z
+head: 35de3f34b9aa189858dc0c6ae7d9492016822a99
+build final-native: rc: 0 warnings: 0 config.h media define: 0
+build final-native-media: rc: 0 warnings: 0 config.h media define: 1
+build final-tests: rc: 0 warnings: 0 config.h media define: 0
+build final-tests-media: rc: 0 warnings: 0 config.h media define: 1
+unit final-tests: rc 0 100%: Checks: 12, Failures: 0, Errors: 0
+unit final-tests-media: rc 0 100%: Checks: 12, Failures: 0, Errors: 0
+harness build rc 0
+i915 before-native: 7 PASS, 12 FAIL, SUMMARY FAIL failed=12 exit: 1
+i915 final-native: 19 PASS, 0 FAIL, SUMMARY PASS failed=0 exit: 0
+i915 final-native-media: 12 PASS, 7 FAIL, SUMMARY FAIL failed=7 exit: 1
+i915 before-native-no-compute: 7 PASS, 12 FAIL, SUMMARY FAIL failed=12 exit: 1
+i915 final-native-no-compute: 19 PASS, 0 FAIL, SUMMARY PASS failed=0 exit: 0
+i915 final-native-media-no-compute: 12 PASS, 7 FAIL, SUMMARY FAIL failed=7 exit: 1
+mutants unit: exit 0 RESULT level=unit mutants=14 killed=14 survived=0 errors=0
+mutants i915: exit 0 RESULT level=i915 mutants=10 killed=10 survived=0 errors=0
+mutants i915-no-compute: exit 0 RESULT level=i915 mutants=10 killed=10 survived=0 errors=0
+VERIFY-FINAL-DONE
+
+== check-product.sh on the round-4 server and library
+   file r4/logs/finish-check-product.log, 1295 bytes, sha256 f3a4adcdd18bdfdf2d2b785bbc4268bb5b8ca175f3de373923596b8e5871f58c, written 2026-12-13T21:10:35Z UTC; copied unchanged:
+
+CHECK native-build-has-no-rutabaga-cross-domain PASS native 0, default 1 (control), virgl_renderer 1
+CHECK server-has-no-ci-virgl-feature PASS features: cross-domain default native-contexts xen
+CHECK native-help-offers-only-drm PASS native capsets 'drm', default 'crossdomain,drm' (control)
+CHECK native-refuses-capset-cross-domain PASS exit 2
+CHECK native-refuses-capset-virgl PASS exit 2
+CHECK native-binary-lacks:WAYLAND_DISPLAY PASS native 0, default 1 (control)
+CHECK native-binary-lacks:XDG_RUNTIME_DIR PASS native 0, default 1 (control)
+CHECK native-binary-lacks:invalid cross domain command PASS native 0, default 1 (control)
+CHECK native-binary-lacks:max cross domain identifiers exceeded PASS native 0, default 1 (control)
+CHECK virglrenderer-has-no-legacy-renderers PASS vrend_ 0, venus 0, virgl_video 0
+CHECK virglrenderer-media-engines-off PASS no ENABLE_DRM_MEDIA_ENGINES in config.h, policy messages present
+CHECK native-refuses-a-device-that-is-not-a-gpu PASS exit 1: [2026-12-13T21:10:35Z ERROR qubes_virtgpu_host] Failed to read the driver of the GPU device: Inappropriate ioctl for dev
+CHECK native-refuses-to-start-without-a-gpu-device PASS exit 1: [2026-12-13T21:10:35Z ERROR qubes_virtgpu_host] Native contexts need the GPU device that they render on
+SUMMARY PASS failed=0
+
+== the main twin: builds, unit tests, i915 test double
+   file r4/logs/finish-main.log, 634 bytes, sha256 5ba4dc4d62f6d34c334e601608c748ee54b6b89a9c79645cf09983c30ad0988f, written 2026-12-13T21:10:16Z UTC; copied unchanged:
+
+host-sha: 49b356c9b75b (aws3, hostname masked) boot_id: b09c74d7-8e85-44e6-8f77-eae7f8c6831a
+2026-12-13T21:10:01Z
+main 9dd17211 + series -> 873c3731, 11 patches
+diff of the series' changes, pin vs main (0 = same lines changed): 0
+build main-base-native: rc: 0 warnings: 0
+build main-native: rc: 0 warnings: 0
+build main-tests: rc: 0 warnings: 0
+build main-tests-media: rc: 0 warnings: 0
+unit main-tests: rc 0 100%: Checks: 12, Failures: 0, Errors: 0
+unit main-tests-media: rc 0 100%: Checks: 12, Failures: 0, Errors: 0
+i915 test double on main-base-native: exit 1 7 PASS 12 FAIL
+i915 test double on main-native: exit 0 19 PASS 0 FAIL
+
+== rutabaga_gfx: the new test before and after the fix, for each feature set
+   file r4/logs/finish-rutabaga.log, 1305 bytes, sha256 2c3245d025477b7d9ef379f782f1153d81817fb149c4f50986dcc009002179f3, written 2026-12-13T21:10:41Z UTC; copied unchanged:
+
+rutabaga before default: rc 101 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... FAILED test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga before product: rc 101 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... FAILED test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga before virgl: rc 101 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... FAILED test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga after default: rc 0 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga after product: rc 0 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+rutabaga after virgl: rc 0 test rutabaga_core::tests::cross_domain_capset_needs_the_cross_domain_feature ... ok test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+RUTABAGA-TESTS PASS wrong=0
+
+== the Intel kit's self-test on the round-4 libraries, with both test doubles
+   file r4/logs/finish2-selftest-intel.log, 1310 bytes, sha256 5e78e5c0f31747fdb325e5589c1f56913329bea3c11c8ca97c4533b423804231, written 2026-12-13T21:18:18Z UTC; copied unchanged:
+
+bash -n ok
+selftest, double with a compute engine: rc 0
+tier: TEST DOUBLE of the i915 kernel driver (script self-test, no GPU); run 20261213T211817Z-RRFZ
+before: 7 PASS, 12 FAIL, 5 boundary lines, SUMMARY FAIL failed=12 exit: 1
+after: 19 PASS, 0 FAIL, 0 boundary lines, SUMMARY PASS failed=0 exit: 0
+media: 12 PASS, 7 FAIL, 5 boundary lines, SUMMARY FAIL failed=7 exit: 1
+kernel GPU error lines since start: 0 (empty also when sudo -n is not allowed)
+VERDICT i915-host PASS before 12 FAIL, after 0 FAIL (19 PASS), media 7 FAIL, 3 of 3 runs finished; record /srv/qubes-lab/runs/allgpu/secnative/live/intel/runs/20261213T211817Z-RRFZ
+selftest, double without a compute engine: rc 0
+tier: TEST DOUBLE of the i915 kernel driver (script self-test, no GPU); run 20261213T211818Z-ScLH
+before: 7 PASS, 12 FAIL, 5 boundary lines, SUMMARY FAIL failed=12 exit: 1
+after: 19 PASS, 0 FAIL, 0 boundary lines, SUMMARY PASS failed=0 exit: 0
+media: 12 PASS, 7 FAIL, 5 boundary lines, SUMMARY FAIL failed=7 exit: 1
+kernel GPU error lines since start: 0 (empty also when sudo -n is not allowed)
+VERDICT i915-host PASS before 12 FAIL, after 0 FAIL (19 PASS), media 7 FAIL, 3 of 3 runs finished; record /srv/qubes-lab/runs/allgpu/secnative/live/intel/runs/20261213T211818Z-ScLH
+--- shellcheck
+shellcheck rc 0
+SELFTEST PASS failed=0
+
+== the exported patches against their SHA256SUMS
+   file r4/logs/finish.log, sha256 298dc39eadbd3ba11184468b7b7e3d179f208506f007aa85efc9a701b52141af, written 2026-12-13T21:10:41Z UTC; the lines that match 'SHA256SUMS: 25', unchanged:
+
+patches/SHA256SUMS: 25 patches, 25 OK, sha256 1845bea0bb40b7d0
+
+== qubes-virtgpu-host's own tests at d16921a0 (default features, and the native-only build); this run used rutabaga_gfx bbe5b3f1 (patch 0001 only) and virglrenderer 1206119a (patches 0001 to 0005)
+   file logs/server-tests.log, 1630 bytes, sha256 37ab969225995138566faede8f7d91b0953d1537b1f75bb014b620c415fdddbd, written 2026-12-13T16:05:53Z UTC; copied unchanged:
+
+host-sha: 49b356c9b75b (aws3, hostname masked) boot_id: b09c74d7-8e85-44e6-8f77-eae7f8c6831a
+2026-12-13T16:05:20Z
+server d16921a020a71ce7943fa81859a0766db19669ea rutabaga_gfx bbe5b3f1a37fae5089e37a67789daa1941476e33 virglrenderer 1206119a59197afeea49e791cba9ae54163e37c4
+fetch rc 0
+fmt: rc 0  
+test-default: rc 0  passed 114, failed 0, ignored 19
+test-product: rc 0  passed 26, failed 0, ignored 16
+added the test to /srv/qubes-lab/runs/allgpu/secnative/build/rutabaga-before/src/rutabaga_core.rs
+rutabaga-before-default: rc 101  
+rutabaga-before-product: rc 101  
+rutabaga-after-default: rc 101  
+rutabaga-after-product: rc 101  
+clippy base default: 17 findings
+clippy base product: 17 findings
+clippy branch default: 17 findings
+clippy branch product: 17 findings
+clippy default: DIFFERS from the r9 base
+1,2c1,2
+<       1 warning: `qubes-virtgpu-host` (lib test) generated 15 warnings (1 duplicate) (run `cargo clippy --fix --lib -p qubes-virtgpu-host --tests` to apply 14 suggestions)
+<       1 warning: `qubes-virtgpu-host` (lib) generated 15 warnings (14 duplicates)
+---
+>       1 warning: `qubes-virtgpu-host` (lib test) generated 15 warnings (15 duplicates)
+>       1 warning: `qubes-virtgpu-host` (lib) generated 15 warnings (run `cargo clippy --fix --lib -p qubes-virtgpu-host` to apply 14 suggestions)
+clippy product: same findings as the r9 base
+release-product: rc 0  
+release-default: rc 0  
+002a7843cbdbf682d10ba1da062a01749373c6dd555a80fe19e401d125e7c2bb  artifacts/qubes-virtgpu-host-default
+6a817c02124e37dd0829ced90ccd88c7727c755225546349bfedacff50229c3a  artifacts/qubes-virtgpu-host-native
+SERVER-TESTS-DONE

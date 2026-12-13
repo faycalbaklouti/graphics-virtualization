@@ -1,0 +1,215 @@
+From 796a2e10f81ac7cea778c204dc152d23c57dda49 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:23:14 +0000
+Subject: [PATCH 01/11] drm/amdgpu: Let the guest use only the graphics,
+ compute and DMA engines
+
+The media engines (UVD, VCE, VCN, JPEG and VPE) run firmware that parses
+data the guest controls, video bitstreams in particular. A guest that can
+submit to them can feed that firmware anything. Qubes OS requires that
+guests cannot reach the media engines at all and that hardware video
+decoding goes through an interface that validates its input first
+(https://github.com/QubesOS/qubes-issues/issues/8984).
+
+Add a build option, drm-media-engines, which is off by default. Without
+it the native context accepts IBs, dependencies and fence queries only
+for the graphics, compute and DMA engines, and creates rings only for
+them, which resolves the TODO about choosing the queues that the guest
+can use. The kernel takes the engine from each IB, not from the ring
+index, so the IBs are what has to be checked.
+
+With -Ddrm-media-engines=true the native context accepts every engine,
+as before.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ config.h.meson                   |  1 +
+ meson.build                      |  6 ++++
+ meson_options.txt                |  7 ++++
+ src/drm/amdgpu/amdgpu_renderer.c | 58 +++++++++++++++++++++++++++++---
+ src/drm/amdgpu/amdgpu_renderer.h |  3 ++
+ 5 files changed, 71 insertions(+), 4 deletions(-)
+
+diff --git a/config.h.meson b/config.h.meson
+index f86f9836..d310fd7a 100644
+--- a/config.h.meson
++++ b/config.h.meson
+@@ -45,6 +45,7 @@
+ #mesondefine ENABLE_DRM_ASAHI
+ #mesondefine ENABLE_DRM_PANFROST
+ #mesondefine ENABLE_DRM_I915
++#mesondefine ENABLE_DRM_MEDIA_ENGINES
+ #mesondefine ENABLE_LIBDRM
+ #mesondefine ENABLE_RENDER_SERVER
+ #mesondefine ENABLE_SAME_PROCESS_RENDER_SERVER
+diff --git a/meson.build b/meson.build
+index 330c88dc..f7689f82 100644
+--- a/meson.build
++++ b/meson.build
+@@ -150,6 +150,11 @@ if with_drm_renderers
+   conf_data.set('ENABLE_DRM', 1)
+ endif
+ 
++with_drm_media_engines = get_option('drm-media-engines')
++if with_drm_media_engines
++  conf_data.set('ENABLE_DRM_MEDIA_ENGINES', 1)
++endif
++
+ libdrm_dep = dependency('libdrm', version : '>=2.4.50', required: with_drm_renderers or get_option('video'))
+ libdrm_amdgpu_dep = dependency('libdrm_amdgpu', version : '>=2.4.121', required: with_drm_amdgpu)
+ conf_data.set('ENABLE_LIBDRM', libdrm_dep.found())
+@@ -532,6 +537,7 @@ summary({'c_args': (' ').join(get_option('c_args')),
+         'drm-i915': with_drm_i915,
+         'drm-panfrost': with_drm_panfrost,
+         'drm-msm': with_drm_msm,
++        'drm-media-engines': with_drm_media_engines,
+         'render server mode': with_render_server == '' ? 'none' : with_render_server,
+         'render server worker': with_render_server == '' ? 'none' : with_render_server_worker,
+         'video': with_video,
+diff --git a/meson_options.txt b/meson_options.txt
+index da6e12a5..94406057 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -92,6 +92,13 @@ option(
+   description : 'List of drm native-context renderers to build'
+ )
+ 
++option(
++  'drm-media-engines',
++  type : 'boolean',
++  value : false,
++  description : 'let drm native-context guests use the GPU media engines (video decode and encode, JPEG, video processing), whose firmware parses guest-controlled data'
++)
++
+ option(
+   'render-server-mode',
+   type : 'combo',
+diff --git a/src/drm/amdgpu/amdgpu_renderer.c b/src/drm/amdgpu/amdgpu_renderer.c
+index 37c9fd70..28472410 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.c
++++ b/src/drm/amdgpu/amdgpu_renderer.c
+@@ -97,6 +97,28 @@ int close_fd(struct amdgpu_context *ctx, int fd, const char *from) {
+    return close(fd);
+ }
+ 
++/* Guests may use the graphics, compute and DMA engines. The media engines
++ * (UVD, VCE, VCN, JPEG and VPE) run firmware that parses data the guest
++ * controls, such as video bitstreams, so guests reach them only in builds
++ * with -Ddrm-media-engines=true.
++ */
++bool
++amdgpu_renderer_ip_type_allowed(uint32_t ip_type)
++{
++   switch (ip_type) {
++   case AMDGPU_HW_IP_GFX:
++   case AMDGPU_HW_IP_COMPUTE:
++   case AMDGPU_HW_IP_DMA:
++      return true;
++   default:
++#ifdef ENABLE_DRM_MEDIA_ENGINES
++      return ip_type < AMDGPU_HW_IP_NUM;
++#else
++      return false;
++#endif
++   }
++}
++
+ int
+ amdgpu_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset)
+ {
+@@ -966,12 +988,29 @@ amdgpu_ccmd_cs_submit(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+          chunks[num_chunks].length_dw = sizeof(struct drm_amdgpu_cs_chunk_fence) / 4;
+          chunks[num_chunks].chunk_data = (uintptr_t)&user_fence;
+       } else if (chunk_id == AMDGPU_CHUNK_ID_DEPENDENCIES) {
++         /* The kernel reads as many whole entries as fit in the chunk. */
++         for (size_t j = 0; j < len / sizeof(struct drm_amdgpu_cs_chunk_dep); j++) {
++            struct drm_amdgpu_cs_chunk_dep dep;
++            memcpy(&dep, (const char *)input + j * sizeof(dep), sizeof(dep));
++            if (!amdgpu_renderer_ip_type_allowed(dep.ip_type)) {
++               print(0, "Dependency on IP type %u, which the guest may not use", dep.ip_type);
++               r = -EINVAL;
++               goto end;
++            }
++         }
+          chunks[num_chunks].length_dw = descriptors[i].length_dw;
+          chunks[num_chunks].chunk_data = (uintptr_t)input;
+       } else if (chunk_id == AMDGPU_CHUNK_ID_IB) {
++         struct drm_amdgpu_cs_chunk_ib ib;
+          chunks[num_chunks].length_dw = descriptors[i].length_dw;
+          chunks[num_chunks].chunk_data = (uintptr_t)input;
+-         if (chunks[num_chunks].length_dw != sizeof(struct drm_amdgpu_cs_chunk_ib) / 4) {
++         if (chunks[num_chunks].length_dw != sizeof(ib) / 4) {
++            r = -EINVAL;
++            goto end;
++         }
++         memcpy(&ib, input, sizeof(ib));
++         if (!amdgpu_renderer_ip_type_allowed(ib.ip_type)) {
++            print(0, "IB for IP type %u, which the guest may not use", ib.ip_type);
+             r = -EINVAL;
+             goto end;
+          }
+@@ -1126,6 +1165,12 @@ static int amdgpu_ccmd_cs_query_fence_status(struct drm_context *dctx, struct vd
+       return -ENOMEM;
+    }
+ 
++   if (!amdgpu_renderer_ip_type_allowed(req->ip_type)) {
++      print(0, "Fence of IP type %u, which the guest may not use", req->ip_type);
++      rsp->hdr.ret = -EINVAL;
++      return -1;
++   }
++
+    amdgpu_context_handle actx = _mesa_hash_table_u64_search(ctx->id_to_ctx,
+                                                             (uintptr_t)req->ctx_id);
+    if (actx == NULL) {
+@@ -1217,6 +1262,9 @@ amdgpu_renderer_create(int fd, size_t debug_len, const char *debug_name)
+    for (unsigned ip_type = 0; ip_type < AMDGPU_HW_IP_NUM; ip_type++) {
+       struct drm_amdgpu_info_hw_ip ip_info = {0};
+ 
++      if (!amdgpu_renderer_ip_type_allowed(ip_type))
++         continue;
++
+       int r = amdgpu_query_hw_ip_info(dev, ip_type, 0, &ip_info);
+       if (r < 0)
+          continue;
+@@ -1262,14 +1310,16 @@ amdgpu_renderer_create(int fd, size_t debug_len, const char *debug_name)
+    if (ctx->id_to_ctx == NULL)
+       goto fail_hash_table;
+ 
+-   /* Ring 0 is for CPU execution. */
+-   /* TODO: add a setting to control which queues are exposed to the
+-    * guest.
++   /* Ring 0 is for CPU execution. Only the engines that the guest may use
++    * get rings.
+     */
+    uint32_t ring_idx = 1;
+    for (unsigned ip_type = 0; ip_type < AMDGPU_HW_IP_NUM; ip_type++) {
+       struct drm_amdgpu_info_hw_ip ip_info = {0};
+ 
++      if (!amdgpu_renderer_ip_type_allowed(ip_type))
++         continue;
++
+       int r = amdgpu_query_hw_ip_info(dev, ip_type, 0, &ip_info);
+       if (r < 0)
+          continue;
+diff --git a/src/drm/amdgpu/amdgpu_renderer.h b/src/drm/amdgpu/amdgpu_renderer.h
+index f97f8a43..d9e04be1 100644
+--- a/src/drm/amdgpu/amdgpu_renderer.h
++++ b/src/drm/amdgpu/amdgpu_renderer.h
+@@ -9,6 +9,7 @@
+ #include "config.h"
+ 
+ #include <inttypes.h>
++#include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <time.h>
+@@ -20,4 +21,6 @@ int amdgpu_renderer_probe(int fd, struct virgl_renderer_capset_drm *capset);
+ 
+ struct virgl_context *amdgpu_renderer_create(int fd, size_t debug_len, const char *debug_name);
+ 
++bool amdgpu_renderer_ip_type_allowed(uint32_t ip_type);
++
+ #endif /* AMDGPU_RENDERER_H_ */
+-- 
+2.43.0
+

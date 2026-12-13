@@ -1,0 +1,286 @@
+From 4f03ecae3b10fc9a7a798b567c1814d74f218dc5 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:26:38 +0000
+Subject: [PATCH 03/11] drm/i915: Let the guest use only the render, copy and
+ compute engines
+
+The video and video enhancement engines run firmware that parses data
+the guest controls, video bitstreams in particular. Qubes OS requires
+that guests cannot reach the media engines at all
+(https://github.com/QubesOS/qubes-issues/issues/8984).
+
+Unless virglrenderer is built with -Ddrm-media-engines=true, refuse
+engine maps (I915_CONTEXT_PARAM_ENGINES) and SSEU settings that name an
+engine of another class, and execbuffer on the BSD and VEBOX rings of a
+context without an engine map. The extensions of an engine map, which
+also name engines, are already refused.
+
+For a context with an engine map, the ring field of execbuffer is an
+index into the map. So the native context now records which contexts
+the guest created with a map. A map can only be set when a context is
+created, and contexts made with DRM_IOCTL_I915_GEM_CONTEXT_CREATE never
+have one.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/drm/i915/i915_ccmd.c     | 126 ++++++++++++++++++++++++++++++++++-
+ src/drm/i915/i915_ccmd.h     |   8 +++
+ src/drm/i915/i915_renderer.c |   8 +++
+ src/drm/i915/i915_renderer.h |   3 +
+ 4 files changed, 144 insertions(+), 1 deletion(-)
+
+diff --git a/src/drm/i915/i915_ccmd.c b/src/drm/i915/i915_ccmd.c
+index 7d07626a..e0189885 100644
+--- a/src/drm/i915/i915_ccmd.c
++++ b/src/drm/i915/i915_ccmd.c
+@@ -25,6 +25,92 @@ int intel_ioctl(int fd, unsigned long cmd, void *req)
+    return err;
+ }
+ 
++/* Guests may use the render, copy and compute engines. The video and video
++ * enhancement engines run firmware that parses data the guest controls, such
++ * as video bitstreams, so guests reach them only in builds with
++ * -Ddrm-media-engines=true.
++ */
++bool
++i915_engine_class_allowed(uint16_t engine_class)
++{
++   switch (engine_class) {
++   case I915_ENGINE_CLASS_RENDER:
++   case I915_ENGINE_CLASS_COPY:
++   case I915_ENGINE_CLASS_COMPUTE:
++      return true;
++#ifdef ENABLE_DRM_MEDIA_ENGINES
++   case I915_ENGINE_CLASS_VIDEO:
++   case I915_ENGINE_CLASS_VIDEO_ENHANCE:
++      return true;
++#endif
++   default:
++      return false;
++   }
++}
++
++/* Checks the value of I915_CONTEXT_PARAM_ENGINES: a __u64 of extensions,
++ * then the engines of the map.
++ */
++bool
++i915_context_engines_allowed(const void *param, uint32_t size)
++{
++   const size_t engine_size = sizeof(struct i915_engine_class_instance);
++
++   if (size < sizeof(uint64_t) || (size - sizeof(uint64_t)) % engine_size)
++      return false;
++
++   for (size_t offset = sizeof(uint64_t); offset < size; offset += engine_size) {
++      struct i915_engine_class_instance engine;
++
++      memcpy(&engine, (const char *)param + offset, engine_size);
++      if (!i915_engine_class_allowed(engine.engine_class))
++         return false;
++   }
++
++   return true;
++}
++
++/* Checks the engine that the ring field of execbuffer flags selects. For a
++ * context with an engine map the field is an index into the map, whose
++ * engines were checked when the context was created. For other contexts it
++ * selects a legacy ring.
++ */
++bool
++i915_exec_ring_allowed(uint64_t flags, bool user_engines)
++{
++   if (user_engines)
++      return true;
++
++   switch (flags & I915_EXEC_RING_MASK) {
++   case I915_EXEC_DEFAULT:
++   case I915_EXEC_RENDER:
++   case I915_EXEC_BLT:
++      return true;
++#ifdef ENABLE_DRM_MEDIA_ENGINES
++   case I915_EXEC_BSD:
++   case I915_EXEC_VEBOX:
++      return true;
++#endif
++   default:
++      return false;
++   }
++}
++
++static void
++i915_context_set_user_engines(struct i915_context *ictx, uint32_t ctx_id, bool user_engines)
++{
++   if (user_engines)
++      _mesa_hash_table_u64_insert(ictx->user_engines, ctx_id, (void *)(uintptr_t)1);
++   else
++      _mesa_hash_table_u64_remove(ictx->user_engines, ctx_id);
++}
++
++static bool
++i915_context_has_user_engines(struct i915_context *ictx, uint32_t ctx_id)
++{
++   return _mesa_hash_table_u64_search(ictx->user_engines, ctx_id) != NULL;
++}
++
+ static int
+ i915_ccmd_ioctl_simple(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ {
+@@ -132,6 +218,11 @@ i915_ccmd_ioctl_simple(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+ 
+    rsp->ret = intel_ioctl(dctx->fd, req->cmd, req->payload);
+ 
++   /* Both payloads start with the context ID. These contexts have no engine map. */
++   if (!rsp->ret && (req->cmd == DRM_IOCTL_I915_GEM_CONTEXT_CREATE ||
++                     req->cmd == DRM_IOCTL_I915_GEM_CONTEXT_DESTROY))
++      i915_context_set_user_engines(to_i915_context(dctx), *(uint32_t *)req->payload, false);
++
+    if (req->cmd & IOC_OUT)
+       memcpy(rsp->payload, req->payload, payload_len);
+ 
+@@ -368,6 +459,7 @@ i915_ccmd_gem_context_create(struct drm_context *dctx, struct vdrm_ccmd_req *hdr
+    struct i915_ccmd_gem_context_create_req *req = to_i915_ccmd_gem_context_create_req(hdr);
+    uintptr_t ptr = (uintptr_t)req->payload;
+    int64_t params_size = req->params_size;
++   bool user_engines = false;
+    size_t req_len;
+ 
+    req_len = size_add(sizeof(*req), params_size);
+@@ -425,9 +517,23 @@ i915_ccmd_gem_context_create(struct drm_context *dctx, struct vdrm_ccmd_req *hdr
+             return 0;
+          }
+          break;
++      case I915_CONTEXT_PARAM_SSEU: {
++         struct drm_i915_gem_context_param_sseu sseu;
++
++         /* The kernel refuses a smaller value before reading it. */
++         if (setparam->p.param.size >= sizeof(sseu)) {
++            memcpy(&sseu, (const void *)ptr, sizeof(sseu));
++            if (!(sseu.flags & I915_CONTEXT_SSEU_FLAG_ENGINE_INDEX) &&
++                !i915_engine_class_allowed(sseu.engine.engine_class)) {
++               drm_err("I915_CONTEXT_PARAM_SSEU names an engine that the guest may not use");
++               rsp->ret = EINVAL;
++               return 0;
++            }
++         }
++         break;
++      }
+       case I915_CONTEXT_PARAM_NO_ERROR_CAPTURE:
+       case I915_CONTEXT_PARAM_BANNABLE:
+-      case I915_CONTEXT_PARAM_SSEU:
+       case I915_CONTEXT_PARAM_RECOVERABLE:
+       case I915_CONTEXT_PARAM_VM:
+       case I915_CONTEXT_PARAM_PERSISTENCE:
+@@ -453,6 +559,12 @@ i915_ccmd_gem_context_create(struct drm_context *dctx, struct vdrm_ccmd_req *hdr
+             drm_err("extensions set for I915_CONTEXT_PARAM_ENGINES");
+             return -EINVAL;
+          }
++         if (!i915_context_engines_allowed(param, setparam->p.param.size)) {
++            drm_err("I915_CONTEXT_PARAM_ENGINES names an engine that the guest may not use");
++            rsp->ret = EINVAL;
++            return 0;
++         }
++         user_engines = true;
+          break;
+       }
+ 
+@@ -485,6 +597,9 @@ no_extensions:
+    rsp->ret = intel_ioctl(dctx->fd, DRM_IOCTL_I915_GEM_CONTEXT_CREATE_EXT, &create);
+    rsp->ctx_id = create.ctx_id;
+ 
++   if (!rsp->ret)
++      i915_context_set_user_engines(to_i915_context(dctx), create.ctx_id, user_engines);
++
+    return 0;
+ }
+ 
+@@ -579,6 +694,15 @@ i915_ccmd_gem_execbuffer2(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+       return 0;
+    }
+ 
++   if (!i915_exec_ring_allowed(exec.flags,
++                               i915_context_has_user_engines(ictx, (uint32_t)req->context_id))) {
++      drm_err("ring %u of context %u is not an engine that the guest may use",
++              (unsigned)(exec.flags & I915_EXEC_RING_MASK), (uint32_t)req->context_id);
++      rsp->ret = EINVAL;
++      free(payload);
++      return 0;
++   }
++
+    int ring_idx;
+ 
+    if (hdr->cmd == I915_CCMD_GEM_EXECBUFFER2_V3) {
+diff --git a/src/drm/i915/i915_ccmd.h b/src/drm/i915/i915_ccmd.h
+index dd405a86..9e5849c6 100644
+--- a/src/drm/i915/i915_ccmd.h
++++ b/src/drm/i915/i915_ccmd.h
+@@ -6,6 +6,8 @@
+ #ifndef I915_RENDERER_CCMD_H_
+ #define I915_RENDERER_CCMD_H_
+ 
++#include <stdbool.h>
++
+ #include "i915_renderer.h"
+ 
+ extern const struct drm_ccmd i915_ccmd_dispatch[];
+@@ -13,4 +15,10 @@ extern const unsigned int i915_ccmd_dispatch_size;
+ 
+ int intel_ioctl(int fd, unsigned long cmd, void *req);
+ 
++bool i915_engine_class_allowed(uint16_t engine_class);
++
++bool i915_context_engines_allowed(const void *param, uint32_t size);
++
++bool i915_exec_ring_allowed(uint64_t flags, bool user_engines);
++
+ #endif /* I915_RENDERER_CCMD_H_ */
+diff --git a/src/drm/i915/i915_renderer.c b/src/drm/i915/i915_renderer.c
+index aad8156c..6428ecd8 100644
+--- a/src/drm/i915/i915_renderer.c
++++ b/src/drm/i915/i915_renderer.c
+@@ -63,6 +63,8 @@ i915_renderer_destroy(struct virgl_context *vctx)
+ 
+    drm_context_deinit(dctx);
+ 
++   _mesa_hash_table_u64_destroy(ictx->user_engines, NULL);
++
+    free(ictx);
+ }
+ 
+@@ -95,6 +97,12 @@ i915_renderer_create(int fd, UNUSED size_t debug_len, UNUSED const char *debug_n
+    if (!ictx)
+       return NULL;
+ 
++   ictx->user_engines = _mesa_hash_table_u64_create(NULL);
++   if (!ictx->user_engines) {
++      free(ictx);
++      return NULL;
++   }
++
+    drm_context_init(&ictx->base, fd, i915_ccmd_dispatch, i915_ccmd_dispatch_size);
+ 
+    ictx->base.base.destroy = i915_renderer_destroy;
+diff --git a/src/drm/i915/i915_renderer.h b/src/drm/i915/i915_renderer.h
+index 6ffcdd7d..a52b146a 100644
+--- a/src/drm/i915/i915_renderer.h
++++ b/src/drm/i915/i915_renderer.h
+@@ -22,6 +22,7 @@
+ 
+ #include <xf86drm.h>
+ 
++#include "util/hash_table.h"
+ #include "virgl_context.h"
+ #include "virgl_util.h"
+ 
+@@ -45,6 +46,8 @@
+ struct i915_context {
+    struct drm_context base;
+    struct drm_timeline *timelines[65];
++   /* The GEM contexts that the guest created with an engine map. */
++   struct hash_table_u64 *user_engines;
+ };
+ DEFINE_CAST(drm_context, i915_context)
+ 
+-- 
+2.43.0
+
