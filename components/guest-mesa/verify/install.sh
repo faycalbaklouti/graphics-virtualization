@@ -20,13 +20,13 @@ dnf -y install ./*.rpm
 echo "== installed Mesa packages"
 rpm -qa 'mesa-*' --qf '%{NEVRA}\n' | sort | tee /tmp/installed
 all=$(wc -l < /tmp/installed)
-ours=$(grep -c '\.amdvirtio2\.' /tmp/installed || true)
+ours=$(grep -c '\.gpuvirtio3\.' /tmp/installed || true)
 echo "$ours of $all installed mesa-* packages are rebuilt ones; mesa/ has $(ls ./*.rpm | wc -l) binary RPMs"
 [ "$all" -eq "$ours" ] && [ "$ours" -eq "$(ls ./*.rpm | wc -l)" ]
 echo "== rpm -V of every installed Mesa package"
 rpm -V $(cat /tmp/installed)
 echo "rpm -V: no differences"
-echo "== RADV ICD and libdrm"
-cat /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+echo "== RADV and ANV ICDs and libdrm"
+cat /usr/share/vulkan/icd.d/radeon_icd.x86_64.json /usr/share/vulkan/icd.d/intel_icd.x86_64.json
 rpm -q libdrm
 echo "MESA_INSTALL_PASS $1"
