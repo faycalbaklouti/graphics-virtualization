@@ -1,0 +1,31 @@
+From 5deb74f3fb9c79c8907af4998577d7e426f25c3e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:53:19 +0000
+Subject: [PATCH] xen-ioctls: Export the domctl interface version
+
+Xen refuses every domctl whose interface version is not its own. The
+version that xen-ioctls puts in a domctl depends on its features, and
+since the features are additive, the newest version that any crate in
+the build enables wins.
+
+Export XEN_DOMCTL_INTERFACE_VERSION, so that a crate that targets one
+Xen release can check at build time which version it got.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ xen-ioctls/src/domctl/mod.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/xen-ioctls/src/domctl/mod.rs b/xen-ioctls/src/domctl/mod.rs
+index fad3f18..b9049f2 100644
+--- a/xen-ioctls/src/domctl/mod.rs
++++ b/xen-ioctls/src/domctl/mod.rs
+@@ -13,4 +13,5 @@ pub(crate) mod types;
+ mod xc_types;
+ 
+ pub use domctl::*;
++pub use types::XEN_DOMCTL_INTERFACE_VERSION;
+ pub use xc_types::*;
+-- 
+2.43.0
+

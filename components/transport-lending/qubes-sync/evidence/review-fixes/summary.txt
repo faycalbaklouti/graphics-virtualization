@@ -1,0 +1,32 @@
+CHECK r43-build FAIL rc=0 warnings=0 sha256=5a3ab54ec4e4b3ec52eea8459fc1f7470134c55ab389a469228f167e3148b8c7 tree-rc=0 tree=0x17 rustc-cfg xen_ioctls=[default xen_domctl_interface_version_0x17] frontend=[domctl-0x17]
+CHECK unified-0x18-refused PASS rc=101 assertion-lines=2 tree=[0x17 0x18]
+CHECK plain-build-gets-0x18 PASS tree-rc=0 version-features=none
+MUTANT m-f1a KILLED by unified-0x18-refused (assert == to >=): build rc=0 assertion-lines=0
+MUTANT m-f1b KILLED by r43-build (feature maps to nothing): build rc=101 assertion-lines=2
+CHECK s12-test FAIL rc=0 flags='--features domctl-0x17' tree-rc=0 tree=0x17 rustc-cfg xen_ioctls=[default xen_domctl_interface_version_0x17] frontend=[domctl-0x17] new-f3-test-ok=1 :: vhost_user_frontend 25/0; xen_store 6/0; xen_vhost_frontend 117/0; doc:vhost_user_frontend 0/0; doc:xen_store 0/0; total passed=148 failed=0
+CHECK s12-lint clippy-rc=0 findings=2 kinds=2 new-vs-recorded=0 gone=0 rustc-cfg xen_ioctls=[default xen_domctl_interface_version_0x17] fmt-rc=1 fmt-files=[supported_devices.rs xec.rs xfm.rs ]
+PREFIX f1-unified parent(0047) rc=0 with features [0x17 0x18]: the build succeeds and the cfg_if chain takes 0x18
+PREFIX f1-readme-test-clippy parent(0047): the recorded test and clippy commands (no feature) resolve version features [none] tree-rc=0, so they compiled 0x18
+PREFIX f1-readme-build parent(0047): the recorded build command resolves [0x17] tree-rc=0
+CHECK rvx-tests-0x17 FAIL rc=0 tree=0x17 rustc-cfg xen_ioctls=[default xen_domctl_interface_version_0x17] :: xen 0/0; xen_bindings 0/0; xen_ioctls 0/0; xen_store 6/0; xen_sys 62/0; doc:xen 0/0; doc:xen_bindings 0/0; doc:xen_ioctls 0/0; doc:xen_store 0/0; doc:xen_sys 0/0; total passed=68 failed=0
+INFO rvx-tests-default rc=0 :: total passed=68 failed=0
+PERCOMMIT rust-vmm-xen 5deb74f3fb9c lib=0 all-targets=0 features[ 0x15:0 0x16:0 0x17:0 0x18:0 ] fmt=0 warnings=0
+CHECK rvx-clippy head-rc=0 base-rc=0 head-kinds=0 base-kinds=0 new=0
+CHECK vuf-tests rc=0 new-f3-test-ok=1 :: vhost_user_frontend 25/0; doc:vhost_user_frontend 0/0; total passed=25 failed=0
+CHECK vuf-xen-tests rc=0 new-f3-test-ok=1 :: vhost_user_frontend 25/0; doc:vhost_user_frontend 0/0; total passed=25 failed=0
+CHECK vhost-tests rc=0 new-f2-test-ok=1 :: vhost 96/0; doc:vhost 0/0; total passed=96 failed=0
+PREFIX f2 FAILS-BEFORE-FIX rc=101 numstat=[1 1 vhost/src/vhost_user/message.rs] :: panicked at vhost/src/vhost_user/message.rs:1335:9: assertion failed: !msg.is_valid() 
+PREFIX f3 FAILS-BEFORE-FIX rc=101 numstat=[3 2 vhost-user-frontend/src/vhost_user/mod.rs] :: panicked at vhost-user-frontend/src/vhost_user/mod.rs:1139:9: Ok(None) 
+MUTANT m-f2 KILLED by check_user_memory_region_unknown_xen_flags (is_some_and to map_or(true, ..)): rc=101
+MUTANT m-f3 KILLED by a_memory_table_that_cannot_be_sent_makes_add_memory_region_fail ('?' to '.ok()'): rc=101
+CHECK vhost-clippy head-rc=1/1 base-rc=1/1 head-kinds=0 base-kinds=0 new=0
+CHECK vhost-fmt head-rc=1 base-rc=1 head-files=[]
+PERCOMMIT vhost 8785576 1.91.1 lib=0 xen=0; 1.93.1 all-targets=0 backend-lib=0 vuf-xen=0 vhost-xen=0; fmt=1 warnings=0
+PERCOMMIT vhost a2d8e93 1.91.1 lib=0 xen=0; 1.93.1 all-targets=0 backend-lib=0 vuf-xen=0 vhost-xen=0; fmt=1 warnings=0
+INFO vhost-clippy, vhost-fmt and fmt= in the PERCOMMIT vhost lines above ran in docker.io/library/rust:1.93.1, which has neither cargo-clippy nor cargo-fmt, so those values are check errors. The LINT lines re-run them in localhost/qs-fix-rust-1.93.1-lint: the same rustc 1.93.1 with the clippy and rustfmt components added (lintprep.txt)
+LINT canary PASS rc=0 pedantic-findings=687 (this image's clippy reports findings, and the parser counts them)
+LINT vhost-clippy FAIL new=0 head: rc=0/0/0 checking=0/1/1 findings=5 kinds=2; parent 611724a: rc=0/0/0 checking=0/1/1 findings=5 kinds=2
+LINT vhost-fmt PASS head-rc=1 files=[vhost/src/vhost_user/message.rs] parent-rc=1 files=[vhost/src/vhost_user/message.rs]
+LINT percommit-fmt vhost 8785576 FAIL rc=1 files=[vhost/src/vhost_user/message.rs]
+LINT percommit-fmt vhost a2d8e93 FAIL rc=1 files=[vhost/src/vhost_user/message.rs]
+CHECK plain-build-compiles PASS rc=0 warnings=0 (the frontend without domctl-0x17: xen-ioctls takes 0x18 and the assertion is not compiled)

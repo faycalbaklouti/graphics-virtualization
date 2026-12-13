@@ -1,0 +1,56 @@
+From e80065714cbc224cebf6246e214b0694480762b1 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:53:19 +0000
+Subject: [PATCH] Add a domctl-0x17 feature for Xen 4.19
+
+get_dom_size() calls xc_domain_info(), and Xen refuses that domctl
+unless its interface version is the hypervisor's own. rust-vmm-xen now
+defaults to version 0x18 (Xen 4.22), while Xen 4.19, which Qubes R4.3
+ships, speaks 0x17.
+
+The new domctl-0x17 feature selects 0x17. xen-ioctls takes the newest
+version that any crate in the build asks for, so a build with the
+feature could still end up with 0x18. Such a build now stops with a
+compile-time error instead of producing a binary that Xen 4.19 refuses
+on every device setup.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ Cargo.toml  | 4 ++++
+ src/mmio.rs | 8 ++++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index ab87a0a..fd08cbb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -30,3 +30,7 @@ xen-ioctls = { path = "../rust-vmm-xen/xen-ioctls" }
+ xen-store = { path = "../rust-vmm-xen/xen-store" }
+ xen-bindings = { path = "../rust-vmm-xen/xen-bindings" }
+ env_logger = "0.11.8"
++
++[features]
++# Xen 4.19 (Qubes R4.3) speaks domctl interface 0x17; xen-ioctls defaults to a newer one.
++domctl-0x17 = ["xen-ioctls/xen_domctl_interface_version_0x17"]
+diff --git a/src/mmio.rs b/src/mmio.rs
+index 7d5903a..6353bde 100644
+--- a/src/mmio.rs
++++ b/src/mmio.rs
+@@ -44,6 +44,14 @@ use super::{
+ use xen_bindings::bindings::{ioreq, IOREQ_READ, IOREQ_WRITE, XC_PAGE_SHIFT, XC_PAGE_SIZE};
+ use xen_ioctls::xc_domain_info;
+ 
++// Xen refuses a domctl whose interface version is not its own, and xen-ioctls takes the
++// newest version that any crate in the build asks for.
++#[cfg(feature = "domctl-0x17")]
++const _: () = assert!(
++    xen_ioctls::XEN_DOMCTL_INTERFACE_VERSION == 0x17,
++    "feature domctl-0x17 is set, but xen-ioctls was built for another domctl interface"
++);
++
+ const GUEST_RAM0_BASE: u64 = 0x40000000; // 3GB of low RAM @ 1GB
+ const XEN_GRANT_ADDR_OFF: u64 = 1 << 63;
+ // The guest addresses a granted page by its grant reference above XEN_GRANT_ADDR_OFF. Its grant
+-- 
+2.43.0
+

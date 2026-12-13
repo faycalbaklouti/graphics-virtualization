@@ -1,0 +1,63 @@
+Review of the rebased series (2026-12-11), findings QS-F1 to QS-F3: code read at exact commits
+Scope: source reading and git blame in the build host's clones; no code was run for this file.
+
+Commits
+  rust-vmm-xen  published head 5d357fb0f84adac0c43eef119e86f594fd036d69, base a521dc7f11d6 (QubesOS virtio-pvh)
+  vhost         published head 611724a7ff2c8393df7a4291e7bbaac0accd4c9f, base 4c3ab320fafc (QubesOS xen-frontend)
+  vhost before the rebase: 88c2fdb04999 (our lending series on valpackett/vhost 800061f7)
+  frontend      published head 24ec5ef9d4edb868839965519c5fb3aa0f67f2bd (0047)
+
+QS-F1: confirmed
+  xen-ioctls/src/domctl/types.rs:19-31 (5d357fb0): a cfg_if chain picks 0x18 if its feature is on,
+    else 0x17, 0x16, 0x15, else 0x18. Two features on at once give 0x18 without a warning.
+  xen-ioctls/Cargo.toml:17-22: default = [], four interface version features.
+  xen-ioctls/src/domctl/mod.rs:12: "pub(crate) mod types;" so no other crate can read
+    XEN_DOMCTL_INTERFACE_VERSION.
+  Upstream chose this: 54b4350 (2024-12-12) "xen-ioctls: make cargo features additive" says the
+    largest value takes precedence, so that --all-features keeps working. b137317 (2026-08-22)
+    made 0x18 (Xen 4.22) the default.
+  Frontend 24ec5ef Cargo.toml:29: xen-ioctls as a plain path dependency, no feature, no [features]
+    table. src/mmio.rs:45 imports xc_domain_info(), which get_dom_size() calls.
+  The recorded runs: upstream-sync's fe-run.sh passed its feature argument to cargo build and
+    cargo tree only, not to cargo test or cargo clippy. See p-readme-*.log for what those
+    commands resolved.
+
+QS-F2: confirmed, upstream code
+  vhost/src/vhost_user/message.rs:595-600 (611724a):
+      if self.is_xen() {
+          return MmapXenFlags::from_bits(self.xen_mmap_flags)
+              .is_none_or(|flags| flags.is_valid());
+      }
+    from_bits() returns None when a bit is not defined, and is_none_or() makes that true.
+  git blame: lines 596, 598 and 599 come from d3d6c334 (Patrick Roy, 2025-09-30, "fix: make xen and
+    non-xen worlds compatible"), which is in the base 4c3ab320 and in neither vhost-v0.18.0 nor
+    vhost-v0.18.1. None of our 24 patches touches these lines.
+  vhost/src/vhost_user/message.rs:550-559 (same commit d3d6c334): is_xen() is false when
+    xen_mmap_flags and xen_mmap_data are both 0, so such a region is valid as a non-Xen region.
+  vhost-v0.17.0 vhost/src/vhost_user/message.rs:609-618: "Some(flags) => flags.is_valid(),
+    None => false", so unknown bits were refused.
+  The (0, 0) remark: vhost 0.17.0 also accepts xen_mmap_flags 0. vm-memory 0.18.0
+    src/mmap/xen.rs:445-455: MmapXenFlags::is_valid() returns mmap_in_advance() for a Unix mapping,
+    and is_unix() (:458-459) is bits == 0. Our server-vhost and vm-memory series add no line that
+    changes this check. The real server refuses flags 0 in its own code: our server patch 0018
+    ("Refuse guest memory other than grants before mapping", vhost-device-gpu/src/device.rs,
+    memory_region_file(), patch line 109) refuses every region whose flags without NO_ADVANCE_MAP
+    are not GRANT, when the service manager passes the grant device. The frontend sends GRANT
+    (src/device.rs:400) or FOREIGN (src/mmio.rs:749) regions, never flags 0.
+
+QS-F3: confirmed, upstream code
+  vhost-user-frontend/src/vhost_user/mod.rs:662-666 (611724a):
+      let _ = vu.lock().unwrap().update_mem_table(guest_memory.memory().deref());
+      return Ok(None);
+  git blame: from 09ebdcef (Val Packett, 2025-10-08, "Fix rebase, do not require vm-memory RFC PR
+    108, simplify"), in the base 4c3ab320, in neither vhost-v0.18.x tag.
+  Before the rebase (88c2fdb0) crates/vhost-user-frontend/src/vhost_user/mod.rs:661-665 returned
+    update_mem_table()'s result.
+  Error::MissingRegionFd: vu_common_ctrl.rs:240-241 and 253-254 (611724a) map the error of
+    VhostUserMemoryRegionInfo::try_from() to Error::VhostUserMemoryRegion(NoMemoryRegion).
+    vhost/src/backend.rs:108-114: try_from() fails in one case only, a region without a file
+    offset. Both variants make the call fail the same way, and NoMemoryRegion is the mapping this
+    code has had since it came from cloud-hypervisor; it is left as upstream has it.
+  lib.rs:33-37: GuestRegionCollection and GuestRegion are public aliases, GM is a private alias;
+    pub type MmapRegion is gone. The frontend names none of them (its MmapRegion is vm-memory's,
+    src/mmio.rs:35,86,1232), and it never calls add_memory_region() or update_mem_table().

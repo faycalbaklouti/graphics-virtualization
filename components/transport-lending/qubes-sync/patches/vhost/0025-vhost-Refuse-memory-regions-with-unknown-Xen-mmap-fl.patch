@@ -1,0 +1,58 @@
+From 8785576f06a40f455cfa1d435ce9a26a866f733e Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:53:19 +0000
+Subject: [PATCH 25/26] vhost: Refuse memory regions with unknown Xen mmap
+ flags
+
+VhostUserMemoryRegion::is_valid() accepted a Xen region whose
+xen_mmap_flags held bits that MmapXenFlags does not define:
+MmapXenFlags::from_bits() returns None for them, and is_none_or()
+turned that None into true. Before "fix: make xen and non-xen worlds
+compatible" the check refused such a region, as vhost 0.17.0 still
+does.
+
+Use is_some_and(), so that unknown bits are refused again. A region
+whose xen_mmap_flags and xen_mmap_data are both 0 stays valid as a
+non-Xen region.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost/src/vhost_user/message.rs | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/vhost/src/vhost_user/message.rs b/vhost/src/vhost_user/message.rs
+index 6d1e4ed..3320515 100644
+--- a/vhost/src/vhost_user/message.rs
++++ b/vhost/src/vhost_user/message.rs
+@@ -596,7 +596,7 @@ impl VhostUserMemoryRegion {
+         if self.is_xen() {
+             // Only of one of FOREIGN or GRANT should be set.
+             return MmapXenFlags::from_bits(self.xen_mmap_flags)
+-                .is_none_or(|flags| flags.is_valid());
++                .is_some_and(|flags| flags.is_valid());
+         }
+ 
+         true
+@@ -1322,6 +1322,19 @@ mod tests {
+         assert_eq!(a, 0);
+     }
+ 
++    #[cfg(feature = "xen")]
++    #[test]
++    fn check_user_memory_region_unknown_xen_flags() {
++        let mut msg = VhostUserMemoryRegion {
++            memory_size: 0x1000,
++            xen_mmap_flags: MmapXenFlags::FOREIGN.bits(),
++            ..Default::default()
++        };
++        assert!(msg.is_valid());
++        msg.xen_mmap_flags = MmapXenFlags::FOREIGN.bits() | 0x100;
++        assert!(!msg.is_valid());
++    }
++
+     #[test]
+     fn test_vhost_user_state() {
+         let state = VhostUserVringState::new(5, 8);
+-- 
+2.43.0
+

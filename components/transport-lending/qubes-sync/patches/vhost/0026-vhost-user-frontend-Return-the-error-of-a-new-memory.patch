@@ -1,0 +1,62 @@
+From a2d8e93f85344a9c0b3c9db886f1f7e6d7386d67 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:53:19 +0000
+Subject: [PATCH 26/26] vhost-user-frontend: Return the error of a new memory
+ table from add_memory_region()
+
+Without VHOST_USER_PROTOCOL_F_CONFIGURE_MEM_SLOTS, add_memory_region()
+sends the whole memory table again with update_mem_table(). It dropped
+that call's result and returned Ok(None) even when the table could not
+be built or sent, so the caller went on as if the backend could reach
+the new region.
+
+Pass the error on.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ vhost-user-frontend/src/vhost_user/mod.rs | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/vhost-user-frontend/src/vhost_user/mod.rs b/vhost-user-frontend/src/vhost_user/mod.rs
+index df5270c..6e47966 100644
+--- a/vhost-user-frontend/src/vhost_user/mod.rs
++++ b/vhost-user-frontend/src/vhost_user/mod.rs
+@@ -659,10 +659,9 @@ impl VhostUserCommon {
+             {
+                 return vu.lock().unwrap().add_memory_region(region);
+             } else if let Some(guest_memory) = guest_memory {
+-                let _ = vu
+-                    .lock()
++                vu.lock()
+                     .unwrap()
+-                    .update_mem_table(guest_memory.memory().deref());
++                    .update_mem_table(guest_memory.memory().deref())?;
+                 return Ok(None);
+             }
+         }
+@@ -1120,4 +1119,22 @@ mod tests {
+             assert_eq!(backend_end.read(&mut [0u8; 1]).unwrap(), 0);
+         }
+     }
++
++    #[test]
++    fn a_memory_table_that_cannot_be_sent_makes_add_memory_region_fail() {
++        let (connection, _backend) = UnixStream::pair().unwrap();
++        let vu = VhostUserHandle::from_stream(connection, 1).unwrap();
++        let mut common = VhostUserCommon {
++            vu: Some(Arc::new(Mutex::new(vu))),
++            ..Default::default()
++        };
++        // Without CONFIGURE_MEM_SLOTS the region goes out in a whole new memory table, and
++        // anonymous memory has no file descriptor to put in it.
++        let start = vm_memory::GuestAddress(0);
++        let memory = crate::GuestRegionCollection::from_ranges(&[(start, 0x1000)]).unwrap();
++        let region = Arc::new(crate::GuestRegion::from_range(start, 0x1000, None).unwrap());
++
++        let result = common.add_memory_region(&Some(crate::GM::new(memory)), &region);
++        assert!(result.is_err(), "{:?}", result);
++    }
+ }
+-- 
+2.43.0
+

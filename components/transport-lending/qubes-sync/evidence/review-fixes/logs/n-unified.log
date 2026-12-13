@@ -1,0 +1,14 @@
+   Compiling xen-ioctls v0.1.0 (/src/rust-vmm-xen/xen-ioctls)
+   Compiling xen-vhost-frontend v0.1.0 (/src/frontend)
+error[E0080]: evaluation panicked: feature domctl-0x17 is set, but xen-ioctls was built for another domctl interface
+  --> src/mmio.rs:50:15
+   |
+50 |   const _: () = assert!(
+   |  _______________^
+51 | |     xen_ioctls::XEN_DOMCTL_INTERFACE_VERSION == 0x17,
+52 | |     "feature domctl-0x17 is set, but xen-ioctls was built for another domctl interface"
+53 | | );
+   | |_^ evaluation of `mmio::_` failed here
+
+For more information about this error, try `rustc --explain E0080`.
+error: could not compile `xen-vhost-frontend` (bin "xen-vhost-frontend") due to 1 previous error

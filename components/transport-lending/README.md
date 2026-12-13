@@ -236,7 +236,7 @@ Round 8 notes that vm-memory upstream needs a DCO `Signed-off-by`, which these e
 
 ## Upstream sync (2026-12-11)
 
-QubesOS moved vhost to QubesOS/vhost `xen-frontend` and force-pushed rust-vmm-xen's `virtio-pvh`. [`qubes-sync/`](qubes-sync/README.md) holds our vhost and rust-vmm-xen series rebased onto both, and frontend patch `0047`, which builds the published frontend series against them. They are checked by builds and unit tests only; the shipped packages and the live runs use the series in `patches/`.
+QubesOS moved vhost to QubesOS/vhost `xen-frontend` and force-pushed rust-vmm-xen's `virtio-pvh`. [`qubes-sync/`](qubes-sync/README.md) holds our vhost and rust-vmm-xen series rebased onto both, with their review fixes (vhost `0025` and `0026`, rust-vmm-xen `0009`), and frontend patches `0047`, which builds the published frontend series against them, and `0048`, which adds the `domctl-0x17` feature that Qubes R4.3 builds need. They are checked by builds and unit tests only; the shipped packages and the live runs use the series in `patches/`.
 
 The shipped rust-vmm-xen series was refreshed the same day: in `0005` and `0006`, three xen-store test literals now spell their bytes so that clippy's `octal_escapes` check passes, and one test assert is rustfmt-wrapped. Nothing outside xen-store's tests changes; `0007` and `0008` differ only in their line numbers and blob hashes, and `0001`-`0004` are byte-identical. [`evidence/octal-fix/`](evidence/octal-fix/) has the range-diff, the lint counts before and after, the format check of every commit and the test run.
 
