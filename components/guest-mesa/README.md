@@ -1,6 +1,6 @@
 # Guest Mesa with the AMD and Intel virtio-GPU native contexts
 
-**Outcome:** a recipe that rebuilds Fedora 44's own Mesa source package with one meson option added, `-Damdgpu-virtio=true`, the AMD virtio-GPU native-context backend of radeonsi and RADV. Fedora 44 is the release of the Fedora template on the Qubes R4.3.2 ISO. The 13 rebuilt RPMs install over Fedora's Mesa, and their driver libraries contain the backend's code, which Fedora's build lacks. They have **not** run on a virtio GPU, in a qube or on Xen: no frame was drawn with them.
+**Outcome:** a recipe that rebuilds Fedora 44's own Mesa source package with the AMD virtio-GPU native-context backend of radeonsi and RADV (`-Damdgpu-virtio=true`). Fedora 44 is the release of the Fedora template on the Qubes R4.3.2 ISO. The first build (release `amdvirtio1`, the Results below) gives 13 RPMs that install over Fedora's Mesa, and their driver libraries contain the backend's code, which Fedora's build lacks; no acceptance test used them. The `amdvirtio2` packages, with the Vulkan export fix, drew on the GPU in r9's bare-metal acceptance run (see "What this does not show"). The current recipe, release `gpuvirtio3` with two meson options and the RADV patch as `Patch10`, is tested in containers only.
 
 **Vulkan export fix (release `amdvirtio2`).** The recipe now also carries one RADV patch, so that a Vulkan client in a GPU qube can create its swapchain. The section "The Vulkan export fix" below has the cause, the change and the results.
 
@@ -59,7 +59,7 @@ The same libraries in the round-3 rebuild ([`evidence/r3/build-ids.txt`](evidenc
 
 **Reviews.** Gemini, direct route (`google/gemini-4-carbon`): round 1 (`st_01a25e68`) gave ACCEPT-WITH-FIXES with 2 MAJOR and 2 MINOR findings, handled in round 2. Round 2 (`st_01a25ee4`) gave ACCEPT-WITH-FIXES with no blocker: 1 MAJOR (the GPU tests, checkpoint 4's live run and `rpmbuild -ba` have not run) and 3 MINOR, which concern the server and rutabaga_gfx ([transport-lending, "Known issues"](../transport-lending/README.md#known-issues)). Copies: [round 1](../transport-lending/evidence/reviews/review-series-vk-export.md), [round 2](../transport-lending/evidence/reviews/review-series-vk-export-r2.md). Fable: incomplete (reviews of this subject were stopped by the provider's safeguards, and they are not retried). The vk-export lane's handoffs are `receipt.tar.xz: vk-export/out/HANDOFF.md` (round 1) and `receipt.tar.xz: vk-export/out-r2/HANDOFF.md` (round 2).
 
-Since that review, update r6 of the R4.3 packages ran `rpmbuild -ba` (above) and the server's GPU tests ([transport-lending](../transport-lending/README.md#the-vulkan-export-fix-server-0050-and-0051-rutabaga_gfx)); checkpoint 4's live run is still open.
+Since that review, update r6 of the R4.3 packages ran `rpmbuild -ba` (above) and the server's GPU tests ([transport-lending](../transport-lending/README.md#the-vulkan-export-fix-server-0050-and-0051-rutabaga_gfx)). r9's bare-metal acceptance run then installed the `amdvirtio2` packages and drew with them, S04 with RADV and this patch ([What this does not show](#what-this-does-not-show)).
 
 ## The Intel virtio backend (release `gpuvirtio3`)
 
