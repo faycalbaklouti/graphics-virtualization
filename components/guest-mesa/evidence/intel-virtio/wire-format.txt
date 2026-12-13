@@ -43,3 +43,8 @@ src/intel/common/intel_gem.h, intel_ioctl() retries on EINTR or EAGAIN on both p
 Server library in the r9 dom0 package qubes-virtgpu-dom0-0^20261210.1319-1.virtgpulab1.fc41
 (/usr/lib64/qubes-virtgpu/libvirglrenderer.so.1.11.0, string counts): "intel-sync" 1 (the i915 timeline name,
 i915_ccmd.c:615), "invalid ring_idx" 1 (i915_ccmd.c:602), "i915" 13, "vrend OpenGL renderer is not compiled in" 1.
+
+Scope (added 2026-12-13): this covers the wire format only. r9's GPU server refuses a GPU that amdgpu does not drive
+(components/transport-lending/patches/server/0013), and dom0's udev rule makes the server's render node only for amdgpu
+(components/qubes-lending/units/70-qubes-virtgpu-render.rules), so both must accept i915 first. The r9 library also
+forwards I915_PARAM_HAS_CONTEXT_FREQ_HINT, which components/media-engines patch 0011 answers with 0.
