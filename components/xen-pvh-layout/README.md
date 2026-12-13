@@ -4,7 +4,7 @@
 
 [Patch 0002](#patch-0002-a-shared-memory-window) adds a shared memory window to such a device, for [host-visible memory](../xen-hostmem/README.md).
 
-[`staging/`](staging/README.md) is the version of both patches for upstream Xen staging, made for memory lending. After two independent reviews it also refuses save, migration and restore of such a guest, keeps clear of the guest's `iomem` ranges, checks the window against the guest's physical address width and reads device keys only from libxl's own copy. Its first patch fixes an upstream libxl bug. It has its own harness (477 checks, 58 mutants) and has not run on Xen.
+[`staging/`](staging/README.md) is the version of both patches for upstream Xen staging, made for memory lending. After two independent reviews it also refuses save, migration and restore of such a guest, keeps clear of the guest's `iomem` ranges, checks the window against the guest's physical address width and reads device keys only from libxl's own copy. Its first patch fixes an upstream libxl bug. It has its own harness (506 checks, 63 mutants) and has not run on Xen.
 
 ## What the patch does
 
