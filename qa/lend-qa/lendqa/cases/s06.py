@@ -1,13 +1,15 @@
 """S06: the selected amdgpu BO really moves while lent, with no pin on the lend path."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from pathlib import Path
 
 from .. import ftrace, lending
-from ..common import (BORROWER_ABLATION_EXEMPT, MANIFEST, bound_borrower_checks, brief, guest_args, linux,
-                      probe_only_check, traced_text, xen)
+from ..common import (BORROWER_ABLATION_EXEMPT, MANIFEST, PIN_FUNCTIONS, REF_EVENTS, REF_PROBES, REFS_SCRIPT,
+                      bound_borrower_checks, brief, guest_args, linux, probe_only_check, trace_coverage, trace_setting, traced_text, xen,
+                      xenstore_window)
 from ..flags import csv
 from ..probelines import first, parse, session_out
 from ..raw import CaseData, Cmd, Unbound, Unparseable
@@ -20,14 +22,30 @@ MOVES = {"vram": (VRAM, ("GTT",)), "gtt": (("GTT",), ("CPU",)), "gpu": (("GTT", 
 #: A28 (qa round 3b): the first counted move must be VRAM to GTT; the others' placements are recorded, since a counted
 #: second move may be a re-validation into VRAM or a TTM swap-out and swap-in
 REQUIRED_MOVES = ("vram",)
-ABLATION_EXEMPT = dict(BORROWER_ABLATION_EXEMPT)
+_CLOCK = ("each phase's linux-trace-clock.txt is tracefs' trace_clock, a host-wide setting that collect writes before "
+          "every phase: another phase's copy holds the same bytes, so no check can tell them apart")
+ABLATION_EXEMPT = {**BORROWER_ABLATION_EXEMPT,
+                   **{(check, "*/linux-trace-clock.txt", "other"): _CLOCK
+                      for check in ("revoke-refault", "counted-moves", "gtt-same-pages-correct-bytes")},
+                   # R6-R58 (qa round 6): no-lend-path-refs reads the phases' traces through phase_traces too, and the
+                   # page-reference instrument's tracefs instance, whose trace_clock collect sets to global as well
+                   ("no-lend-path-refs", "*/linux-trace-clock.txt", "other"):
+                       "every phase's and the page-reference instrument's linux-trace-clock.txt is a trace_clock that "
+                       "collect sets to global: another directory's copy holds the same bytes, so no check can tell them "
+                       "apart"}
 DEBUGFS_NAME = re.compile(r"(/sys/kernel/debug/dri/[^/\s]+)/name")
 #: F6 (qa round 4): privcmd's own symbols on the lend path in a built-in privcmd (CONFIG_XEN_PRIVCMD=y), where no module
 #: tag names them and its lend_* helpers may be inlined into privcmd_lend_open or the ioctl path
 BUILTIN_LEND_SYMBOLS = ("privcmd_lend_", "privcmd_ioctl")
+#: R6-B3 (qa round 6): the page-reference instrument's snapshot (collectors.lab.RefTrace), and what amdgpu_bo_print_info
+#: adds to a BO's line for a TTM pin (`pin count N`, N > 0) or a DMA-BUF export or import
+REFS = "refs/linux-trace.txt"
+GEM_PIN = re.compile(r"\bpin count \d+")
+GEM_DMA_BUF = re.compile(r"\b(?:exported as|imported from) ino:")
 
 
-def gem_placement(text: str, pid: int, handle: int) -> str | None:
+def gem_line(text: str, pid: int, handle: int) -> str | None:
+    """The BO's amdgpu_gem_info line after `byte `: its placement, then its attributes"""
     current = None
     for line in text.splitlines():
         m = re.match(r"^pid\s+(\d+) command .*:$", line)
@@ -36,8 +54,13 @@ def gem_placement(text: str, pid: int, handle: int) -> str | None:
             continue
         m = re.match(r"^\s+0x([0-9a-f]{8}):\s+\d+ byte (.*)$", line)
         if m and current == pid and int(m.group(1), 16) == handle:
-            return next((p for p in PLACEMENTS if m.group(2).startswith(p)), m.group(2))
+            return m.group(2)
     return None
+
+
+def gem_placement(text: str, pid: int, handle: int) -> str | None:
+    line = gem_line(text, pid, handle)
+    return None if line is None else next((p for p in PLACEMENTS if line.startswith(p)), line)
 
 
 def lend_path_frame(frame: str) -> bool:
@@ -52,6 +75,9 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     domains = csv(flags, "evict")
     phases = [f"evict-{d}" for d in domains] + ["gpu-move"]
     steps = list(zip(domains + ["gpu"], phases, ["setup"] + phases[:-1]))
+    #: R6-R58 (qa round 6): the steps measured while the BO is lent, in collect's order, and the phase of each
+    measured = ["setup", *domains, "gpu"]
+    measured_phase = {"setup": "setup", **{d: f"evict-{d}" for d in domains}, "gpu": "gpu-move"}
 
     def rec(obs: str, argv, where: str = "dom0") -> Cmd:
         """A record bound to its command (D2, qa round 5): S06's command for it (the argv given, or a test of it), on
@@ -150,6 +176,10 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         window, _, lease = own()
         spans = []
         for phase in ["setup", *phases]:
+            clock = ftrace.selected_clock(data.text(f"{phase}/linux-trace-clock.txt"))
+            if clock not in ftrace.CROSS_CPU_CLOCKS:     # R6-B4 (qa round 6)
+                raise Unbound(f"{phase}/linux-trace-clock.txt selects {clock}: no clock that orders events across CPUs, "
+                              "so the phases' traces cannot be ordered")
             ns = [e.ns for e in linux(data, f"{phase}/linux-trace.txt") if e.fields.get("window") == window]
             tsc = [r.tsc for r in xen(data, f"{phase}/xen-trace.bin").records if r.lease == lease]
             if not ns or not tsc:
@@ -192,13 +222,33 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return set(range(first_gfn, first_gfn + nr))
 
     @data.memo
+    def borrower_window() -> tuple[int, int, int, Cmd]:
+        """R6-B4 (qa round 6): the borrower's XID (window-xid: `xl domid <borrower>` in dom0, exit 0) and its window
+        (window-xenstore: dom0's XenStore backend tree, exit 0, listing that XID's window): XID, first GFN, frames and
+        the window-xid record"""
+        named = rec("window-xid", ["xl", "domid", borrower()])
+        if not named.out.strip().isdigit():
+            raise Unbound(f"window-xid printed {named.out.strip()[:20]!r}: no XID")
+        found = xenstore_window(rec("window-xenstore", ["xenstore-ls", "-f", "/local/domain/0/backend"]).out, int(named.out))
+        if found is None:
+            raise Unbound(f"window-xenstore lists no window of d{int(named.out)}")
+        return int(named.out), *found, named
+
+    @data.memo
     def own() -> tuple[int, int, int]:
         """F10 (qa round 4): the BO's own window, slot generation and Xen lease, so that no other window's records
         count. The window is the one whose privcmd_lend_window open in setup/linux-trace.txt has the probe's OPEN
         domain, first GFN and size; the generation is the one privcmd resolved the BO's GFNs with in setup; the lease
-        is the one of setup/xen-trace.bin's LEND_OPEN with that borrower, first GFN and size."""
+        is the one of setup/xen-trace.bin's LEND_OPEN with that borrower, first GFN and size. R6-B4 (qa round 6): the
+        probe's RESTRICT and OPEN are of the borrower's window, as window-xid and window-xenstore name it, and the probe
+        started after window-xid. R6-R16 (qa round 6): the RESTRICT came before the OPEN."""
         op = record("OPEN")
         key = (op["dom"], op["first_gfn"], op["nr"])
+        xid, first_gfn, nr, named = borrower_window()
+        restricted = first(lines()[:lines().index(op)], _key="RESTRICT", result="ok", dom=xid) is not None
+        if not restricted or key != (xid, first_gfn, nr) or session()[0].t0 < named.t1:
+            raise Unbound(f"probe: OPEN of d{op['dom']} on a fd {'' if restricted else 'not '}restricted to the borrower "
+                          f"d{xid} before it, not of its window as window-xenstore lists it, or before window-xid")
         evs = linux(data, "setup/linux-trace.txt")
         wins = {e.fields["window"] for e in evs if e.name == "privcmd_lend_window" and e.fields.get("state") == "open"
                 and (e.fields["dom"], e.fields["first_gfn"], e.fields["nr"]) == key}
@@ -245,11 +295,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                 if e.name == "privcmd_lend_resolve" and e.fields["window"] == window and e.fields["gfn"] in bo_gfns()}
 
     def bo_frames(trace) -> dict[int, list[int]]:
-        lease, frames = own()[2], {}
-        for r in trace.named("MAP"):
-            if r.lease == lease and r.fields["gfn"] in bo_gfns():
-                frames.setdefault(r.fields["gfn"], []).append(r.fields["frame"])
-        return frames
+        """R6-R52 (qa round 6): the BO's GFNs' frames in Xen's order (lending.map_frames: by epoch_lo, not TSC)"""
+        return {gfn: frames for gfn, frames in lending.map_frames(trace, own()[2]).items() if gfn in bo_gfns()}
 
     def backing(step: str, phase: str, prev: str) -> Outcome:
         """F10 (qa round 4): every GFN of the BO is mapped again in the phase, on the BO's own lease, to a frame other
@@ -297,11 +344,38 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             f"{step}: {len(remapped)} of the BO's {len(bo_gfns())} GFNs re-mapped on its lease, {kept} of them kept "
             f"their frame (recorded, not backing-change evidence); {detail}")
 
+    def readback_ok(r: dict) -> Outcome:
+        """R6-R16 (qa round 6): a READBACK read the BO's pages correctly, and its `readback` (the last one sent before
+        it) was sent after the last step's gem-info-after listing ended, so after the BO's last move. R6-R38 (qa round
+        6): it read back the lent BO (its name) and the generation that PATTERN wrote, as data_ok() binds
+        guest-check-setup to that generation"""
+        last = timeline()[steps[-1][0]][2]
+        sent = max((e.ns for e in session()[1] if e.stream == "in" and e.text.split()[:1] == ["readback"]
+                    and e.ns <= r["_ns"]), default=None)
+        after = sent is not None and last.t1 <= sent
+        named = r.get("name") == record("BO")["name"]
+        gen = r.get("gen") == record("PATTERN")["gen"]
+        return r.get("bad") == 0 and r.get("pages") == pages() and named and gen and after, \
+            (f"final READBACK {brief(r, ('name', 'pages', 'gen', 'bad'))} of the BO {record('BO')['name']} and the "
+             f"PATTERN generation {record('PATTERN')['gen']}, sent {'after' if after else 'not after'} {last.obs} ended")
+
     def data_ok() -> Outcome:
+        """Every guest check and the final READBACK read the BO's pages correctly. R6-B4 (qa round 6): guest-check-setup
+        too, before the first step's gem-info listing. R6-R16 (qa round 6): guest-check-setup checked the generation
+        that PATTERN wrote and began after the SLOT add and PATTERN, and the final READBACK came after the last move
+        (readback_ok)."""
         readback = [r for r in lines() if r["_key"] == "READBACK"][-1:]
         results = [checks_ok(step) for step, _, _ in steps]
-        results += [(r.get("bad") == 0 and r.get("pages") == pages(), f"final READBACK {brief(r, ('pages', 'gen', 'bad'))}")
-                    for r in readback]
+        setup, listed = guest_check("setup"), timeline()[steps[0][0]][0]
+        found, pattern = parse(setup.out, "CHECK"), record("PATTERN")
+        gen = all(r.get("gen") == pattern["gen"] for r in found)
+        began = max(record("SLOT", op="add", slot=int(expect["slot"]))["_ns"], pattern["_ns"]) <= setup.t0
+        results.append((bool(found) and all(r.get("bad") == 0 and r.get("pages") == pages() for r in found)
+                        and gen and began and setup.t1 <= listed.t0,
+                        f"guest-check-setup: {'; '.join(brief(r, ('pages', 'gen', 'bad')) for r in found) or 'no CHECK record'}"
+                        f" (PATTERN gen={pattern['gen']}), {'after' if began else 'not after'} the SLOT add and PATTERN, "
+                        f"{'before' if setup.t1 <= listed.t0 else 'not before'} {listed.obs}"))
+        results += [readback_ok(r) for r in readback]
         return all_ok(results) if readback else (False, "no final READBACK")
 
     def no_pins() -> Outcome:
@@ -313,15 +387,146 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return bool(calls) and not bare and not bad, (f"{len(calls)} traced pin/GUP/attach calls in every step, "
                                                      f"{len(bare)} without a stack {bare[:3]}, with a lend-path frame: {bad[:5]}")
 
+    @data.memo
+    def ref_events() -> dict[int, list[ftrace.TraceEvent]]:
+        """R6-B3 (qa round 6): the page-reference instrument's events per pid, from its snapshot kept whole (REFS), with
+        REF_PROBES as the kernel listed them and its instance on a cross-CPU clock"""
+        listed = data.text(trace_setting(REFS, "probes")).splitlines()
+        clock = ftrace.selected_clock(data.text(trace_setting(REFS, "clock")))
+        if sorted(listed) != sorted(REF_PROBES) or clock not in ftrace.CROSS_CPU_CLOCKS:
+            raise Unbound(f"{REFS}: probes {listed}, trace clock {clock}: not REF_PROBES on a cross-CPU clock")
+        out: dict[int, list[ftrace.TraceEvent]] = {}
+        for e in ftrace.probe_events(traced_text(data, REFS), REF_EVENTS):
+            out.setdefault(e.pid, []).append(e)
+        return out
+
+    def resolved(step: str) -> list[tuple[str, int]]:
+        """R6-R58 (qa round 6): the BO's frames as the lend path resolved them in the step's phase, page by page: each
+        GFN's last rc=0 privcmd_lend_resolve on the BO's own window and slot generation (own), as (kind, frame), from
+        the phase's own trace (phase_traces: in collect's order)"""
+        phase_traces()
+        phase, (window, gen, _) = measured_phase[step], own()
+        last = {e.fields["gfn"]: (e.fields["kind"], e.fields["frame"]) for e in linux(data, f"{phase}/linux-trace.txt")
+                if e.name == "privcmd_lend_resolve" and e.fields["window"] == window and e.fields["gen"] == gen
+                and e.fields["rc"] == 0}
+        gfns = sorted(bo_gfns())
+        missing = [g for g in gfns if g not in last]
+        if missing:
+            raise Unbound(f"{phase}/linux-trace.txt: {len(missing)} of the BO's {len(gfns)} GFNs have no rc=0 "
+                          f"privcmd_lend_resolve on its window {window} and slot generation {gen}")
+        return [last[g] for g in gfns]
+
+    @data.memo
+    def refs(when: str, step: str) -> tuple[dict[tuple[str, int], int | None], list[int]]:
+        """refs/<when>-<step> bound (D2): S06's measurement, `python3 -c REFS_SCRIPT <when> <the probe's pid> <the BO's
+        bytes> <kind>:<frame> ...` in dom0, exit 0. R6-R58 (qa round 6): `during` (after setup, after each evicted
+        domain's phase and after the GPU use) on the frames the lend path resolved in the step's phase (resolved),
+        `before` (from the second evicted domain on) on those refs/during of the step before read. In collect's order:
+        during after the step's guest check and before the next step's trigger (the probe's end, after the GPU use),
+        before after the step's trigger and before its guest check. It found the lender's one mapping of the BO and
+        printed a PAGE line for each BO page in order, with the frame given; a ram frame's read returned an entry (its pfn,
+        through the M2P on PV dom0, lies in dom0's memmap) and an iomem frame's none (it has no struct page; one that has
+        would need a revoke count, so it fails closed). Its process's events (SELF pid), in order: three reads of the
+        control page, the second while a pipe held a reference to it (a higher count, the first again after), then one
+        per page: a kpf_read of its pfn's entry, followed, when the read returned one, by a page_ref of a non-NULL struct
+        page with a count. Returns {(kind, frame): count, None for an iomem frame} of the BO's pages, and the control's
+        counts."""
+        i = measured.index(step)
+        expected = list(refs("during", measured[i - 1])[0]) if when == "before" else resolved(step)
+        c = rec(f"refs/{when}-{step}", ["python3", "-c", REFS_SCRIPT, when, str(record("GUP_CONTROL")["pid"]),
+                                       str(record("BO")["bytes"]), *[f"{kind}:{frame:#x}" for kind, frame in expected]])
+        check = guest_check(step)
+        after = measured[i + 1] if i + 1 < len(measured) else None
+        until = session()[0].t1 if after is None else trigger("gpu")[0] if after == "gpu" else evicted(after).t0
+        start, end = (check.t1, until) if when == "during" else (evicted(step).t1, check.t0)
+        if not start <= c.t0 <= c.t1 <= end:
+            raise Unbound(f"{c.obs} ran from {c.t0} to {c.t1}, not between {start} and {end}: not in collect's order")
+        out = parse(c.out)
+        me, control, bo = (first(out, _key=key) for key in ("SELF", "CONTROL", "BO"))
+        rows = [r for r in out if r["_key"] == "PAGE"]
+        if me is None or control is None or bo is None or bo.get("mappings") != 1 \
+                or [r.get("index") for r in rows] != list(range(pages())) \
+                or [(r.get("kind"), r.get("frame")) for r in rows] != expected \
+                or any(r.get("kind") == "ram" and r.get("entry") != 8 for r in rows) \
+                or any(r.get("kind") == "iomem" and r.get("entry") != 0 for r in rows):
+            raise Unbound(f"{c.obs}: {len(rows)} PAGE lines for the BO's {pages()} pages, BO "
+                          f"{brief(bo, ('mappings', 'pages'))}: not one mapping and, per page, the frame given, a ram "
+                          "frame read in dom0's memmap and an iomem frame past it")
+        reads = [(control["pfn"], 8)] * 3 + [(r["pfn"], r["entry"]) for r in rows]
+        evs, counts = iter(ref_events().get(me["pid"], [])), []
+        for pfn, got in reads:
+            a = next(evs, None)
+            b = next(evs, None) if got else None
+            if a is None or a.name != "kpf_read" or a.fields.get("pos") != pfn * 8 or got and (
+                    b is None or b.name != "page_ref" or not b.fields.get("page")
+                    or not isinstance(b.fields.get("refcount"), int)):
+                raise Unbound(f"{c.obs}: the events of its pid {me['pid']} are not, per read in order, a kpf_read and, "
+                              "when the read returned an entry, a page_ref of a struct page with a count")
+            counts.append(b.fields["refcount"] if got else None)
+        if next(evs, None) is not None:
+            raise Unbound(f"{c.obs}: its pid {me['pid']} has more instrument events than its {len(reads)} reads")
+        if not (0 < counts[0] < counts[1] and counts[2] == counts[0]):
+            raise Unbound(f"{c.obs}: the control page counted {counts[:3]}: the instrument did not see the pipe's "
+                          "reference come and go")
+        return dict(zip(expected, counts[3:])), counts[:3]
+
+    def no_refs() -> Outcome:
+        """R6-B3 (qa round 6): no driver page, DRM or TTM reference on the lend path across the borrower's faults, by
+        counts an instrument that sees a reference measured (refs). Pages: each eviction step's BO pages are counted
+        while lent, after the borrower's fault (refs/during-<step>), once the next step's move revoked them, before the
+        borrower faults again (refs/before-<next>), and while lent again (refs/during-<next>). A page TTM kept has the
+        same count at all three; a page TTM released counts 0 after the revoke (no reference of any kind left). At least
+        one page is counted lent and after its revoke. DRM and TTM: the BO's line in every gem-info record shows no pin
+        count (amdgpu prints `pin count N` for N > 0) and no DMA-BUF export or import. R6-R58 (qa round 6): every
+        measurement reads the frames the lend path resolved (refs), the BO's VRAM after setup and after the GPU use
+        included; an iomem frame has no struct page, so no reference can be counted on it, and the counts are those of
+        the ram frames."""
+        changed, kept, released = [], 0, 0
+        for prev, step in zip(domains, domains[1:]):
+            lent, after, again = refs("during", prev)[0], refs("before", step)[0], refs("during", step)[0]
+            for index, (frame, count) in enumerate(lent.items()):
+                if frame[0] != "ram":
+                    continue
+                if frame in again:
+                    kept += 1
+                    if not count == after[frame] == again[frame]:
+                        changed.append(f"page {index}: {count} lent in {prev}, {after[frame]} after the revoke, "
+                                       f"{again[frame]} lent in {step}")
+                else:
+                    released += 1
+                    if after[frame] != 0:
+                        changed.append(f"page {index}: released by TTM, {after[frame]} after the revoke")
+        pid, handle = record("GUP_CONTROL")["pid"], record("BO")["handle"]
+        listings = [c for step, _, _ in steps for c in (timeline()[step][0], timeline()[step][2])]
+        shared = [f"{c.obs}: {gem_line(c.out, pid, handle)}" for c in listings
+                  if GEM_PIN.search(gem_line(c.out, pid, handle)) or GEM_DMA_BUF.search(gem_line(c.out, pid, handle))]
+        controls = [refs("during", s)[1] for s in measured]
+        iomem = sum(kind == "iomem" for s in measured for kind, _ in refs("during", s)[0])
+        return not changed and kept + released > 0 and not shared, (
+            f"{kept} BO pages TTM kept and {released} it released, each counted lent and after its revoke; {iomem} iomem "
+            "reads past dom0's memmap; changed "
+            f"counts {changed[:3]}; instrument controls {controls}; the BO pinned or DMA-BUF-shared in "
+            f"{shared[:2] or 'none'} of {len(listings)} gem-info listings")
+
     def tracer_control() -> Outcome:
+        """The GUP control's call is traced with its stack. R6-B3 (qa round 6): and the tracer could see every pin entry
+        point, its events ordered across CPUs: the functions the kernel resolved from PIN_FUNCTIONS, read back from
+        set_ftrace_filter (lend-path-trace-filter.txt), include one for each pattern, and the instance's trace clock
+        (lend-path-trace-clock.txt) is cross-CPU"""
         gup = record("GUP_CONTROL")
         memfd = first(lines(), _key="MEMFD", name=gup["name"], result="ok")
         mapped = first(lines(), _key="MMAP", name=gup["name"], result="ok")
         # F6 (qa round 4): only a call traced with its stack shows that func_stack_trace was on
         hits = [c for c in ftrace.function_calls(traced_text(data, "lend-path-trace.txt")) if c.pid == gup["pid"] and c.stack]
-        return memfd is not None and mapped is not None and bool(hits), \
+        traced = {line.split()[0] for line in data.text(trace_setting("lend-path-trace.txt", "filter")).splitlines()
+                  if line.strip() and not line.startswith("#")}
+        unseen = [pattern for pattern in PIN_FUNCTIONS if not fnmatch.filter(traced, pattern)]
+        clock = ftrace.selected_clock(data.text(trace_setting("lend-path-trace.txt", "clock")))
+        return memfd is not None and mapped is not None and bool(hits) and not unseen \
+            and clock in ftrace.CROSS_CPU_CLOCKS, \
             (f"GUP_CONTROL on {gup['name']} ({'a mapped memfd' if memfd and mapped else 'not a mapped memfd'}), "
-             f"{len(hits)} traced calls with a stack from its pid {gup['pid']}")
+             f"{len(hits)} traced calls with a stack from its pid {gup['pid']}; the filter traces {len(traced)} "
+             f"functions, none for {unseen or 'no pattern'}; trace clock {clock}")
 
     def mapped_before_add() -> Outcome:
         name = record("BO")["name"]
@@ -339,6 +544,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return bdf and name.rc == 0 and f"dev={slot}" in name.out.split(), \
             f"expected GPU {slot!r} ({'a' if bdf else 'not a'} full PCI address); debugfs name {name.out.strip()!r}, exit {name.rc}"
 
+    rep.check("trace-covers-operation", lambda: trace_coverage(data))   # R6-R53 (qa round 6)
     bound_borrower_checks(rep, data)
     probe_only_check(rep, data, ["probe"])
     rep.check("debugfs-identity", identity)
@@ -351,5 +557,6 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("gtt-same-pages-correct-bytes", gtt_pages)
     rep.check("data-correct", data_ok)
     rep.check("no-lend-path-pins", no_pins)
+    rep.check("no-lend-path-refs", no_refs)
     rep.check("pin-tracer-control", tracer_control)
     rep.publish("bo-move.json", json.dumps({c["id"]: {"ok": c["ok"], "detail": c["detail"]} for c in rep.checks}, indent=1) + "\n")

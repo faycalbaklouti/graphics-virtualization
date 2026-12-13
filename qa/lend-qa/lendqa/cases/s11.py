@@ -60,6 +60,23 @@ SANDBOX_PROPERTIES = (
 REQUIRED_PATHS = ("/var/run/qubesd.sock", "/run/xenstored/socket", "/dev/xen/privcmd", "/dev/xen/evtchn", "/dev/xen/xenbus",
                   "/dev/xen/gntdev")
 PROBE = "lend-probe"   # lend-qa's probe, by its file name: the context names its path
+#: R6-B9: what each qube's renderer unit lets it open ("one render node": the server may open its own alone)
+SHOW_DEVICES = ("systemctl", "show", "-p", "Id,DevicePolicy,DeviceAllow")
+#: R6-R4: the DeviceAllow= entries, as systemctl show prints them, that a renderer unit may have besides grants of its
+#: render node, each with the reason its unit documents. qubes-virtgpu-host@.service (round 8's units, ab863c7) grants
+#: the Xen nodes for its launcher: "The server cannot open the Xen nodes: they are root's and group qubes' only (0660,
+#: 99-qubes-misc.rules of qubes-utils), and the server's dynamic user has no capabilities and is not in group qubes."
+#: sibling-denied checks that from the sibling. The unit's ProtectClock=yes implies char-rtc r (systemd.exec(5)).
+RENDERER_DEVICES = {
+    "char-rtc r": "implied by ProtectClock=yes: the real-time clocks, read-only",
+    "/dev/xen/gntdev rw": "opened by the unit's launcher; the server cannot open it",
+    "/dev/xen/privcmd rw": "opened by the unit's launcher; the server cannot open it",
+    "/dev/xen/hypercall rw": "opened by the unit's launcher; the server cannot open it",
+}
+#: R6-B9: dom0's DRM nodes; the probes try each card and render node but the render node
+DRI_LIST = ("ls", "-l", "/dev/dri")
+DRI_NODE = re.compile(r"/dev/dri/(?:card|renderD)\d+")
+RENDER_NODE = re.compile(r"/dev/dri/renderD[0-9]+")   # R6-R4: what expect.json's render_node must be
 LIST_UNITS = ("systemctl", "list-units", "--all", "--plain", "--no-legend", "--full")
 SHOW_UNIT = ("systemctl", "show", "-p", "Id,MainPID,InvocationID,ControlGroup")
 SHOW_INVOCATION = ("systemctl", "show", "-p", "InvocationID,MainPID")
@@ -81,11 +98,12 @@ SHOW_STATE = ("systemctl", "show", "-p",
 CLD_KILLED = "2"
 #: who may hold the unnamed peer of a service's socket: alternatives, each the qube's units whose processes (by the
 #: units' cgroups) together may hold it (update r6 ruling 1). A named socket's peer: the qube's services (F3, qa round 5),
-#: the renderer's the qube's frontend alone. A socketpair's other end: the service alone (F4, qa round 4), and besides,
-#: the renderer's the frontend alone, the frontend's the renderer and the frontend
-NAMED_PEERS = {"filter": (("filter", "renderer", "frontend"),), "renderer": (("frontend",),),
+#: the renderer's the qube's frontend alone, and the filter's the frontend alone too (R6-R5: the launcher hands the
+#: frontend its xenbus; the renderer never reaches XenStore). A socketpair's other end: the service alone (F4, qa round
+#: 4), and besides, the renderer's the frontend alone, the frontend's the renderer and the frontend
+NAMED_PEERS = {"filter": (("frontend",),), "renderer": (("frontend",),),
                "frontend": (("filter", "renderer", "frontend"),)}
-PAIR_PEERS = {"filter": (("filter",),), "renderer": (("renderer",), ("frontend",)), "frontend": (("renderer", "frontend"),)}
+PAIR_PEERS = {"filter": (("filter",),), "renderer": (("renderer",), ("frontend",)), "frontend": (("renderer",), ("frontend",))}
 #: a log line naming the role of a channel between a renderer and its frontend (information only, update r6 ruling 1)
 CHANNEL_ROLE = re.compile(r"\b(?:VHOST_USER_)?SET_BACKEND_REQ_FD\b|\bset_backend_req_fd\b|\bSetBackendReqFd\b")
 INVOCATION_ID = re.compile(r"[0-9a-f]{32}")
@@ -182,6 +200,24 @@ def cat_missing(path: str) -> set[str]:
     return {f"cat: {left}{path}{right}: No such file or directory" for left, right in (("", ""), *FIND_QUOTES)}
 
 
+def dri_nodes(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    """`ls -l /dev/dri` -> (each character device's /dev/dri path -> its major:minor, each link's /dev/dri path -> the
+    /dev/dri path it points to)"""
+    nodes, links = {}, {}
+    for line in text.splitlines():
+        words = line.split()
+        if line.startswith("c") and len(words) == 10 and words[4].endswith(","):
+            nodes[f"/dev/dri/{words[9]}"] = f"{words[4][:-1]}:{words[5]}"
+        elif line.startswith("l") and len(words) == 11 and words[9] == "->":
+            links[f"/dev/dri/{words[8]}"] = f"/dev/dri/{words[10].rsplit('/', 1)[-1]}"
+    return nodes, links
+
+
+def other_dri(nodes: dict[str, str], render: str) -> list[str]:
+    """R6-B9: the card and render nodes among dri_nodes()'s devices but the render node, which the probes try"""
+    return sorted(path for path in nodes if path != render and DRI_NODE.fullmatch(path))
+
+
 def socket_fds(text: str) -> dict[int, list[int]]:
     """`ls -l /proc/<pid>/fd` -> socket inode -> the descriptors that hold it"""
     found: dict[int, list[int]] = {}
@@ -243,39 +279,81 @@ def socket_findings(links: list[tuple[int, str]], unix: dict[int, tuple[str, int
     return found
 
 
+def backend_request_end(inode: int, unix: dict[int, tuple[str, int, frozenset[int]]], units: dict[str, frozenset[int]],
+                        stored: dict[str, frozenset[int]]) -> bool:
+    """A40 (R6-B8 amended): the renderer's end of the backend-request channel, which the qube's own frontend holds too.
+    rust-vmm vhost's FrontendReqHandler creates that socketpair, sends one end to the backend and keeps it as tx_sock
+    for its whole life (crates/vhost/src/vhost_user/frontend_req_handler.rs). Only that pair: both ends unnamed, this
+    end held by the qube's renderer and its frontend and by nobody else (pid 1 besides only where the renderer's unit
+    stores it), the other end by that frontend alone (pid 1 besides only where the frontend's unit stores it). The
+    units are the qube's, matched by their cgroups and bound by their InvocationID (`units`)."""
+    end = unix.get(inode)
+    other = unix.get(end[1]) if end and end[0] == "*" and end[1] else None
+    if other is None or other[0] != "*":
+        return False
+    ends = end[2] - {1} if inode in stored["renderer"] else end[2]
+    theirs = other[2] - {1} if end[1] in stored["frontend"] else other[2]
+    return (bool(ends & units["renderer"]) and bool(ends & units["frontend"])
+            and ends <= units["renderer"] | units["frontend"] and bool(theirs) and theirs <= units["frontend"])
+
+
 def pair_findings(links: list[tuple[int, str]], unix: dict[int, tuple[str, int, frozenset[int]]], kind: str,
                   units: dict[str, frozenset[int]], descriptors: dict[str, dict[int, list[int]]],
-                  stored: frozenset[int]) -> tuple[list[str], list[str]]:
+                  stored: dict[str, frozenset[int]], trees: dict[str, str]) -> tuple[list[str], list[str]]:
     """sandbox-sockets-pair on one service's descriptors -> (its problems, the renderer's socketpairs with its
-    frontend, for the detail). Each connected socket whose peer is unnamed is judged by who holds that peer: the pids of
-    the peer row's owners, less pid 1 when the peer is a socket in a store that a unit of the qube declares (`stored`;
-    finding G of update r6), each matched to the qube's units by the units' cgroups (`units`: kind -> its processes),
-    never by a process's name; when ss names no owner, the peer's inode among a unit's descriptors (`descriptors`: kind
-    -> socket inode -> descriptors) stands for its holder. Who may hold it: NAMED_PEERS for the peer of a named socket
-    (an accepted connection, or a bound end of a socketpair; one owner at least), PAIR_PEERS for a socketpair's: any
-    number of sockets may connect the qube's renderer to its own frontend, every socket the renderer holds having its
-    peer held by the frontend alone, and no other process holding either end (update r6 ruling 1). A descriptor whose
-    socket or peer is in no recorded listing is socket_findings' (D3)."""
+    frontend, for the detail). Who holds a socket is the pids of its row's owners, matched to the qube's units by the
+    units' cgroups (`units`: kind -> its processes), never by a process's name. R6-B8: every socket the service holds is
+    its own: its holders, less pid 1 where the service's own unit stores it (`stored`: kind -> the sockets its unit's
+    descriptor store holds; finding G of update r6), are the service's processes, and at least one. Each connected
+    socket whose peer is unnamed is judged by who holds that peer, less pid 1 when a unit that the rule names stores the
+    peer in its own descriptor store (R6-R15; another unit's store does not count), and never by an empty set of holders
+    (R6-B8); when ss names no owner, the peer's inode among a unit's descriptors
+    (`descriptors`: kind -> socket inode -> descriptors) stands for its holder. Who may hold it: NAMED_PEERS for the peer
+    of a named socket (an accepted connection, or a bound end of a socketpair; one owner at least), PAIR_PEERS for a
+    socketpair's: any number of sockets may connect the qube's renderer to its own frontend, every end held by one of
+    them alone (R6-B8; update r6 ruling 1). A peer bound under one of the qube's socket trees (`trees`: tree -> the kind
+    whose tree it is) is held by that kind alone (R6-B8), and the service is one NAMED_PEERS lets reach it (R6-R5). A descriptor whose socket or peer is in no recorded listing is
+    socket_findings' (D3). A40 (R6-B8 amended): the renderer's end of the backend-request channel may be held by
+    the qube's own frontend too (backend_request_end)."""
     problems: list[str] = []
     channels: list[str] = []
     for fd, target in links:
         m = re.fullmatch(r"socket:\[(\d+)\]", target)
         row = unix.get(int(m.group(1))) if m else None
-        peer_row = unix.get(row[1]) if row and row[1] else None
-        if peer_row is None or peer_row[0] != "*":
+        if row is None:
             continue
         inode, local = int(m.group(1)), re.sub(r"^/var/run/", "/run/", row[0])
-        holders = peer_row[2] - {1} if row[1] in stored else peer_row[2]
-
+        mine = row[2] - {1} if inode in stored[kind] else row[2]
+        if not (mine and mine <= units[kind]) and not backend_request_end(inode, unix, units, stored):
+            problems.append(f"fd {fd}: socket {inode} is held by pids {sorted(row[2])}, not by the qube's {kind} alone"
+                            + (" (pid 1 holds it outside the unit's descriptor store)" if 1 in mine else ""))
+        peer_row = unix.get(row[1]) if row[1] else None
+        if peer_row is None:
+            continue
+        peer = re.sub(r"^/var/run/", "/run/", peer_row[0])
+        if peer != "*":
+            owner = next((k for tree, k in trees.items() if peer.startswith(tree)), None)
+            theirs = peer_row[2] - {1} if owner and row[1] in stored[owner] else peer_row[2]
+            if owner and not (theirs and theirs <= units[owner]):
+                problems.append(f"fd {fd}: socket {inode} is connected to {peer}, held by pids {sorted(peer_row[2])}, not "
+                                f"by the qube's {owner} alone")
+            elif owner and not any(kind in kinds for kinds in NAMED_PEERS[owner]):   # R6-R5
+                problems.append(f"fd {fd}: socket {inode} is connected to {peer}, the qube's {owner}'s, which only its "
+                                f"{' or '.join('+'.join(k) for k in NAMED_PEERS[owner])} may reach, not its {kind}")
+            continue
+        if local == "*" and backend_request_end(row[1], unix, units, stored):   # A40
+            continue
         def held(kinds: tuple[str, ...]) -> bool:
             if not peer_row[2]:
                 return any(row[1] in descriptors[k] for k in kinds)
-            return holders <= frozenset().union(*(units[k] for k in kinds))
-        if local != "*" and not (holders and any(held(kinds) for kinds in NAMED_PEERS[kind])):
+            holders = peer_row[2] - {1} if any(row[1] in stored[k] for k in kinds) else peer_row[2]
+            return bool(holders) and holders <= frozenset().union(*(units[k] for k in kinds))
+        if local != "*" and not (peer_row[2] and any(held(kinds) for kinds in NAMED_PEERS[kind])):
             problems.append(f"fd {fd}: socket {inode} at {local} is connected to unnamed socket {row[1]}, held by pids "
                             f"{sorted(peer_row[2])}, not by the qube's {' or '.join('+'.join(k) for k in NAMED_PEERS[kind])} "
-                            "alone" + (" (pid 1 holds it outside any descriptor store a unit of the qube declares)"
-                                       if 1 in peer_row[2] and row[1] not in stored else ""))
+                            "alone" + (" (pid 1 holds it outside the descriptor stores of the units that may hold it)"
+                                       if 1 in peer_row[2] and not any(row[1] in stored[k] for kinds in NAMED_PEERS[kind]
+                                                                       for k in kinds) else ""))
         elif local == "*" and not any(held(kinds) for kinds in PAIR_PEERS[kind]):
             problems.append(f"fd {fd}: socket {inode} is a socketpair whose other end {row[1]} is held by pids "
                             f"{sorted(peer_row[2])}, not by the qube's {' or '.join('+'.join(k) for k in PAIR_PEERS[kind])} "
@@ -297,17 +375,20 @@ def assignments(lines: list[str]) -> dict[str, set[str]]:
     return out
 
 
-def run_properties(argv: list[str]) -> list[str]:
-    """The --property=NAME=VALUE, --property NAME=VALUE and -p NAME=VALUE arguments of a systemd-run command line"""
-    found, args = [], iter(argv[1:])
-    for arg in args:
-        if arg in ("-p", "--property"):
-            found.append(next(args, ""))
-        elif arg.startswith("--property="):
-            found.append(arg[len("--property="):])
-        elif not arg.startswith("-"):
-            break
-    return found
+#: R6-R7: collect's sibling-probe command line up to its transient unit, and that unit, fresh each run
+SIBLING_RUN = ["systemd-run", "--wait", "--pipe", "--quiet", "--collect"]
+SIBLING_UNIT = re.compile(r"--unit=lend-qa-sibling-[0-9a-f]{16}\.service")
+
+
+def run_properties(argv: list[str]) -> list[str] | None:
+    """The NAME=VALUE of each --property= argument of collect's sibling-probe command line, or None for any other
+    command line (R6-R24, qa round 6): SIBLING_RUN, --unit=lend-qa-sibling-<16 hex>.service, only --property=
+    arguments, then lend-probe, so no other flag (such as --user) and no wrapper in front of lend-probe"""
+    if len(argv) < 7 or argv[:5] != SIBLING_RUN or not SIBLING_UNIT.fullmatch(argv[5]) \
+            or argv[-1].rsplit("/", 1)[-1] != PROBE:
+        return None
+    props = argv[6:-1]
+    return [a[len("--property="):] for a in props] if all(a.startswith("--property=") for a in props) else None
 
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
@@ -386,14 +467,15 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return unix, inet
 
     @data.memo
-    def stored(app: str) -> frozenset[int]:
-        """The sockets in the descriptor stores that the app's units declare (finding G of update r6): each unit's
-        store-<n>, bound, with FileDescriptorStoreMax above 0, and what its fdstore-<n>, bound, lists"""
-        inodes: set[int] = set()
+    def stored(app: str) -> dict[str, frozenset[int]]:
+        """kind -> the sockets in the descriptor store that the app's unit of that kind declares (finding G of update r6;
+        R6-B8: per unit): each unit's store-<n>, bound, with FileDescriptorStoreMax above 0, and what its fdstore-<n>,
+        bound, lists"""
+        kinds, out = {template.format(xid=xid(app)): kind for kind, template in SERVICES}, {}
         for n, name in enumerate(listed(app)):
-            if store_max(bound(f"{app}/store-{n}", [*SHOW_STORE, name]).out):
-                inodes |= stored_sockets(bound(f"{app}/fdstore-{n}", [*FDSTORE, name]).out)
-        return frozenset(inodes)
+            out[kinds[name]] = (frozenset(stored_sockets(bound(f"{app}/fdstore-{n}", [*FDSTORE, name]).out))
+                                if store_max(bound(f"{app}/store-{n}", [*SHOW_STORE, name]).out) else frozenset())
+        return out
 
     @data.memo
     def cgroups(app: str) -> dict[str, frozenset[int]]:
@@ -464,7 +546,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     @data.memo
     def socket_problems(app: str, kind: str) -> dict[str, list[str]]:
         unix, inet = listings()
-        trees = tuple(t.format(xid=xid(app)) + "/" for t in SOCKET_DIRS)
+        # R6-R5: the filter's XenStore socket tree is never the renderer's to reach
+        trees = tuple(t.format(xid=xid(app)) + "/" for t in SOCKET_DIRS if kind != "renderer" or t != OWN_TREE["filter"])
         own = (OWN_TREE[kind].format(xid=xid(app)) + "/",) if kind in OWN_TREE else ()
         return socket_findings(fd_links(services(app)[kind][1].out), unix, inet, trees, own)
 
@@ -478,7 +561,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         """sandbox-sockets-pair: socket_findings' unjudgeable descriptors and pair_findings' problems; the renderer's
         socketpairs with its frontend, and their role where a log names it, go in the detail alone"""
         descriptors = {k: socket_fds(services(app)[k][1].out) for k, _ in SERVICES}
-        bad, channels = pair_findings(fd_links(rec.out), listings()[0], kind, cgroups(app), descriptors, stored(app))
+        trees = {OWN_TREE[k].format(xid=xid(app)) + "/": k for k in OWN_TREE}
+        bad, channels = pair_findings(fd_links(rec.out), listings()[0], kind, cgroups(app), descriptors, stored(app), trees)
         bad = socket_problems(app, kind)["sandbox-sockets-pair"] + bad
         return not bad, (f"{who}: {'; '.join(bad) or 'none'}"
                          + (f"; socketpairs with its frontend: {', '.join(channels)}; {role(app)}" if channels else ""))
@@ -512,10 +596,9 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
 
     def probe_run(obs: str) -> tuple[Cmd, list[dict]]:
         """sibling-probe or root-baseline bound (F4, qa round 5): lend-probe run in dom0 with exit 0, sibling-probe in a
-        transient unit (systemd-run), root-baseline the very probe that sibling-probe ran, without one; and both
-        printed their ACCESS lines"""
-        sibling = bound("sibling-probe", lambda argv: argv[:4] == ["systemd-run", "--wait", "--pipe", "--quiet"]
-                        and argv[-1].rsplit("/", 1)[-1] == PROBE)
+        transient unit (systemd-run; R6-R24: collect's command line, run_properties), root-baseline the very probe that
+        sibling-probe ran, without one; and both printed their ACCESS lines"""
+        sibling = bound("sibling-probe", lambda argv: run_properties(argv) is not None)
         run = sibling if obs == "sibling-probe" else bound(obs, sibling.argv[-1:])
         lines = {name: probe(data, name, "ACCESS") for name in ("sibling-probe", obs)}
         silent = sorted(name for name, found in lines.items() if not found)
@@ -523,23 +606,67 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             raise Unbound(f"{', '.join(silent)}: printed no ACCESS line")
         return run, lines[obs]
 
+    @data.memo
+    def dri() -> tuple[dict[str, str], dict[str, str]]:
+        """R6-B9: dom0's DRM nodes and links, dri-nodes (bound), which lists expect.json's render node and a card node"""
+        nodes, links = dri_nodes(bound("dri-nodes", DRI_LIST).out)
+        if (not RENDER_NODE.fullmatch(expect["render_node"]) or expect["render_node"] not in nodes
+                or not any(re.fullmatch(r"/dev/dri/card\d+", path) for path in nodes)):
+            raise Unbound(f"dri-nodes lists {sorted(nodes)}: not dom0's render node {expect['render_node']} (R6-R4: "
+                          f"/dev/dri/renderD<n>) and a card node")
+        return nodes, links
+
     def access(obs: str, want: str) -> Outcome:
         """sibling-denied and root-baseline-allowed (F4, qa round 5): the probe ran (probe_run) and read `want` for every
-        path S11 names, REQUIRED_PATHS and the first qube's renderer socket, and for every path expect.json adds (D1)"""
+        path S11 names, REQUIRED_PATHS and the first qube's renderer socket, for every card and render node dom0 has but
+        the render node (R6-B9: dri-nodes), and for every path expect.json adds (D1)"""
         lines, listed = probe_run(obs)[1], expect["sensitive_paths"]
         if not isinstance(listed, list) or not all(isinstance(p, str) for p in listed):
             raise Unparseable(f"expect.json sensitive_paths {listed!r} is not a list of paths")
-        paths = list(dict.fromkeys([*REQUIRED_PATHS, SERVER_SOCKET.format(xid=xid(apps[0])), *listed]))
+        drm = other_dri(dri()[0], expect["render_node"])
+        paths = list(dict.fromkeys([*REQUIRED_PATHS, SERVER_SOCKET.format(xid=xid(apps[0])), *drm, *listed]))
         seen = {r.get("path"): r.get("result") for r in lines}
         wrong = [p for p in paths if seen.get(p) != want]
-        return not wrong, f"{obs}: {len(paths)} paths, {len(REQUIRED_PATHS) + 1} of them named by S11; not {want}: {wrong}"
+        return not wrong, (f"{obs}: {len(paths)} paths, {len(REQUIRED_PATHS) + 1} of them named by S11 and {len(drm)} other DRM "
+                           f"nodes of dom0; not {want}: {wrong}")
+
+    def device_policy() -> Outcome:
+        """renderer-device-policy (R6-B9, R6-R4): a renderer may open its own render node alone. Each qube's renderer
+        unit, `<app>/devices` (bound), has DevicePolicy closed or strict, and each DeviceAllow entry grants expect.json's
+        render node (named, through a link that dri-nodes shows pointing to it, or by its major:minor) or is one of
+        RENDERER_DEVICES: no device class (char-drm, char-*) and no other path"""
+        nodes, links = dri()
+        render = expect["render_node"]
+
+        def node(spec: str) -> str | None:
+            if spec in links:
+                return links[spec]
+            if spec.startswith("/dev/char/"):
+                return next((path for path, number in nodes.items() if number == spec.removeprefix("/dev/char/")), None)
+            return spec if spec.startswith("/dev/dri/") else None
+
+        def granted(grant: str) -> bool:
+            spec, _, mode = grant.partition(" ")
+            return grant in RENDERER_DEVICES or (node(spec) == render and re.fullmatch(r"[rwm]+", mode) is not None)
+        results = []
+        for app in apps:
+            unit = renderer(app)
+            shown = assignments([l for l in bound(f"{app}/devices", [*SHOW_DEVICES, unit]).out.splitlines() if l.strip()])
+            grants = sorted(" ".join(g.split()) for g in shown.get("DeviceAllow", set()))
+            beyond = [g for g in grants if not granted(g)]
+            closed = shown.get("DevicePolicy") in ({"closed"}, {"strict"})
+            results.append((shown.get("Id") == {unit} and closed and not beyond,
+                            f"{unit}: DevicePolicy {sorted(shown.get('DevicePolicy', []))}, DeviceAllow {grants}, beyond "
+                            f"the render node {render} and RENDERER_DEVICES: {beyond}"))
+        return all_ok(results)
 
     def survivor() -> Outcome:
         """other-keeps-rendering (F5, qa round 5): after the first qube's renderer was killed, the client run in the
         second qube presented its frame, its first PRESENTED after the kill (fix 3 of update r6's live run: a frame
         shown before the kill says nothing of the second renderer without the first), and the second qube's own
         renderer accepted its submissions: the unit desktop.server_of finds for the second qube, which is not the unit
-        killed, its journal read for its invocation alone (_SYSTEMD_INVOCATION_ID)"""
+        killed, its journal read for its invocation alone (_SYSTEMD_INVOCATION_ID). R6-B10: the PRESENTED line is of the
+        client's own nonce, and capture-1, tree-1 and xprop-1 were taken after it, before the ACK that ended the frame"""
         second, prefix = apps[-1], "after-kill/"
         target = renderer(apps[0])
         killed = bound("kill", ["systemctl", "kill", "--signal=SIGKILL", target])
@@ -547,15 +674,21 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         if cmd.where != f"vm:{second}" or cmd.argv[:3] != ["qvm-run", "-p", second] or cmd.rc != 0:
             raise Unbound(f"{prefix}client: `{' '.join(cmd.argv[:3])}` on {cmd.where} exit {cmd.rc}, not the client run "
                           f"in {second} with exit 0")
-        shown = [ns for kind, ns, _ in desktop.presents_and_acks(events) if kind == "PRESENTED"]
-        if not shown or shown[0] < killed.t1:
-            return False, (f"the client's first PRESENTED at {shown[0]} came before the kill ended at {killed.t1}"
-                           if shown else "the client printed no PRESENTED line")
-        nonce = desktop.client_nonces(cmd)[0]
+        desktop.client_output(prefix, cmd, events)   # R6-R8: bound to its session as S04's client is (R6-A6)
+        nonce, seq = desktop.client_nonces(cmd)[0], desktop.presents_and_acks(events)
+        shown = next((ns for kind, ns, n in seq if kind == "PRESENTED" and n == nonce), None)
+        ack = next((ns for kind, ns, _ in seq if kind == "ACK" and shown is not None and ns > shown), None)
+        if shown is None or ack is None:
+            return False, f"the client did not present and acknowledge its nonce {nonce}"
+        if shown < killed.t1:
+            return False, f"the client's PRESENTED of its nonce at {shown} came before the kill ended at {killed.t1}"
         label = bound(f"{prefix}label", ["qvm-prefs", second, "label"]).out.strip()
         for obs, argv in (("capture-1", ["xwd", "-root", "-silent"]), ("tree-1", ["xwininfo", "-root", "-tree"]),
                           ("xprop-1", lambda argv: argv[:2] == ["xprop", "-id"] and len(argv) == 3)):
-            bound(prefix + obs, argv)
+            c = bound(prefix + obs, argv)
+            if not shown <= c.t0 <= c.t1 <= ack:
+                return False, (f"{prefix}{obs} [{c.t0}, {c.t1}] was not taken while the client's frame was on screen: from "
+                               f"its PRESENTED at {shown}, after the kill, to the ACK at {ack}")
         frame = desktop.frame(data, prefix, 1, second, label, desktop.window_id(events), nonce)
         server = desktop.server_of(data, prefix, second)
         bound(f"{prefix}server-xid", ["xl", "domid", second])
@@ -565,7 +698,13 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                  f"the server unit {unit.get('Id')} of {second} (UUID {uuid!r}) is not the killed {target}")
         scope = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID')}"
         log = bound(f"{prefix}server-log", ["journalctl", "-o", "short-monotonic", scope])
-        later = [t for t in desktop.accepted_submissions(log.out) if t >= killed.t1]
+        # R6-R8: the second qube's server records, its journal too, were read after its client ended, and the
+        # submissions counted came after the kill and after the client started
+        early = [name for name in ("server-xid", "server-uuid", "server-unit", "server-log")
+                 if data.clock(f"{prefix}{name}")[0] < cmd.t1]
+        if early:
+            raise Unbound(f"{prefix}: {', '.join(early)} read before the client ended at {cmd.t1}")
+        later = [t for t in desktop.accepted_submissions(log.out) if t >= max(killed.t1, cmd.t0)]
         return all_ok([server, alive, frame.identity, frame.pixels,
                        (bool(later), f"{len(later)} accepted submissions after the kill")])
 
@@ -653,30 +792,41 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     def clean() -> Outcome:
         """clean-after-stop (round 4; update r6 ruling 2): once both qubes stopped, no socket or socket tree is left; no
         unit is left but stopped, and the renderer the test killed alone may be left failed: killed by that SIGKILL, and
-        nothing of it left (killed_end); every other unit ended with Result=success"""
+        nothing of it left (killed_end); every other unit ended with Result=success. R6-B10: final-units and
+        final-sockets are S11's dom0 commands for the six units and four socket trees, taken after both qubes' stop-<app>
+        (`qvm-shutdown --wait <app>`, exit 0) ended. R6-R8: both stops began after the cross-qube probe ended, and
+        final-results, final-killed and final-killed-procs were taken after both stops ended too"""
+        stops = [bound(f"stop-{app}", ["qvm-shutdown", "--wait", app]) for app in apps]
+        stopped = max(stop.t1 for stop in stops)
         units, sockets = data.cmd("final-units"), data.cmd("final-sockets")
         names = [name for app in apps for name in unit_names(app)]
         dirs = [template.format(xid=xid(app)) for app in apps for template in SOCKET_DIRS]
-        asked = set(names) <= set(units.argv) and set(dirs) <= set(sockets.argv)
+        asked = (units.argv[:len(LIST_UNITS)] == list(LIST_UNITS) and sorted(units.argv[len(LIST_UNITS):]) == sorted(names)
+                 and [*sockets.argv[:1], *sockets.argv[-2:]] == ["find", "-type", "s"] and sorted(sockets.argv[1:-2]) == sorted(dirs))
+        after = units.where == sockets.where == "dom0" and min(units.t0, sockets.t0) >= stopped
+        crossed = min(stop.t0 for stop in stops) >= data.clock("cross-qube")[1]   # R6-R8
         errs = [l for l in sockets.err.splitlines() if l.strip()]
         ran = units.rc == 0 and sockets.rc in (0, 1) and all(l in find_missing(dirs) for l in errs)
         if not ran:
             return False, f"final-units exit {units.rc}, final-sockets exit {sockets.rc}: {errs[:3]}"
         killed, found = renderer(apps[0]), [l for l in sockets.out.splitlines() if l.strip()]
 
-        def stopped(line: str) -> bool:
+        def at_rest(line: str) -> bool:
             cols = line.split()
             return len(cols) > 2 and cols[0] in names and cols[2] in (("failed", "inactive") if cols[0] == killed else ("inactive",))
-        left = [l for l in units.out.splitlines() if l.strip() and not stopped(l)]
+        left = [l for l in units.out.splitlines() if l.strip() and not at_rest(l)]
         try:
             ended, problems = end_states(names), killed_end(killed, errs)
+            late = [obs for obs in ("final-results", "final-killed", "final-killed-procs") if data.cmd(obs).t0 < stopped]
         except Missing as exc:
             return False, f"left after stopping both: {left}; how the units ended is not recorded: no {exc.rel}"
         others = [f"{name} ActiveState={s.get('ActiveState')} Result={s.get('Result')}" for name, s in ended.items()
                   if name != killed and (s.get("ActiveState"), s.get("Result")) != ("inactive", "success")]
-        return asked and not found and not left and not others and not problems, (
+        return asked and after and not found and not left and not others and not problems and crossed and not late, (
             f"left after stopping both: {left}; sockets left: {found}; not ended with Result=success: {others}; {killed}: "
-            f"{'; '.join(problems) or 'killed by the test, nothing of it left'}; queried every service and socket tree: {asked}")
+            f"{'; '.join(problems) or 'killed by the test, nothing of it left'}; queried every service and socket tree: {asked}; "
+            f"in dom0 after both qubes stopped: {after}; stops after the cross-qube probe: {crossed}; taken before both "
+            f"stops ended: {late}")
 
     rep.check("services-per-app", lambda: all_ok([three(app) for app in apps]))
     rep.check("sandbox-uid", lambda: per_service(uid))
@@ -688,6 +838,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     for check in SOCKET_CHECKS:
         rep.check(check, pairs if check == "sandbox-sockets-pair" else lambda check=check: per_service(socket_check(check)))
     rep.check("render-node-amd", amd)
+    rep.check("renderer-device-policy", device_policy)
     rep.check("sibling-properties", sibling_properties)
     rep.check("sibling-denied", lambda: access("sibling-probe", "error"))
     rep.check("root-baseline-allowed", lambda: access("root-baseline", "ok"))

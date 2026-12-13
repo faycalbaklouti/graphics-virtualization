@@ -137,10 +137,16 @@ The generator refuses a file whose sha256 differs from `d_common.DATA_SHA256`:
 
 ## Byte reproducibility
 
-Regenerate into an empty directory (`fixtures/gen/generate OUT_DIR`) and compare with `diff -r`. The
-Debian 13 test image (`tests/Containerfile.debian13`, Python 3.13) writes the committed bytes, and so
-does Python 3.11 or 3.12 with the classic zlib since `gzipped.compress` (checked with the <second build host> build
-host's Python 3.12.3 and zlib 1.3).
+Regenerate into an empty directory (`fixtures/gen/generate OUT_DIR`) and compare with `diff -r`.
+Byte-identical regeneration is checked in the Debian 13 test image (`tests/Containerfile.debian13`, Python
+3.13.5, zlib 1.3.1) only: it writes the committed bytes. Any other Python may differ.
+
+On Ubuntu 24.04's Python 3.12.3 with zlib 1.3, a regeneration into an empty directory at branch `s08py`
+(lending `e760e57` plus the S08 peer cells) differed from the image's in 6 of 111335 files, each in one
+byte, the OS byte of the gzip header (3 instead of 255): `private/calibration/capture-1.stdout.gz` of the
+S04 negatives `S04-calibration-desktop-label-colour`, `S04-r43-frame-client-colour`, `S04-r43-frame-grey`,
+`S04-r43-frame-outer-desktop`, `S04-r43-frame-red` and `S04-r43-frame-removed`. `d_s04.recolour_xwd`
+writes them with `gzip.compress(data, mtime=0)`, not `gzipped.compress`.
 
 Before `gzipped.compress`, that host's run at lending `02d6850` differed in 560 files: 486 `.gz`
 files and 74 logs that carry base64 gzip. Each differed in one byte, the OS byte of the gzip header

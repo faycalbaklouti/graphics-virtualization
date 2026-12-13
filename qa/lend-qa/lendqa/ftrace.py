@@ -23,6 +23,7 @@ LINUX_EVENTS = {
 }
 START, END, REVOKE = "privcmd_lend_invalidate_start", "privcmd_lend_invalidate_end", "privcmd_lend_revoke"
 RESOLVE = "privcmd_lend_resolve"
+FAULT = "privcmd_lend_fault"
 MMU_NOTIFY_UNMAP, MMU_NOTIFY_RELEASE = 0, 5   # include/linux/mmu_notifier.h, enum mmu_notifier_event
 SALTED_FIELDS = frozenset({"gfn", "first_gfn", "frame"})
 CROSS_CPU_CLOCKS = frozenset({"global", "mono", "mono_raw", "boot"})
@@ -100,6 +101,18 @@ def events(text: str) -> list[TraceEvent]:
     return out
 
 
+def probe_events(text: str, names: frozenset[str]) -> list[TraceEvent]:
+    """Events of the named kprobe events (R6-B3, qa round 6): `<name>: (<symbol>+<off>/<size>) <field>=<value> ...`; a
+    field the probe could not read is the text `(fault)`"""
+    out = []
+    for n, m, ns in _lines(text):
+        em = EVENT.match(m["rest"])
+        if em and em["name"] in names:
+            out.append(TraceEvent(n, m["task"].strip(), int(m["pid"]), int(m["cpu"]), ns, em["name"],
+                                  {k: _value(v) for k, v in PAIR.findall(em["body"])}))
+    return out
+
+
 def window_doms(evs: list[TraceEvent]) -> dict[int, int]:
     """Kernel window id -> borrower domid, from the privcmd_lend_window ... open events."""
     return {e.fields["window"]: e.fields["dom"] for e in evs
@@ -160,7 +173,9 @@ def resident_at_start(evs: list[TraceEvent]) -> dict[int, set[int]]:
 
 
 def callbacks(evs: list[TraceEvent]) -> tuple[list[Callback], list[str]]:
-    """Pair each invalidate_start with the same pid's next invalidate_end; the revokes in between belong to it.
+    """Pair each invalidate_start with the same pid's next invalidate_end of the same window and slot generation; the
+    revokes in between belong to it. R6-B5 (qa round 6): an invalidate_end of another window or generation leaves the
+    callback open, and a revoke in it of another window, or outside its GFN range, is a problem.
 
     Outside a callback a revoke is an install-path upgrade (upgrade_revokes) or a slot kill: lend_slot_kill() revokes
     a slot for a slot DELETE, which privcmd takes only from the lender's mm, and at the lending fd's last close, both
@@ -178,13 +193,23 @@ def callbacks(evs: list[TraceEvent]) -> tuple[list[Callback], list[str]]:
         elif e.name == REVOKE:
             if cb:
                 cb.revokes.append(e)
+                s, r = cb.start.fields, e.fields
+                inside = r["window"] == s["window"] and \
+                    s["first_gfn"] <= r["first_gfn"] <= r["first_gfn"] + r["nr"] <= s["first_gfn"] + s["nr"]
+                if not inside:
+                    problems.append(f"line {e.line}: revoke of window {r['window']} outside the window and GFN range of "
+                                    f"the callback of line {cb.start.line}")
             elif e.line not in upgrades and lenders.get(e.fields["window"]) != e.pid:
                 problems.append(f"line {e.line}: revoke of epoch {e.fields['epoch']} outside a callback of pid {e.pid}, "
                                 "neither an install-path upgrade nor a slot kill by the window's lender")
         elif e.name == END:
-            if cb:
+            if cb and (e.fields["window"], e.fields["gen"]) == (cb.start.fields["window"], cb.start.fields["gen"]):
                 cb.end = e
                 done.append(open_by_pid.pop(e.pid))
+            elif cb:
+                problems.append(f"line {e.line}: invalidate_end of window {e.fields['window']} generation {e.fields['gen']} "
+                                f"inside the callback of line {cb.start.line}, of window {cb.start.fields['window']} "
+                                f"generation {cb.start.fields['gen']}")
             else:
                 problems.append(f"line {e.line}: invalidate_end without invalidate_start on pid {e.pid}")
     for cb in open_by_pid.values():

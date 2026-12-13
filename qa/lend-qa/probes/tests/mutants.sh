@@ -38,6 +38,12 @@ mutate slot-del-op probe_lend.c ".op = PRIVCMD_LEND_SLOT_DELETE" ".op = PRIVCMD_
 mutate pattern-shift common.c "<< 16 | w" "<< 15 | w" pattern-word
 mutate e820-type guest_window.c 'strcmp(type, "Reserved") == 0 && ' "" e820-system-ram-is-not-window
 mutate threads-zero lend-guest.c "|| c == 0 " "" usage-threads-zero
+mutate run-sliced-base-zero guest_run.c "uint64_t base = c->sliced ? t->id * span : 0;" "uint64_t base = 0;" \
+    run-sliced-gives-each-thread-its-own-slice
+mutate run-unsliced-prints-first-only guest_run.c "if (!c->sliced || seq == 0 || gen < 0 || stale) {" \
+    "if (seq == 0 || gen < 0 || stale) {" run-unsliced-every-thread-reads-every-page
+mutate run-sliced-remainder-unchecked lend-guest.c "if (sliced && b % c != 0)" "if (0)" \
+    usage-run-sliced-pages-not-a-multiple-of-threads
 mutate readback-no-pages probe_mem.c "pages = b->pages;" "pages = b->pages * 0;" truncate-readback
 mutate gpu-use-ctx-free probe_gpu.c ".op = AMDGPU_CTX_OP_FREE_CTX" ".op = AMDGPU_CTX_OP_ALLOC_CTX" gpu-use-sequence
 mutate gpu-nop-count probe_gpu.c "LQ_PKT3_NOP(dwords - 2)" "LQ_PKT3_NOP(dwords - 1)" gfx-nop-ib
@@ -63,5 +69,37 @@ mutate s10-create-back s10-domctl.c "#define S10_DOMCTL_CREATE 0" "#define S10_D
     s10-domctl-set-target-symbols-only
 mutate read-zeros-as-ones lend-guest.c "all_ones &= words[k] == UINT64_MAX;" "all_ones &= words[k] == 0;" \
     read-classifies-pages
+mutate peer-form-unreachable lend-guest.c 'if (argc == 5 && strcmp(argv[4], "window") && strcmp(argv[4], "ram") && peer_op(argv[2]) >= 0)' \
+    'if (0)' usage-peer-gfn-32
+mutate peer-gfn-64-grant lend-guest.c 'strcmp(peer_ops[op], "foreign-map") ? UINT32_MAX : LQ_MAX_GFN' 'LQ_MAX_GFN' \
+    usage-peer-gfn-32
+mutate peer-privcmd-unchecked guest_hcall.c 'setup_failed(h, "privcmd", (int)-rc);' '(void)rc;' peer-privcmd-restricted
+mutate peer-target-unchecked guest_hcall.c 'setup_failed(h, "target", (int)-rc);' '(void)rc;' peer-no-target
+mutate peer-entry-domid guest_hcall.c 'e->domid = self;' 'e->domid = (uint16_t)dom; (void)self;' peer-grant-map-window
+mutate peer-entry-writable guest_hcall.c 'uint16_t flags = LQ_GTF_permit_access | LQ_GTF_readonly;' \
+    'uint16_t flags = LQ_GTF_permit_access;' peer-grant-map-window
+mutate peer-entry-kept guest_hcall.c '__atomic_compare_exchange_n(&e->flags, &flags, 0, false,' \
+    '__atomic_compare_exchange_n(&e->flags, &flags, flags, false,' peer-grant-map-window
+mutate peer-busy-ignored guest_hcall.c 'if (__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE)) {' 'if (0) {' peer-grant-ref-busy
+mutate peer-unmap-skipped guest_hcall.c 'if (p->h.rc == 0 && m.status == LQ_GNTST_okay) {' 'if (0) {' \
+    peer-grant-map-ram-unmapped
+mutate peer-hole-unfilled guest_hcall.c 'long rc = reserve(fd, LQ_XENMEM_populate_physmap, own, 0);' 'long rc = 1;' \
+    peer-grant-map-window
+mutate peer-copy-raw-frame guest_hcall.c '.flags = LQ_GNTCOPY_source_gref };' '.flags = 0 };' peer-grant-copy
+mutate peer-status-folded guest_hcall.c 'fprintf(out, " status=%d", p.status);' 'fprintf(out, " status=0");' \
+    peer-grant-map-window
+mutate peer-frame-err-dropped guest_hcall.c 'fprintf(out, " rc=%ld frame_err=%d", p.h.rc, p.frame_err);' \
+    'fprintf(out, " rc=%ld frame_err=%d", p.h.rc, 0);' peer-foreign-map-window
+mutate peer-setup-exit-0 guest_hcall.c 'return p.h.setup || p.cleanup ? 1 : 0;' 'return p.cleanup ? 1 : 0;' peer-no-target
+mutate peer-cleanup-exit-0 guest_hcall.c 'return p.h.setup || p.cleanup ? 1 : 0;' 'return p.h.setup ? 1 : 0;' \
+    peer-populate-undone
+mutate peer-hole-left-after-busy-entry guest_hcall.c 'if (map && !(p.cleanup && strcmp(p.cleanup, "unmap") == 0)) {' \
+    'if (map && !p.cleanup) {' peer-hole-refilled-after-busy-entry
+mutate hcall-ram-2m-thp guest_hcall.c 'int huge = order ? MAP_HUGETLB | MAP_HUGE_2MB : 0;' 'int huge = 0;' hcall-ram-2m-hugetlb
+mutate hcall-ram-4k-hugetlb guest_hcall.c 'int huge = order ? MAP_HUGETLB | MAP_HUGE_2MB : 0;' \
+    'int huge = MAP_HUGETLB | MAP_HUGE_2MB;' hcall-ram-4k-not-hugetlb
+mutate hcall-ram-2m-setup-mmap guest_hcall.c 'setup_failed(h, order ? "hugepage" : "mmap", errno);' \
+    'setup_failed(h, "mmap", errno);' hcall-ram-2m-no-hugepage
+mutate check-bad-word-of-word-0 lend-guest.c 'first_bad_word = word;' 'first_bad_word = page[0];' check-first-bad-word
 echo "$([ $bad -eq 0 ] && echo PROBE MUTANTS PASS || echo PROBE MUTANTS FAIL)"
 exit $bad

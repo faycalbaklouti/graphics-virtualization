@@ -9,6 +9,7 @@ runs on a Debian 13 host (`systemctl show -p` property order, `systemctl list-un
 the source of the printing program where named.
 """
 import re
+import time
 
 from d_common import GUEST_KERNEL, S
 
@@ -37,6 +38,13 @@ def journal_short_monotonic(entries: list[tuple[int, str, int, str]], host: str 
     """journalctl -o short-monotonic: entries are (CLOCK_MONOTONIC ns, identifier, pid, message)"""
     return "".join(f"[{t // S:5d}.{t % S // 1000:06d}] {host} {ident}[{pid}]: {msg}\n"
                    for t, ident, pid, msg in entries)
+
+
+def journal_short_iso_precise(entries: list[tuple[int, str, int, str]], host: str = "dom0") -> str:
+    """journalctl -o short-iso-precise on a dom0 in UTC (systemd 255 and later put a colon in the offset): entries are
+    (CLOCK_REALTIME ns, identifier, pid, message); no entry prints `-- No entries --`"""
+    return "".join(f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(t // S))}.{t % S // 1000:06d}+00:00 {host} "
+                   f"{ident}[{pid}]: {msg}\n" for t, ident, pid, msg in entries) or "-- No entries --\n"
 
 
 def xenstore_ls(entries: list[tuple[str, str]]) -> str:

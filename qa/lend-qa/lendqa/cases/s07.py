@@ -6,8 +6,8 @@ import re
 from pathlib import Path
 
 from .. import ftrace, order, xentrace
-from ..common import (BORROWER_ABLATION_EXEMPT, bound_borrower_checks, guest_args, lower_generation_reads, probe,
-                      probe_only_check)
+from ..common import (BORROWER_ABLATION_EXEMPT, bound_borrower_checks, follows, guest_args, lower_generation_reads,
+                      probe, probe_only_check, trace_coverage)
 from ..common import linux as linux_trace, xen as xen_trace
 from ..probelines import first, parse
 from ..raw import CaseData, Cmd, Event, Unbound
@@ -25,9 +25,10 @@ TSC_ARGV = {"tsc-cpu-flags": ["grep", "-m1", "^flags", "/proc/cpuinfo"], "tsc-xe
             "tsc-xen-dmesg": ["xl", "dmesg"]}
 #: D3 exemptions: the borrower checks' scan of every record (common.py), and the trace clock files, which name no object
 ABLATION_EXEMPT = {**BORROWER_ABLATION_EXEMPT,
-                   ("linux-trace-clock", "*/linux-trace-clock.txt", "other"):
-                       "each part's linux-trace-clock.txt is tracefs' trace_clock, a host-wide setting that collect writes "
-                       "before every part: another part's copy holds the same bytes, so no check can tell them apart"}
+                   **{(check, "*/linux-trace-clock.txt", "other"):
+                      "each part's linux-trace-clock.txt is tracefs' trace_clock, a host-wide setting that collect writes "
+                      "before every part: another part's copy holds the same bytes, so no check can tell them apart"
+                      for check in ("linux-trace-clock", "callback-deadline")}}
 
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
@@ -82,15 +83,16 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
 
     @data.memo
     def xens() -> dict[str, xentrace.Trace]:
-        """Every part's Xen trace bound to its part (D2): each opened its part's window (order.opened_lease), and they
-        follow one another in Xen time in collection order"""
+        """Every part's Xen trace bound to its part (D2): each opened its part's window (order.opened_lease), and each
+        follows the one before it in collection order where Xen orders them (R6-R92, qa round 6: follows), on each CPU
+        both used, by its TSC, never one CPU's TSC against another's"""
         ses, out = sessions(), {}
         for p in PARTS:
             op, where = ses[p][2], f"{p}/xen-trace.bin"
             out[p] = xen_trace(data, where)
             order.opened_lease(out[p], where, op["dom"], op["first_gfn"], op["nr"])
         for a, b in zip(PARTS, PARTS[1:]):
-            order.ends_before(out[a], out[b], f"{a}/xen-trace.bin and {b}/xen-trace.bin")
+            follows(out[a], out[b], f"{a}/xen-trace.bin and {b}/xen-trace.bin")
         return out
 
     @data.memo
@@ -125,11 +127,57 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return [cb for cb in callbacks(part)[0] if cb.start.fields["blockable"] == 1]
 
     @data.memo
+    def rounds_of(part: str) -> list[ftrace.Callback]:
+        """R6-R54 (qa round 6): the part's rounds: its blockable callbacks that cover the part's whole hot range, the
+        first --hot-pages pages of its one slot (slot_gfns), as the probe's punch of that range does. shmem's per-folio
+        truncation inside each punch then invalidates single pages, from the probe itself (MMU_NOTIFY_CLEAR): those, and
+        any other callback of the slot, are reported, not counted"""
+        gfns = slot_gfns(part)
+        return [cb for cb in blockable(part) if cb.start.fields["first_gfn"] <= gfns.start
+                and gfns.start + hot <= cb.start.fields["first_gfn"] + cb.start.fields["nr"]]
+
+    @data.memo
     def lent_at_start(part: str) -> dict[int, set[int]]:
         return ftrace.resident_at_start(linux(part))
 
     def span(cb: ftrace.Callback) -> set[int]:
         return set(range(cb.start.fields["first_gfn"], cb.start.fields["first_gfn"] + cb.start.fields["nr"]))
+
+    @data.memo
+    def slot_gfns(part: str) -> range:
+        """R6-B5 (qa round 6): the GFNs of the part's one lent slot, from its probe's one successful SLOT op=add"""
+        adds = [r for r in sessions()[part][1] if r.get("_key") == "SLOT" and r.get("op") == "add" and r.get("result") == "ok"]
+        if len(adds) != 1:
+            raise Unbound(f"{part}/probe: {len(adds)} successful SLOT op=add lines, not the part's one slot")
+        return range(adds[0]["gfn"], adds[0]["gfn"] + adds[0]["nr"])
+
+    @data.memo
+    def slot(part: str) -> tuple[range, int]:
+        """R6-B5 (qa round 6): the part's one lent slot: its GFNs (slot_gfns), and the one slot generation of the part's
+        callbacks, each within those GFNs"""
+        gfns = slot_gfns(part)
+        cbs = callbacks(part)[0]
+        gens = {cb.start.fields["gen"] for cb in cbs}
+        outside = [cb.start.line for cb in cbs if not gfns.start <= cb.start.fields["first_gfn"]
+                   <= cb.start.fields["first_gfn"] + cb.start.fields["nr"] <= gfns.stop]
+        if len(gens) != 1 or outside:
+            raise Unbound(f"{part}: callbacks of slot generations {sorted(gens)}, {len(outside)} of them outside the "
+                          f"slot's {len(gfns)} GFNs (lines {outside[:3]})")
+        return gfns, gens.pop()
+
+    @data.memo
+    def sweep_guest() -> tuple[Cmd, dict | None]:
+        """R6-B6 (qa round 6): sweep/guest bound (D2): `lend-guest check 0 <pages> 1` in the borrower, exit 0, while the
+        sweep part's probe ran and before its `sweep` command; with its CHECK record"""
+        p, qube = sessions()["sweep"][0], borrower()[0]
+        c = data.cmd("sweep/guest")
+        args = guest_args(c, qube) or []
+        sent = [ev.ns for ev in probe_events("sweep") if ev.stream == "in" and ev.text.split()[:1] == ["sweep"]]
+        if len(args) != 4 or args[:2] != ["check", "0"] or not args[2].isdigit() or args[3] != "1" or c.rc != 0 \
+                or not sent or not p.t0 <= c.t0 <= c.t1 <= sent[0]:
+            raise Unbound(f"sweep/guest: {c.argv} on {c.where} exit {c.rc}, not `lend-guest check 0 <pages> 1` in {qube} "
+                          "with exit 0 before the probe's sweep")
+        return c, first(parse(c.out, "CHECK"), _key="CHECK")
 
     @data.memo
     def tsc() -> tuple[bool | None, str]:
@@ -167,16 +215,26 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return not problems and not empty, "; ".join(problems[:5]) if problems else f"epochs per part {counts}"
 
     def round_revokes() -> Outcome:
-        """F7: every round revokes frames the guest had lent before it, so a round with no revoke fails."""
+        """F7: every round revokes frames the guest had lent before it, so a round with no revoke fails. R6-B5 (qa round
+        6): the rounds are of the part's one slot (slot), and refault's probe ran every round (ROUNDS done = --rounds,
+        result=ok). R6-R54 (qa round 6): a round is a callback over the part's whole hot range (rounds_of), and there
+        are exactly --rounds of them; the slot's other callbacks are reported, not counted."""
         results = []
         for p in ROUND_PARTS:
-            cbs = blockable(p)
+            slot(p)
+            cbs = rounds_of(p)
             unlent = [cb.start.line for cb in cbs if not lent_at_start(p).get(cb.start.line, set()) & span(cb)]
             empty = [cb.start.line for cb in cbs if not cb.revokes or any(r.fields["rc"] != 0 for r in cb.revokes)]
             good = len(cbs) - len(set(unlent) | set(empty))
-            results.append((not unlent and not empty and good >= rounds,
-                            f"{p}: {good} of {rounds} rounds revoked lent frames; rounds without a revoke (lines) "
-                            f"{empty[:3]}, with nothing lent before them {unlent[:3]}"))
+            results.append((len(cbs) == rounds and not unlent and not empty,
+                            f"{p}: {good} of {rounds} rounds revoked lent frames, of {len(cbs)} callbacks over the "
+                            f"whole hot range; rounds without a revoke (lines) {empty[:3]}, with nothing lent before "
+                            f"them {unlent[:3]}; {len(callbacks(p)[0]) - len(cbs)} other callbacks of the slot, not "
+                            "counted"))
+        ran = first(sessions()["refault"][1], _key="ROUNDS")
+        results.append((ran is not None and ran.get("done") == rounds and ran.get("result") == "ok",
+                        f"refault: ROUNDS done={None if ran is None else ran.get('done')} result="
+                        f"{None if ran is None else ran.get('result')}"))
         return all_ok(results)
 
     def guest_first() -> Outcome:
@@ -237,33 +295,52 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                                        else f"every round's epoch and every sweep epoch cleared, flushed and put: {judged}")
 
     def finished() -> Outcome:
+        """R6-R54 (qa round 6): --rounds rounds (rounds_of) returned true, and every other callback of the slot,
+        reported and not counted, ended with ret=true and only rc-0 revokes"""
         results = []
         for p in ROUND_PARTS:
-            done = [cb for cb in blockable(p) if cb.end is not None and cb.end.fields["ret"] == 1]
+            cbs = rounds_of(p)
+            done = [cb for cb in cbs if cb.end is not None and cb.end.fields["ret"] == 1]
+            counted = {id(cb) for cb in cbs}
+            others = [cb for cb in callbacks(p)[0] if id(cb) not in counted]
+            failed = [cb.start.line for cb in others if cb.end is None or cb.end.fields["ret"] != 1
+                      or any(r.fields["rc"] != 0 for r in cb.revokes)]
             open_ = [cb for cb in callbacks(p)[0] if cb.end is None]
-            results.append((len(done) >= rounds and not open_, f"{p}: {len(done)} of {rounds} callbacks returned true, {len(open_)} never ended"))
+            results.append((len(done) >= rounds and not failed and not open_,
+                            f"{p}: {len(done)} of {rounds} rounds returned true; {len(others)} other callbacks of the "
+                            f"slot, {len(failed)} of them without ret=true and rc-0 revokes (lines {failed[:3]}); "
+                            f"{len(open_)} never ended"))
         return all_ok(results)
 
     def deadline() -> Outcome:
+        """Every blockable callback of a round part returned within --deadline-ms: R6-R54 (qa round 6), the rounds and
+        the slot's other callbacks alike. R6-B5 (qa round 6): its duration is taken on the
+        part's trace clock, which must order events across CPUs, since a callback may end on another CPU. R6-R10: a
+        callback whose end the trace stamps before its start fails, as one without its end"""
         results = []
         for p in ROUND_PARTS:
-            times = [(cb.ns if cb.ns is not None else float("inf"), cb.start.line) for cb in blockable(p)]
+            clock = ftrace.selected_clock(data.text(f"{p}/linux-trace-clock.txt"))
+            # R6-R10 (qa round 6): a callback that ends before it starts has no duration either, like one that never ended
+            times = [(cb.ns if cb.ns is not None and cb.ns >= 0 else float("inf"), cb.start.line) for cb in blockable(p)]
             if not times:
                 results.append((False, f"{p}: no blockable callback"))
                 continue
             ns, line = max(times)
-            results.append((ns <= deadline_ns, f"{p}: longest blockable callback {ns / 1e6:.3f} ms (line {line}), "
-                                               f"deadline {deadline_ns / 1e6:.0f} ms"))
+            results.append((clock in ftrace.CROSS_CPU_CLOCKS and ns <= deadline_ns,
+                            f"{p}: longest blockable callback {ns / 1e6:.3f} ms (line {line}) on the {clock} trace "
+                            f"clock, deadline {deadline_ns / 1e6:.0f} ms"))
         return all_ok(results)
 
     def hot_pages() -> Outcome:
+        """R6-R54 (qa round 6): every round (rounds_of) covers --hot-pages frames, no wider, and no Xen epoch revokes
+        more than 256 frames"""
         wrong = [f"{p} line {cb.start.line}: {cb.start.fields['nr']} frames"
-                 for p in ROUND_PARTS for cb in blockable(p) if cb.start.fields["nr"] != hot]
+                 for p in ROUND_PARTS for cb in rounds_of(p) if cb.start.fields["nr"] != hot]
         big = [f"{p} {ep.label}: nr {ep.first('REVOKE_BEGIN').fields['nr']}" for p in PARTS for ep in epochs(p).values()
                if ep.first("REVOKE_BEGIN") is not None and ep.first("REVOKE_BEGIN").fields["nr"] > 256]
-        none = [p for p in ROUND_PARTS if not blockable(p)]     # W2 (qa round 4): no callback to judge is no pass
+        none = [p for p in ROUND_PARTS if not rounds_of(p)]     # W2 (qa round 4): no round to judge is no pass
         return not wrong and not big and not none, "; ".join((wrong + big)[:5]) or (
-            f"no blockable callback in {none}" if none else f"every callback covers {hot} pages, epochs <= 256 frames")
+            f"no round in {none}" if none else f"every round covers {hot} pages, epochs <= 256 frames")
 
     def vcpus() -> Outcome:
         results = []
@@ -291,20 +368,80 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
 
     def helper() -> Outcome:
         rec = first(sessions()["no-service"][1], _key="HELPER")
-        ok = rec is not None and rec.get("owner_stopped") == 1 and rec.get("done") == rounds
+        ok = rec is not None and rec.get("owner_stopped") == 1 and rec.get("done") == rounds and rec.get("result") == "ok"
         return ok, f"HELPER {rec}"
 
+    def cleared_spans() -> Outcome:
+        """R6-R71 (qa round 6): the sweep's lent slot was revoked whole, frame by frame. Each sweep epoch that cleared
+        (order.cleared) cleared its chunk to its end (LEAF_CLEAR last_gfn + 1 == REVOKE_BEGIN first_gfn + nr) and put
+        each of its frames (REF_PUT count == nr); no epoch that did not clear put a frame; and in GFN order the cleared
+        chunks [first_gfn, first_gfn + nr) tile the slot's GFNs, with no overlap and no gap, from its first GFN to its
+        end. A sum of the chunks' nr cannot tell a gap from an overlap, nor a chunk that cleared one leaf from one that
+        cleared all."""
+        gfns, _ = slot("sweep")
+        spans, short, partial, outside = [], [], [], 0
+        for ep in epochs("sweep").values():
+            begin, put = ep.first("REVOKE_BEGIN"), ep.first("REF_PUT")
+            if begin is None or not order.cleared(ep):
+                outside += sum(r.fields["count"] for r in ep.events if r.name == "REF_PUT")
+                continue
+            lo, nr = begin.fields["first_gfn"], begin.fields["nr"]
+            spans.append((lo, lo + nr))
+            if ep.first("LEAF_CLEAR").fields["last_gfn"] + 1 != lo + nr:
+                short.append(ep.label)
+            if put.fields["count"] != nr:
+                partial.append(ep.label)
+        spans.sort()
+        ends = [gfns.start] + [hi for _, hi in spans[:-1]]
+        overlap = [f"{lo:#x}" for (lo, _), end in zip(spans, ends) if lo < end]
+        gap = [f"{end:#x}" for (lo, _), end in zip(spans, ends) if lo > end]
+        gap += [] if spans and spans[-1][1] == gfns.stop else [f"{spans[-1][1] if spans else gfns.start:#x}"]
+        whole = not short
+        once = not partial
+        no_outside = outside == 0
+        no_overlap = not overlap
+        no_gap = bool(spans) and not gap
+        ok = whole and once and no_outside and no_overlap and no_gap
+        return ok, (f"{len(spans)} cleared chunks: not cleared to their end {short[:2]}, not every frame put "
+                    f"{partial[:2]}, {outside} frames put by epochs that did not clear, overlaps at {overlap[:2]}, gaps "
+                    f"at {gap[:2]}")
+
     def sweep() -> Outcome:
+        """The probe swept its 1 GiB mapping and the callbacks revoked it. R6-B6 (qa round 6): the 1 GiB within
+        SWEEP_LIMIT_NS is the whole sweep: the part's one slot lends SWEEP_PAGES (SLOT op=add), its callbacks cover
+        every GFN of it, each ended (a callback without its end has no duration, never 0), and from the first callback's
+        start to the last one's end takes at most SWEEP_LIMIT_NS; and the guest's check before the sweep (sweep/guest)
+        read its pages correctly. R6-R10 (qa round 6): only callbacks that returned true count toward that cover (a
+        non-blockable one that bailed out with ret=false revoked nothing), and none may end before it starts. R6-R29 (qa
+        round 6): nor may the probe's own SWEEP time, elapsed_ns. R6-R55 (qa round 6): and the slot was fully lent: that
+        check read every page of it, the sweep's REF_PUT records put as many frames as the slot has, and its chunks that
+        cleared cover the slot."""
         rec = first(sessions()["sweep"][1], _key="SWEEP")
-        longest = max((cb.ns or 0 for cb in callbacks("sweep")[0]), default=None)
+        gfns, _ = slot("sweep")
+        every = callbacks("sweep")[0]
+        succeeded = [cb for cb in every if cb.end is not None and cb.end.fields["ret"] == 1]
+        reach = gfns.start
+        for lo, n in sorted((cb.start.fields["first_gfn"], cb.start.fields["nr"]) for cb in succeeded):
+            reach = max(reach, lo + n) if lo <= reach else reach
+        ended = bool(every) and all(cb.ns is not None and cb.ns >= 0 for cb in every)
+        total = max(cb.end.ns for cb in every) - min(cb.start.ns for cb in every) if ended else None
         put = sum(r.fields["count"] for ep in epochs("sweep").values() for r in ep.events if r.name == "REF_PUT")
         cbs = blockable("sweep")
         revoked = bool(cbs) and all(cb.end is not None and cb.end.fields["ret"] == 1 and cb.revokes for cb in cbs)
+        guest, check = sweep_guest()
+        read = check is not None and check.get("bad") == 0 and check.get("pages") == int(guest_args(guest, borrower()[0])[2])
+        touched = check is not None and check.get("pages") == len(gfns)   # R6-R55: every page of the slot
+        tiled, tiling = cleared_spans()   # R6-R71 (qa round 6)
         ok = rec is not None and rec.get("pages") == SWEEP_PAGES and rec.get("result") == "ok" \
-            and rec.get("elapsed_ns", SWEEP_LIMIT_NS + 1) <= SWEEP_LIMIT_NS and longest is not None \
-            and longest <= SWEEP_LIMIT_NS and put > 0 and revoked
-        return ok, (f"SWEEP {rec}, longest sweep callback {longest} ns, {len(epochs('sweep'))} epochs dropping {put} "
-                    f"references, every sweep callback revoked and returned true: {revoked}")
+            and 0 <= rec.get("elapsed_ns", SWEEP_LIMIT_NS + 1) <= SWEEP_LIMIT_NS and len(gfns) == SWEEP_PAGES \
+            and reach >= gfns.stop and total is not None and total <= SWEEP_LIMIT_NS and revoked and read and touched \
+            and tiled
+        return ok, (f"SWEEP {rec}; slot of {len(gfns)} pages, callbacks that returned true covering "
+                    f"{min(reach, gfns.stop) - gfns.start} of them, {len(every)} callbacks "
+                    f"{'all ended' if ended else 'not all ended after their start'}, the whole sweep {total} "
+                    f"ns; {len(epochs('sweep'))} epochs dropping {put} references, {tiling}; every blockable sweep "
+                    f"callback revoked and returned true: {revoked}; sweep/guest "
+                    f"CHECK {check}")
 
     def control() -> Outcome:
         """The oracle rejects a copy of the refault trace with one epoch's FLUSH_DONE moved after its REF_PUT. Only epochs
@@ -318,6 +455,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                   for x in order.epoch_problems(ep)]
         return bool(caught), f"reordered control rejected: {caught[:1]}"
 
+    rep.check("trace-covers-operation", lambda: trace_coverage(data))   # R6-R53 (qa round 6)
     bound_borrower_checks(rep, data)
     probe_only_check(rep, data, [f"{p}/probe" for p in PARTS])
     rep.check("trace-nonempty", nonempty)

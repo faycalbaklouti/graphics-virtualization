@@ -32,9 +32,23 @@ struct privcmd_mmapbatch_v2 {
 	int *err;
 };
 
+/* XENMEM_acquire_resource through privcmd: map frames idx.. of resource type/id of domain dom at addr, a mapping of
+ * this privcmd file (upstream include/uapi/xen/privcmd.h) */
+struct privcmd_mmap_resource {
+	lq_domid_t dom;
+	__u32 type;
+	__u32 id;
+	__u32 idx;
+	__u64 num;
+	__u64 addr;
+};
+
 #define IOCTL_PRIVCMD_HYPERCALL _IOC(_IOC_NONE, 'P', 0, sizeof(struct privcmd_hypercall))
 #define IOCTL_PRIVCMD_MMAPBATCH_V2 _IOC(_IOC_NONE, 'P', 4, sizeof(struct privcmd_mmapbatch_v2))
 #define IOCTL_PRIVCMD_RESTRICT _IOC(_IOC_NONE, 'P', 6, sizeof(lq_domid_t))
+#define IOCTL_PRIVCMD_MMAP_RESOURCE _IOC(_IOC_NONE, 'P', 7, sizeof(struct privcmd_mmap_resource))
+_Static_assert(sizeof(struct privcmd_mmap_resource) == 32, "privcmd_mmap_resource is 32 bytes");
+_Static_assert(offsetof(struct privcmd_mmap_resource, num) == 16, "num at 16");
 
 struct privcmd_lend_open {
 	__u16 dom;

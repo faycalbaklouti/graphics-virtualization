@@ -16,17 +16,21 @@ from __future__ import annotations
 import dataclasses
 import json
 import random
+import re
 import shutil
+import tempfile
 from pathlib import Path
 
 import m_sim as sim
 import m_text as txt
 import m_tracefs as tf
 import m_xentrace as xt
-from casedir import CaseDir, make_negative
+from casedir import CaseDir, changed_files_except_negative_json, make_negative
 from m_sim import MS, PAGE, US
 
 CASE = "S05"
+#: R6-R53 (qa round 6): S05's live record (run live-final-amd2-20261211T0701Z) as collect wrote it, without verify's outputs
+LIVE = Path(__file__).resolve().parent / "m_data" / "live-amd2-S05"
 FLAGS = {"memfd": True, "move_pages": True, "pageout": True, "keep_slot": True}
 ARGV = ["lend-qa", "S05", "collect", "--memfd", "--move-pages", "--pageout", "--keep-slot"]
 SLOT, FIRST_GFN, WINDOW_NR, PAGES = 1, 0x140000, 262144, 64
@@ -217,9 +221,10 @@ def _truncate(cd: CaseDir) -> None:
     frames = sim.Frames(rng, (0x210000, 0xE40000))
     mono0 = 3_164_900_000_000
     x = xt.XenTrace(8, clk.xen(mono0 + 3 * MS))
+    lt = tf.TraceText(8)              # R6-R96 (qa round 6): lab.Phase saves both halves, as live S05-final shows
     dom, pages, slot_id, va = 9, 16, 2, 0x7F9D02BE0000
     task = ("lend-probe", 3561)
-    lend = sim.Lending(x, None, clk, dom=dom, lease=15, window=7, server=0, first_gfn=FIRST_GFN, nr=WINDOW_NR,
+    lend = sim.Lending(x, lt, clk, dom=dom, lease=15, window=7, server=0, first_gfn=FIRST_GFN, nr=WINDOW_NR,
                        seq0=5)
     _window_xid(cd, part, {"vm": "lend-tmp", "dom": dom, "mono0": mono0})
     probe = sim.Session()
@@ -233,10 +238,14 @@ def _truncate(cd: CaseDir) -> None:
     t = probe.exch(t, f"slot-add {slot_id} t {FIRST_GFN:#x} {pages} rw",
                    [f"SLOT op=add slot={slot_id} gfn={FIRST_GFN:#x} nr={pages} prot=rw result=ok"], took=240 * US)
     t = probe.exch(t + 200 * US, "pattern t 3", [f"PATTERN name=t gen=3 pages={pages} result=ok"], took=150 * US)
+    c0 = t + 2 * MS
     tg = t + 170 * MS                 # the guest reads the slot once (`check 0 16 3`)
     for p in range(pages):
         tg, _ = lend.fault(tg, gfn=FIRST_GFN + p, vcpu=0, bpcpu=6, frame=frames.new())
         tg += rng.randint(240, 400) * US
+    # R6-R9 (qa round 6): collect's record of that read (lendqa/collectors/memory.py, truncate/guest-check)
+    sim.guest(cd, f"{part}/guest-check", "lend-tmp", ["check", "0", str(pages), "3"], c0, tg + 41 * MS,
+              f"CHECK first=0 pages={pages} gen=3 bad=0 first_bad=-1\n")
     t = tg + 60 * MS
     probe.send(t, "truncate t 0")
     t = lend.callback(t + 40 * US, task, 3, 2, slot, start=va, end=va + pages * PAGE, event=tf.MMU_NOTIFY_CLEAR)
@@ -256,6 +265,8 @@ def _truncate(cd: CaseDir) -> None:
            txt.crash_excerpt(clk.xen(tw - 1 * US), dom, 0, 6, FIRST_GFN, "w", 0x401D2E, 0x7FFD9B2E1468), "",
            t + 9 * MS, t + 21 * MS)
     cd.file(f"{part}/xen-trace.bin", x.encode())
+    cd.file(f"{part}/linux-trace.txt", lt.render())
+    cd.file(f"{part}/linux-trace-clock.txt", tf.trace_clock_text("global"))
 
 
 def generate(fixtures: Path) -> None:
@@ -301,8 +312,8 @@ def generate(fixtures: Path) -> None:
     make_negative(fixtures, CASE, "basic", "slot-generation",
                   "pageout operation: the 23rd privcmd_lend_resolve of the operation phase carries gen=10, "
                   "not the slot's gen=9", ["same-slot-generation"], other_generation)
-    make_negative(fixtures, CASE, "basic", "empty-trace", "pageout operation: xen-trace.bin is empty",
-                  ["trace-nonempty"], empty_trace)
+    make_negative(fixtures, CASE, "basic", "empty-trace", "pageout operation: xen-trace.bin is empty while the operation's "
+                  "Linux trace shows its revokes and faults: a capture gap (R6-R53)", ["trace-covers-operation"], empty_trace)
 
     def stdout(obs: str, text: str):
         return lambda d: (d / f"private/{obs}.stdout").write_text(text)
@@ -342,10 +353,14 @@ def generate(fixtures: Path) -> None:
         revoke = (xt.LEND_REVOKE_BEGIN, xt.LEND_LEAF_CLEAR, xt.LEND_FLUSH_DONE, xt.LEND_REF_PUT, xt.LEND_REVOKE_END)
         recs = [r for r in op_x.recs if not (r.event in revoke and r.tags.get("epoch") in gone)]
         (d / "private/pageout/operation/xen-trace.bin").write_bytes(op_x.encode(recs))
+        # R6-R53 (qa round 6): privcmd revoked none of them either, so this is a product result, not a capture gap
+        (d / "private/pageout/operation/linux-trace.txt").write_text(lt.render(
+            [e for e in lt.entries if not (e.text.startswith("privcmd_lend_revoke:") and e.tags.get("epoch") in gone)]))
 
     make_negative(fixtures, CASE, "basic", "refault-unrevoked",
-                  "pageout operation: Xen's revoke epochs of the slot's upper 32 GFNs are missing, while those pages "
-                  "fault and are mapped again", ["refault"], unrevoked)
+                  "pageout operation: neither Xen's trace nor privcmd's has a revoke of the slot's upper 32 GFNs, while "
+                  "those pages fault and are mapped again", ["refault"], unrevoked,
+                  files=["private/pageout/operation/xen-trace.bin", "private/pageout/operation/linux-trace.txt"])
 
     def record(obs: str, change):
         def mutate(d: Path):
@@ -376,8 +391,11 @@ def generate(fixtures: Path) -> None:
                   "pageout/guest-fill-2 ran in lend-numa, not in the part's borrower gpu-a", ["bytes-roundtrip"],
                   record("pageout/guest-fill-2", lambda rec: rec.update(where="vm:lend-numa")))
     make_negative(fixtures, CASE, "basic", "guest-outside-session",
-                  "pageout/guest-check-2 ran a second after the part's probe session ended", ["bytes-roundtrip"],
-                  record("pageout/guest-check-2", later(1_000 * MS)))
+                  "truncate/guest-write, the write whose crash the borrower took, returned 1.9 ms after the truncate "
+                  "probe session ended and before xl dmesg (R5 D3, qa round 6: the other guest records lie between the "
+                  "session's own lines)", ["truncate-fails-closed"],
+                  record("truncate/guest-write", lambda rec: rec.update(t1_mono_ns=rec["t1_mono_ns"] + 12 * MS,
+                                                                         t1_real_ns=rec["t1_real_ns"] + 12 * MS)))
     make_negative(fixtures, CASE, "basic", "operation-reopened",
                   "pageout operation: the Xen trace holds a LEND_OPEN of the window that the setup phase opened",
                   ["same-slot-generation"], reopened)
@@ -429,3 +447,201 @@ def generate(fixtures: Path) -> None:
     make_negative(fixtures, CASE, "basic", "move-frames-unchanged",
                   "move-pages operation: every LEND_MAP carries the frame its GFN had in setup", ["changed-frame"],
                   unchanged_frames(mp["op_x"], mp["setup_mfn"], "move-pages/operation/xen-trace.bin"))
+
+    # R6-B1 (qa round 6): the guest's reads, writes and re-faults after the page-out, in the slot (expect.json slot)
+    def check_before_pageout(d: Path):
+        """guest-check-2's record ends 1 ms before the probe's PAGEOUT line"""
+        session = (d / "private/pageout/probe.session.tsv").read_text().splitlines()
+        mark = next(int(line.split("\t")[0]) for line in session if line.split("\t")[2].startswith("PAGEOUT "))
+        path = d / "private/pageout/guest-check-2.cmd.json"
+        rec = json.loads(path.read_text())
+        shift = mark - 1 * MS - rec["t1_mono_ns"]
+        for key in ("t0_mono_ns", "t1_mono_ns", "t0_real_ns", "t1_real_ns"):
+            rec[key] += shift
+        path.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+
+    make_negative(fixtures, CASE, "basic", "post-check-before-pageout",
+                  "pageout/guest-check-2: the guest's check after the page-out ran before it, ending 1 ms before the "
+                  "probe's PAGEOUT line", ["bytes-roundtrip"], check_before_pageout)
+
+    def refault_before_revoke(d: Path):
+        """the guest's faults and maps of the operation, re-timed in their order to before the page-out's first revoke
+        ended: the operation's trace opens with that revoke's REVOKE_BEGIN, so they go between it and its REVOKE_END, each
+        at a time of its own, a map after its fault. R6-R52 (qa round 6): and by Xen's window lock before that revoke:
+        each map carries the epoch before the revoke's (epoch_lo)"""
+        first = min((r for r in op_x.recs if r.event == xt.LEND_REVOKE_BEGIN), key=lambda r: r.ns)
+        before = ((first.words[1] | first.words[2] << 32) - 1) & 0xFFFFFFFF
+        begin = first.ns
+        first_end = min(r.ns for r in op_x.recs if r.event == xt.LEND_REVOKE_END)
+        last_end = max(r.ns for r in op_x.recs if r.event == xt.LEND_REVOKE_END)
+        start = begin
+        late = sorted((r for r in op_x.recs if r.ns > last_end
+                       and r.event in (xt.LEND_FAULT, xt.LEND_FAULT_DONE, xt.LEND_MAP)), key=lambda r: r.ns)
+        step = (first_end - begin) // (len(late) + 1)
+        if step < 2:
+            raise SystemExit(f"refault-before-revoke: no room for {len(late)} records before the first revoke ended")
+        moving = {id(r) for r in late}
+        taken = {(r.cpu, r.ns) for r in op_x.recs if id(r) not in moving}
+        moved = {}
+        for i, r in enumerate(late):          # each at the next nanosecond its pCPU has free
+            ns = start + (i + 1) * step
+            while (r.cpu, ns) in taken:
+                ns += 1
+            taken.add((r.cpu, ns))
+            moved[id(r)] = ns
+        recs = [dataclasses.replace(r, ns=moved[id(r)],
+                                    words=[*r.words[:6], before] if r.event == xt.LEND_MAP else r.words)
+                if id(r) in moved else r for r in op_x.recs]
+        (d / "private/pageout/operation/xen-trace.bin").write_bytes(op_x.encode(recs))
+
+    make_negative(fixtures, CASE, "basic", "refault-before-revoke",
+                  "pageout operation: Xen faulted and mapped the slot's GFNs before the page-out's first revoke ended and "
+                  "never after the revokes: no re-fault after the page-out", ["refault"], refault_before_revoke)
+
+    def changed_outside_slot(d: Path):
+        """every GFN of the slot keeps its setup frame (as in no-changed-frame), while GFN 7 above the slot, in the
+        window, is mapped to one frame in setup and to another in the operation"""
+        gfn = FIRST_GFN + PAGES + 7
+        same = [dataclasses.replace(r, words=[*r.words[:3], *xt.lohi(po["setup_mfn"][r.tags["gfn"]]), *r.words[5:]])
+                if r.event == xt.LEND_MAP else r for r in op_x.recs]
+        for phase, x, recs, frame in (("setup", po["setup_x"], po["setup_x"].recs, 0xE3F001),
+                                      ("operation", op_x, same, 0xE3F002)):
+            mapped = next(r for r in recs if r.event == xt.LEND_MAP)
+            extra = dataclasses.replace(mapped, ns=mapped.ns + 1_000, tags={**mapped.tags, "gfn": gfn},
+                                        words=[mapped.words[0], *xt.lohi(gfn), *xt.lohi(frame), *mapped.words[5:]])
+            (d / f"private/pageout/{phase}/xen-trace.bin").write_bytes(x.encode(recs + [extra]))
+
+    make_negative(fixtures, CASE, "basic", "changed-frame-outside-slot",
+                  "pageout: every GFN of the slot keeps its setup frame; only GFN 7 above the slot, in the window, is "
+                  "mapped to another frame", ["changed-frame"], changed_outside_slot,
+                  files=["private/pageout/operation/xen-trace.bin", "private/pageout/setup/xen-trace.bin"])
+
+    def no_slot_resolve(d: Path):
+        """the operation's privcmd_lend_resolve events of the slot's GFNs removed"""
+        slot = range(FIRST_GFN, FIRST_GFN + PAGES)
+        entries = [e for i, e in enumerate(lt.entries) if not (
+            i >= po["setup_entries"] and e.text.startswith("privcmd_lend_resolve:")
+            and int(re.search(r"\bgfn=(0x[0-9a-f]+)", e.text)[1], 16) in slot)]
+        (d / "private/pageout/operation/linux-trace.txt").write_text(lt.render(entries))
+
+    make_negative(fixtures, CASE, "basic", "operation-no-slot-resolve",
+                  "pageout operation: privcmd resolved none of the slot's GFNs after the page-out (no privcmd_lend_resolve "
+                  "of the slot in the operation's trace)", ["refault", "same-slot-generation"], no_slot_resolve)
+
+    # R6-B2 (qa round 6): guest-check-1, read through the case data, of the lender's PATTERN generation
+    def without_check_1(d: Path):
+        for suffix in (".cmd.json", ".stderr", ".stdout"):
+            (d / f"private/pageout/guest-check-1{suffix}").unlink()
+
+    make_negative(fixtures, CASE, "basic", "no-guest-check-1",
+                  "pageout: no guest-check-1 record: the guest's first check of the lender's pattern is missing",
+                  ["bytes-roundtrip"], without_check_1,
+                  files=[f"private/pageout/guest-check-1{suffix}" for suffix in (".cmd.json", ".stderr", ".stdout")])
+    make_negative(fixtures, CASE, "basic", "guest-check-1-other-gen",
+                  "pageout/guest-check-1: the guest's first check reports generation 2, not the lender's PATTERN "
+                  "generation 1", ["bytes-roundtrip"],
+                  lambda d: (d / "private/pageout/guest-check-1.stdout").write_text(
+                      f"CHECK first=0 pages={PAGES} gen=2 bad=0 first_bad=-1\n"))
+
+    # R6-R9 (qa round 6): the truncate part bound as R6-B7 binds S09's: one rw slot and the PATTERN before the guest's
+    # check, which found every page; TRUNCATE to 0 pages after it; the borrower's crash line names the write fault
+    def probe_line(old: str, new: str):
+        def mutate(d: Path):
+            path = d / "private/truncate/probe.session.tsv"
+            text = path.read_text()
+            assert text.count(f"\t{old}\n") == 1, old
+            path.write_text(text.replace(f"\t{old}\n", f"\t{new}\n"))
+        return mutate
+
+    def crash_line(old: str, new: str):
+        def mutate(d: Path):
+            path = d / "private/truncate/xl-dmesg.stdout"
+            text = path.read_text()
+            assert text.count(old) == 1, old
+            path.write_text(text.replace(old, new))
+        return mutate
+
+    slot_added = f"SLOT op=add slot=2 gfn={FIRST_GFN:#x} nr=16 prot=rw result=ok"
+    make_negative(fixtures, CASE, "basic", "truncate-slot-failed",
+                  "truncate/probe: the slot add failed (SLOT op=add result=error errno=EBUSY), so nothing was lent at the "
+                  "GFN the guest wrote", ["truncate-fails-closed"],
+                  probe_line(slot_added, slot_added.replace("result=ok", "result=error errno=EBUSY")))
+    make_negative(fixtures, CASE, "basic", "truncate-check-bad",
+                  "truncate/guest-check: the guest's check before the truncation found all 16 pages wrong (bad=16), so the "
+                  "mapping did not work before the write", ["truncate-fails-closed"],
+                  stdout("truncate/guest-check", "CHECK first=0 pages=16 gen=3 bad=16 first_bad=0\n"))
+    make_negative(fixtures, CASE, "basic", "truncate-failed",
+                  "truncate/probe: the truncation failed (TRUNCATE result=error errno=EPERM), so the memfd kept its pages",
+                  ["truncate-fails-closed"],
+                  probe_line("TRUNCATE name=t pages=0 result=ok", "TRUNCATE name=t pages=0 result=error errno=EPERM"))
+    make_negative(fixtures, CASE, "basic", "truncate-crash-read",
+                  "truncate/xl-dmesg: the borrower's crash line is for a read, not the guest's write",
+                  ["truncate-fails-closed"], crash_line(" write: lender replied 0x2,", " read: lender replied 0x2,"))
+    make_negative(fixtures, CASE, "basic", "truncate-crash-other-vcpu",
+                  "truncate/xl-dmesg: the borrower's crash line names vCPU 1, not vCPU 0, whose write faulted",
+                  ["truncate-fails-closed"], crash_line("d9v0 lent gpa", "d9v1 lent gpa"))
+
+    # R6-R27 (qa round 6): the crash line's GPA and reply bindings, one negative each
+    make_negative(fixtures, CASE, "basic", "truncate-crash-other-gfn",
+                  "truncate/xl-dmesg: the borrower's crash line names a GPA in the next GFN, not in the GFN the guest wrote",
+                  ["truncate-fails-closed"],
+                  crash_line(f"lent gpa {FIRST_GFN << 12:#x} write", f"lent gpa {(FIRST_GFN + 1) << 12:#x} write"))
+    make_negative(fixtures, CASE, "basic", "truncate-crash-other-reply",
+                  "truncate/xl-dmesg: the borrower's crash line reports reply 0x0, not the FAIL (0x2) that the write fault's "
+                  "LEND_FAULT_DONE traced", ["truncate-fails-closed"],
+                  crash_line(" write: lender replied 0x2,", " write: lender replied 0x0,"))
+
+    # R6-R53 (qa round 6): trace-covers-operation. The operation's last revoke chunk without its REVOKE_END is not whole
+    # in the trace; and S05's live record, whose operation trace began after its revokes, is the gap the rule is from
+    last_end = max((r for r in op_x.recs if r.event == xt.LEND_REVOKE_END), key=lambda r: r.ns)
+    make_negative(fixtures, CASE, "basic", "revoke-end-not-traced",
+                  f"pageout operation: xen-trace.bin lacks the REVOKE_END of epoch {last_end.tags['epoch']}, its last "
+                  "revoke chunk, while the Linux trace shows that revoke: a capture gap (R6-R53)",
+                  ["trace-covers-operation"], lambda d: (d / "private/pageout/operation/xen-trace.bin").write_bytes(
+                      op_x.encode([r for r in op_x.recs if r is not last_end])))
+
+    def live(d: Path) -> None:
+        for p in list(d.iterdir()):
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        shutil.copytree(LIVE, d, dirs_exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmp:   # the files the live record changes against basic
+        dry = Path(tmp) / "dry"
+        shutil.copytree(root, dry)
+        live(dry)
+        changed = changed_files_except_negative_json(root, dry)
+    make_negative(fixtures, CASE, "basic", "live-amd2-trace-gap",
+                  "S05's live record of run live-final-amd2-20261211T0701Z (collect at 8ee6ca6), as collect wrote it: the "
+                  "pageout operation's Xen trace began after its 52 revokes (privcmd's epochs 65-116, rc 0; its first "
+                  "LEND_MAP carries epoch_lo 116): a capture gap (R6-R53)", ["trace-covers-operation"], live, files=changed)
+
+    # R6-R89 (qa round 6): a capture of pageout's chain that lost the window's privcmd_lend_window events and every
+    # privcmd_lend_revoke, while Xen traced the window's LEND_OPEN and its chunks: dom0 still lent it
+    snapshots = [f"private/pageout/{phase}/linux-trace.txt" for phase in ("setup", "operation")]
+
+    def lost_window(d: Path) -> None:
+        for rel in snapshots:
+            path = d / rel
+            path.write_text("".join(line for line in path.read_text().splitlines(keepends=True)
+                                    if "privcmd_lend_window" not in line and "privcmd_lend_revoke" not in line))
+    make_negative(fixtures, CASE, "basic", "chain-lost-window-and-revokes",
+                  "pageout setup and operation: dom0's Linux snapshots lost the window's privcmd_lend_window events and "
+                  "every privcmd_lend_revoke, while Xen's traces hold its LEND_OPEN and its 128 revoke chunks: a capture "
+                  "gap of a window dom0 lent (R6-R89)", ["trace-covers-operation"], lost_window, files=snapshots)
+
+    def write_other_generation(d: Path) -> None:
+        """R5 D3 (qa round 6): the truncate sub-run's guest write ran lend-guest with another generation than collect's;
+        its write to page 0 crashed the borrower as before, so every other record stays as it was"""
+        path = d / "private/truncate/guest-write.cmd.json"
+        rec = json.loads(path.read_text())
+        if rec["argv"] != ["lend-guest", "write", "0", "4"]:
+            raise SystemExit(f"{path}: not collect's lend-guest write 0 4")
+        rec["argv"] = ["lend-guest", "write", "0", "5"]
+        path.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    make_negative(fixtures, CASE, "basic", "truncate-write-other-generation",
+                  "truncate/guest-write ran lend-guest write 0 5, not collect's write 0 4; its write to page 0 crashed the "
+                  "borrower as before", ["truncate-fails-closed"], write_other_generation,
+                  files=["private/truncate/guest-write.cmd.json"])

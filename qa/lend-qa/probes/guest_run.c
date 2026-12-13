@@ -15,6 +15,8 @@ struct run_ctx {
 	pthread_mutex_t lock;
 	volatile uint64_t *map;
 	uint64_t first, pages, deadline_ns;
+	unsigned threads;
+	bool sliced;	/* S10: each thread sweeps only its own slice, printing its first read and wrong reads */
 };
 
 struct run_thread {
@@ -48,22 +50,26 @@ static void *observe(void *arg)
 	struct run_thread *t = arg;
 	struct run_ctx *c = t->ctx;
 	int64_t *last = malloc(c->pages * sizeof *last), *best = malloc(c->pages * sizeof *best);
-	uint64_t seq = 0;
+	uint64_t seq = 0, span = c->sliced ? c->pages / c->threads : c->pages;
+	uint64_t base = c->sliced ? t->id * span : 0;
 
 	for (uint64_t i = 0; last && best && i < c->pages; i++)
 		last[i] = best[i] = -2;
 	while (last && best && now_ns() < c->deadline_ns) {
-		for (uint64_t i = 0; i < c->pages; i++) {
+		for (uint64_t i = base; i < base + span; i++) {
 			uint64_t index = c->first + i;
 			volatile uint64_t *page = c->map + index * LQ_PAGE_WORDS;
 			int64_t gen = page_gen(page, index);
 			t->reads++;
 			if (gen != last[i]) {
-				pthread_mutex_lock(&c->lock);
-				fprintf(c->out, "OBS thread=%u cpu=%u page=%" PRIu64 " gen=%" PRId64 " seq=%" PRIu64 "\n", t->id, t->id,
-					index, gen, seq);
-				pthread_mutex_unlock(&c->lock);
-				t->stale += gen >= 0 && gen < best[i];
+				bool stale = gen >= 0 && gen < best[i];
+				if (!c->sliced || seq == 0 || gen < 0 || stale) {
+					pthread_mutex_lock(&c->lock);
+					fprintf(c->out, "OBS thread=%u cpu=%u page=%" PRIu64 " gen=%" PRId64 " seq=%" PRIu64 "\n", t->id,
+						t->id, index, gen, seq);
+					pthread_mutex_unlock(&c->lock);
+				}
+				t->stale += stale;
 				last[i] = gen;
 				best[i] = gen > best[i] ? gen : best[i];
 			}
@@ -81,10 +87,11 @@ static void *observe(void *arg)
 	return NULL;
 }
 
-int lq_guest_run(FILE *out, struct lq_window *w, uint64_t first, uint64_t pages, unsigned threads, uint64_t ms)
+int lq_guest_run(FILE *out, struct lq_window *w, uint64_t first, uint64_t pages, unsigned threads, uint64_t ms,
+		 bool sliced)
 {
 	struct run_ctx ctx = { .out = out, .lock = PTHREAD_MUTEX_INITIALIZER, .map = w->map, .first = first, .pages = pages,
-			       .deadline_ns = now_ns() + ms * 1000000u };
+			       .deadline_ns = now_ns() + ms * 1000000u, .threads = threads, .sliced = sliced };
 	struct run_thread *t = calloc(threads, sizeof *t);
 	uint64_t reads = 0, writes = 0, stale = 0;
 

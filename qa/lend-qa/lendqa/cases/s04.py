@@ -40,6 +40,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             raise Unbound(f"{prefix}client: exit {cmd.rc}")
         if not any(e.stream == "out" for e in events):
             raise Unbound(f"{prefix}client printed nothing")
+        # R6-A6: its stdout is its session's out lines, and every line of the session came while it ran
+        desktop.client_output(prefix, cmd, events)
         return cmd, events
 
     session = data.memo(lambda: client_session(""))
@@ -69,10 +71,10 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             raise Unbound(f"{prefix}client did not present and acknowledge marker {i} (nonce {nonce})")
         return shown, ack
 
-    def frame_records(prefix: str, i: int, during: bool) -> None:
+    def frame_records(prefix: str, i: int) -> None:
         """Marker i's capture, tree and xprop records bound to it (D2): their dom0 commands (FRAME_COMMANDS), exit 0, xprop
-        printing the window's properties, and for the run's markers (during) taken while the marker was on screen. The calibration's are tied to their
-        stage by border-calibration's order rule and to their window by what they show."""
+        printing the window's properties, taken while the marker was on screen: the run's, and the calibration's on its
+        own client's clock (R6-A6). border-calibration's order rule puts the calibration's before the run."""
         for name, want in FRAME_COMMANDS.items():
             c = data.cmd(f"{prefix}{name}-{i}")
             if c.argv[:len(want)] != want or len(c.argv) != len(want) + (name == "xprop") or c.where != "dom0":
@@ -81,15 +83,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                 raise Unbound(f"{prefix}{name}-{i}: exit {c.rc}")
             if name == "xprop" and not x11.parse_xprop(c.out):
                 raise Unbound(f"{prefix}xprop-{i} printed no window properties")
-            if during:
-                shown, ack = on_screen(prefix, i)
-                if not shown <= c.t0 <= c.t1 <= ack:
-                    raise Unbound(f"{prefix}{name}-{i} [{c.t0}, {c.t1}] was not taken while marker {i} was on screen "
-                                  f"({shown} to {ack})")
+            shown, ack = on_screen(prefix, i)
+            if not shown <= c.t0 <= c.t1 <= ack:
+                raise Unbound(f"{prefix}{name}-{i} [{c.t0}, {c.t1}] was not taken while marker {i} was on screen "
+                              f"({shown} to {ack})")
 
     @data.memo
     def frame(i: int) -> desktop.Frame:
-        frame_records("", i, True)
+        frame_records("", i)
         return desktop.frame(data, "", i, app, label(), desktop.window_id(session()[1]), nonces()[i - 1])
 
     def server(name: str) -> Cmd:
@@ -135,14 +136,16 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         `calibration` stage captured on the real dom0 desktop before the run. Times are CLOCK_REALTIME of the collecting
         host, since the stage is an earlier collect run, possibly in an earlier boot."""
         cmd, events = client_session("calibration/")
-        frame_records("calibration/", 1, False)
+        frame_records("calibration/", 1)
         cal = desktop.frame(data, "calibration/", 1, app, label(), desktop.window_id(events), desktop.client_nonces(cmd)[0])
         problems = [detail for ok, detail in (cal.identity, cal.geometry, cal.pixels) if not ok]
-        ended, started = data.json("calibration/capture-1.cmd.json")["t1_real_ns"], session()[0].t0_real
+        ended = max(data.json(f"calibration/{name}-1.cmd.json")["t1_real_ns"] for name in FRAME_COMMANDS)
+        started = session()[0].t0_real
         if started is None:
             raise Unbound("client has no CLOCK_REALTIME start")
         if ended >= started:
-            problems.append(f"calibration/capture-1 ended at {ended} ns, not before the run's client started at {started} ns")
+            problems.append(f"calibration/capture-1, tree-1 and xprop-1 ended at {ended} ns, not before the run's client "
+                            f"started at {started} ns")
         rgb = label_rgb()
         extents = desktop.frame_extents(x11.parse_xprop(data.cmd("calibration/xprop-1").out))
         shades = (desktop.calibrate_frame(cal.capture, cal.window, extents, rgb) if cal.window and rgb

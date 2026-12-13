@@ -47,7 +47,84 @@ PROBE_PID = 2841
 BAR_BASE = 0xF7E400                 # the APU's VRAM carve-out, outside dom0's RAM: a BAR frame for Xen
 BAR_AFTER_GPU = 0xF7F100            # where amdgpu validates the BO back into VRAM
 VA = 0x7F8A17E00000
+#: R6-B3 (qa round 6): collect's page-reference instrument as it defines and runs it (lendqa/common.py REF_PROBES and
+#: REFS_SCRIPT), a second copy since nothing here imports lend-qa: the positives' argv binding keeps the two equal
+REF_PROBES = ("p:lend_qa_refs/kpf_read kpageflags_read pos=+0($arg4):u64",
+              "p:lend_qa_refs/page_ref stable_page_flags page=$arg1:x64 refcount=+52($arg1):s32")
+REFS_SCRIPT = r'''import ctypes, ctypes.util, mmap, os, struct, sys
+
+PAGE = 4096
+FRAME = (1 << 55) - 1
+mode, pid, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+given = [(kind, int(frame, 16)) for kind, frame in (a.split(":") for a in sys.argv[4:])]
+flags = os.open("/proc/kpageflags", os.O_RDONLY)
+
+
+class Iovec(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+
+
+def entry(pagemap, va):
+    return struct.unpack("<Q", os.pread(pagemap, 8, va // PAGE * 8))[0]
+
+
+def measure(pfn):
+    return len(os.pread(flags, 8, pfn * 8))
+
+
+def pfn_of_ram():
+    if open("/sys/hypervisor/guest_type").read().strip() != "PV":
+        return lambda frame: frame
+    xc = ctypes.CDLL(ctypes.util.find_library("xenctrl"))
+    xg = ctypes.CDLL(ctypes.util.find_library("xenguest"))
+    xc.xc_interface_open.restype = ctypes.c_void_p
+    xc.xc_interface_open.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    xc.xc_maximum_ram_page.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    xg.xc_map_m2p.restype = ctypes.POINTER(ctypes.c_uint64)
+    xg.xc_map_m2p.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_void_p]
+    xch = xc.xc_interface_open(None, None, 0)
+    top = ctypes.c_ulong()
+    if not xch or xc.xc_maximum_ram_page(xch, ctypes.byref(top)):
+        sys.exit(2)
+    table = xg.xc_map_m2p(xch, top.value, mmap.PROT_READ, None)
+    if not table:
+        sys.exit(2)
+    return lambda frame: table[frame] if frame < top.value else FRAME + 1
+
+
+print(f"SELF pid={os.getpid()}", flush=True)
+memfd = os.memfd_create("lend-qa-refs")
+os.ftruncate(memfd, PAGE)
+page = mmap.mmap(memfd, PAGE)
+page[0] = 1
+va = ctypes.addressof(ctypes.c_char.from_buffer(page))
+control = entry(os.open("/proc/self/pagemap", os.O_RDONLY), va) & FRAME
+r, w = os.pipe()
+measure(control)
+spliced = ctypes.CDLL(None, use_errno=True).vmsplice(w, ctypes.byref(Iovec(va, PAGE)), 1, 0)
+measure(control)
+os.read(r, PAGE)
+measure(control)
+print(f"CONTROL pfn={control:#x} spliced={spliced}", flush=True)
+maps = [line.split() for line in open(f"/proc/{pid}/maps")]
+bo = [[int(x, 16) for x in m[0].split("-")] for m in maps if len(m) == 6 and m[5].startswith("/dev/dri/")]
+bo = [lo for lo, hi in bo if hi - lo == size]
+print(f"BO mappings={len(bo)} pages={size // PAGE}", flush=True)
+if len(bo) != 1 or len(given) != size // PAGE:
+    sys.exit(1)
+ram_pfn = pfn_of_ram()
+for i, (kind, frame) in enumerate(given):
+    pfn = ram_pfn(frame) if kind == "ram" else frame
+    got = measure(pfn) if pfn <= FRAME else 0
+    print(f"PAGE index={i} kind={kind} frame={frame:#x} pfn={pfn:#x} entry={got}", flush=True)
+'''
+#: R6-B3 (qa round 6): set_ftrace_filter as the kernel resolved the pin tracer's patterns (Linux mm/gup.c, dma-buf.c)
+PIN_FILTER = ("__get_user_pages", "get_user_pages_remote", "get_user_pages", "get_user_pages_unlocked",
+              "pin_user_pages_remote", "pin_user_pages", "pin_user_pages_unlocked", "memfd_pin_folios",
+              "get_user_pages_fast_only", "get_user_pages_fast", "pin_user_pages_fast", "dma_buf_dynamic_attach",
+              "dma_buf_attach", "dma_buf_pin")
 OTHER_LEASE, OTHER_FRAMES = 18, 0xE80000   # another borrower's window, for the wrong-lease negative
+REUSED_LEASE, REUSED_LENDER = 16, ("qubes-virtgpu-h", 2766)   # d8's earlier window, for the reused-window-id negative
 
 EXEC_STACK = ["get_user_pages_remote", "get_arg_page", "{copy}", "do_execveat_common.isra.0",
               "__x64_sys_execve", "x64_sys_call", "do_syscall_64", "entry_SYSCALL_64_after_hwframe"]
@@ -71,24 +148,27 @@ def _sym(frame: str) -> str:
     return f"{name}+{(crc >> 12) % size:#x}/{size:#x}" + (f" {module}" if module else "")
 
 
-def _gem(probe_placement: str, xorg2: str, gtt_bos: str) -> str:
+def _gem(probe_placement: str, xorg2: str, gtt_bos: str, probe_attrs: str = " CPU_ACCESS_REQUIRED") -> str:
     return txt.gem_info([
         (1873, "Xorg", [(1, 8388608, "VRAM VISIBLE", " pin count 1 VRAM_CONTIGUOUS"),
                         (2, 8388608, xorg2, ""), (3, 65536, gtt_bos, " CPU_GTT_USWC")]),
         (2310, "qubes-virtgpu-h", [(1, 2097152, gtt_bos, " CPU_GTT_USWC")]),
-        (PROBE_PID, "lend-probe", [(1, PAGES * PAGE, probe_placement, " CPU_ACCESS_REQUIRED")]),
+        (PROBE_PID, "lend-probe", [(1, PAGES * PAGE, probe_placement, probe_attrs)]),
     ])
 
 
 def _positive(root: Path, *, gtt_new_pages: bool, sym_offset: bool, gpu_same_frames: bool = False,
               gpu_swapped_in: bool = False, gpu_one_page_moved: bool = False, other_lease: bool = False,
-              gtt_one_page_mapped: bool = False) -> dict:
+              gtt_one_page_mapped: bool = False, reused_window_id: bool = False) -> dict:
     """One S06 run; gpu_same_frames builds the variant in which the GPU use left the BO in system memory,
     gpu_swapped_in the one in which it validated the swapped-out BO into GTT with new pages. The two variants of qa
     round 4 consume no extra randomness, so their other traces equal basic's: gpu_one_page_moved re-maps only the BO's
     first page to a new frame in the GPU use, and other_lease adds another borrower's window that maps the BO's GFN
     numbers to new frames of its own in evict-gtt and gpu-move (with gpu_same_frames, the BO keeps its frames), and
-    gtt_one_page_mapped drops evict-gtt's LEND_MAP records of every BO page but the first."""
+    gtt_one_page_mapped drops evict-gtt's LEND_MAP records of every BO page but the first. reused_window_id (R6-R89, qa
+    round 6) adds to setup's traces, before the BO's window opens, another lender's window of d8 that privcmd traced with
+    the BO window's id, its LEND_OPEN, and a Xen revoke chunk of it without its privcmd_lend_revoke; it draws no
+    randomness either."""
     if root.exists():
         shutil.rmtree(root)
     cd = CaseDir(root, CASE, FLAGS, ARGV)
@@ -134,12 +214,54 @@ def _positive(root: Path, *, gtt_new_pages: bool, sym_offset: bool, gpu_same_fra
         cd.file(f"{name}/linux-trace.txt", lt.render())
         cd.file(f"{name}/linux-trace-clock.txt", tf.trace_clock_text("global"))
 
+    rrng = random.Random(0x6063)        # R6-B3: the page-reference records draw from a generator of their own
+    refs, refs_pid, control = tf.TraceText(8), [4207], 0x5A3E21
+
+    def page_refs(when: str, step: str, t0: int, pages: dict, count: int, kind: str = "ram") -> int:
+        """R6-B3, R6-R58 (qa round 6): collect's refs/<when>-<step> on the frames given (kind:frame) and its events in
+        refs/linux-trace.txt: the control page's three reads (3, then 4 while the pipe holds it, then 3 again), then one
+        per BO page: a ram frame read at its dom0 pfn (M2P) with its entry and TTM's count, an iomem frame read past
+        dom0's memmap, with no entry and no page_ref"""
+        pid = refs_pid[0]
+        refs_pid[0] += rrng.randint(3, 9)
+        for i, copy in enumerate(("copy_string_kernel", "copy_strings.isra.0")):    # its execve, as record() shows
+            gup.function(clk.trace(t0 + 410 * US + i * 31 * US), ("python3", pid), rrng.choice([1, 4, 6]),
+                         sym([f.format(copy=copy) for f in EXEC_STACK]))
+        cpu, ns = rrng.choice([0, 3, 5]), clk.trace(t0 + 38 * MS)
+        pfn = {p: _m2p(pages[p]) if kind == "ram" else pages[p] for p in range(PAGES)}
+        entry = 8 if kind == "ram" else 0
+        for frame, n in [(control, 3), (control, 4), (control, 3)] + [(pfn[p], count if entry else None)
+                                                                         for p in range(PAGES)]:
+            refs.event(ns, ("python3", pid), cpu, f"kpf_read: (kpageflags_read+0x0/0x30) pos={frame * 8}")
+            if n is not None:
+                refs.event(ns + 1_800, ("python3", pid), cpu, "page_ref: (stable_page_flags+0x0/0x370) "
+                           f"page={0xFFFFEA0000000000 + frame * 64:#x} refcount={n}")
+            ns += 7_400
+        stdout = (f"SELF pid={pid}\nCONTROL pfn={control:#x} spliced={PAGE}\nBO mappings=1 pages={PAGES}\n"
+                  + "".join(f"PAGE index={p} kind={kind} frame={pages[p]:#x} pfn={pfn[p]:#x} entry={entry}\n"
+                            for p in range(PAGES)))
+        given = [f"{kind}:{pages[p]:#x}" for p in range(PAGES)]
+        cd.cmd(f"refs/{when}-{step}", ["python3", "-c", REFS_SCRIPT, when, str(PROBE_PID), str(PAGES * PAGE), *given],
+               "dom0", 0, stdout, "", t0, t0 + 52 * MS)
+        return t0 + 52 * MS
+
     t, _ = record("debugfs-name", ["cat", f"{DRI}/name"], txt.dri_name(GPU), mono0)
+    # R6-B4 (qa round 6): collect's window records (lab.expected_window) before the probe starts; dom0's backend tree
+    # also lists another opted-in qube's window (d8)
+    cd.cmd("window-xid", ["xl", "domid", "gpu-a"], "dom0", 0, "7\n", "", t + 1 * MS, t + 2 * MS)
+    cd.cmd("window-xenstore", ["xenstore-ls", "-f", "/local/domain/0/backend"], "dom0", 0, txt.xenstore_ls(
+        [(f"/local/domain/0/backend/virtio/{dom}{key}", value) for dom in (7, 8) for key, value in
+         (("", ""), ("/0", ""), ("/0/shm_base", f"{FIRST_GFN << 12:#x}"), ("/0/shm_size", f"{WINDOW_NR << 12:#x}"),
+          ("/0/state", "4"), ("/0/type", "virtio,device16"))]), "", t + 2 * MS, t + 4 * MS)
     probe = sim.Session()
     p0 = t + 5 * MS
     xs, lts = xt.XenTrace(8, clk.xen(p0 + 2 * MS)), tf.TraceText(8)
     lend = sim.Lending(xs, lts, clk, dom=7, lease=17, window=9, server=1, first_gfn=FIRST_GFN, nr=WINDOW_NR,
                        seq0=95)
+    if reused_window_id:   # d8's window as window-xenstore lists it, opened on other CPUs while the probe starts
+        other = sim.Lending(xs, lts, clk, dom=8, lease=REUSED_LEASE, window=9, server=1, first_gfn=FIRST_GFN,
+                            nr=WINDOW_NR)
+        other.chunk(other.open(p0 + 2_100 * US, REUSED_LENDER, 1, 4) + 200 * US, 4, FIRST_GFN + 0x100, 16)
     t = probe.exch(p0 + 6 * MS, "restrict 7", ["RESTRICT dom=7 result=ok"]) + 300 * US
     probe.send(t, f"open 7 {FIRST_GFN:#x} {WINDOW_NR}")
     t = lend.open(t + 40 * US, probe_task, 3, 2)
@@ -163,8 +285,9 @@ def _positive(root: Path, *, gtt_new_pages: bool, sym_offset: bool, gpu_same_fra
                       *VMSPLICE_STACK]))
     t = probe.recv(t + 420 * US, f"GUP_CONTROL name=g pid={PROBE_PID} result=ok") + 3 * MS
     save("setup", xs, lts)
+    t = page_refs("during", "setup", t, bar, 1, "iomem") + 2 * MS   # R6-R58: the BO in VRAM, after its phase
 
-    frames = {"setup": bar}
+    frames, lent = {"setup": bar}, None
     for dom_name, before, after, pcpu, bpcpu in (
             ("vram", _gem("VRAM VISIBLE", "VRAM VISIBLE", "GTT"), _gem("GTT", "GTT", "GTT"), 6, 4),
             ("gtt", _gem("GTT", "GTT", "GTT"), _gem("CPU", "CPU", "CPU"), 2, 7)):
@@ -175,10 +298,14 @@ def _positive(root: Path, *, gtt_new_pages: bool, sym_offset: bool, gpu_same_fra
         lend.callback(t0 + 1_900 * US, ("cat", pid), pcpu, pcpu + 1, slot, start=VA, end=VA + PAGES * PAGE,
                       event=tf.MMU_NOTIFY_CLEAR)
         t = t0 + 16 * MS
-        t, _ = record(f"gem-info-after-{dom_name}", ["cat", f"{DRI}/amdgpu_gem_info"], after, t + 2 * MS)
         keep = dom_name == "gtt" and not gtt_new_pages
+        if lent is not None:      # R6-B3: the step before's pages once this move revoked them: TTM's count, 0 if released
+            t = page_refs("before", dom_name, t, lent, 1 if keep else 0) + MS
+        t, _ = record(f"gem-info-after-{dom_name}", ["cat", f"{DRI}/amdgpu_gem_info"], after, t + 2 * MS)
         frames[dom_name] = frames["vram"] if keep else {p: ram.new() for p in range(PAGES)}
         t = guest_check(f"guest-check-{dom_name}", t + 3 * MS, frames[dom_name], False, lend, bpcpu) + 3 * MS
+        t = page_refs("during", dom_name, t, frames[dom_name], 1) + 2 * MS
+        lent = frames[dom_name]
         if other_lease and dom_name == "gtt":
             _other_maps(x, clk.xen(t), OTHER_FRAMES)
         if gtt_one_page_mapped and dom_name == "gtt":
@@ -196,8 +323,9 @@ def _positive(root: Path, *, gtt_new_pages: bool, sym_offset: bool, gpu_same_fra
              else {p: BAR_AFTER_GPU + p for p in range(PAGES)})
     if gpu_one_page_moved:
         moved = {**frames["gtt"], 0: OTHER_FRAMES + 2 * PAGES}
-    t = guest_check("guest-check-gpu", t + 3 * MS, moved, not (gpu_same_frames or gpu_swapped_in or gpu_one_page_moved),
-                    lend, 6) + 3 * MS
+    gpu_vram = not (gpu_same_frames or gpu_swapped_in or gpu_one_page_moved)
+    t = guest_check("guest-check-gpu", t + 3 * MS, moved, gpu_vram, lend, 6) + 3 * MS
+    t = page_refs("during", "gpu", t, moved, 1, "iomem" if gpu_vram else "ram") + 2 * MS   # R6-R58
     if other_lease:
         _other_maps(x, clk.xen(t), OTHER_FRAMES + PAGES)
     save("gpu-move", x, lt)
@@ -206,7 +334,17 @@ def _positive(root: Path, *, gtt_new_pages: bool, sym_offset: bool, gpu_same_fra
                    took=600 * US)
     probe.write(cd, "probe", ["lend-probe"], "dom0", 0, p0, t + 6 * MS)
     cd.file("lend-path-trace.txt", gup.render())
+    cd.file("lend-path-trace-filter.txt", "".join(f"{name}\n" for name in PIN_FILTER))
+    cd.file("lend-path-trace-clock.txt", tf.trace_clock_text("global"))
+    cd.file("refs/linux-trace.txt", refs.render())
+    cd.file("refs/linux-trace-probes.txt", "".join(f"{probe}\n" for probe in REF_PROBES))
+    cd.file("refs/linux-trace-clock.txt", tf.trace_clock_text("global"))
     return {"t": t, "gup": gup, "clk": clk, "sym": sym}
+
+
+def _m2p(frame: int) -> int:
+    """R6-R58 (qa round 6): a fixed stand-in for PV dom0's M2P, a ram machine frame's dom0 pfn"""
+    return 0x40000 + (frame & 0xFFFFF)
 
 
 def _other_maps(x: xt.XenTrace, ns: int, base: int) -> None:
@@ -229,6 +367,9 @@ def generate(fixtures: Path) -> None:
         other = {ph: (Path(tmp) / f"other/private/{ph}/xen-trace.bin").read_bytes() for ph in ("evict-gtt", "gpu-move")}
         _positive(Path(tmp) / "gtt-one", gtt_new_pages=False, sym_offset=True, gtt_one_page_mapped=True)
         gtt_one = (Path(tmp) / "gtt-one/private/evict-gtt/xen-trace.bin").read_bytes()
+        _positive(Path(tmp) / "reused", gtt_new_pages=False, sym_offset=True, reused_window_id=True)
+        reused = {name: (Path(tmp) / f"reused/private/setup/{name}").read_bytes()
+                  for name in ("xen-trace.bin", "linux-trace.txt")}
     def extra_pin(run: dict, task: tuple[str, int], frames: list[str], stacks: bool = True):
         """The run's pin trace with one more traced call; stacks=False writes it as the function tracer does with
         func_stack_trace off, every call's line without its stack (F6, qa round 4)"""
@@ -416,3 +557,181 @@ def generate(fixtures: Path) -> None:
                   ["borrower-window-probe-only"],
                   lambda d: (d / "private/probe-holders.stdout").write_text(
                       "pid=50798 unit=xen-vhost-frontend@7.service\nHOLDERS 1\n"))
+
+    # R6-B3 (qa round 6): the pin tracer's filter and clock, as collect read them back from its tracefs instance
+    make_negative(fixtures, CASE, "basic", "pin-filter-gup-only",
+                  "lend-path-trace-filter.txt: the kernel resolved the pin tracer's filter to GUP entry points only, with "
+                  "no dma_buf_attach, dma_buf_dynamic_attach, dma_buf_pin or memfd_pin_folios, so no DMA-BUF attachment "
+                  "or folio pin could be traced", ["pin-tracer-control"],
+                  lambda d: (d / "private/lend-path-trace-filter.txt").write_text(
+                      "".join(f"{name}\n" for name in PIN_FILTER if not name.startswith(("dma_buf_", "memfd_")))))
+    make_negative(fixtures, CASE, "basic", "pin-trace-local-clock",
+                  "lend-path-trace-clock.txt: the pin tracer's instance ran on the per-CPU local clock",
+                  ["pin-tracer-control"],
+                  lambda d: (d / "private/lend-path-trace-clock.txt").write_text(tf.trace_clock_text("local")))
+
+    # R6-B3 (qa round 6): the BO's driver pages and TTM pins across the borrower's faults, by measured counts
+    def page_ref(record: str, read: int, delta: int):
+        """refs/linux-trace.txt with the count of refs/<record>'s read'th read (0-2: the control page's) changed by
+        delta"""
+        def mutate(d: Path):
+            pid = re.search(r"^SELF pid=(\d+)$", (d / f"private/refs/{record}.stdout").read_text(), re.M)[1]
+            path = d / "private/refs/linux-trace.txt"
+            lines = path.read_text().split("\n")
+            line = [i for i, text in enumerate(lines) if f"-{pid} " in text and "page_ref:" in text][read]
+            m = re.search(r"refcount=(\d+)$", lines[line])
+            lines[line] = lines[line][:m.start(1)] + str(int(m[1]) + delta)
+            path.write_text("\n".join(lines))
+        return mutate
+
+    make_negative(fixtures, CASE, "basic", "lend-path-page-ref",
+                  "refs/linux-trace.txt: lent after the borrower's fault in evict-vram, the BO's first page counts one "
+                  "reference more than once evict-gtt revoked it and while lent again: a reference the lend path held",
+                  ["no-lend-path-refs"], page_ref("during-vram", 3, 1))
+    make_negative(fixtures, CASE, "basic", "refs-control-unchanged",
+                  "refs/linux-trace.txt: in refs/during-vram the control page counts 3 while the pipe held its "
+                  "vmsplice'd reference too, so the instrument read no reference count", ["no-lend-path-refs"],
+                  page_ref("during-vram", 1, -1))
+    make_negative(fixtures, CASE, "basic", "bo-pinned-while-lent",
+                  "gem-info-after-vram: the BO's line has `pin count 1` while it is lent", ["no-lend-path-refs"],
+                  lambda d: (d / "private/gem-info-after-vram.stdout").write_text(
+                      _gem("GTT", "GTT", "GTT", " pin count 1 CPU_ACCESS_REQUIRED")))
+
+    # R6-R58 (qa round 6): each measurement reads the frames the lend path resolved, judged by each frame's kind
+    def refs_page(d: Path, record: str, index: int, edit) -> None:
+        path = d / f"private/refs/{record}.stdout"
+        lines = path.read_text().split("\n")
+        n = next(i for i, text in enumerate(lines) if text.startswith(f"PAGE index={index} "))
+        lines[n] = edit(lines[n])
+        path.write_text("\n".join(lines))
+
+    def refs_lines(d: Path, record: str) -> tuple[Path, list[str], list[int]]:
+        """refs/linux-trace.txt's lines, and the indices of refs/<record>'s instrument events among them"""
+        pid = re.search(r"^SELF pid=(\d+)$", (d / f"private/refs/{record}.stdout").read_text(), re.M)[1]
+        path = d / "private/refs/linux-trace.txt"
+        lines = path.read_text().split("\n")
+        return path, lines, [i for i, text in enumerate(lines) if f"-{pid} " in text
+                             and ("kpf_read:" in text or "page_ref:" in text)]
+
+    def pagemap_shape(d: Path) -> None:
+        """every PAGE line as 8ee6ca6's pagemap read printed it on the target"""
+        for path in sorted((d / "private/refs").glob("*.stdout")):
+            path.write_text(re.sub(r"^PAGE index=(\d+) .*$", r"PAGE index=\1 present=0 pfn=0x0", path.read_text(),
+                                   flags=re.M))
+
+    def frame_not_resolved(d: Path) -> None:
+        refs_page(d, "during-gpu", 0, lambda line: re.sub(r"frame=(0x[0-9a-f]+)",
+                                                          lambda m: f"frame={int(m[1], 16) + 0x40:#x}", line))
+
+    def ram_past_memmap(d: Path) -> None:
+        """the first page, a ram frame, read with no entry (an untranslated machine frame on PV dom0), so no page_ref"""
+        refs_page(d, "during-gpu", 0, lambda line: line.replace(" entry=8", " entry=0"))
+        path, lines, mine = refs_lines(d, "during-gpu")
+        del lines[mine[7]]       # the control's three reads are mine[0:6]; the first page's kpf_read, then its page_ref
+        path.write_text("\n".join(lines))
+
+    def iomem_with_page(d: Path) -> None:
+        """the first page, an iomem frame, read with an entry and a counted page_ref of a struct page"""
+        refs_page(d, "during-setup", 0, lambda line: line.replace(" entry=0", " entry=8"))
+        path, lines, mine = refs_lines(d, "during-setup")
+        read = lines[mine[6]]
+        pos = int(re.search(r"pos=(\d+)", read)[1])
+        lines.insert(mine[6] + 1, read[:read.index("kpf_read:")] + "page_ref: (stable_page_flags+0x0/0x370) "
+                     f"page={0xFFFFEA0000000000 + pos // 8 * 64:#x} refcount=1")
+        path.write_text("\n".join(lines))
+
+    make_negative(fixtures, CASE, "basic", "refs-pagemap-shape",
+                  "refs/*: every PAGE line is `present=0 pfn=0x0`, as 8ee6ca6's pagemap read printed it on the target: the "
+                  "page walker skips TTM's VM_PFNMAP mapping of the BO, so the measurement read no BO frame",
+                  ["no-lend-path-refs"], pagemap_shape,
+                  [f"private/refs/{n}.stdout" for n in ("before-gtt", "during-gpu", "during-gtt", "during-setup",
+                                                        "during-vram")])
+    make_negative(fixtures, CASE, "basic", "refs-frames-not-resolved",
+                  "refs/during-gpu: its first PAGE line names a frame 0x40 above the one collect gave it, gpu-move's last "
+                  "rc=0 resolve of that GFN", ["no-lend-path-refs"], frame_not_resolved)
+    make_negative(fixtures, CASE, "second-move-swap", "refs-ram-frame-no-entry",
+                  "refs/during-gpu: the first page, a ram frame, read past dom0's memmap (entry=0, no page_ref), as an "
+                  "untranslated machine frame reads on PV dom0", ["no-lend-path-refs"], ram_past_memmap,
+                  ["private/refs/during-gpu.stdout", "private/refs/linux-trace.txt"])
+    make_negative(fixtures, CASE, "basic", "refs-iomem-struct-page",
+                  "refs/during-setup: the first page, an iomem frame of the BO's VRAM, read with an entry and a counted "
+                  "page_ref: a struct page that the lend path's revokes do not account for", ["no-lend-path-refs"],
+                  iomem_with_page, ["private/refs/during-setup.stdout", "private/refs/linux-trace.txt"])
+
+    # R6-B4 (qa round 6): the probe bound to the borrower's window, guest-check-setup judged, the phases' clocks
+    make_negative(fixtures, CASE, "basic", "window-xid-other-domain",
+                  "window-xid: `xl domid gpu-a` printed 8, another opted-in qube's XID, while the probe restricted its "
+                  "fd to d7 and opened d7's window", ["counted-moves", "gtt-same-pages-correct-bytes", "revoke-refault"],
+                  lambda d: (d / "private/window-xid.stdout").write_text("8\n"))
+    make_negative(fixtures, CASE, "basic", "guest-check-setup-bad",
+                  "guest-check-setup: the guest's first check read 4 of the BO's pages wrong", ["data-correct"],
+                  lambda d: (d / "private/guest-check-setup.stdout").write_text(
+                      f"CHECK first=0 pages={PAGES} gen=1 bad=4 first_bad=2\n"))
+    make_negative(fixtures, CASE, "basic", "phase-local-clock",
+                  "evict-vram/linux-trace-clock.txt: the VRAM eviction's trace ran on the per-CPU local clock, so its "
+                  "events cannot be ordered against the other phases'", ["counted-moves", "gtt-same-pages-correct-bytes", "revoke-refault"],
+                  lambda d: (d / "private/evict-vram/linux-trace-clock.txt").write_text(tf.trace_clock_text("local")))
+
+    # R6-R16 (qa round 6): the RESTRICT before the OPEN, guest-check-setup of PATTERN's generation and begun after the SLOT
+    # add and PATTERN, the final READBACK after the last move
+    def moved(words: tuple[str, ...], to: str, by: int):
+        """session_edit's edit: the probe session's lines that begin with one of `words` (a command and its reply's key)
+        moved to `by` ns after the first line that begins with `to`, as far apart as they were, the session in time order"""
+        def edit(text: str) -> str:
+            rows = [line.split("\t", 2) for line in text.splitlines()]
+            at = {line.split()[0]: int(ns) for ns, _, line in reversed(rows)}
+            shift = at[to] + by - at[words[0]]
+            rows = [[str(int(ns) + shift) if line.split()[0] in words else ns, stream, line] for ns, stream, line in rows]
+            return "".join("\t".join(row) + "\n" for row in sorted(rows, key=lambda row: int(row[0])))
+        return edit
+
+    make_negative(fixtures, CASE, "basic", "restrict-after-open",
+                  "probe: the session opened the borrower's window on an unrestricted fd and restricted the fd to the "
+                  "borrower only after the OPEN", ["counted-moves", "gtt-same-pages-correct-bytes", "revoke-refault"],
+                  lambda d: session_edit(d, moved(("restrict", "RESTRICT"), "OPEN", 50 * US)))
+    make_negative(fixtures, CASE, "basic", "guest-check-setup-other-gen",
+                  "guest-check-setup: the guest's first check found generation 2's pattern on every page, not the "
+                  "generation 1 that the probe's PATTERN wrote", ["data-correct"],
+                  lambda d: (d / "private/guest-check-setup.stdout").write_text(
+                      f"CHECK first=0 pages={PAGES} gen=2 bad=0 first_bad=-1\n"))
+    make_negative(fixtures, CASE, "basic", "guest-check-setup-before-pattern",
+                  "probe: PATTERN ran only after guest-check-setup ended, 1 ms before `memfd g 1`, so the guest's first "
+                  "check cannot have read the probe's pattern", ["data-correct"],
+                  lambda d: session_edit(d, moved(("pattern", "PATTERN"), "memfd", -MS)))
+    make_negative(fixtures, CASE, "basic", "guest-check-setup-before-slot",
+                  "probe: the SLOT add ran only after guest-check-setup ended, 1 ms before `memfd g 1`, so the guest's "
+                  "first check cannot have read the BO through the slot", ["data-correct"],
+                  lambda d: session_edit(d, moved(("slot-add", "SLOT"), "memfd", -MS)))
+    make_negative(fixtures, CASE, "basic", "readback-before-gpu-move",
+                  "probe: the final READBACK ran 1 ms before `gpu-use b`, so it does not show the BO's bytes after its "
+                  "last move", ["data-correct"],
+                  lambda d: session_edit(d, moved(("readback", "READBACK"), "gpu-use", -MS)))
+
+    # R6-R38 (qa round 6): the final READBACK reads back the lent BO (b) with the generation PATTERN wrote (1)
+    def final_readback(name: str, gen: int):
+        """session_edit's edit: the session's last `readback b 1` and its READBACK reply name another buffer or
+        generation"""
+        def edit(text: str) -> str:
+            for old, new in (("\treadback b 1\n", f"\treadback {name} {gen}\n"),
+                             ("\tREADBACK name=b gen=1 ", f"\tREADBACK name={name} gen={gen} ")):
+                head, found, tail = text.rpartition(old)
+                assert found, old
+                text = head + new + tail
+            return text
+        return edit
+
+    make_negative(fixtures, CASE, "basic", "readback-other-buffer",
+                  "probe: the final readback read back buffer g2 (READBACK name=g2 gen=1, all pages correct), not the lent "
+                  "BO b", ["data-correct"], lambda d: session_edit(d, final_readback("g2", 1)))
+    make_negative(fixtures, CASE, "basic", "readback-other-gen",
+                  "probe: the final readback of the BO checked generation 9 (READBACK name=b gen=9, all pages correct), not "
+                  "the generation 1 that PATTERN wrote", ["data-correct"], lambda d: session_edit(d, final_readback("b", 9)))
+    make_negative(fixtures, CASE, "basic", "gpu-move-trace-empty",
+                  "gpu-move/xen-trace.bin is empty while gpu-move's Linux trace shows its faults and revoke: a capture gap "
+                  "(R6-R53)", ["trace-covers-operation"], lambda d: (d / "private/gpu-move/xen-trace.bin").write_bytes(b""))
+    make_negative(fixtures, CASE, "basic", "reused-window-id-revoke-lost",
+                  "setup's traces: before the BO's window, another lender opened d8's window, which privcmd traced with the "
+                  "BO window's id 9 and Xen as lease 16, and Xen revoked a chunk of it whose privcmd_lend_revoke the "
+                  "capture lost (R6-R89)", ["trace-covers-operation"],
+                  lambda d: [(d / "private/setup" / name).write_bytes(data) for name, data in reused.items()],
+                  files=["private/setup/xen-trace.bin", "private/setup/linux-trace.txt"])

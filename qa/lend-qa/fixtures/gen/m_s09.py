@@ -30,7 +30,7 @@ ARGV = ["lend-qa", "S09", "collect", "--restricted", "--ro", "--fail-in", "--mm-
 FIRST_GFN, WINDOW_NR = 0x140000, 262144
 CLK = sim.Clocks(-1_870_412, 11_482_337_190)
 OVERLAP = "SLOT op=add slot=2 gfn=0x140008 nr=16 prot=rw result=error errno=EEXIST"
-RO_READBACK = "READBACK name=r gen=1 pages=16 bad=0 first_bad=-1"
+RO_READBACK = "READBACK name=c gen=9 pages=16 bad=0 first_bad=-1"
 
 
 def _uapi(cd: CaseDir, t: int) -> int:
@@ -75,11 +75,17 @@ def _uapi(cd: CaseDir, t: int) -> int:
     return t + 400 * MS
 
 
-def _fail_closed(cd: CaseDir, sub: str, t: int, *, dom: int, lease: int, window: int, name: str, prot: str,
-                 page: int, truncate: bool) -> int:
-    """A throwaway borrower writes where the lender cannot serve a write: FAIL, crash, bytes intact."""
+def _fail_closed(cd: CaseDir, sub: str, t: int, *, dom: int, lease: int, window: int, prot: str,
+                 between: str | None) -> int:
+    """A throwaway borrower writes where the lender cannot serve a write (collect's crash_case): FAIL, crash, bytes
+    intact. The probe lends memfd c's 16 pages as slot 1 with `prot` and writes PATTERN 9; the guest's check faults them
+    in; F7 (qa round 6): then `between` takes the backing away (loss: truncate c 0; no-slot: slot-del 1; ro-write: none)
+    and the guest writes page 0. collect reads the bytes back where the backing still exists (ro-write, no-slot)."""
+    rng = random.Random(0xF7 + dom)
+    frames = sim.Frames(rng, (0x320000 + dom * 0x10000, 0x320000 + dom * 0x10000 + 0x8000))
     x = xt.XenTrace(8, CLK.xen(t + 2 * MS))
-    lend = sim.Lending(x, None, CLK, dom=dom, lease=lease, window=window, server=0, first_gfn=FIRST_GFN,
+    lt = tf.TraceText(8)              # R6-R96 (qa round 6): lab.Phase saves both halves, as live S09-final shows
+    lend = sim.Lending(x, lt, CLK, dom=dom, lease=lease, window=window, server=0, first_gfn=FIRST_GFN,
                        nr=WINDOW_NR, seq0=7)
     task = ("lend-probe", 3700 + dom)
     va = 0x7F52E0A00000 + dom * 0x100000
@@ -90,30 +96,44 @@ def _fail_closed(cd: CaseDir, sub: str, t: int, *, dom: int, lease: int, window:
     p.send(t, f"open {dom} {FIRST_GFN:#x} {WINDOW_NR}")
     t = lend.open(t + 40 * US, task, 3, 2)
     t = p.recv(t + 30 * US, f"OPEN dom={dom} first_gfn={FIRST_GFN:#x} nr={WINDOW_NR} result=ok fd=4") + 250 * US
-    t = p.exch(t, f"memfd {name} 16", [f"MEMFD name={name} pages=16 result=ok"]) + 250 * US
-    t = p.exch(t, f"mmap {name} {prot}", [f"MMAP name={name} prot={prot} result=ok"]) + 250 * US
+    t = p.exch(t, "memfd c 16", ["MEMFD name=c pages=16 result=ok"]) + 250 * US
+    t = p.exch(t, f"mmap c {prot}", [f"MMAP name=c prot={prot} result=ok"]) + 250 * US
     slot = lend.add_slot(1, 70 + dom, FIRST_GFN, 16, va, prot == "rw")
-    t = p.exch(t, f"slot-add 1 {name} {FIRST_GFN:#x} 16 {prot}",
+    t = p.exch(t, f"slot-add 1 c {FIRST_GFN:#x} 16 {prot}",
                [f"SLOT op=add slot=1 gfn={FIRST_GFN:#x} nr=16 prot={prot} result=ok"]) + 250 * US
-    t = p.exch(t, f"pattern {name} 1", [f"PATTERN name={name} gen=1 pages=16 result=ok"]) + 250 * US
-    if truncate:
-        p.send(t, f"truncate {name} 0")
+    t = p.exch(t, "pattern c 9", ["PATTERN name=c gen=9 pages=16 result=ok"]) + 250 * US
+    g0 = t + 2 * MS
+    tg = g0 + 150 * MS
+    for page in range(16):                      # the guest's check faults the slot's pages in
+        tg, _ = lend.fault(tg, gfn=FIRST_GFN + page, vcpu=0, bpcpu=5, frame=frames.new())
+        tg += rng.randint(230, 400) * US
+    sim.guest(cd, f"{sub}/guest-check", "lend-tmp", ["check", "0", "16", "9"], g0, tg + 30 * MS,
+              "CHECK first=0 pages=16 gen=9 bad=0 first_bad=-1\n")
+    t = tg + 34 * MS
+    if between == "truncate":
+        p.send(t, "truncate c 0")
         t = lend.callback(t + 40 * US, task, 3, 2, slot, start=va, end=va + 16 * PAGE, event=tf.MMU_NOTIFY_CLEAR)
-        t = p.recv(t + 60 * US, f"TRUNCATE name={name} pages=0 result=ok") + 2 * MS
+        t = p.recv(t + 60 * US, "TRUNCATE name=c pages=0 result=ok") + 2 * MS
+    elif between == "slot-del":
+        p.send(t, "slot-del 1")
+        t = lend.slot_kill(t + 40 * US, task, 3, 2, slot)
+        t = p.recv(t + 30 * US, "SLOT op=del slot=1 result=ok") + 2 * MS
     g0 = t
-    tw, _ = lend.fault(g0 + 163 * MS, gfn=FIRST_GFN + page, vcpu=0, bpcpu=5, write=True,
-                       rc=-14 if truncate else 0, resolve_ns=4 * US)
+    tw, _ = lend.fault(g0 + 163 * MS, gfn=FIRST_GFN, vcpu=0, bpcpu=5, write=True,
+                       rc=-14 if between == "truncate" else 0, resolve_ns=4 * US)
     t_close = lend.teardown(tw + 31 * MS, 2, xt.CLOSE_BORROWER, dying=True)
     g1 = tw + 50 * MS
-    sim.guest(cd, f"{sub}/guest-write", "lend-tmp", ["write", str(page), "2"], g0, g1, "", rc=255)
-    pages = 0 if truncate else 16
-    t = p.exch(max(g1, t_close) + 4 * MS, f"readback {name} 1",
-               [f"READBACK name={name} gen=1 pages={pages} bad=0 first_bad=-1"], took=140 * US)
+    sim.guest(cd, f"{sub}/guest-write", "lend-tmp", ["write", "0", "10"], g0, g1, "", rc=255)
+    t = max(g1, t_close)
+    if between != "truncate":
+        t = p.exch(t + 4 * MS, "readback c 9", [RO_READBACK], took=140 * US)
     p.write(cd, f"{sub}/probe", ["lend-probe"], "dom0", 0, p0, t + 5 * MS)
     cd.cmd(f"{sub}/xl-dmesg", ["xl", "dmesg"], "dom0", 0,
-           txt.crash_excerpt(CLK.xen(tw - 1 * US), dom, 0, 5, FIRST_GFN + page, "w", 0x401C6B, 0x7FFE0C3A9F28),
+           txt.crash_excerpt(CLK.xen(tw - 1 * US), dom, 0, 5, FIRST_GFN, "w", 0x401C6B, 0x7FFE0C3A9F28),
            "", t + 9 * MS, t + 20 * MS)
     cd.file(f"{sub}/xen-trace.bin", x.encode())
+    cd.file(f"{sub}/linux-trace.txt", lt.render())
+    cd.file(f"{sub}/linux-trace-clock.txt", tf.trace_clock_text("global"))
     return t + 300 * MS
 
 
@@ -185,8 +205,8 @@ def _races(cd: CaseDir, t: int, mode: str):
     rng = random.Random(0x909)
     lt = tf.TraceText(8)
     frames = sim.Frames(rng, (0x210000, 0xE40000))
-    unwritten = xt.XenTrace(8, CLK.xen(t))          # races/ has no Xen trace; Xen still keeps its epochs
-    lend = sim.Lending(unwritten, lt, CLK, dom=RACES_DOM, lease=55, window=42, server=1, first_gfn=FIRST_GFN,
+    x = xt.XenTrace(8, CLK.xen(t))     # R6-R96 (qa round 6): lab.Phase saves both halves, as live S09-final shows
+    lend = sim.Lending(x, lt, CLK, dom=RACES_DOM, lease=55, window=42, server=1, first_gfn=FIRST_GFN,
                        nr=WINDOW_NR, seq0=77)
     owner = ("lend-probe", 3301)
     reaper = ("oom_reaper", 46)
@@ -288,6 +308,7 @@ def _races(cd: CaseDir, t: int, mode: str):
     stdout = "".join(line + "\n" for _, line in seen) + f"RUN threads=2 reads={reads} writes=0 stale=0\n"
     sim.guest(cd, "races/guest", RACES_VM, ["run", "0", "64", "2", "120000"], g0, te + 30 * MS, stdout)
     p.write(cd, "races/probe", ["lend-probe"], "dom0", rc, p0, te + 2 * MS)
+    cd.file("races/xen-trace.bin", x.encode())
     cd.file("races/linux-trace.txt", lt.render())
     return lt
 
@@ -303,9 +324,9 @@ def _positive(fixtures: Path, name: str, mode: str) -> tuple[tf.TraceText, tuple
     _window_xid(cd, "window-xid", "gpu-a", 7, 3_811_000_000_000 - 2 * MS)
     _window_xid(cd, "other-xid", OTHER_VM, OTHER_DOM, 3_811_000_000_000)
     t = _uapi(cd, 3_811_000_000_000)
-    t = _fail_closed(cd, "ro-write", t, dom=13, lease=52, window=39, name="r", prot="ro", page=0, truncate=False)
-    t = _fail_closed(cd, "loss", t, dom=14, lease=53, window=40, name="t", prot="rw", page=0, truncate=True)
-    t = _fail_closed(cd, "no-slot", t, dom=15, lease=54, window=41, name="m", prot="rw", page=32, truncate=False)
+    t = _fail_closed(cd, "ro-write", t, dom=13, lease=52, window=39, prot="ro", between=None)
+    t = _fail_closed(cd, "loss", t, dom=14, lease=53, window=40, prot="rw", between="truncate")
+    t = _fail_closed(cd, "no-slot", t, dom=15, lease=54, window=41, prot="rw", between="slot-del")
     lt = _races(cd, t, mode)
     t += 900_000 * MS                             # after the races part, as collect runs them
     oom = _oom(cd, t)
@@ -345,6 +366,42 @@ def generate(fixtures: Path) -> None:
                   "ro-write/probe.session.tsv: the readback after the guest write reports bad=1",
                   ["ro-write-fails-closed"],
                   edit("ro-write/probe.session.tsv", RO_READBACK, RO_READBACK.replace("bad=0 first_bad=-1", "bad=1 first_bad=0")))
+    # F7 (qa round 6): the review's records of fail-closed sub-runs that did not set up what they test, a crash line of
+    # another access, and a read-only read run against the read-write slot 1
+    ro_slot = f"SLOT op=add slot=1 gfn={FIRST_GFN:#x} nr=16 prot=ro result=ok"
+    make_negative(fixtures, CASE, "basic", "ro-write-slot-refused",
+                  "ro-write/probe.session.tsv: the read-only slot-add failed, so the write that failed closed met no "
+                  "read-only slot", ["ro-write-fails-closed"],
+                  edit("ro-write/probe.session.tsv", ro_slot, ro_slot.replace("result=ok", "result=error errno=EINVAL")))
+    make_negative(fixtures, CASE, "basic", "loss-not-truncated",
+                  "loss/probe.session.tsv: the memfd's truncate failed, so the backing was never lost before the write",
+                  ["loss-fails-closed"], edit("loss/probe.session.tsv", "TRUNCATE name=c pages=0 result=ok",
+                                              "TRUNCATE name=c pages=16 result=error errno=EPERM"))
+    make_negative(fixtures, CASE, "basic", "no-slot-not-deleted",
+                  "no-slot/probe.session.tsv: the slot-del failed, so the slot was still there at the write",
+                  ["no-slot-fails-closed"], edit("no-slot/probe.session.tsv", "SLOT op=del slot=1 result=ok",
+                                                 "SLOT op=del slot=1 result=error errno=ENOENT"))
+    make_negative(fixtures, CASE, "basic", "ro-write-check-failed",
+                  "ro-write/guest-check.stdout: the guest's check before the write found no page of the read-only slot",
+                  ["ro-write-fails-closed"], edit("ro-write/guest-check.stdout", "CHECK first=0 pages=16 gen=9 bad=0 first_bad=-1",
+                                                  "CHECK first=0 pages=16 gen=9 bad=16 first_bad=0"))
+    make_negative(fixtures, CASE, "basic", "ro-write-crash-other-access",
+                  "ro-write/xl-dmesg.stdout: the borrower's crash line names another vCPU, a read and another page than "
+                  "the written page's write fault", ["ro-write-fails-closed"],
+                  edit("ro-write/xl-dmesg.stdout", f"d13v0 lent gpa {FIRST_GFN << 12:#x} write: lender replied 0x2",
+                       f"d13v1 lent gpa {(FIRST_GFN + 5) << 12:#x} read: lender replied 0x2"))
+
+    def ro_read_rw_slot(d: Path) -> None:
+        """the guest's read-only check ran against slot 1 (page 0) for memfd m's generation 5: the read-write slot"""
+        path = d / "private/guest-ro-check.cmd.json"
+        rec = json.loads(path.read_text())
+        rec["argv"] = [*rec["argv"][:-3], "0", "16", "5"]
+        path.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+        edit("guest-ro-check.stdout", "CHECK first=48 pages=16 gen=1", "CHECK first=0 pages=16 gen=5")(d)
+    make_negative(fixtures, CASE, "basic", "ro-read-rw-slot",
+                  "guest-ro-check: the read-only check read the read-write slot 1 (lend-guest check 0 16 5), not slot 5",
+                  ["ro-read"], ro_read_rw_slot,
+                  files=["private/guest-ro-check.cmd.json", "private/guest-ro-check.stdout"])
     make_negative(fixtures, CASE, twin, "nonblockable-false-success",
                   "races: the oom_reaper's blockable=0 callback of slot 6 ends ret=true without a privcmd_lend_revoke",
                   ["nonblockable-no-false-success"],
@@ -421,16 +478,35 @@ def generate(fixtures: Path) -> None:
                   "oom/xen-trace.bin: Xen records a LEND_FAULT of the killed lender's window after its LEND_CLOSE "
                   "(and fails it)", ["oom-kill-blockable-teardown"],
                   lambda d: (d / "private/oom/xen-trace.bin").write_bytes(late.encode()))
+
+    def holders_before_phase(d: Path) -> None:
+        """F11 (qa round 6): collect's old order, window_free before Phase.__enter__: oom's holders listing ended
+        260 ms before its session started, past HOLDERS_LEAD_NS"""
+        path = d / "private/oom/probe-holders.cmd.json"
+        rec = json.loads(path.read_text())
+        for key in ("t0_mono_ns", "t1_mono_ns", "t0_real_ns", "t1_real_ns"):
+            rec[key] -= 259 * MS
+        path.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    make_negative(fixtures, CASE, "basic", "oom-holders-before-phase",
+                  "oom/probe-holders: the lend-session holders listing ended 260 ms before the oom probe started, as when "
+                  "collect listed them before entering the oom phase", ["borrower-window-probe-only"], holders_before_phase)
     make_negative(fixtures, CASE, twin, "retry-other-gen",
                   "races: the blockable callbacks of slot 6 after the refused one name slot generation 64, not 61",
                   ["blockable-retry-succeeds"],
                   linux(lambda e: dataclasses.replace(e, text=e.text.replace(" gen=61", " gen=64")) if retry_line(e) else e))
+
+    def other_range(e):
+        """R5 D3 (qa round 6): slot 6's refused callback over the slot's last 23 GFNs, which no fault ever resolved,
+        and its blockable callbacks after it over the first 41, the frames they revoke"""
+        if e.tags.get("cb") == failed.tags["cb"] and e.tags.get("step") == "start":
+            return dataclasses.replace(e, text=e.text.replace("first_gfn=0x140000 nr=64", "first_gfn=0x140029 nr=23"))
+        if retry_start(e):
+            return dataclasses.replace(e, text=e.text.replace("first_gfn=0x140000 nr=64", "first_gfn=0x140000 nr=41"))
+        return e
     make_negative(fixtures, CASE, twin, "retry-other-range",
-                  "races: the blockable callbacks of slot 6 after the refused one cover slot 7's GFNs, not slot 6's",
-                  ["blockable-retry-succeeds"],
-                  linux(lambda e: dataclasses.replace(e, text=e.text.replace("first_gfn=0x140000 nr=64",
-                                                                              "first_gfn=0x140040 nr=16"))
-                        if retry_start(e) else e))
+                  "races: slot 6's refused non-blockable callback covers the slot's last 23 GFNs, none of them ever lent, "
+                  "and its blockable callbacks after it cover the first 41, which they revoke: no retry of the refused "
+                  "range", ["blockable-retry-succeeds"], linux(other_range))
     make_negative(fixtures, CASE, twin, "retry-leaves-frames",
                   "races: exit_mmap's retry of slot 6 revokes 40 frames and leaves page 40, mapped by the "
                   "concurrent fault, lent", ["blockable-retry-succeeds"],
@@ -477,3 +553,19 @@ def generate(fixtures: Path) -> None:
     make_negative(fixtures, CASE, "basic", "rw-check-failed",
                   "guest-rw-check: the guest's check of the lender's generation exited 1", ["authorized-rw"],
                   edit("guest-rw-check.cmd.json", '"rc": 0', '"rc": 1'))
+    make_negative(fixtures, CASE, "basic", "oom-trace-empty",
+                  "oom/xen-trace.bin is empty while oom's Linux trace shows its faults and revoke: a capture gap (R6-R53)",
+                  ["trace-covers-operation"], lambda d: (d / "private/oom/xen-trace.bin").write_bytes(b""))
+
+    def later_crash(d: Path) -> None:
+        """R5 D2 (qa round 6): 3 ms after the borrower's crash, loss's xl dmesg logs another domain's lending crash, so
+        its last lending crash line is d21's"""
+        path = d / "private/loss/xl-dmesg.stdout"
+        text = path.read_text()
+        seconds, micros = text[text.index("[") + 1:text.index("]")].strip().split(".")
+        ns = (int(seconds) * 1_000_000 + int(micros)) * 1000 + 3 * MS
+        path.write_text(text + txt.crash_excerpt(ns, 21, 1, 3, FIRST_GFN + 2, "w", 0x401D02, 0x7FFC51E07B40))
+    make_negative(fixtures, CASE, "basic", "loss-dmesg-later-crash",
+                  "loss/xl-dmesg.stdout: after the borrower's crash, xl dmesg logs d21's lending crash, so the last lending "
+                  "crash line is not the borrower's", ["loss-fails-closed", "no-injection"], later_crash,
+                  files=["private/loss/xl-dmesg.stdout"])

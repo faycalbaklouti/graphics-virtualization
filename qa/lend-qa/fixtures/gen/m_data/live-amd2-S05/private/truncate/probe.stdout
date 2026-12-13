@@ -1,0 +1,7 @@
+RESTRICT dom=63 result=ok
+OPEN dom=63 first_gfn=0x100000 nr=262144 result=ok fd=4
+MEMFD name=t pages=16 result=ok
+MMAP name=t prot=rw result=ok
+SLOT op=add slot=1 gfn=0x100000 nr=16 prot=rw result=ok
+PATTERN name=t gen=3 pages=16 result=ok
+TRUNCATE name=t pages=0 result=ok

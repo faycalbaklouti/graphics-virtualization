@@ -17,7 +17,11 @@ meant not to depend on what a variant changes says so in its case module, in ABL
 exemption that matches no passing cell is stale and fails the run too. A check that raises fails closed (verify stops
 without a verdict) and is listed as `crash`; checks it kept from running are `aborted`. A check that may end not
 applicable (verdict.NOT_APPLICABLE, L6) may do so in a positive; ablated, it must fail like any other, so `n/a` there
-is a violation as `pass` is.
+is a violation as `pass` is. R6-R93, R6-R96c (qa round 6): but a check that ends not applicable for a capture gap
+(verdict.TRACE_GAP_NA) on an emptied file (variant `empty`) is no violation when trace-covers-operation fails in the
+same judging, on the same positive, observation, variant and sibling: the case then fails by name, as R6-R53 means it
+to. The matrix lists such a cell as `n/a-gap` (gap_cells). A missing or swapped file is no capture gap, and the
+binding checks judge it, so any other `n/a`, or a TRACE_GAP_NA one without that failure, stays a violation.
 """
 from __future__ import annotations
 
@@ -32,7 +36,7 @@ from pathlib import Path
 from .cli import judge
 from .common import trace_stats
 from .raw import CaseData, Missing, observation
-from .verdict import NA, Report
+from .verdict import NA, TRACE_GAP_NA, Report
 
 VARIANTS = ("missing", "empty", "error", "other")
 #: the variants that apply to a check, by the parts of the observation it read (raw.CaseData); a part in none of these
@@ -239,6 +243,25 @@ def ablate_observation(job: tuple[str, str, str]) -> list[tuple]:
     return rows
 
 
+#: R6-R93 (qa round 6): a TRACE_GAP_NA cell whose trace-covers-operation cell fails (gap_cells), no violation
+GAP_NA = "n/a-gap"
+
+
+def cell_key(row: tuple) -> tuple:
+    """R6-R93 (qa round 6): the cell a matrix row is of: case, positive, observation, variant and sibling"""
+    return (row[0], row[1], row[3], row[4], row[5])
+
+
+def gap_cells(rows: list[tuple]) -> list[tuple]:
+    """R6-R93, R6-R96c (qa round 6): the matrix rows, with each cell that ended not applicable for a capture gap
+    (verdict.TRACE_GAP_NA) on an emptied file listed as GAP_NA where trace-covers-operation fails on the same cell"""
+    gap = " ".join(TRACE_GAP_NA.split())[:240]   # as ablate_observation() keeps a detail
+    failed = {cell_key(row) for row in rows
+              if row[2] == "trace-covers-operation" and row[6] == "fail"}
+    return [row[:6] + (GAP_NA, row[7]) if row[6] == NA and row[7] == gap and row[4] == "empty"
+            and cell_key(row) in failed else row for row in rows]
+
+
 def ablate(positives: list[tuple[str, Path]], workers: int) -> tuple[list[tuple], list[str]]:
     """The matrix of every positive, and the problems: a positive that fails, a read outside any check, a present
     observation that no check reads for its content (only for its clock or presence: S01b R5), a check that passes an
@@ -267,7 +290,7 @@ def ablate(positives: list[tuple[str, Path]], workers: int) -> tuple[list[tuple]
                 problems.append(f"{case}/{root.name}: {obs} is read only for its clock or presence, by {sorted(by)}")
         jobs += [(case, str(root), obs) for obs in sorted(by_obs)]
     with get_context("fork").Pool(max(1, workers)) as pool:
-        rows = [row for part in pool.imap(ablate_observation, jobs, chunksize=4) for row in part] + unread
+        rows = gap_cells([row for part in pool.imap(ablate_observation, jobs, chunksize=4) for row in part] + unread)
     for case in sorted({c for c, _ in positives}):
         rules = exemptions(case)
         for i, row in enumerate(rows):

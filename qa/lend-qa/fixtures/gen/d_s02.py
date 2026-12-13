@@ -4,7 +4,10 @@ S02 negatives (negatives()).
 Hand-chosen: qube names, UUIDs, domain IDs, PIDs, times, the guest kernel lines. Formats: d_formats
 (the xenstore keys and values are those of the project's published xen-native run; the virtio_gpu
 lines are linux-master's DRM_INFO strings; guest-inventory's lines come from qa/qubes/guest-inventory).
+Every record has the command collect runs for it (lendqa/collectors/host.py s02), setup records included, and each
+role the SHA-256 of qa/qubes/guest-inventory as collect pipes it (R6-A4; the project's file at d5ebc231).
 """
+import hashlib
 import json
 import shutil
 import tempfile
@@ -36,6 +39,27 @@ ROLES = [
     ("unsupported", "gpu-off", "hvm", OWN, False, 19),
 ]
 FEATURES_CMD = "cat /sys/kernel/debug/dri/*/virtio-gpu-features"
+#: the order in which collect names a qube's units in its list-units query: qubesd's start order (lendqa SERVICES,
+#: live-pre r6 S02); list-units prints them sorted by name, as services() lists them
+QUERY_ORDER = ("filter", "renderer", "frontend")
+#: sha256sum qa/qubes/guest-inventory of the project at d5ebc231 (unchanged since)
+GUEST_INVENTORY_SHA256 = "4722706b5129e080a1fd102f146b3bc0e1074cd52616e2ea065c9f744c4c5460"
+_DISPVM = ["qvm-create", "--class", "DispVM", "--template", CONTEXT["dvm_template"], "--label", "red"]
+#: collect's setup records in its order: name, command, stdout and start in seconds, each before the role it prepares
+#: starts (role i of ROLES at 1000 + 60 i seconds) and, --restart's unset, after the role before it ended
+SETUP = [("uuid-gpu-a", ["qvm-prefs", "gpu-a", "uuid"], UUID["gpu-a"] + "\n", 992),
+         ("opt-in-app", ["qvm-features", "gpu-a", "virtio-gpu", f"native:{UUID['gpu-a']}"], "", 994),
+         ("create-dispvm", _DISPVM + [CONTEXT["disp_copy_name"]], "", 1100),
+         ("clone", ["qvm-clone", "gpu-a", CONTEXT["clone_name"]], "", 1160),
+         ("create-disp-own", _DISPVM + [CONTEXT["disp_own_name"]], "", 1220),
+         ("uuid-disp7402", ["qvm-prefs", "disp7402", "uuid"], UUID["disp7402"] + "\n", 1225),
+         ("opt-in-disp-own", ["qvm-features", "disp7402", "virtio-gpu", f"native:{UUID['disp7402']}"], "", 1226),
+         ("unset-app", ["qvm-features", "--unset", "gpu-a", "virtio-gpu"], "", 1290),
+         ("control-hvm", ["qvm-prefs", "gpu-off", "virt_mode", "hvm"], "", 1330),
+         ("uuid-gpu-off", ["qvm-prefs", "gpu-off", "uuid"], UUID["gpu-off"] + "\n", 1335),
+         ("opt-in-control", ["qvm-features", "gpu-off", "virtio-gpu", f"native:{UUID['gpu-off']}"], "", 1336),
+         ("restore-control-feature", ["qvm-features", "--unset", "gpu-off", "virtio-gpu"], "", 1390),
+         ("restore-control-mode", ["qvm-prefs", "--default", "gpu-off", "virt_mode"], "", 1391)]
 #: every subject runs the guest kernel (the HVM one as a dom0-provided kernel), so the only difference
 #: between device and control subjects is the opt-in
 
@@ -64,7 +88,7 @@ def subject(cd: CaseDir, index: int, role: str, vm: str, mode: str, value, devic
         run("template-uuid", ["qvm-prefs", template, "uuid"], UUID[template] + "\n", at=950 * MS, dt=20 * MS)
         run("template-feature", ["qvm-features", template, "virtio-gpu"], f"native:{UUID[template]}\n",
             at=975 * MS, dt=20 * MS)
-    run("start", ["qvm-start", vm], at=1 * S, dt=6500 * MS)
+    run("start", ["qvm-start", "--skip-if-running", vm], at=1 * S, dt=6500 * MS)
     run("xid", ["xl", "domid", vm], f"{xid}\n", at=8 * S, dt=20 * MS)
     run("dumpxml", ["virsh", "-c", "xen:///system", "dumpxml", vm],
         fmt.dumpxml(vm, uuid, xid, mode, GUEST_KERNEL, cmdline, device, 3 + index), at=8200 * MS, dt=90 * MS)
@@ -82,7 +106,8 @@ def subject(cd: CaseDir, index: int, role: str, vm: str, mode: str, value, devic
                "frontend": (4719 + 10 * index, 3 * S + 607_118_000)}
     units = [(name, desc, *started[kind]) for name, kind, desc in services(xid)]
     rows = [(name, "loaded", "active", "running", desc) for name, desc, _, _ in units] if device else []
-    run("units", ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--full", *(name for name, _, _, _ in units)],
+    queried = [name for kind in QUERY_ORDER for name, k, _ in services(xid) if k == kind]
+    run("units", ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--full", *queried],
         fmt.list_units(rows), at=9 * S, dt=40 * MS)
     if device:
         for n, (name, _, pid, started) in enumerate(units):
@@ -97,6 +122,7 @@ def subject(cd: CaseDir, index: int, role: str, vm: str, mode: str, value, devic
     else:
         run("sockets", ["find", *dirs, "-type", "s"], rc=1,
             stderr="".join(f"find: '{d}': No such file or directory\n" for d in dirs), at=9400 * MS, dt=5 * MS)
+    cd.file(p + "inventory.stdin.sha256", GUEST_INVENTORY_SHA256 + "\n")
     if device:
         run("inventory", ["qvm-run", "-p", "--no-gui", vm, "sh -s present"],
             f"virtio GPU devices: 1\nvirtio device: virtio0; driver: virtio_gpu; render node: {RENDER_NODE}\n",
@@ -105,13 +131,13 @@ def subject(cd: CaseDir, index: int, role: str, vm: str, mode: str, value, devic
         run("inventory", ["qvm-run", "-p", "--no-gui", vm, "sh -s present"], "virtio GPU devices: 0\n", rc=1,
             stderr="expected exactly one virtio GPU\n", where=f"vm:{vm}", at=10 * S, dt=1200 * MS)
     extra = fmt.guest_dmesg_virtio_gpu(1.214406, True) if device else []
-    run("dmesg", ["qvm-run", "-p", "-u", "root", "--no-gui", vm, "dmesg"], fmt.guest_dmesg(extra, cmdline),
+    run("dmesg", ["qvm-run", "-p", "--no-gui", "-u", "root", vm, "dmesg"], fmt.guest_dmesg(extra, cmdline),
         where=f"vm:{vm}", at=12 * S, dt=900 * MS)
     if device:
-        run("features", ["qvm-run", "-p", "-u", "root", "--no-gui", vm, FEATURES_CMD], fmt.DEBUGFS_FEATURES,
+        run("features", ["qvm-run", "-p", "--no-gui", "-u", "root", vm, FEATURES_CMD], fmt.DEBUGFS_FEATURES,
             where=f"vm:{vm}", at=13 * S, dt=800 * MS)
     else:
-        run("features", ["qvm-run", "-p", "-u", "root", "--no-gui", vm, FEATURES_CMD], rc=1,
+        run("features", ["qvm-run", "-p", "--no-gui", "-u", "root", vm, FEATURES_CMD], rc=1,
             stderr="cat: '/sys/kernel/debug/dri/*/virtio-gpu-features': No such file or directory\n",
             where=f"vm:{vm}", at=13 * S, dt=800 * MS)
     run("cmdline", ["qvm-run", "-p", "--no-gui", vm, "cat /proc/cmdline"], cmdline + "\n", where=f"vm:{vm}",
@@ -130,9 +156,8 @@ def build(fixtures: Path) -> Path:
            990 * S, 990 * S + 280 * MS)
     for index, role in enumerate(ROLES):
         subject(cd, index, *role)
-        if role[0] == "disp-own":   # --restart: the app's feature unset before its revoked records restart it
-            cd.cmd("setup/unset-app", ["qvm-features", "--unset", "gpu-a", "virtio-gpu"], "dom0", 0, "", "",
-                   1290 * S, 1290 * S + 300 * MS)
+    for name, argv, stdout, at in SETUP:
+        cd.cmd(f"setup/{name}", argv, "dom0", 0, stdout, "", at * S, at * S + 300 * MS)
     stock_control(cd, 1480 * S)
     cd.cmd("default-kernel-after", ["qubes-prefs", "default-kernel"], "dom0", 0, DEFAULT_KERNEL + "\n", "",
            1500 * S, 1500 * S + 280 * MS)
@@ -218,13 +243,105 @@ def negatives(fixtures: Path) -> list[Path]:
     unset_early = {"t0_mono_ns": 999 * S, "t1_mono_ns": 999 * S + 300 * MS, "t0_real_ns": ARBITRARY_REAL_BASE_NS + 999 * S,
                    "t1_real_ns": ARBITRARY_REAL_BASE_NS + 999 * S + 300 * MS}
     unread = {"rc": 1}
+    at = lambda t0, dt: {"t0_mono_ns": t0, "t1_mono_ns": t0 + dt, "t0_real_ns": ARBITRARY_REAL_BASE_NS + t0,
+                         "t1_real_ns": ARBITRARY_REAL_BASE_NS + t0 + dt}
+    echo = ["qvm-run", "-p", "--no-gui", "gpu-off", "echo 'virtio GPU devices: 0'"]
+    other_script = hashlib.sha256(b"echo 'virtio GPU devices: 0'\n").hexdigest() + "\n"
+    in_app = ["qvm-run", "-p", "--no-gui", "-u", "root", "gpu-a", PRIVCMD_PARAMS_CMD]
+    # R5 D3 (qa round 6): a record with collect's command and host, exit 0, taken before its role's uuid record, outside
+    # the role's span; klass is a dom0 record of a stopped qube's prefs, so no running-window rule applies to it
+    disp_uuid_t0 = json.loads((twin / "private/disp-copy/uuid.cmd.json").read_text())["t0_mono_ns"]
+
+    def listed_twice(d: Path) -> None:
+        """R5 D3 (qa round 6): the app's unit listing prints its frontend unit's line twice, and collect's unit-3
+        record shows that unit again, 50 ms after unit-2 and before the socket search"""
+        r = d / "private/app"
+        lines = (r / "units.stdout").read_text().splitlines(keepends=True)
+        (r / "units.stdout").write_text("".join(lines + lines[-1:]))
+        for part in ("stdout", "stderr"):
+            shutil.copyfile(r / f"unit-2.{part}", r / f"unit-3.{part}")
+        rec = json.loads((r / "unit-2.cmd.json").read_text())
+        for key in ("t0_mono_ns", "t1_mono_ns", "t0_real_ns", "t1_real_ns"):
+            rec[key] += 50 * MS
+        (r / "unit-3.cmd.json").write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+
+    def other_unit_listed(d: Path) -> None:
+        """R6-R100 (review 5l F3): the app's listing names another domain's frontend unit in place of its own, at the
+        right count; collect's unit-2 record queries that name, and its output still shows the app's frontend, active"""
+        r = d / "private/app"
+        own, other = "xen-vhost-frontend@12.service", "xen-vhost-frontend@21.service"
+        replace_once(r / "units.stdout", own, other)
+        edit_json(r / "unit-2.cmd.json", lambda rec: rec.update(argv=[other if a == own else a for a in rec["argv"]]))
+
+    def stock_is_control(d: Path) -> None:
+        """R5 D3 (qa round 6): the run's stock control is the control qube gpu-off, which collect starts again after
+        the control's own records: the stock records read its kernel, /proc/cmdline and xen_privcmd parameters"""
+        p = d / "private"
+        edit_json(p / "context.json", lambda c: c.update(stock_vm="gpu-off"))
+        for name in ("kernel", "start", "cmdline", "privcmd-params", "shutdown"):
+            edit_json(p / f"stock/{name}.cmd.json", lambda r: r.update(
+                argv=["gpu-off" if a == "stock-a" else a for a in r["argv"]],
+                where="vm:gpu-off" if r["where"] == "vm:stock-a" else r["where"]))
+        shutil.copyfile(p / "control/cmdline.stdout", p / "stock/cmdline.stdout")
     return [
+        neg("disp-klass-outside-span", "disp-copy's klass record (qvm-prefs klass in dom0, exit 0) was taken 2 s before "
+            "the role's uuid record, outside its span", ["disp-copy-identity"],
+            lambda d: edit_json(d / "private/disp-copy/klass.cmd.json", lambda r: r.update(at(disp_uuid_t0 - 2 * S, 20 * MS)))),
+        # R6-A4 (review F4): records that are not collect's own, or not of the qube while it ran
+        neg("control-inventory-echo", "the control's inventory record ran `echo 'virtio GPU devices: 0'` in the qube, "
+            "not the guest inventory (exit 0, the same line)", ["control-identity", "control-no-device"],
+            lambda d: (edit_json(d / "private/control/inventory.cmd.json", lambda r: r.update(argv=echo, rc=0)),
+                       control("inventory.stderr", "")(d)),
+            ["private/control/inventory.cmd.json", "private/control/inventory.stderr"]),
+        neg("control-feature-false", "the control's feature record ran `false gpu-off` (exit 1, silent), not qvm-features",
+            ["control-feature", "control-identity"],
+            lambda d: edit_json(d / "private/control/feature.cmd.json", lambda r: r.update(argv=["false", "gpu-off"]))),
+        neg("inventory-other-script", "the control's inventory piped another script than the guest inventory",
+            ["control-no-device"], control("inventory.stdin.sha256", other_script)),
+        neg("sockets-before-start", "the control's socket search ran before its qvm-start ended", ["control-no-sockets"],
+            lambda d: edit_json(d / "private/control/sockets.cmd.json", lambda r: r.update(at(1060 * S + 950 * MS, 5 * MS)))),
+        neg("unsupported-pvh-domain", "the unsupported records' domain XML is a PVH domain's: the HVM configuration "
+            "never started", ["unsupported-hvm-started"],
+            lambda d: replace_once(d / "private/unsupported/dumpxml.stdout", "<type arch='x86_64' machine='xenfv'>hvm</type>",
+                                   "<type arch='x86_64' machine='xenpvh'>xenpvh</type>")),
+        neg("stock-privcmd-in-app", "the stock control's privcmd-params record read the app qube gpu-a's parameters",
+            ["no-added-privcmd-relaxation"],
+            lambda d: edit_json(d / "private/stock/privcmd-params.cmd.json",
+                                lambda r: r.update(argv=in_app, where="vm:gpu-a"))),
+        neg("default-kernel-other-command", "the first default-kernel record ran qvm-prefs stock-a kernel (the same "
+            "kernel), not qubes-prefs default-kernel", ["default-kernel-unchanged"],
+            lambda d: edit_json(d / "private/default-kernel-before.cmd.json",
+                                lambda r: r.update(argv=["qvm-prefs", "stock-a", "kernel"]))),
+        neg("default-kernel-read-late", "the first default-kernel record was taken after S02's last change, just before "
+            "the second", ["default-kernel-unchanged"],
+            lambda d: edit_json(d / "private/default-kernel-before.cmd.json", lambda r: r.update(at(1499 * S, 280 * MS)))),
+        neg("opt-in-app-failed", "collect's opt-in of the app (qvm-features gpu-a virtio-gpu native:<uuid>), the first "
+            "change the default-kernel reads bracket, exited 1", ["default-kernel-unchanged"],
+            lambda d: edit_json(d / "private/setup/opt-in-app.cmd.json", lambda r: r.update(rc=1))),
+        neg("restore-control-mode-read", "the last change the default-kernel reads bracket read the control's "
+            "virt_mode (qvm-prefs gpu-off virt_mode) instead of restoring its default", ["default-kernel-unchanged"],
+            lambda d: edit_json(d / "private/setup/restore-control-mode.cmd.json",
+                                lambda r: r.update(argv=["qvm-prefs", "gpu-off", "virt_mode"]))),
         spread("revoked-is-control", "control's records filed under revoked/: a qube never opted in stands for the app "
                "after its revocation", ["revoked-identity"], lambda d: refile(d, "control", "revoked")),
-        spread("control-halted", "the control qube was halted: its XID read -1 (qvm-prefs gpu-off xid), and the unit, "
-               "socket and XenStore queries of XID -1 found nothing",
+        spread("control-halted", "the control qube was halted: its XID read -1 (xl domid gpu-off printed -1), and the "
+               "unit, socket and XenStore queries of XID -1 found nothing",
                ["control-no-units", "control-no-sockets", "control-no-window-keys"],
-               lambda d: renumber(d, "control", 13, -1, ["qvm-prefs", "gpu-off", "xid"])),
+               lambda d: renumber(d, "control", 13, -1)),
+        spread("app-unit-listed-twice", "the app's unit listing prints its frontend unit twice, which collect's unit-3 "
+               "record shows again: four listed units for three names", ["app-units-automatic"], listed_twice),
+        spread("app-unit-wrong-id", "the app's unit listing names xen-vhost-frontend@21.service, another domain's "
+               "frontend, in place of its own: three units, one of them the wrong Id; collect's unit-2 record queries "
+               "that name and shows the app's frontend active (R6-R100, review 5l F3)", ["app-units-automatic"],
+               other_unit_listed),
+        spread("control-xid-dom0", "xl domid gpu-off printed 0, dom0's domain ID, and the unit, socket and XenStore "
+               "queries of XID 0 found nothing (R6-R100, review 5l F3)",
+               ["control-no-units", "control-no-sockets", "control-no-window-keys"],
+               lambda d: renumber(d, "control", 13, 0)),
+        spread("subject-cmdline-from-stock", "the run named the control qube gpu-off as its stock control: the stock "
+               "records read gpu-off's kernel, /proc/cmdline and xen_privcmd parameters, so the control's (and the "
+               "unsupported role's) /proc/cmdline was read in the stock control", ["no-added-privcmd-relaxation"],
+               stock_is_control),
         neg("clone-feature-of-app", "the clone's feature record read the app's (qvm-features gpu-a virtio-gpu)",
             ["clone-identity"], lambda d: edit_json(d / "private/clone/feature.cmd.json",
                                                     lambda r: r.update(argv=["qvm-features", "gpu-a", "virtio-gpu"]))),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,10 +8,11 @@ from pathlib import Path
 from .. import regress
 from ..cases.s01 import (BOOT_ID_PATH, CANDIDATE_PACKAGES, DMSETUP, DNF_HISTORY_INFO, DNF_HISTORY_LIST, FINDMNT, HYPERVISOR,
                          LSBLK, QUBES, RPM_QUERY, RPM_RSA_QUERY, STOCK_PACKAGES, SWAPS, history_ids)
-from ..cases.s02 import SERVICES, SOCKET_DIRS
+from ..cases.s02 import (DEFAULT_KERNEL_QUERY, DOM0_COMMANDS, QUBE_COMMANDS, SERVICES, SOCKET_DIRS, UNIT_LISTING,
+                         UNIT_SHOW)
 from ..collect import Collector, now
 from ..common import PRIVCMD_PARAMS_CMD
-from .lab import open_range, probe
+from .lab import open_range, probe, probe_only, window_free
 
 S01_STAGES = ("stock", "candidate", "recovery", "return")
 QUBES_STAGES = ("stock", "candidate", "return")
@@ -63,63 +65,105 @@ def s01(col: Collector) -> None:
         col.run(s("dnf-history-list"), DNF_HISTORY_LIST)
         for tid in history_ids(col.out(s("dnf-history-list"))):
             col.run(s(f"dnf-history-tx-{tid}"), DNF_HISTORY_INFO + [tid])
+    if stage == "stock":   # stock Qubes has no window lender unit; the live run reuses live-a's stock records
+        probe_window(col, s)
+        return
+    # R6-A1: the opted-in probe qube's window lender unit opens the window's lend session when the qube starts, and the
+    # probe's OPEN would get EEXIST. As in S05-S10 (diag5 L1), the unit is a no-op while the probe runs, collect stops
+    # before the session if anything holds a lend session, and the probe qube is shut down before the drop-in goes.
+    with probe_only(col, prefix=s(""), qubes=(col.cfg["probe_qube"],)):
+        probe_window(col, s, free=True)
+
+
+def probe_window(col: Collector, s, free: bool = False) -> None:
+    """The probe qube's window and the probe's RESTRICT and OPEN of it (decision 2); `free`: right before the session,
+    the lend-session holders in dom0 (window_free), and collect stops if there is any"""
     col.run(s("probe-start"), ["qvm-start", "--skip-if-running", col.cfg["probe_qube"]])
     target = open_range(col, s("probe-window"), col.cfg["probe_qube"])
     if target is None:   # no XID: verify fails stage-window on the probe-window-xid record
         return
     xid, first_gfn, nr = target
+    if free:
+        window_free(col, s("probe"))
     p = probe(col, s("probe"))
     p.command(f"restrict {xid}", "RESTRICT")
     p.command(f"open {xid} {first_gfn:#x} {nr}", "OPEN")
     p.close()
 
 
+def stdout_text(proc) -> str:
+    """A command's stdout as text; "" when it timed out, since Collector.run then returns None (R6-R23)"""
+    return proc.stdout.decode() if proc is not None else ""
+
+
 def stock_control(col: Collector) -> None:
-    """D10: the privcmd-related kernel options of a qube that runs Qubes' VM kernel, for comparison"""
+    """D10: the privcmd-related kernel options of a qube that runs Qubes' VM kernel, for comparison. R6-R23: the qube is
+    shut down again whatever its reads do"""
     vm = col.cfg["stock_vm"]
     col.run("stock/default-kernel", ["qubes-prefs", "default-kernel"])
     col.run("stock/kernel", ["qvm-prefs", vm, "kernel"])
     col.run("stock/start", ["qvm-start", "--skip-if-running", vm])
-    col.vm("stock/cmdline", vm, "cat /proc/cmdline")
-    col.vm("stock/privcmd-params", vm, PRIVCMD_PARAMS_CMD, user="root")
-    col.run("stock/shutdown", ["qvm-shutdown", "--wait", vm])
+    try:
+        col.vm("stock/cmdline", vm, "cat /proc/cmdline")
+        col.vm("stock/privcmd-params", vm, PRIVCMD_PARAMS_CMD, user="root")
+    finally:
+        col.run("stock/shutdown", ["qvm-shutdown", "--wait", vm])
+
+
+def restore_control(col: Collector, control: str) -> None:
+    """S02: the control qube without the opt-in and with its default virt_mode again; R6-R23: also when its
+    unsupported-mode inventory failed"""
+    col.run("setup/restore-control-feature", ["qvm-features", "--unset", control, "virtio-gpu"])
+    col.run("setup/restore-control-mode", ["qvm-prefs", "--default", control, "virt_mode"])
 
 
 def s02(col: Collector) -> None:
+    """Every record with the command S02's verifier binds it to (cases/s02.py: DOM0_COMMANDS, UNIT_LISTING, UNIT_SHOW,
+    QUBE_COMMANDS, DEFAULT_KERNEL_QUERY)"""
     cfg, f = col.cfg, col.flags
-    col.run("default-kernel-before", ["qubes-prefs", "default-kernel"])
+    col.run("default-kernel-before", list(DEFAULT_KERNEL_QUERY))
 
     def inventory(role: str, vm: str) -> None:
-        r = lambda obs, argv, **kw: col.run(f"{role}/{obs}", argv, **kw)
+        def r(obs: str, **values: str):
+            return col.run(f"{role}/{obs}", [a.format(vm=vm, **values) for a in DOM0_COMMANDS[obs]])
+
+        def q(obs: str, stdin: bytes | None = None):
+            user, command = QUBE_COMMANDS[obs]
+            return col.vm(f"{role}/{obs}", vm, command, user=user, stdin=stdin)
         (col.private / role).mkdir(parents=True, exist_ok=True)
         (col.private / role / "subject.json").write_text(json.dumps({"role": role, "vm": vm}) + "\n")
-        r("uuid", ["qvm-prefs", vm, "uuid"])
-        r("virt-mode", ["qvm-prefs", vm, "virt_mode"])
-        r("feature", ["qvm-features", vm, "virtio-gpu"])
-        r("klass", ["qvm-prefs", vm, "klass"])
-        template = r("template", ["qvm-prefs", vm, "template"]).stdout.decode().strip()
+        r("uuid")
+        r("virt-mode")
+        r("feature")
+        r("klass")
+        template = stdout_text(r("template")).strip()
         if role == "disp-copy":   # the value it should have copied: its template's own opt-in
-            r("template-uuid", ["qvm-prefs", template, "uuid"])
-            r("template-feature", ["qvm-features", template, "virtio-gpu"])
-        r("start", ["qvm-start", "--skip-if-running", vm])
-        xid = r("xid", ["xl", "domid", vm]).stdout.decode().strip() or "none"
-        r("dumpxml", ["virsh", "-c", "xen:///system", "dumpxml", vm])
-        r("xenstore-be", ["xenstore-ls", "-f", f"/local/domain/0/backend/virtio/{xid}"])
-        r("xenstore-fe", ["xenstore-ls", "-f", f"/local/domain/{xid}/device/virtio-mmio"])
-        names = [template.format(xid=xid) for _, template in SERVICES]
-        units = r("units", ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--full"] + names).stdout.decode()
-        for n, line in enumerate(l for l in units.splitlines() if l.strip()):
-            r(f"unit-{n}", ["systemctl", "show", "-p", "Id,ActiveState,SubState,MainPID,ExecMainStartTimestampMonotonic", line.split()[0]])
-        r("sockets", ["find"] + [template.format(xid=xid) for template in SOCKET_DIRS] + ["-type", "s"])
-        col.vm(f"{role}/inventory", vm, "sh -s present", stdin=Path(col.tool("guest_inventory")).read_bytes())
-        col.vm(f"{role}/dmesg", vm, "dmesg", user="root")
-        col.vm(f"{role}/features", vm, "cat /sys/kernel/debug/dri/*/virtio-gpu-features", user="root")
-        col.vm(f"{role}/cmdline", vm, "cat /proc/cmdline")
-        col.vm(f"{role}/privcmd-params", vm, PRIVCMD_PARAMS_CMD, user="root")
-        col.run(f"{role}/shutdown", ["qvm-shutdown", "--wait", vm])
+            r("template-uuid", template=template)
+            r("template-feature", template=template)
+        r("start")
+        try:   # R6-R2: a step that raises still shuts the qube down, which stops the dom0 units its start brought up
+            xid = stdout_text(r("xid")).strip() or "none"
+            r("dumpxml")
+            r("xenstore-be", xid=xid)
+            r("xenstore-fe", xid=xid)
+            names = [template.format(xid=xid) for _, template in SERVICES]
+            units = stdout_text(col.run(f"{role}/units", [*UNIT_LISTING, *names]))
+            for n, line in enumerate(l for l in units.splitlines() if l.strip()):
+                col.run(f"{role}/unit-{n}", [*UNIT_SHOW, line.split()[0]])
+            col.run(f"{role}/sockets",
+                    ["find"] + [template.format(xid=xid) for template in SOCKET_DIRS] + ["-type", "s"])
+            script = Path(col.tool("guest_inventory")).read_bytes()
+            (col.private / role / "inventory.stdin.sha256").write_text(hashlib.sha256(script).hexdigest() + "\n")
+            q("inventory", stdin=script)
+            q("dmesg")
+            q("features")
+            q("cmdline")
+            q("privcmd-params")
+        finally:
+            r("shutdown")
 
     app, control = f["app"], f["control"]
-    uuid = lambda vm: col.run(f"setup/uuid-{vm}", ["qvm-prefs", vm, "uuid"]).stdout.decode().strip().lower()
+    uuid = lambda vm: stdout_text(col.run(f"setup/uuid-{vm}", ["qvm-prefs", vm, "uuid"])).strip().lower()
     col.run("setup/opt-in-app", ["qvm-features", app, "virtio-gpu", f"native:{uuid(app)}"])
     inventory("app", app)
     inventory("control", control)
@@ -136,12 +180,13 @@ def s02(col: Collector) -> None:
     col.run("setup/unset-app", ["qvm-features", "--unset", app, "virtio-gpu"])
     inventory("revoked", app)
     col.run("setup/control-hvm", ["qvm-prefs", control, "virt_mode", "hvm"])
-    col.run("setup/opt-in-control", ["qvm-features", control, "virtio-gpu", f"native:{uuid(control)}"])
-    inventory("unsupported", control)
-    col.run("setup/restore-control-feature", ["qvm-features", "--unset", control, "virtio-gpu"])
-    col.run("setup/restore-control-mode", ["qvm-prefs", "--default", control, "virt_mode"])
+    try:   # R6-R23: whatever the opt-in or the inventory does, the control qube gets its mode back and loses the opt-in
+        col.run("setup/opt-in-control", ["qvm-features", control, "virtio-gpu", f"native:{uuid(control)}"])
+        inventory("unsupported", control)
+    finally:
+        restore_control(col, control)
     stock_control(col)
-    col.run("default-kernel-after", ["qubes-prefs", "default-kernel"])
+    col.run("default-kernel-after", list(DEFAULT_KERNEL_QUERY))
 
 
 def s12(col: Collector) -> None:

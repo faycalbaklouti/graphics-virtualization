@@ -6,8 +6,8 @@ import re
 from pathlib import Path
 
 from .. import ftrace, kunit, lending, order
-from ..common import (BORROWER_ABLATION_EXEMPT, CRASH, INJECT, bound_borrower_checks, brief, fail_closed, guest_args,
-                      linux, lower_generation_reads, probe, probe_only_check, xen)
+from ..common import (BORROWER_ABLATION_EXEMPT, INJECT, bound_borrower_checks, brief, fail_closed, guest_args,
+                      linux, lower_generation_reads, probe, probe_only_check, trace_coverage, xen)
 from ..probelines import first, parse
 from ..raw import CaseData, Cmd, Unbound
 from ..verdict import Outcome, Report, all_ok
@@ -15,6 +15,10 @@ from ..verdict import Outcome, Report, all_ok
 FAIL_SUBDIRS = {"ro-write-fails-closed": ("ro-write", True),
                 "loss-fails-closed": ("loss", False),
                 "no-slot-fails-closed": ("no-slot", True)}
+#: F7 (qa round 6): what collect sets up in a fail-closed sub-run before the guest's write (collectors/isolation.py
+#: crash_case): the protection of the one slot it adds, then, after the guest's check, the change that takes the backing
+#: away (loss: TRUNCATE of the memfd to 0 pages; no-slot: SLOT op=del of that slot; ro-write: none)
+FAIL_SETUPS = {"ro-write": ("ro", None), "loss": ("rw", "TRUNCATE"), "no-slot": ("rw", "SLOT")}
 MAX_NONBLOCKING_FRAMES = 256
 OWN_TEARDOWN = ("slot-del", "munmap", "exec", "close-lending", "stop")
 KUNIT_TESTS = [f"{kunit.SUITE}.lend_test_nonblockable"]   # A27: privcmd's non-blockable KUnit test
@@ -23,7 +27,8 @@ KUNIT_TESTS = [f"{kunit.SUITE}.lend_test_nonblockable"]   # A27: privcmd's non-b
 NOT_CRASHED = (None, 0, 126, 127)
 #: the races lender's exit statuses: it closes, or (the non-blockable models) SIGKILL ends it while it lends
 RACES_EXIT = (0, -9)
-CRASHED = re.compile(CRASH.replace("{dom}", r"(\d+)"))
+#: F7 (qa round 6): a lending crash line (CRASH) with its domain, vCPU, GPA, access and the lender's reply
+CRASHED = re.compile(r"\bd(\d+)v(\d+) lent gpa (0x[0-9a-f]+) (read|write): lender replied (0x[0-9a-f]+), crashing domain")
 UNIT_SHOW = ["systemctl", "show", "-p", "Result", "-p", "ExecMainCode", "-p", "ExecMainStatus"]
 #: D3 exemptions: the borrower checks' scan of every record (common.py)
 ABLATION_EXEMPT = dict(BORROWER_ABLATION_EXEMPT)
@@ -98,7 +103,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         op = session(sub)[2]
         write = guest(sub, "guest-write", "write")
         dmesg = data.cmd(f"{sub}/xl-dmesg")
-        crashes = [int(d) for d in CRASHED.findall(dmesg.out)]
+        crashes = [int(c[0]) for c in CRASHED.findall(dmesg.out)]
         if dmesg.argv != ["xl", "dmesg"] or dmesg.where != "dom0" or dmesg.rc != 0 or dmesg.t0 < write.t1 \
                 or crashes[-1:] != [x]:
             raise Unbound(f"{sub}/xl-dmesg: {dmesg.argv} on {dmesg.where} exit {dmesg.rc}, lending crashes of "
@@ -106,6 +111,58 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         order.opened_lease(xen(data, f"{sub}/xen-trace.bin"), f"{sub}/xen-trace.bin", op["dom"], op["first_gfn"],
                            op["nr"])
         return dmesg
+
+    def setup(sub: str) -> Outcome:
+        """F7 (qa round 6): the sub-run tested what its check names (FAIL_SETUPS). Its probe added one slot at the start
+        of the borrower's window with the sub-run's protection; the guest's check of the memfd's pages for the PATTERN
+        generation (`<sub>/guest-check`, during the probe session, after the slot and the PATTERN) found every page, so the
+        mapping worked before the write; after that check and before the write the probe took the backing away as
+        FAIL_SETUPS says (TRUNCATE to 0 pages, or SLOT op=del of the slot) and changed nothing else"""
+        prot, change = FAIL_SETUPS[sub]
+        _, seq, op = session(sub)
+        check, write = guest(sub, "guest-check", "check"), guest(sub, "guest-write", "write")
+        adds = [r for r in seq if r["_key"] == "SLOT" and r.get("op") == "add"]
+        slot = adds[0] if len(adds) == 1 else None
+        memfd, pattern = first(seq, _key="MEMFD", result="ok"), first(seq, _key="PATTERN", result="ok")
+        added = slot is not None and (slot.get("result"), slot.get("prot"), slot.get("gfn")) == ("ok", prot, op["first_gfn"])
+        found = parse(check.out, "CHECK")
+        want = None if memfd is None or pattern is None else ["check", "0", str(memfd.get("pages")), str(pattern.get("gen"))]
+        clean = (want is not None and guest_args(check, xid(named(sub))[0]) == want and len(found) == 1
+                 and (found[0].get("pages"), found[0].get("bad")) == (memfd.get("pages"), 0)
+                 and max(pattern["_ns"], slot["_ns"] if slot else 0) <= check.t0)
+        taken = [r for r in seq if (r["_key"] == "TRUNCATE" or r["_key"] == "SLOT" and r.get("op") == "del") and r["_ns"] < write.t0]
+        moved = ([r["_key"] for r in taken] == ([change] if change else []) and all(
+            r.get("result") == "ok" and check.t1 <= r["_ns"]
+            and (r.get("pages") == 0 if r["_key"] == "TRUNCATE" else slot is not None and r.get("slot") == slot.get("slot"))
+            for r in taken))
+        return added and clean and moved, (
+            f"{sub}: slot added {brief(slot, ('slot', 'prot', 'result'))} (want one {prot} slot at the window's start) "
+            f"{added}; guest check {[brief(r, ('first', 'pages', 'gen', 'bad')) for r in found]} of the PATTERN "
+            f"generation before the change {clean}; before the write {[brief(r, ('_key', 'op', 'pages', 'result')) for r in taken]}"
+            f" (want {change or 'nothing'} after the check) {moved}")
+
+    def crash_reason(sub: str) -> Outcome:
+        """F7 (qa round 6): crashed()'s crash line is the written page's fault's (GOAL.md S09: the borrower crashes with
+        a logged reason, no #PF/#GP injected): the vCPU and write access of the written GFN's last write LEND_FAULT, a
+        GPA in that GFN, and the lender's reply FAIL (0x2)"""
+        qube, x, _ = xid(named(sub))
+        op, write = session(sub)[2], guest(sub, "guest-write", "write")
+        gfn = op["first_gfn"] + int(guest_args(write, qube)[1])
+        line = [c for c in CRASHED.findall(crashed(sub).out) if int(c[0]) == x][-1]
+        # R6-R52 (qa round 6): the GFN's write faults in Xen's order of sending, by request number, not TSC
+        faults = sorted((r for r in xen(data, f"{sub}/xen-trace.bin").records
+                         if r.name == "FAULT" and r.fields["gfn"] == gfn and r.fields["access"] == 1),
+                        key=lambda r: r.fields["request"])
+        bound = bool(faults) and (int(line[1]), int(line[2], 16) >> 12, line[3], int(line[4], 16)) == (
+            faults[-1].fields["vcpu"], gfn, "write", 2)
+        return bound, (f"{sub}: d{x}'s crash line names v{line[1]}, a {line[3]}, reply {line[4]}, the written GFN "
+                       f"{int(line[2], 16) >> 12 == gfn}; the written GFN's last write fault was on "
+                       f"{'v' + str(faults[-1].fields['vcpu']) if faults else 'no vCPU'}")
+
+    def fails_closed(sub: str, readback: bool) -> Outcome:
+        crashed(sub)
+        results = [setup(sub), crash_reason(sub), fail_closed(data, sub, readback)]
+        return all(ok for ok, _ in results), "; ".join(detail for _, detail in results)
 
     def slot_results(slot: int) -> list[dict]:
         return [r for r in lines() if r["_key"] == "SLOT" and r.get("op") == "add" and r.get("slot") == slot]
@@ -139,6 +196,28 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     def checks_clean(obs: str) -> Outcome:
         found = parse(guest("uapi", obs, "check").out, "CHECK")
         return bool(found) and all(r.get("bad") == 0 for r in found), f"{obs}: bad pages {[r.get('bad') for r in found]}"
+
+    def ro_read() -> Outcome:
+        """F7 (qa round 6): the guest read through a read-only slot. The uapi probe mapped memfd r read-only (MMAP), added
+        it as slot 5 read-only (its slot-add command names r) and wrote PATTERN r; `guest-ro-check` checked slot 5's pages
+        (its offset in the borrower's window and its nr) for r's generation, and found every one"""
+        _, seq, op = session("uapi")
+        mapped = first(seq, _key="MMAP", name="r", result="ok")
+        slot = first(seq, _key="SLOT", op="add", slot=5, result="ok")
+        pattern = first(seq, _key="PATTERN", name="r", result="ok")
+        named_r = any(e.stream == "in" and e.text.split()[:3] == ["slot-add", "5", "r"] for e in data.session("uapi")[1])
+        c = guest("uapi", "guest-ro-check", "check")
+        found = parse(c.out, "CHECK")
+        if mapped is None or slot is None or pattern is None or not named_r or (mapped.get("prot"), slot.get("prot")) != ("ro", "ro") \
+                or not isinstance(slot.get("gfn"), int):
+            return False, (f"no read-only slot 5 of memfd r with a PATTERN: {brief(mapped, ('_key', 'prot', 'result'))}; "
+                           f"{brief(slot, ('slot', 'prot', 'result'))}; slot-add names r {named_r}; {brief(pattern, ('gen', 'result'))}")
+        want = [str(slot["gfn"] - op["first_gfn"]), str(slot.get("nr")), str(pattern.get("gen"))]
+        args = guest_args(c, xid("window-xid")[0]) or []
+        ok = args[1:] == want and len(found) == 1 and (found[0].get("first"), found[0].get("pages"), found[0].get("gen"),
+                                                       found[0].get("bad")) == (int(want[0]), slot.get("nr"), pattern.get("gen"), 0)
+        return ok, (f"guest-ro-check: lend-guest {' '.join(args)}, for slot 5 at page {want[0]} of the window with "
+                    f"{want[1]} pages and r's generation {want[2]}: {[brief(r, ('pages', 'gen', 'bad')) for r in found]}")
 
     def readback(rec: dict | None, pages: int, bad: int, first_bad: int) -> bool:
         return rec is not None and (rec.get("pages"), rec.get("bad"), rec.get("first_bad")) == (pages, bad, first_bad if bad else -1)
@@ -298,6 +377,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                     f"{len(released)} RELEASE callbacks of the lender revoked and returned true; callback problems "
                     f"{problems[:2]}; {leaves}")
 
+    rep.check("trace-covers-operation", lambda: trace_coverage(data))   # R6-R53 (qa round 6)
     bound_borrower_checks(rep, data)
     probe_only_check(rep, data, ["uapi", *(f"{sub}/probe" for sub in (*(s for s, _ in FAIL_SUBDIRS.values()), "races", "oom"))])
     rep.check("wrong-target-eperm", wrong_target)
@@ -306,9 +386,9 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("wrong-mm-rejected", lambda: errno_of(4, "*", child=True))
     rep.check("no-partial-mapping", retries)
     rep.check("authorized-rw", rw)
-    rep.check("ro-read", lambda: checks_clean("guest-ro-check"))
+    rep.check("ro-read", ro_read)
     for check_id, (sub, readback) in FAIL_SUBDIRS.items():
-        rep.check(check_id, lambda s=sub, r=readback: (crashed(s), fail_closed(data, s, r))[1])
+        rep.check(check_id, lambda s=sub, r=readback: fails_closed(s, r))
     rep.check("no-injection", no_injection)
     rep.check("nonblockable-no-false-success", nonblockable)
     rep.check("blockable-retry-succeeds", retry)

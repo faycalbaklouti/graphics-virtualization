@@ -8,10 +8,10 @@ import shutil
 
 from .. import x11
 from ..cases.s02 import SERVICES, SOCKET_DIRS
-from ..cases.s03 import BACKEND_LISTING, LAUNCHER, REFUSAL
-from ..cases.s11 import (FDSTORE, REQUIRED_PATHS, SANDBOX_PROPERTIES, SHOW_RESULT, SHOW_STATE, SHOW_STORE, SHOW_UNIT,
-                         SS_INET, SS_UNIX)
-from ..collect import Collector
+from ..cases.s03 import BACKEND_LISTING, JOURNAL, LAUNCHER, REFUSAL, console_line
+from ..cases.s11 import (DRI_LIST, FDSTORE, REQUIRED_PATHS, SANDBOX_PROPERTIES, SHOW_DEVICES, SHOW_RESULT, SHOW_STATE,
+                         SHOW_STORE, SHOW_UNIT, SS_INET, SS_UNIX, dri_nodes, other_dri)
+from ..collect import Collector, now
 from ..common import PRIVCMD_PARAMS_CMD
 from ..desktop import CLIENT
 from .host import stock_control
@@ -23,6 +23,8 @@ INVOCATION = re.compile(r"^InvocationID=(\S+)$", re.M)
 X_TOOLS = ("xwd", "xwininfo", "xprop", "xset")
 X_DISPLAY = {"DISPLAY": ":0", "XAUTHORITY": "/run/lightdm/user/xauthority"}
 SCREEN_SAVER = re.compile(r"^\s*timeout:\s*(\d+)\s+cycle:\s*(\d+)", re.M)
+#: R6-R7: how long S11 waits for its sibling probe (live-pre-r6's ran 0.07 s) before it stops the probe's unit
+SIBLING_PROBE_SECONDS = 120
 
 
 def uuid(col: Collector, obs: str, vm: str) -> str:
@@ -81,8 +83,12 @@ def s03(col: Collector) -> None:
         if refused:
             col.run(f"{name}/refusal", [LAUNCHER, "server", col.out(f"{name}/server-xid").strip()])
             col.run(f"{name}/backend", BACKEND_LISTING)
-        col.vm(f"{name}/console", vm, command, user="root")
-        col.run(f"{name}/server-log", ["journalctl", "-o", "cat", scope])
+        # R6-A5: the console prints its run's nonce first, and the server log is read from a CLOCK_REALTIME taken right
+        # before the console, each line with its timestamp
+        since = now()[1] // 1000
+        col.vm(f"{name}/console", vm, console_line(secrets.token_hex(8), command), user="root")
+        col.run(f"{name}/server-log", ["journalctl", "-o", JOURNAL, f"--since=@{since // 1_000_000}.{since % 1_000_000:06d}",
+                                       scope])
         col.run(f"{name}/pci-list", ["xl", "pci-list", vm])
         col.vm(f"{name}/cmdline", vm, "cat /proc/cmdline")
         col.vm(f"{name}/privcmd-params", vm, PRIVCMD_PARAMS_CMD, user="root")
@@ -157,6 +163,15 @@ def s04_stage(col: Collector, stage: str) -> None:
 
 def s11(col: Collector) -> None:
     x_display(col, "S11", "x/xset-q")   # its after-kill capture runs on dom0's desktop (update r6's r5 had no DISPLAY)
+    restore = screen_awake(col, "")   # R6-B10: and no screen saver or DPMS blanks that capture
+    try:
+        s11_run(col)
+    finally:   # the undo of screen_awake(), whatever the run did
+        col.run("x/restore", restore)
+        col.run("x/xset-after", ["xset", "q"])
+
+
+def s11_run(col: Collector) -> None:
     cfg, (first_app, second) = col.cfg, col.flags["apps"].split(",")
     expect = cfg["expect"]
     ids = {}
@@ -186,21 +201,34 @@ def s11(col: Collector) -> None:
             # the unit after its listings (update r6 ruling 1): the invocation, main process and cgroup that unit-<n>
             # showed, so verify matches who holds a socket to a unit by its cgroup's processes (procs-<n>)
             col.run(f"{app}/state-{n}", [*SHOW_STATE, line.split()[0]])
+        # R6-B9: what the qube's renderer unit lets it open
+        col.run(f"{app}/devices", [*SHOW_DEVICES, renderer(app)])
     col.run("init-netns", ["readlink", "/proc/1/ns/net"])
     col.run("unix-init", list(SS_UNIX))
     col.run("inet-init", list(SS_INET))
     col.run("render-vendor", ["cat", f"/sys/class/drm/{expect['render_node'].rsplit('/', 1)[-1]}/device/vendor"])
+    # R6-B9: dom0's DRM nodes; the probes try every card and render node but the render node
+    dri = other_dri(dri_nodes(col.run("dri-nodes", list(DRI_LIST)).stdout.decode(errors="replace"))[0], expect["render_node"])
     col.run("qubes-group", ["getent", "group", "qubes"])
     # D1 (qa round 5): the probes try every path S11 names, whatever the context lists; the context may only add paths
     listed = list(expect["sensitive_paths"])
-    expect["sensitive_paths"] = (listed + [p for p in REQUIRED_PATHS if p not in listed]
+    expect["sensitive_paths"] = (listed + [p for p in REQUIRED_PATHS if p not in listed] + [p for p in dri if p not in listed]
                                  + [cfg["socket_path"].format(**ids[first_app])])
     (col.dir / "expect.json").write_text(json.dumps(expect, indent=1) + "\n")
     access = "".join(f"access {p}\n" for p in expect["sensitive_paths"]).encode()
     shown = col.run("renderer-properties", ["systemctl", "show", "-p", ",".join(("Id", "ActiveState") + SANDBOX_PROPERTIES),
                                             renderer(second)]).stdout.decode()
     sandbox = [f"--property={line}" for line in shown.splitlines() if line.split("=", 1)[0] in SANDBOX_PROPERTIES]
-    col.run("sibling-probe", ["systemd-run", "--wait", "--pipe", "--quiet"] + sandbox + [col.tool("lend_probe")], stdin=access)
+    # R6-R7: the probe's transient unit has a name and is unloaded even when it fails (--collect), the wait for it is
+    # bounded, and unless it exited 0 the unit is stopped and its failed state reset, so no probe unit stays in dom0
+    probe_unit, probed = f"lend-qa-sibling-{secrets.token_hex(8)}.service", None
+    try:
+        probed = col.run("sibling-probe", ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", f"--unit={probe_unit}"]
+                         + sandbox + [col.tool("lend_probe")], stdin=access, timeout=SIBLING_PROBE_SECONDS)
+    finally:
+        if probed is None or probed.returncode != 0:
+            col.run("sibling-probe-stop", ["systemctl", "stop", probe_unit])
+            col.run("sibling-probe-reset", ["systemctl", "reset-failed", probe_unit])
     col.run("root-baseline", [col.tool("lend_probe")], stdin=access)
     old_socket = cfg["socket_path"].format(**ids[first_app])
     col.run("second-before", ["systemctl", "show", "-p", "InvocationID,MainPID", renderer(second)])

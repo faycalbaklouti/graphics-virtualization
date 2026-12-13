@@ -5,19 +5,26 @@ import contextlib
 import io
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lendqa.cases import s01, s11  # noqa: E402
+from lendqa.cases import s01, s03, s11  # noqa: E402
 from lendqa.collect import Collector  # noqa: E402
 from lendqa import collectors  # noqa: E402
-from lendqa.collectors import COLLECTORS, gpu, host, isolation, lab  # noqa: E402
+from lendqa.collectors import COLLECTORS, gpu, host, isolation, lab, memory  # noqa: E402
+from lendqa.common import HOLDERS  # noqa: E402
+
+WINDOW_LENDER_UNIT = "xen-vhost-frontend@{xid}.service"
 
 XID = 12
 STOCK_BACKENDS = "".join(f'{path} = "{value}"\n' for path, value in (
@@ -42,7 +49,8 @@ class Dom0Double(Collector):
         self.sessions: dict[str, list[str]] = {}
 
     def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
-        canned = {"domid": f"{XID}\n", "xenstore-ls": STOCK_BACKENDS, "-n": "/lib/modules/7.3.7/xen-privcmd.ko\n"}
+        canned = {"domid": f"{XID}\n", "xenstore-ls": STOCK_BACKENDS, "-n": "/lib/modules/7.3.7/xen-privcmd.ko\n",
+                  HOLDERS[2]: "HOLDERS 0\n"}
         stdout = (HISTORY_LIST if argv[-3:] == ["dnf", "history", "list"] else
                   next((out for token, out in canned.items() if token in argv), "")).encode()
         self.argvs.append(list(argv))
@@ -79,13 +87,15 @@ class WindowTests(unittest.TestCase):
         for stage in s01.STAGES:
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.dict(os.environ, {"LEND_QA_STAGE": stage}):
-                col = Dom0Double(Path(tmp), {"probe_qube": "lend-probe-a", "expect": {"packages": ["xen"]}})
+                col = Dom0Double(Path(tmp), {"probe_qube": "lend-probe-a", "window_lender_unit": WINDOW_LENDER_UNIT,
+                                             "expect": {"packages": ["xen"]}})
                 host.s01(col)
-                argv = {p.name.removesuffix(".cmd.json"): json.loads(p.read_text())["argv"]
-                        for p in (col.private / stage).glob("*.cmd.json")}
+                argv = {str(p.relative_to(col.private / stage)).removesuffix(".cmd.json"): json.loads(p.read_text())["argv"]
+                        for p in (col.private / stage).rglob("*.cmd.json")}
                 transactions = {"dnf-history-tx-2", "dnf-history-tx-1"} if stage in s01.QUBES else set()
+                shutdown = {f"{s01.PROBE_SHUTDOWN}lend-probe-a"} if stage in s01.QUBES else set()
                 self.assertEqual(set(argv) | {obs.split("/", 1)[1] for obs in col.sessions},
-                                 set(s01.RECORDS[stage]) | transactions)
+                                 set(s01.RECORDS[stage]) | transactions | shutdown)
                 self.assertEqual({name: argv[name] for name in s01.ARGV if name in argv},
                                  {name: want for name, want in s01.ARGV.items() if name in s01.RECORDS[stage]})
                 if stage == "stock":
@@ -96,6 +106,25 @@ class WindowTests(unittest.TestCase):
                     self.assertEqual(argv["rpm-rsaheader"], s01.RPM_RSA_QUERY + argv["rpm"][4:])
                     for tid in ("2", "1"):
                         self.assertEqual(argv[f"dnf-history-tx-{tid}"], s01.DNF_HISTORY_INFO + [tid])
+
+    def test_s01_candidate_and_return_probe_under_probe_only(self):
+        for stage in s01.QUBES:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.dict(os.environ, {"LEND_QA_STAGE": stage}):
+                col = Dom0Double(Path(tmp), {"probe_qube": "lend-probe-a", "window_lender_unit": WINDOW_LENDER_UNIT,
+                                             "expect": {"packages": ["xen"]}})
+                host.s01(col)
+                folder = "/run/systemd/system/xen-vhost-frontend@.service.d"
+                steps = [["sh", "-c", 'mkdir -p "$1" && cat > "$1/$2"', "sh", folder, "lend-qa-probe-only.conf"],
+                         ["systemctl", "daemon-reload"], ["qvm-start", "--skip-if-running", "lend-probe-a"], HOLDERS,
+                         ["qvm-shutdown", "--wait", "--timeout", "120", "lend-probe-a"],
+                         ["rm", "-f", f"{folder}/lend-qa-probe-only.conf"]]
+                for argv in steps:
+                    self.assertIn(argv, col.argvs)
+                at = [col.argvs.index(argv) for argv in steps]
+                self.assertEqual(at, sorted(at))
+                self.assertEqual(col.argvs[-1], ["systemctl", "daemon-reload"])
+                self.assertEqual(len(col.sessions.get(f"{stage}/probe", [])), 2)
 
     def test_s01_stage_keeps_earlier_expect(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,6 +181,33 @@ class ExpectedWindowTests(unittest.TestCase):
     def test_backend_window_without_keys_is_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(isolation.backend_window(Dom0Double(Path(tmp)), "death/window", "lend-borrower"))
+
+
+class StubDomainDouble(Dom0Double):
+    """TEST DOUBLE of dom0 on Qubes: d11's device model runs in the stub domain `stub`; None: no device-model-domid
+    key, which xenstore-read reports with exit 1"""
+
+    def __init__(self, root: Path, stub: int | None):
+        super().__init__(root)
+        self.stub = stub
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        if not argv[-1].endswith("/image/device-model-domid"):
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        rc, out = (1, b"") if self.stub is None else (0, f"{self.stub}\n".encode())
+        self.argvs.append(list(argv))
+        self._record(obs, list(argv), where, rc, out, b"", (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, rc, out, b"")
+
+
+class PciBackendTests(unittest.TestCase):
+    def test_pci_backend_is_the_stub_domains(self):
+        for stub, listed in ((12, "/local/domain/0/backend/pci/12"), (None, "/local/domain/0/backend/pci/11")):
+            with self.subTest(stub=stub), tempfile.TemporaryDirectory() as tmp:
+                col = StubDomainDouble(Path(tmp), stub)
+                isolation.pci_backend(col, 11)
+                self.assertEqual(col.argvs, [["xenstore-read", "/local/domain/11/image/device-model-domid"],
+                                             ["xenstore-ls", "-f", listed]])
 
 
 class IncarnationTests(unittest.TestCase):
@@ -221,7 +277,7 @@ S09_CFG = {"borrower": "lend-borrower-a", "other_domain": "lend-borrower-b", "sl
                          "oom": "lend-t-5"},
            "race_pages": 64, "race_rounds": 2, "guest_run_ms": 1000, "oom_memory_max": "64M", "oom_hog_pages": 64,
            "kunit": KUNIT, "window_lender_unit": "xen-vhost-frontend@{xid}.service"}
-S10_CFG = {"slot": 1, "race_pages": 64, "guest_run_ms": 1000, "lender_domain": "lend-driver",
+S10_CFG = {"slot": 1, "race_pages": 4096, "guest_run_ms": 1000, "lender_domain": "lend-driver",
            "lender_probe": "/usr/local/bin/lend-probe", "reuse_borrower": "lend-reuse",
            "borrowers": {"lender-death": "lend-t-ldeath"}, "stopped_units": ["qubes-virtgpu-host@{xid}.service"],
            "kunit": KUNIT, "window_lender_unit": "xen-vhost-frontend@{xid}.service"}
@@ -232,7 +288,7 @@ class LenderDouble(Dom0Double):
     a command whose argv holds a `failing` text exits 1, the lend-session holders listing shows the borrower's
     frontend when `held`, and the lender domain's kallsyms has `lend_symbols` privcmd_lend symbols. A34, A35: the staged
     s10-domctl prints `usage`, `doms` gives a qube another XID, and XenStore names each XID as `names` says. It keeps what
-    collect writes on stdin."""
+    collect writes on stdin. R6-R18: the context's lender qube is stopped until a qvm-run names it (`lender_up`)."""
 
     def __init__(self, root: Path, case: str, cfg: dict, failing=(), held=False, lend_symbols=3, usage=SET_TARGET_ONLY,
                  doms=None, names=None):
@@ -241,12 +297,21 @@ class LenderDouble(Dom0Double):
         self.failing, self.held, self.lend_symbols = failing, held, lend_symbols
         self.usage, self.doms, self.names = usage, doms or {}, names or {}
         self.stdins: dict[str, bytes] = {}
+        self.lender_up = False
+        self.vcpu_counts: dict[str, int] = {}   # R6-R66: a throwaway's vCPUs other than its race's (qvm-prefs)
 
     def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
         text = " ".join(argv)
         rc, stdout, stderr = 0, "", ""
-        if any(f in text for f in self.failing):
+        if argv[0] == "qvm-run" and self.cfg.get("lender_domain") in argv:
+            self.lender_up = True
+        if argv == isolation.PAGES_ARGV:   # R6-R64: a steady page total, so S10's baseline settles at its second read
+            stdout = "FREE pages=4508\nDOM dom=0 tot_pages=1048576 dying=0\n"
+        elif any(f in text for f in self.failing):
             rc = 1
+        elif argv[:1] == ["qvm-prefs"] and argv[2:] == ["vcpus"]:   # R6-R66: as the context's throwaways are set up
+            default = 2 if argv[1] == self.cfg.get("borrowers", {}).get("lender-death") else isolation.RACE_VCPUS
+            stdout = f"{self.vcpu_counts.get(argv[1], default)}\n"
         elif argv == [TOOLS["s10_set_target"]]:
             rc, stderr = 2, self.usage
         elif argv[0] == "xenstore-read":
@@ -256,6 +321,8 @@ class LenderDouble(Dom0Double):
             stdout = f"pid=50798 unit=xen-vhost-frontend@{XID}.service\nHOLDERS 1\n" if self.held else "HOLDERS 0\n"
         elif "/proc/kallsyms" in text:
             rc, stdout = (0 if self.lend_symbols else 1), f"{self.lend_symbols}\n"
+        elif "domid" in argv and argv[-1] == self.cfg.get("lender_domain") and not self.lender_up:
+            rc, stderr = 1, f"Can't get domid of domain name '{argv[-1]}', maybe this domain does not exist.\n"
         elif "domid" in argv:
             stdout = f"{self.doms.get(argv[-1], XID)}\n"
         elif "xenstore-ls" in argv:
@@ -296,6 +363,27 @@ class ReuseDouble(LenderDouble):
         double = super().session(obs, argv, where)
         double.mark, double.proc = (lambda name: None), mock.Mock(pid=4398)
         return double
+
+
+class SettleDouble(LenderDouble):
+    """TEST DOUBLE for R6-R18, R6-R40: S10's LenderDouble whose page snapshot prints the next free page count of `free`
+    (4508 once it runs out) beside a fixed Domain-0, and whose `xl info` prints a fixed free memory, a record only; it
+    keeps the name of every observation in order (`order`)"""
+
+    def __init__(self, root: Path, free, **kwargs):
+        super().__init__(root, "S10", S10_CFG, names=THROWAWAYS, **kwargs)
+        self.free, self.order = iter(free), []
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        self.order.append(obs)
+        if argv == ["xl", "info"]:
+            out = b"free_memory            : 4508\n"
+        elif argv == isolation.PAGES_ARGV:
+            out = f"FREE pages={next(self.free, 4508)}\nDOM dom=0 tot_pages=1048576 dying=0\n".encode()
+        else:
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, 0, out, b"")
 
 
 def never_trace(col):
@@ -344,6 +432,36 @@ class ProbeLenderTests(unittest.TestCase):
             COLLECTORS["S09"](col)
         self.assertIn(f"window held by xen-vhost-frontend@{XID}.service", str(stop.exception))
         self.assertEqual(col.sessions, {})
+
+    def test_s09_oom_lists_holders_inside_its_phase_right_before_its_probe(self):
+        steps = []
+
+        class PhaseDouble:   # TEST DOUBLE of lab.Phase: when it starts and stops is under test, not its traces
+            def __init__(self, col, phase, *args, **kwargs):
+                self.phase = phase
+
+            def __enter__(self):
+                steps.append(f"enter {self.phase}")
+                return self
+
+            def __exit__(self, *exc):
+                steps.append(f"exit {self.phase}")
+
+        class OomDouble(LenderDouble):
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                steps.append(obs)
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+            def session(self, obs, argv, where="dom0"):
+                steps.append(obs)
+                double = super().session(obs, argv, where)
+                double.send = lambda line: None
+                return double
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", PhaseDouble):
+            isolation.oom(OomDouble(Path(tmp), "S09", S09_CFG), S09_CFG, 1)
+        at = steps.index("oom/probe-holders")
+        self.assertEqual(steps[at - 1:at + 2], ["enter oom", "oom/probe-holders", "oom/probe"])
 
     def test_window_lender_unit_is_a_noop_until_the_borrowers_stopped(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
@@ -404,6 +522,15 @@ class ProbeLenderTests(unittest.TestCase):
         self.assertEqual(col.argvs[-1], [TOOLS["s10_set_target"]])
         self.assertFalse(any(a[0] in ("sh", "qvm-run", "xl") for a in col.argvs))
 
+    def test_s10_baseline_follows_the_trace_preflight(self):
+        order = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(lab, "trace_preflight", lambda col: order.append("trace")), \
+                mock.patch.object(lab, "lender_preflight", lambda col: order.append("lender")):
+            col = LenderDouble(Path(tmp), "S10", S10_CFG)
+            lab.preflight(col, kunit_logs=False, lender=True)
+        self.assertEqual(order, ["trace", "lender"])
+
     def test_s10_names_not_throwaway_refuse_set_target(self):
         for names in ({XID: "lend-t-ldeath", 26: "sys-usb"}, {XID: "sys-net", 26: "lend-driver"}):
             with self.subTest(names=names), tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
@@ -411,9 +538,12 @@ class ProbeLenderTests(unittest.TestCase):
                 col.flags = {"race": "lender-death"}
                 isolation.s10(col)
             self.assertIn("no set-target", str(stop.exception))
-            self.assertEqual([a for a in col.argvs if a[0] == "xenstore-read"],
+            self.assertEqual([a for a in col.argvs if a[0] == "xenstore-read"][:2],
                              [["xenstore-read", "/local/domain/26/name"], ["xenstore-read", f"/local/domain/{XID}/name"]])
             self.assertFalse(any(a[1:2] == ["set-target"] for a in col.argvs))
+            # R6-R31: the cleanup ends the qubes XenStore names as the context's throwaways, never another domain
+            self.assertEqual([a for a in col.argvs if a[:2] == ["xl", "destroy"]],
+                             [["xl", "destroy", str(dom)] for dom, name in names.items() if name in ("lend-t-ldeath", "lend-driver")])
 
     def test_s10_set_target_failing_stops_before_the_race(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
@@ -425,14 +555,61 @@ class ProbeLenderTests(unittest.TestCase):
         target = col.argvs.index([TOOLS["s10_set_target"], "set-target", "26", str(XID)])
         self.assertLess(col.argvs.index(["xenstore-read", f"/local/domain/{XID}/name"]), target)
         self.assertEqual(col.sessions, {})
-        self.assertFalse(any(a[:2] == ["xl", "destroy"] for a in col.argvs))
+        # R6-R31: the lender may run from lender-kallsyms on, so a failed set-target still ends both throwaway qubes
+        self.assertEqual([a for a in col.argvs[target:] if a[:2] == ["xl", "destroy"]],
+                         [["xl", "destroy", str(XID)], ["xl", "destroy", "26"]])
+
+    def test_s10_ends_both_throwaways_when_a_step_after_set_target_raises(self):
+        class LenderGone(LenderDouble):   # TEST DOUBLE: the lender's probe session cannot start
+            def session(self, obs, argv, where="dom0"):
+                raise BrokenPipeError(obs)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", NoTrace), \
+                self.assertRaises(BrokenPipeError):
+            col = LenderGone(Path(tmp), "S10", S10_CFG, doms={"lend-driver": 26}, names=THROWAWAYS)
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        target = col.argvs.index([TOOLS["s10_set_target"], "set-target", "26", str(XID)])
+        self.assertEqual([a for a in col.argvs[target:] if a[:2] == ["xl", "destroy"]],
+                         [["xl", "destroy", str(XID)], ["xl", "destroy", "26"]])
+
+    def test_s09_oom_stops_and_resets_its_unit_when_the_lender_dies_early(self):
+        closes = []
+
+        class EarlyDeath(LenderDouble):   # TEST DOUBLE: the memcg killed the lender before its MEMFD reply
+            def session(self, obs, argv, where="dom0"):
+                double = super().session(obs, argv, where)
+                command = double.command
+
+                def dies_at_hog(line, result_key, timeout=600):
+                    if line.startswith("memfd hog"):
+                        raise BrokenPipeError(line)
+                    return command(line, result_key, timeout)
+
+                def close(timeout=600):   # the first close() fails on the dead pipe, as Session.close() does
+                    closes.append(obs)
+                    if len(closes) == 1:
+                        raise BrokenPipeError(obs)
+                    return -9
+
+                double.command, double.close, double.send = dies_at_hog, close, lambda line: None
+                return double
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", NoTrace), \
+                self.assertRaises(BrokenPipeError):
+            col = EarlyDeath(Path(tmp), "S09", S09_CFG)
+            isolation.oom(col, S09_CFG, 1)
+        unit = f"lend-qa-oom-{XID}.service"
+        self.assertEqual(closes, ["oom/probe", "oom/probe"])
+        self.assertEqual([a for a in col.argvs if a[0] == "systemctl"],
+                         [["systemctl", "stop", unit], ["systemctl", "reset-failed", unit]])
 
     def test_s10_reads_after_lender_death_never_start_the_borrower(self):
         with tempfile.TemporaryDirectory() as tmp:
             col = LenderDouble(Path(tmp), "S10", S10_CFG, names=THROWAWAYS)
             isolation.after_lender_death(col, "lender-death", ("lend-t-ldeath", XID), ("lend-driver", 26), 64)
         self.assertEqual([a for a in col.argvs if a[0] == "qvm-run"],
-                         [["qvm-run", "-p", "--no-gui", "--no-autostart", "-u", "root", "lend-t-ldeath",
+                         [["qvm-run", "-v", "-p", "--no-gui", "--no-autostart", "-u", "root", "lend-t-ldeath",
                            f"{TOOLS['lend_guest']} read 0 64 1 {cpu}"] for cpu in (1, 0)])
         self.assertEqual([a for a in col.argvs if a[:2] == ["xl", "destroy"]], [["xl", "destroy", str(XID)], ["xl", "destroy", "26"]])
 
@@ -444,10 +621,622 @@ class ProbeLenderTests(unittest.TestCase):
                          [["xenstore-read", f"/local/domain/{XID}/name"], ["xenstore-read", "/local/domain/26/name"]])
         self.assertFalse(any(a[:2] == ["xl", "destroy"] for a in col.argvs))
 
+    def lender_death_run(self, lines: list[str]) -> tuple[list[str], list[str], list[str]]:
+        """S10's lender-death race on LenderDouble, with a run that prints `lines`: the run's command, the lender's
+        destroy, and the run's lines collect had read at the destroy (as collect.Session.expect, each line up to a match)"""
+        read, runs = [], []
+
+        class Destroyed(Exception):
+            pass
+
+        def expect(pattern, timeout=120):
+            while lines:
+                read.append(lines.pop(0))
+                if re.search(pattern, read[-1]):
+                    return read[-1]
+            return None
+
+        class DeathDouble(LenderDouble):
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs == "lender-death/destroy":
+                    raise Destroyed(argv, list(read))
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+            def session(self, obs, argv, where="dom0"):
+                double = super().session(obs, argv, where)
+                if obs == "lender-death/guest":
+                    runs.append(argv[-1])
+                    double.expect = expect
+                return double
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", NoTrace), \
+                self.assertRaises(Destroyed) as death:
+            col = DeathDouble(Path(tmp), "S10", S10_CFG, doms={"lend-driver": 26}, names=THROWAWAYS)
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        return runs, *death.exception.args
+
+    def test_s10_lender_dies_only_after_both_vcpus_touched_the_window(self):
+        # R6-R17: in both nested smoke runs thread 1 printed its first OBS line first, and the lender died before vCPU 0
+        # had touched the window
+        def obs(*threads):
+            return [f"OBS thread={cpu} cpu={cpu} page={seq} gen=1 seq={seq}" for seq, cpu in enumerate(threads, 1)]
+
+        run, destroy = [f"{TOOLS['lend_guest']} run 0 4096 2 1000"], ["xl", "destroy", "lend-driver"]
+        one_first, zero_first = obs(1, 1, 0, 0), obs(0, 0, 1, 1)
+        self.assertEqual(self.lender_death_run(list(one_first)), (run, destroy, one_first[:3]))
+        self.assertEqual(self.lender_death_run(list(zero_first)), (run, destroy, zero_first[:3]))
+
+    def test_s10_runs_the_lender_death_race_first(self):
+        # R6-R30: the context lists lender-death last; collect still runs it before any other race's borrower starts
+        races = ["del", "munmap", "exec", "close", "borrower-death", "lender-death"]
+
+        class Reached(Exception):
+            pass
+
+        def window(col, obs, vm, *args):
+            raise Reached(obs)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "expected_window", window), \
+                self.assertRaises(Reached) as first:
+            col = SettleDouble(Path(tmp), [])
+            col.cfg = {**S10_CFG, "borrowers": {race: f"lend-t-{race}" for race in races}}
+            col.flags = {"race": ",".join(races)}
+            isolation.s10(col)
+        self.assertEqual(first.exception.args, ("lender-death/window",))
+
+    def test_s10_stops_before_the_lender_when_another_race_borrower_runs(self):
+        # R6-R30: a borrower of another race left running would change the domains between the lender-death part's
+        # readings, so collect stops before it starts the lender
+        races = ["del", "lender-death"]
+
+        class Leftover(SettleDouble):   # TEST DOUBLE: `xl list` shows the del race's borrower running
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv != ["xl", "list"]:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.order.append(obs)
+                out = b"Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 4 r----- 9.0\nlend-t-del 31 400 2 -b---- 2.0\n"
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            col = Leftover(Path(tmp), [])
+            col.cfg = {**S10_CFG, "borrowers": {race: f"lend-t-{race}" for race in races}}
+            col.flags = {"race": ",".join(races)}
+            isolation.s10(col)
+        self.assertIn("lend-t-del", str(stop.exception))
+        self.assertEqual(col.order, ["baseline/refcnt-before", "baseline/privcmd-holders-before", "lender-death/lender-absent",
+                                     "lender-death/pre-xl-list"])
+
+    def test_s10_ends_the_lender_when_a_step_fails_before_set_target(self):
+        # R6-R31: lender-kallsyms's qvm-run starts the lender, so a failure after it and before the race's set-target
+        # must still end lend-driver, or a re-collection stops at lender-absent
+        for failing in ("lender-death/refcnt-with-lender", "lender-death/lender-xid"):
+            class FailsAt(SettleDouble):   # TEST DOUBLE: the step `failing` loses its connection
+                def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                    if obs == failing:
+                        raise RuntimeError(obs)
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as tmp, self.assertRaises(RuntimeError):
+                col = FailsAt(Path(tmp), [], doms={"lend-driver": 26})
+                col.flags = {"race": "lender-death"}
+                isolation.s10(col)
+            self.assertIn("lender-death/cleanup-lender-destroy", col.order)
+            self.assertIn(["xl", "destroy", "26"], col.argvs)
+            self.assertEqual(col.argvs[-1], ["xl", "list"])   # R6-R41: then until it is gone
+
+    def test_s10_stops_without_the_lender_death_when_a_vcpu_never_touches_the_window(self):
+        # R6-R32: the thread on vCPU 0 never printed an OBS line: collect records it, does not destroy the lender as for
+        # a race and takes the cleanup path
+        lines = [f"OBS thread=1 cpu=1 page={seq} gen=1 seq={seq}" for seq in (1, 2)]
+
+        def expect(pattern, timeout=120):
+            return lines.pop(0) if lines else None
+
+        class OneVcpu(SettleDouble):   # TEST DOUBLE: only the thread on vCPU 1 prints OBS lines
+            def session(self, obs, argv, where="dom0"):
+                double = super().session(obs, argv, where)
+                if obs == "lender-death/guest":
+                    double.expect = expect
+                return double
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", NoTrace), \
+                mock.patch.object(isolation, "end_session", lambda session, timeout: session.close(timeout)):
+            col = OneVcpu(Path(tmp), [4508, 4508], doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            with self.assertRaises(SystemExit):
+                isolation.s10(col)
+            note = col.private / "lender-death/touched-timeout"
+            note = note.read_text() if note.is_file() else ""
+        self.assertIn("vCPU [0]", note)
+        self.assertNotIn("lender-death/destroy", col.order)
+        self.assertIn("lender-death/cleanup-lender-destroy", col.order)
+
+    def test_s10_refuses_a_lent_window_not_larger_than_the_free_memory_slack(self):
+        # R6-R33: a leak of the whole lent window must exceed FREE_MEMORY_SLACK_PAGES, or lender-death-free-memory passes it
+        with tempfile.TemporaryDirectory() as tmp:
+            col = SettleDouble(Path(tmp), [])
+            col.cfg = {**S10_CFG, "race_pages": isolation.FREE_MEMORY_SLACK_PAGES}
+            col.flags = {"race": "lender-death"}
+            with self.assertRaises(SystemExit) as stop:
+                isolation.s10(col)
+        self.assertIn("free-memory slack", str(stop.exception))
+        self.assertEqual(col.order, [])
+
+    def test_s10_ends_every_borrower_before_its_after_baselines(self):
+        # R6-R39: after a six-race run the four plain races' borrowers still run; the after-baselines come only once each
+        # of them is gone and no domain is dying
+        plain = {"del": 31, "munmap": 32, "exec": 33, "close": 34}
+        cfg = {**S10_CFG, "borrowers": {race: f"lend-t-{race}" for race in [*plain, "borrower-death", "lender-death"]}}
+
+        class Running(LenderDouble):   # TEST DOUBLE: the plain borrowers run until shut down, then are dying for 2 lists
+            def __init__(self, root):
+                super().__init__(root, "S10", cfg, names={x: f"lend-t-{r}" for r, x in plain.items()})
+                self.up, self.dying, self.at_baseline = set(plain.values()), {}, None
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                xids = {f"lend-t-{r}": x for r, x in plain.items()}
+                if argv[:2] == ["xl", "domid"] or argv[0] in ("qvm-shutdown", "qvm-kill") or argv == ["xl", "list"]:
+                    out, rc = "", 0
+                    if argv[:2] == ["xl", "domid"]:
+                        out, rc = (f"{xids[argv[-1]]}\n", 0) if xids.get(argv[-1]) in self.up else ("", 1)
+                    elif argv[0] in ("qvm-shutdown", "qvm-kill"):
+                        self.up.discard(xids[argv[-1]])
+                        self.dying.setdefault(xids[argv[-1]], 2)
+                    else:
+                        rows = [f"lend-t-{r} {x} 400 2 {'-b----' if x in self.up else '--ps-d'} 1.0\n" for r, x in plain.items()
+                                if x in self.up or self.dying.get(x, 0) > 0]
+                        out = "Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 16 r----- 9.0\n" + "".join(rows)
+                        self.dying = {x: n - 1 for x, n in self.dying.items()}
+                    self.argvs.append(list(argv))
+                    self._record(obs, list(argv), where, rc, out.encode(), b"", (0, 0), (0, 0))
+                    return subprocess.CompletedProcess(argv, rc, out.encode(), b"")
+                if obs == "baseline/refcnt-after":
+                    self.at_baseline = sorted(self.up | {x for x, n in self.dying.items() if n > 0})
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                mock.patch.object(isolation, "kunit_cite", lambda col, suites: None):
+            col = Running(Path(tmp))
+            isolation.end_s10(col, cfg, {}, 1)
+        self.assertEqual(col.at_baseline, [])
+        self.assertEqual(sorted(a[-1] for a in col.argvs if a[0] == "qvm-shutdown"), sorted(f"lend-t-{r}" for r in plain))
+
+    def test_s10_stops_before_its_after_baselines_when_a_borrower_stays(self):
+        # R6-R39: a borrower that never goes away stops collect before the after-baselines
+        cfg = {**S10_CFG, "borrowers": {"del": "lend-t-del", "lender-death": "lend-t-ldeath"}}
+
+        class Stuck(LenderDouble):   # TEST DOUBLE: lend-t-del stays listed whatever collect does
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv == ["xl", "list"]:
+                    out = b"Name ID Mem VCPUs State Time(s)\nlend-t-del 31 400 2 -b---- 1.0\n"
+                    self.argvs.append(list(argv))
+                    self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                    return subprocess.CompletedProcess(argv, 0, out, b"")
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                mock.patch.object(isolation, "kunit_cite", lambda col, suites: None), self.assertRaises(SystemExit):
+            col = Stuck(Path(tmp), "S10", cfg, doms={"lend-t-del": 31, "lend-t-ldeath": 12}, names={31: "lend-t-del"})
+            isolation.end_s10(col, cfg, {}, 1)
+        self.assertNotIn(["cat", "/sys/module/xen_privcmd/refcnt"], col.argvs)
+
+    def test_s10_waits_for_the_ended_lender_to_be_gone(self):
+        # R6-R41: after the cleanup's destroy, `xl list` until the lender is no longer listed, dying or not
+        class DyingLender(SettleDouble):   # TEST DOUBLE: refcnt-with-lender fails; the destroyed lender lists as dying twice
+            polls = 0
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs == "lender-death/refcnt-with-lender":
+                    raise RuntimeError(obs)
+                if obs != "lender-death/cleanup-gone":
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.polls += 1
+                out = ("Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 16 r----- 9.0\n"
+                       + ("lend-driver 26 0 1 --ps-d 2.0\n" if self.polls < 3 else "")).encode()
+                self.order.append(obs)
+                self.argvs.append(list(argv))
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                self.assertRaises(RuntimeError):
+            col = DyingLender(Path(tmp), [], doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        self.assertEqual(col.polls, 3)
+
+    def test_s10_records_a_lender_its_cleanup_could_not_end(self):
+        # R6-R48: a destroy that did nothing leaves the lender listed and running, not dying: gone() gives up after
+        # GONE_READS reads, and the cleanup records why while collect stops with the failure that led to it
+        class Undying(SettleDouble):   # TEST DOUBLE: refcnt-with-lender fails; the lender stays listed, running, after its destroy
+            polls = 0
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs == "lender-death/refcnt-with-lender":
+                    raise RuntimeError(obs)
+                if obs != "lender-death/cleanup-gone":
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.polls += 1
+                out = b"Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 16 r----- 9.0\nlend-driver 26 400 1 -b---- 2.0\n"
+                self.order.append(obs)
+                self.argvs.append(list(argv))
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(RuntimeError):
+            col = Undying(Path(tmp), [], doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            try:
+                isolation.s10(col)
+            finally:
+                left = col.private / "lender-death/cleanup-left"
+                reason = left.read_text() if left.is_file() else ""
+        self.assertEqual(col.polls, isolation.GONE_READS)
+        self.assertTrue(reason.startswith("d[12, 26] still listed"), reason)
+
+    def test_s10_ends_a_lender_qubesd_starts_after_a_failed_kallsyms(self):
+        # R6-R41: qvm-run failed, but qubesd starts the lender late: collect watches for it and ends it
+        class LateLender(SettleDouble):   # TEST DOUBLE: lender-kallsyms fails; the lender shows up at the third late look
+            looks = 0
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs == "lender-death/lender-kallsyms":
+                    self.order.append(obs)
+                    self.argvs.append(list(argv))
+                    self._record(obs, list(argv), where, 1, b"", b"qvm-run: error\n", (0, 0), (0, 0))
+                    return subprocess.CompletedProcess(argv, 1, b"", b"")
+                if obs == "lender-death/late-xid":
+                    self.looks += 1
+                    self.lender_up = self.looks >= 3
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                self.assertRaises(SystemExit):
+            col = LateLender(Path(tmp), [], doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        self.assertEqual(col.looks, 3)
+        self.assertIn("lender-death/late-lender-destroy", col.order)
+
+    def test_s10_stops_before_the_lender_starts_without_a_lender_death_borrower(self):
+        # R6-R41: the lender-death borrower's name is resolved before the lender may run
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyError):
+            col = SettleDouble(Path(tmp), [])
+            col.cfg = {**S10_CFG, "borrowers": {}}
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        self.assertNotIn("lender-death/lender-kallsyms", col.order)
+
+    def test_s10_records_the_run_and_the_probe_when_a_vcpu_never_touches_the_window(self):
+        # R6-R42, R6-R49: on a touched() timeout collect ends the lender-death throwaways first, once, and only then the
+        # run and the lender's probe. Both are real processes whose child, as qvm-run's qrexec-client does, holds their
+        # pipes until the double destroys that qube: a close before the destroys would block for ever.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            connections = {12: root / "runner.pid", 26: root / "probe.pid"}   # the borrower's and the lender's qrexec
+            order, outcome, started = [], [], []
+
+            class Connected(SettleDouble):   # TEST DOUBLE: real sessions; `xl destroy <xid>` ends that qube's connection
+                def session(self, obs, argv, where="dom0"):
+                    xid, program = (12, HELD_RUN) if obs.endswith("/guest") else (26, HELD_PROBE)
+                    session = isolation.Session(self, obs, [sys.executable, "-c", program, str(connections[xid])], where)
+                    started.append(session)
+                    return session
+
+                def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                    if argv[:2] == ["xl", "destroy"] and int(argv[2]) in connections:
+                        end_connection(connections[int(argv[2])])
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+
+                def _record(self, obs, *args, **kwargs):
+                    order.append(obs)
+                    return super()._record(obs, *args, **kwargs)
+
+            def collect():
+                try:
+                    isolation.s10(col)
+                except SystemExit as stop:
+                    outcome.append(str(stop))
+
+            col = Connected(root / "case", [4508, 4508], doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            with mock.patch.object(isolation, "Phase", NoTrace), mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                    mock.patch.object(isolation, "touched", lambda runner, cpus, timeout=120: {0}), \
+                    mock.patch.object(isolation, "TOUCHED_CLOSE_S", 5), contextlib.redirect_stderr(io.StringIO()):
+                thread = threading.Thread(target=collect, daemon=True)
+                thread.start()
+                thread.join(60)
+                blocked = thread.is_alive()
+                for path in connections.values():   # whatever happened, no connection outlives the test
+                    end_connection(path)
+                thread.join(60)
+                for session in started:   # nor a process or a pipe of the sessions collect left open
+                    release(session)
+        self.assertFalse(blocked, "collect blocked ending a session")
+        self.assertEqual(len(outcome), 1)
+        self.assertLess(order.index("lender-death/cleanup-borrower-destroy"), order.index("lender-death/guest"))
+        self.assertLess(order.index("lender-death/cleanup-lender-destroy"), order.index("lender-death/probe"))
+        self.assertEqual(sum(a == ["xl", "destroy", "12"] for a in col.argvs), 1)
+
+    def test_end_session_kills_every_process_that_holds_its_pipes(self):
+        # R6-R49: the run's process waits on a child that holds its pipes; ending the session kills both, so its readers
+        # reach EOF and Session.close() records it
+        with tempfile.TemporaryDirectory() as tmp:
+            col, child = Dom0Double(Path(tmp) / "case"), Path(tmp) / "child.pid"
+            session = isolation.Session(col, "run", [sys.executable, "-c", HELD_RUN, str(child)], "dom0")
+            try:
+                self.assertIsNotNone(session.expect(r"^OBS ", 30))
+                thread = threading.Thread(target=isolation.end_session, args=(session, 5), daemon=True)
+                thread.start()
+                thread.join(30)
+                ended, reading = not thread.is_alive(), [r.is_alive() for r in session.readers]
+                recorded = (col.private / "run.cmd.json").is_file()
+            finally:
+                end_connection(child)
+                session.proc.kill()
+        self.assertEqual((ended, reading, recorded), (True, [False, False], True))
+
+    def test_end_session_records_a_session_whose_reader_still_blocks(self):
+        # R6-R49: when no process could be killed, a reader stays blocked; the session is still recorded, as far as it
+        # got, within the bound
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "kill_pipe_holders", lambda proc: []):
+            col, child = Dom0Double(Path(tmp) / "case"), Path(tmp) / "child.pid"
+            session = isolation.Session(col, "run", [sys.executable, "-c", HELD_RUN, str(child)], "dom0")
+            thread = threading.Thread(target=isolation.end_session, args=(session, 1), daemon=True)
+            try:
+                self.assertIsNotNone(session.expect(r"^OBS ", 30))
+                thread.start()
+                thread.join(30)
+                ended = not thread.is_alive()
+                out = (col.private / "run.stdout").read_text() if (col.private / "run.stdout").is_file() else ""
+            finally:
+                end_connection(child)
+                session.proc.kill()
+                if thread.ident is not None:
+                    thread.join(30)
+        self.assertEqual((ended, out), (True, "OBS thread=1 cpu=1 page=0 gen=1 seq=1\n"))
+
+    def test_s10_guards_count_the_reuse_borrower(self):
+        # R6-R50: the XID reuse part's qube is S10's too: running before S10 starts, it stops collect before the lender
+        # starts; still running at S10's end, it is shut down before the after-baselines
+        header = "Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 16 r----- 9.0\n"
+
+        class ReuseUp(LenderDouble):   # TEST DOUBLE: lend-reuse runs as d40 until qvm-shutdown ends it
+            up = True
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv[:1] == ["qvm-shutdown"] and argv[-1] == "lend-reuse":
+                    self.up = False
+                if argv == ["xl", "list"]:
+                    rc, out = 0, header + ("lend-reuse 40 400 2 -b---- 1.0\n" if self.up else "")
+                elif argv[:2] == ["xl", "domid"] and argv[-1] == "lend-reuse":
+                    rc, out = (0, "40\n") if self.up else (1, "")
+                else:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.argvs.append(list(argv))
+                self._record(obs, list(argv), where, rc, out.encode(), b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, rc, out.encode(), b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None):
+            col = ReuseUp(Path(tmp), "S10", S10_CFG, names={40: "lend-reuse"})
+            with self.assertRaises(SystemExit) as stop:
+                isolation.no_other_borrower(col, S10_CFG)
+            isolation.end_borrowers(col, S10_CFG)
+        self.assertIn("lend-reuse", str(stop.exception))
+        self.assertIn(["qvm-shutdown", "--wait", "--timeout", "120", "lend-reuse"], col.argvs)
+
+    def test_s10_stops_when_its_own_lender_death_borrower_runs_before_it_starts(self):
+        # R6-R44: nothing of S10's may run before S10 starts, lender-death's own borrower included
+        class Leftover(SettleDouble):   # TEST DOUBLE: `xl list` shows lend-t-ldeath running
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv != ["xl", "list"]:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.order.append(obs)
+                out = b"Name ID Mem VCPUs State Time(s)\nDomain-0 0 4096 4 r----- 9.0\nlend-t-ldeath 12 400 2 -b---- 2.0\n"
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            col = Leftover(Path(tmp), [])
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        self.assertIn("lend-t-ldeath", str(stop.exception))
+        self.assertEqual(col.order, ["baseline/refcnt-before", "baseline/privcmd-holders-before", "lender-death/lender-absent",
+                                     "lender-death/pre-xl-list"])
+
+    def test_s10_stops_when_pre_xl_list_cannot_be_read(self):
+        # R6-R44: a pre-xl-list that cannot be read stops collect before the lender starts
+        class Unreadable(SettleDouble):   # TEST DOUBLE: `xl list` fails
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv != ["xl", "list"]:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.order.append(obs)
+                self._record(obs, list(argv), where, 1, b"", b"xl: error\n", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 1, b"", b"xl: error\n")
+
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            col = Unreadable(Path(tmp), [])
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        self.assertIn("could not be read", str(stop.exception))
+        self.assertNotIn("lender-death/lender-kallsyms", col.order)
+
+    def test_s10_reads_its_baselines_before_the_lender_starts(self):
+        first = ["baseline/refcnt-before", "baseline/privcmd-holders-before", "lender-death/lender-absent",
+                 "lender-death/pre-xl-list",
+                 "baseline/pages-before-a", "baseline/pages-before-b", "lender-death/lender-kallsyms",
+                 "lender-death/refcnt-with-lender"]
+
+        class Reached(Exception):
+            pass
+
+        class StartDouble(SettleDouble):   # TEST DOUBLE: stops at the first observation after the lender's start
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs not in first:
+                    raise Reached(obs)
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                self.assertRaises(Reached):
+            col = StartDouble(Path(tmp), [], doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            isolation.s10(col)
+        self.assertEqual(col.order, first)
+
+    @staticmethod
+    def page_baseline(free, dying=0) -> tuple[list[str], list, str, bool]:
+        """R6-R64 (qa round 6): S10's collect up to the lender's start, its page snapshots giving the free page counts
+        `free` (4508 once they run out), the first `dying` of them with a dying domain d7: the page snapshots it read, its
+        sleeps until the lender's start, whether it then started the lender or stopped, and whether it wrote
+        baseline/settle-failed"""
+        sleeps, started = [], []
+
+        class Started(Exception):
+            pass
+
+        class BaselineDouble(SettleDouble):   # TEST DOUBLE: stops at the lender's start; a dying d7 in `dying` snapshots
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                nonlocal dying
+                if obs == "lender-death/lender-kallsyms":
+                    started.append(len(sleeps))   # collect's R6-R41 watch after a failed kallsyms sleeps, too
+                    raise Started(obs)
+                if argv != isolation.PAGES_ARGV or not dying:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                dying -= 1
+                self.order.append(obs)
+                out = (f"FREE pages={next(self.free, 4508)}\nDOM dom=0 tot_pages=1048576 dying=0\n"
+                       "DOM dom=7 tot_pages=256 dying=1\n").encode()
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", sleeps.append), \
+                contextlib.redirect_stderr(io.StringIO()):
+            col = BaselineDouble(Path(tmp), free, doms={"lend-driver": 26})
+            col.flags = {"race": "lender-death"}
+            stopped = False
+            try:
+                isolation.s10(col)
+            except Started:
+                pass
+            except SystemExit:
+                stopped = True
+            failed = (col.private / "baseline/settle-failed").is_file()
+        end = "started the lender" if started else "stopped" if stopped else "went on"
+        reads = [obs for obs in col.order if obs.startswith("baseline/pages-before")]
+        return reads, sleeps[:started[0]] if started else sleeps, end, failed
+
+    def test_s10_reads_its_page_baseline_until_two_reads_agree(self):
+        # R6-R64 (qa round 6): the page total moves once, then reads the same twice, 1 s apart, before the lender starts
+        self.assertEqual(self.page_baseline([4507, 4508, 4508]),
+                         (["baseline/pages-before-a", "baseline/pages-before-b", "baseline/pages-before-a"], [1, 1],
+                          "started the lender", False))
+
+    def test_s10_stops_before_the_lender_when_its_page_baseline_never_settles(self):
+        # R6-R64: collect records every read, writes why it stopped, and starts no lender
+        reads, _, end, failed = self.page_baseline([4507 + n % 2 for n in range(isolation.SETTLE_READS)])
+        self.assertEqual((len(reads), end, failed), (isolation.SETTLE_READS, "stopped", True))
+
+    def test_s10_page_baseline_waits_until_no_domain_is_dying(self):
+        # R6-R64: two reads with the same total while d7 is dying do not settle; the two after it is gone do
+        reads, sleeps, end, failed = self.page_baseline([], dying=2)
+        self.assertEqual((len(reads), sleeps, end, failed), (4, [1, 1, 1], "started the lender", False))
+
+    def test_s10_starts_no_lender_that_already_runs(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
+            col = SettleDouble(Path(tmp), [], doms={"lend-driver": 26})
+            col.flags, col.lender_up = {"race": "lender-death"}, True
+            isolation.s10(col)
+        self.assertEqual(col.order, ["baseline/refcnt-before", "baseline/privcmd-holders-before", "lender-death/lender-absent"])
+
+    @staticmethod
+    def settle_on(snapshots, settle) -> list[str]:
+        """R6-R73 (qa round 6): the page snapshots `settle` reads when they print `snapshots` in turn, each (free pages,
+        {domid: tot_pages} beside Domain-0), then the last one again"""
+        class Domains(SettleDouble):   # TEST DOUBLE: each page snapshot lists Domain-0 and the extra domains given
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv != isolation.PAGES_ARGV:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.order.append(obs)
+                free, extra = next(self.snaps, snapshots[-1])
+                out = (f"FREE pages={free}\nDOM dom=0 tot_pages=1048576 dying=0\n"
+                       + "".join(f"DOM dom={d} tot_pages={n} dying=0\n" for d, n in extra.items())).encode()
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None):
+            col = Domains(Path(tmp), [])
+            col.snaps = iter(snapshots)
+            settle(col)
+        return [o for o in col.order if "/pages-" in o]
+
+    def test_s10_settles_its_page_readings_only_when_the_domains_agree_too(self):
+        # R6-R73: two snapshots with the same page total, the second with a domain d7 that the first does not list, do
+        # not settle; the next one, with the same domains again, does
+        moved = [(4508, {}), (4252, {7: 256}), (4252, {7: 256})]
+        self.assertEqual(self.settle_on(moved, lambda col: isolation.settled(col, "lender-death", True)),
+                         ["lender-death/pages-a", "lender-death/pages-b", "lender-death/pages-a"])
+        self.assertEqual(self.settle_on(moved, isolation.settled_before),
+                         ["baseline/pages-before-a", "baseline/pages-before-b", "baseline/pages-before-a"])
+
+    def test_s10_reads_free_memory_until_two_reads_agree(self):
+        sleeps = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", sleeps.append):
+            col = SettleDouble(Path(tmp), [4507, 4508, 4508])
+            isolation.settled(col, "lender-death", True)
+        self.assertEqual((col.order, sleeps), (["lender-death/free-a", "lender-death/pages-a", "lender-death/free-b",
+                                                "lender-death/pages-b", "lender-death/free-a", "lender-death/pages-a",
+                                                "lender-death/post-xl-list"], [1, 1]))
+
+    def test_s10_stops_when_free_memory_never_reads_the_same_twice(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None):
+            col = SettleDouble(Path(tmp), [4507 + n % 2 for n in range(isolation.SETTLE_READS)])
+            with self.assertRaises(SystemExit):
+                isolation.settled(col, "lender-death", True)
+            failed = (col.private / "lender-death/settle-failed").is_file()
+        self.assertEqual((len(col.order), failed), (2 * isolation.SETTLE_READS, True))
+
+    def test_s10_reads_no_free_memory_while_its_domains_are_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            col = SettleDouble(Path(tmp), [4508, 4508])
+            (col.private / "lender-death").mkdir()
+            with self.assertRaises(SystemExit):
+                isolation.settled(col, "lender-death", False)
+            failed = (col.private / "lender-death/settle-failed").is_file()
+        self.assertEqual((col.order, failed), ([], True))
+
+    def test_s10_lender_death_ends_only_once_both_domains_are_gone(self):
+        class Listing(LenderDouble):   # TEST DOUBLE: `xl list` prints `listing`
+            listing = ""
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv != ["xl", "list"]:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self._record(obs, list(argv), where, 0, self.listing.encode(), b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, self.listing.encode(), b"")
+
+        ended = []
+        for listing in ("", "Name ID Mem VCPUs State Time(s)\nlend-driver 26 400 1 -b---- 2.0\n"):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None):
+                col = Listing(Path(tmp), "S10", S10_CFG, names=THROWAWAYS)
+                col.listing = listing
+                ended.append(isolation.after_lender_death(col, "lender-death", ("lend-t-ldeath", XID), ("lend-driver", 26), 64))
+        self.assertEqual(ended, [True, False])
+
+
+MARKER_LINE = "(XEN) 'h' pressed -> showing installed handlers"
+
 
 class S08Double(LenderDouble):
     """TEST DOUBLE of S08's dom0: like subprocess.run without text=True, it refuses stdin that is not bytes (the live
-    dry run's TypeError); `xl debug-keys`, S08's first command after its cells, ends the run with Reached"""
+    dry run's TypeError); `xl info` prints `xl_info`, every `xl dmesg` prints `dmesg` (one IOMMU dump between two 'h'
+    markers); `xl list -l <borrower>`, S08's first command after its cells and IOMMU dumps, ends the run with Reached"""
+    xl_info = "xen_commandline        : placeholder console=none conring_size=32M\n"
+    dmesg = (f"{MARKER_LINE}\n(XEN)  key 'o' (ascii '6f') => dump iommu page tables\n"
+             f"(XEN) AMD IOMMU d1 table has 3 levels\n{MARKER_LINE}\n")
 
     class Reached(Exception):
         pass
@@ -455,9 +1244,83 @@ class S08Double(LenderDouble):
     def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
         if stdin is not None and not isinstance(stdin, bytes):
             raise TypeError("memoryview: a bytes-like object is required, not 'str'")
-        if argv[:2] == ["xl", "debug-keys"]:
+        if obs == "xl-list":
             raise self.Reached(obs)
+        canned = {("xl", "info"): self.xl_info, ("xl", "dmesg"): self.dmesg}.get(tuple(argv))
+        if canned is None:
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        self.argvs.append(list(argv))
+        self._record(obs, list(argv), where, 0, canned.encode(), b"", (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, 0, canned.encode(), b"")
+
+
+class TimelineDouble(S08Double):
+    """TEST DOUBLE of S08's dom0 that keeps one timeline of collect's records and the first word of each line it
+    sends a probe session"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.timeline: list[str] = []
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        self.timeline.append(obs)
         return super().run(obs, argv, where, stdin, cwd, timeout)
+
+    def session(self, obs, argv, where="dom0"):
+        inner, timeline = super().session(obs, argv, where), self.timeline
+
+        class Logged:   # TEST DOUBLE of collect.Session
+            def command(self, line, result_key, timeout=600):
+                timeline.append(f"{obs}: {line.split()[0]}")
+                return inner.command(line, result_key, timeout)
+
+            def __getattr__(self, name):
+                return getattr(inner, name)
+
+        return Logged()
+
+
+class CellFails(Exception):
+    pass
+
+
+#: TEST DOUBLES of qvm-run sessions whose child, as qvm-run's qrexec-client, holds the session's pipes until it dies;
+#: each writes that child's PID to the file it is given. HELD_RUN prints one OBS line; HELD_PROBE answers each command
+#: with its result key, as lend-probe does, and exits once the child died.
+HELD_RUN = ("import subprocess, sys\n"
+            "child = subprocess.Popen(['sleep', '600'])\n"
+            "open(sys.argv[1], 'w').write(str(child.pid))\n"
+            "print('OBS thread=1 cpu=1 page=0 gen=1 seq=1', flush=True)\n"
+            "child.wait()\n")
+HELD_PROBE = ("import os, subprocess, sys, threading\n"
+              "child = subprocess.Popen(['sleep', '600'])\n"
+              "open(sys.argv[1], 'w').write(str(child.pid))\n"
+              "KEYS = {'restrict': 'RESTRICT', 'open': 'OPEN', 'memfd': 'MEMFD', 'mmap': 'MMAP', 'slot-add': 'SLOT', "
+              "'pattern': 'PATTERN'}\n"
+              "def serve():\n"
+              "    for line in sys.stdin:\n"
+              "        print(KEYS.get((line.split() or [''])[0], 'USAGE') + ' result=ok', flush=True)\n"
+              "threading.Thread(target=serve, daemon=True).start()\n"
+              "child.wait()\n"
+              "os._exit(0)\n")
+
+
+def release(session) -> None:
+    """ends a real collect.Session a test started, if collect left it open: its process, its readers and its pipes, so
+    that no ResourceWarning lands in the test run's output"""
+    session.proc.kill()
+    session.proc.wait(10)
+    for reader in session.readers:
+        reader.join(10)
+    for stream in (session.proc.stdin, session.proc.stdout, session.proc.stderr):
+        if stream is not None and not stream.closed:
+            stream.close()
+
+
+def end_connection(pid_file: Path) -> None:
+    """kills the held session's child named in pid_file, if it was started and still runs"""
+    with contextlib.suppress(FileNotFoundError, ProcessLookupError, ValueError):
+        os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
 
 class NoTrace:   # TEST DOUBLE of lab.Phase and lab.XenTrace: S08's tracing is not under test here
@@ -474,8 +1337,471 @@ class NoTrace:   # TEST DOUBLE of lab.Phase and lab.XenTrace: S08's tracing is n
         pass
 
 
+class S10SlicedRaceTests(unittest.TestCase):
+    """R6-R66 (qa round 6): S10's races other than lender-death run `lend-guest run ... sliced` on their throwaway's 4
+    vCPUs, and collect fires a race's trigger only once every thread of its run printed its first OBS line"""
+
+    @staticmethod
+    def obs(thread: int) -> str:
+        return f"OBS thread={thread} cpu={thread} page={1024 * thread} gen=1 seq=0"
+
+    def race(self, race: str, lines: list, vcpu_counts: dict | None = None) -> dict:
+        """collect's `race` alone, throwaway lend-t-<race>, until its trigger reaches the probe: the run's double returns
+        `lines` in turn to each expect (None: no line within its timeout). What collect sent the probe and the OBS lines
+        it read, in order; the run's command; how collect ended (`triggered` or its SystemExit); its records"""
+        seen, runs, closed = [], [], []
+        trigger = {"del": "slot-del 1", "munmap": "munmap d", "exec": "exec", "close": "close-lending"}[race]
+
+        class Triggered(Exception):
+            pass
+
+        class RaceDouble(LenderDouble):
+            def session(self, obs, argv, where="dom0"):
+                double = super().session(obs, argv, where)
+                if obs == f"{race}/guest":
+                    runs.append(argv[-1])
+
+                    def expect(pattern, timeout=120):
+                        line = lines.pop(0) if lines else None
+                        seen.extend([line] if line else [])
+                        return line
+                    double.expect = expect
+                elif obs == f"{race}/probe":
+                    def command(line, result_key, timeout=600):
+                        seen.append(line)
+                        if line == trigger:
+                            raise Triggered()
+                    double.command = command
+                return double
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", NoTrace), \
+                mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                mock.patch.object(isolation, "end_session", lambda session, timeout: closed.append(timeout)):
+            col = RaceDouble(Path(tmp), "S10", {**S10_CFG, "borrowers": {race: f"lend-t-{race}"}},
+                             names={XID: f"lend-t-{race}"})
+            col.flags, col.vcpu_counts = {"race": race}, vcpu_counts or {}
+            try:
+                isolation.s10(col)
+                end = "returned"
+            except Triggered:
+                end = "triggered"
+            except SystemExit as stop:
+                end = str(stop)
+            records = {str(p.relative_to(col.private)): p.read_text() for p in col.private.rglob("*")
+                       if p.is_file() and p.suffix in ("", ".stdout")}
+        sent = seen[seen.index("pattern d 1") + 1:] if "pattern d 1" in seen else seen
+        return {"sent": sent, "runs": runs, "end": end, "records": records, "closed": closed, "argvs": col.argvs}
+
+    def test_s10_fires_a_race_only_after_every_thread_touched_the_window(self):
+        # the live S10 pre-fix run: slot-del reached the lender 46 us after the run's first OBS line, while the other
+        # thread had not faulted yet. Thread 3 prints its first OBS line last, after threads 0, 2 and 1
+        got = self.race("del", [self.obs(t) for t in (0, 2, 1, 3)])
+        self.assertEqual((got["sent"], got["end"]), ([self.obs(0), self.obs(2), self.obs(1), self.obs(3), "slot-del 1"],
+                                                      "triggered"))
+        self.assertEqual(got["runs"], [f"{TOOLS['lend_guest']} run 0 4096 4 1000 sliced"])
+        self.assertEqual(got["records"]["borrowers/lend-t-del/vcpus.stdout"], "4\n")
+
+    def test_s10_stops_before_a_race_whose_throwaway_has_another_vcpu_count(self):
+        got = self.race("del", [self.obs(t) for t in range(4)], vcpu_counts={"lend-t-del": 2})
+        self.assertIn("del: throwaway lend-t-del has vcpus 2, not the 4 its run pins a thread on", got["end"])
+        self.assertEqual((got["runs"], got["sent"]), ([], []))   # no probe and no run started
+
+    def test_s10_stops_a_race_whose_thread_never_touches_the_window_before_its_trigger(self):
+        # R6-R66: every race takes lender-death's touched-timeout path (R6-R32, R6-R42, R6-R49): its throwaway ends first,
+        # then the run and the probe within TOUCHED_CLOSE_S, and collect stops without the trigger
+        got = self.race("munmap", [self.obs(0), self.obs(1), self.obs(2), None])
+        self.assertEqual(got["sent"], [self.obs(0), self.obs(1), self.obs(2)])
+        self.assertIn("munmap: the run's thread on vCPU [3] printed no OBS line within 120 s", got["end"])
+        self.assertEqual(got["records"]["munmap/touched-timeout"], "no OBS line from the run's thread on vCPU [3] within "
+                         "120 s: collect stopped before the munmap race's trigger\n")
+        self.assertIn(["xl", "destroy", str(XID)], got["argvs"])
+        self.assertEqual(got["closed"], [isolation.TOUCHED_CLOSE_S] * 2)
+
+
+class ChainTests(unittest.TestCase):
+    """R6-R53 (qa round 6): the traced phases whose boundary can hold the events under test are chained (RAW-FORMAT.md
+    3.1): the earlier leaves Xen tracing on, the later takes every record from there"""
+
+    def test_s05_and_s06_chain_their_phases(self):
+        calls = []
+
+        class Recording(NoTrace):   # TEST DOUBLE of lab.Phase: only the chain flags are under test
+            def __init__(self, col, phase, mask=None, inner=None, first=True, last=True):
+                calls.append((phase, first, last))
+
+        class ProbeDouble:   # TEST DOUBLE of lend-probe's session
+            proc = mock.Mock(pid=2841)
+
+            def command(self, line, result_key, timeout=600):
+                return f"{result_key} result=ok"
+
+            def close(self, timeout=600):
+                return 0
+
+        cfg = {"borrower": "lend-borrower-a", "truncate_borrower": "lend-borrower-b", "target_node": 1,
+               "expect": {"slot": 1, "pages": 16}}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(memory, "Phase", Recording), \
+                mock.patch.object(memory, "lender_probe", lambda col, obs: ProbeDouble()), \
+                mock.patch.object(memory, "guest", lambda col, obs, vm, args: None), \
+                mock.patch.object(memory, "lend_memfd", lambda *args, **kwargs: None), \
+                mock.patch.object(memory, "borrower_facts", lambda col, vm: None), \
+                mock.patch.object(memory, "expected_window", lambda col, obs, vm: (XID, 0x140000, 256)), \
+                mock.patch.object(memory, "page_refs", lambda *args, **kwargs: [0x10]), \
+                mock.patch.object(memory, "lend_window", lambda *args: 9), \
+                mock.patch.object(memory, "resolved_frames", lambda *args: []), \
+                mock.patch.dict(os.environ, {"LEND_QA_STAGE": "pageout,move-pages,truncate"}):
+            memory.s05(Dom0Double(Path(tmp) / "s05", cfg))
+            s06 = Dom0Double(Path(tmp) / "s06")
+            s06.flags = {"evict": "vram,gtt"}
+            memory.s06_lend_and_evict(s06, "lend-borrower-a", XID, 0x140000, 256, 1, 8192, "/sys/kernel/debug/dri/0")
+        self.assertEqual(calls, [("pageout/setup", True, False), ("pageout/operation", False, True),
+                                 ("move-pages/setup", True, False), ("move-pages/operation", False, True),
+                                 ("truncate", True, True), ("setup", True, False), ("evict-vram", False, False),
+                                 ("evict-gtt", False, False), ("gpu-move", False, True)])
+
+
+class S07SweepTests(unittest.TestCase):
+    def test_s07_sweep_touches_every_page_of_its_slot_by_default(self):
+        # R6-R55: with no sweep_touch_pages in the context, the guest reads every page of the sweep slot before the
+        # sweep, so the sweep revokes a fully lent window
+        guests = []
+
+        class ProbeDouble:   # TEST DOUBLE of lend-probe's session: every command and the rounds succeed
+            proc = mock.Mock(pid=2841)
+
+            def command(self, line, result_key, timeout=600):
+                return f"{result_key.split('|')[0]} result=ok"
+
+            def send(self, line):
+                pass
+
+            def expect(self, pattern, timeout=120):
+                return "ROUNDS done=1 result=ok"
+
+            def close(self, timeout=600):
+                return 0
+
+        class RunnerDouble:   # TEST DOUBLE of a round part's lend-guest run: it saw both hot pages
+            def __init__(self):
+                self.pages = iter(range(2))
+
+            def expect(self, pattern, timeout=120):
+                return f"OBS thread=0 cpu=0 page={next(self.pages, 0)} gen=1 seq=1"
+
+            def close(self, timeout=600):
+                return 0
+
+        class Col(LenderDouble):   # TEST DOUBLE: the round parts' runs are RunnerDoubles
+            def session(self, obs, argv, where="dom0"):
+                return RunnerDouble()
+
+        cfg = {"borrower": "lend-borrower-a", "slot": 1, "guest_run_ms": 1000}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(memory, "Phase", NoTrace), \
+                mock.patch.object(memory, "fault_events_off", lambda col, rel: contextlib.nullcontext()), \
+                mock.patch.object(memory, "lender_probe", lambda col, obs: ProbeDouble()), \
+                mock.patch.object(memory, "guest", lambda col, obs, vm, args: guests.append((obs, args))), \
+                mock.patch.object(memory, "lend_memfd", lambda *args, **kwargs: None), \
+                mock.patch.object(memory, "borrower_facts", lambda col, vm: None), \
+                mock.patch.object(memory, "expected_window", lambda col, obs, vm: (XID, 0x140000, 4096)):
+            col = Col(Path(tmp), "S07", cfg)
+            col.flags = {"hot_pages": "2", "rounds": "1", "vcpus": "1"}
+            memory.s07(col)
+        self.assertEqual(guests, [("sweep/guest", "check 0 4096 1")])
+
+
+class S10LiveFixTests(unittest.TestCase):
+    """R6-R68, R6-R69 (qa round 6): the S10 collector fixes of the live S10 pre-fix run: how the reads after the
+    lender's death call qvm-run, and what S10 waits for before its after-baselines"""
+
+    def test_s10_post_death_reads_make_qvm_run_say_not_started(self):
+        # R6-R68: qvm-run says "Qube '<qube>' not started" only at verbosity 1 or more, and -p lowers its default of 1 by
+        # one (qubes-core-admin-client qvm_run.py), so a read of a borrower Xen crashed says it only with -v
+        class Stopped(LenderDouble):   # TEST DOUBLE: qvm-run --no-autostart of a stopped borrower, answered as qvm-run does
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv[0] == "qvm-run" and "lend-t-ldeath" in argv:
+                    verbose = 1 + argv.count("-v") - argv.count("-p")
+                    err = b"Qube 'lend-t-ldeath' not started\n" if verbose > 0 else b""
+                    self.argvs.append(list(argv))
+                    self._record(obs, list(argv), where, 1, b"", err, (0, 0), (0, 0))
+                    return subprocess.CompletedProcess(argv, 1, b"", err)
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            col = Stopped(Path(tmp), "S10", S10_CFG, names=THROWAWAYS)
+            isolation.after_lender_death(col, "lender-death", ("lend-t-ldeath", XID), ("lend-driver", 26), 64)
+            reads = {which: (json.loads((col.private / f"lender-death/access-{which}.cmd.json").read_text()),
+                             (col.private / f"lender-death/access-{which}.stderr").read_bytes()) for which in ("other", "faulted")}
+        self.assertEqual({which: (rec["argv"][:5], rec["rc"], err) for which, (rec, err) in reads.items()},
+                         {which: (["qvm-run", "-v", "-p", "--no-gui", "--no-autostart"], 1, b"Qube 'lend-t-ldeath' not started\n")
+                          for which in ("other", "faulted")})
+
+    @staticmethod
+    def answer(col, obs, argv, where, out: bytes):
+        """A double's canned answer, recorded as collect records it"""
+        col.argvs.append(list(argv))
+        col._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, 0, out, b"")
+
+    def test_s10_lists_a_stopped_instances_units_once_they_are_inactive(self):
+        # R6-R69: a stopped instance's units stop on their own after the destroy; collect lists them, systemctl show
+        # only, until they did, then <sub>/units and the threads
+        answer = self.answer
+
+        class Stopping(LenderDouble):   # TEST DOUBLE: the GPU server unit is still active for 3 listings, then inactive
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv[:2] != ["systemctl", "show"]:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                state = (b"active\nControlGroup=/system.slice/qubes-virtgpu-host@25.service\n"
+                         if sum(a[:2] == ["systemctl", "show"] for a in self.argvs) < 3 else b"inactive\nControlGroup=\n")
+                return answer(self, obs, argv, where, b"Id=qubes-virtgpu-host@25.service\nActiveState=" + state)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            col = Stopping(Path(tmp), "S10", S10_CFG)
+            isolation.stopped_units(col, "borrower-death", 25)
+            polls = sorted(p.name for p in (col.private / "borrower-death").glob("units-*.cmd.json"))
+            last = (col.private / "borrower-death/units.stdout").read_text()
+        self.assertEqual(polls, [f"units-{n}.cmd.json" for n in range(4)])
+        self.assertIn("ActiveState=inactive\n", last)
+        self.assertEqual(col.argvs, [[*isolation.UNITS_SHOW, "qubes-virtgpu-host@25.service"]] * 5
+                         + [["ps", "-e", "-L", "-o", "pid=,lwp=,unit=,comm="]])
+
+    def test_s10_reads_refcnt_after_once_the_count_is_back_and_steady(self):
+        # R6-R69: once S10's domains went, xen_privcmd's count reads 50 twice before it is back at 44: refcnt-after comes
+        # only after two reads in a row, SETTLE_S s apart, gave the count before
+        answer = self.answer
+
+        class Settling(LenderDouble):   # TEST DOUBLE: the count is 44 before S10, then 50, 50, and 44 from then on
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.counts, self.seen = ["44", "50", "50"], []
+
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                self.seen.append(obs)
+                if argv != isolation.REFCNT:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                return answer(self, obs, argv, where, f"{self.counts.pop(0) if self.counts else '44'}\n".encode())
+
+        sleeps = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", sleeps.append), \
+                mock.patch.object(isolation, "kunit_cite", lambda col, suites: None), contextlib.redirect_stderr(io.StringIO()):
+            col = Settling(Path(tmp), "S10", S10_CFG)
+            col.run("baseline/refcnt-before", isolation.REFCNT)
+            isolation.end_s10(col, S10_CFG, {}, 1)
+            after = (col.private / "baseline/refcnt-after.stdout").read_text()
+        self.assertEqual([obs for obs in col.seen if "refcnt" in obs],
+                         ["baseline/refcnt-before", *(f"end/refcnt-{n}" for n in range(4)), "baseline/refcnt-after"])
+        self.assertEqual(after, "44\n")
+        self.assertEqual(sleeps, [isolation.SETTLE_S] * 3)
+
+    def test_s10_goes_on_to_its_after_baselines_when_units_stay_up(self):
+        # R6-R69: a unit of an S10 domain still running after UNITS_GONE_READS listings is S10's result (workers-gone),
+        # so collect writes it to end/units-left and goes on; the listings name every S10 domain that ran
+        answer = self.answer
+
+        class Up(LenderDouble):   # TEST DOUBLE: the lender-death borrower's frontend unit never stops
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv[:2] != ["systemctl", "show"]:
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                unit = f"xen-vhost-frontend@{XID}.service"
+                return answer(self, obs, argv, where,
+                              f"Id={unit}\nActiveState=active\nControlGroup=/system.slice/{unit}\n".encode())
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                mock.patch.object(isolation, "kunit_cite", lambda col, suites: None), contextlib.redirect_stderr(io.StringIO()):
+            col = Up(Path(tmp), "S10", S10_CFG, doms={"lend-driver": 26})
+            col.run("lender-death/window-xid", ["xl", "domid", "lend-t-ldeath"])
+            col.lender_up = True
+            col.run("lender-death/lender-xid", ["xl", "domid", "lend-driver"])
+            isolation.end_s10(col, S10_CFG, {}, 1)
+            left = path.read_text() if (path := col.private / "end/units-left").is_file() else ""
+        self.assertIn(f"xen-vhost-frontend@{XID}.service", left)
+        self.assertEqual([a for a in col.argvs if a[:2] == ["systemctl", "show"]],
+                         [[*isolation.UNITS_SHOW, f"*@{XID}.service", "*@26.service"]] * isolation.UNITS_GONE_READS)
+        self.assertIn(isolation.REFCNT, col.argvs)
+
+    def test_s10_goes_on_to_its_after_baselines_when_the_count_never_settles(self):
+        # R6-R69: a privcmd reference still held after REFCNT_READS reads is S10's result (back-to-baseline), so collect
+        # writes the reads and who holds /dev/xen/privcmd to end/refcnt-unsettled and goes on
+        answer = self.answer
+        holder = f"pid=50798 unit=xen-vhost-frontend@{XID}.service comm=xen-vhost-front fds=1\nEND\n".encode()
+
+        class Held(LenderDouble):   # TEST DOUBLE: a frontend keeps one privcmd reference more than before S10
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv == isolation.REFCNT:
+                    return answer(self, obs, argv, where, b"44\n" if obs == "baseline/refcnt-before" else b"45\n")
+                if argv[:2] == ["sh", "-c"] and "/dev/xen/privcmd" in argv[2]:   # the holders listing
+                    return answer(self, obs, argv, where, holder)
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation.time, "sleep", lambda s: None), \
+                mock.patch.object(isolation, "kunit_cite", lambda col, suites: None), contextlib.redirect_stderr(io.StringIO()):
+            col = Held(Path(tmp), "S10", S10_CFG)
+            col.run("baseline/refcnt-before", isolation.REFCNT)
+            isolation.end_s10(col, S10_CFG, {}, 1)
+            unsettled = path.read_text() if (path := col.private / "end/refcnt-unsettled").is_file() else ""
+            reads = len(list((col.private / "end").glob("refcnt-*.cmd.json")))
+            listed = [p.is_file() for p in (col.private / "end/privcmd-holders.cmd.json",
+                                            col.private / "baseline/privcmd-holders-after.cmd.json")]
+        self.assertIn(f"unit=xen-vhost-frontend@{XID}.service", unsettled)
+        self.assertEqual(reads, isolation.REFCNT_READS)
+        self.assertEqual(listed, [True, True])
+        self.assertEqual(col.argvs[-4:-2], [isolation.REFCNT, isolation.PRIVCMD_HOLDERS])
+
+
+class S07TouchTests(unittest.TestCase):
+    def test_s07_sweep_touch_runs_with_the_per_fault_tracepoints_off(self):
+        # R6-R70: the guest faults the whole sweep slot in with privcmd's fault, resolve and reply tracepoints off, and
+        # they are on again before the probe's sweep
+        events = ("privcmd_lend_fault", "privcmd_lend_resolve", "privcmd_lend_reply", "privcmd_lend_revoke")
+        seen, sent = [], []
+
+        class ProbeDouble:   # TEST DOUBLE of lend-probe's session: every command and the rounds succeed
+            proc = mock.Mock(pid=2841)
+
+            def command(self, line, result_key, timeout=600):
+                if line.startswith("sweep"):
+                    sent.append(switches())
+                return f"{result_key.split('|')[0]} result=ok"
+
+            def send(self, line):
+                pass
+
+            def expect(self, pattern, timeout=120):
+                return "ROUNDS done=1 result=ok"
+
+            def close(self, timeout=600):
+                return 0
+
+        class RunnerDouble:   # TEST DOUBLE of a round part's lend-guest run: it saw both hot pages
+            def __init__(self):
+                self.pages = iter(range(2))
+
+            def expect(self, pattern, timeout=120):
+                return f"OBS thread=0 cpu=0 page={next(self.pages, 0)} gen=1 seq=1"
+
+            def close(self, timeout=600):
+                return 0
+
+        class Col(LenderDouble):   # TEST DOUBLE: the round parts' runs are RunnerDoubles
+            def session(self, obs, argv, where="dom0"):
+                return RunnerDouble()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tracefs = Path(tmp) / "tracing"
+            for event in events:
+                (tracefs / "events/xen_privcmd" / event).mkdir(parents=True)
+                (tracefs / "events/xen_privcmd" / event / "enable").write_text("1\n")
+
+            def switches() -> dict:
+                return {e: (tracefs / "events/xen_privcmd" / e / "enable").read_text().strip() for e in events}
+            cfg = {"borrower": "lend-borrower-a", "slot": 1, "guest_run_ms": 1000}
+            with mock.patch.object(memory, "TRACEFS", tracefs, create=True), mock.patch.object(lab, "TRACEFS", tracefs), \
+                    mock.patch.object(memory, "Phase", NoTrace), \
+                    mock.patch.object(memory, "lender_probe", lambda col, obs: ProbeDouble()), \
+                    mock.patch.object(memory, "guest", lambda col, obs, vm, args: seen.append((obs, switches()))), \
+                    mock.patch.object(memory, "lend_memfd", lambda *args, **kwargs: None), \
+                    mock.patch.object(memory, "borrower_facts", lambda col, vm: None), \
+                    mock.patch.object(memory, "expected_window", lambda col, obs, vm: (XID, 0x140000, 4096)):
+                col = Col(Path(tmp) / "case", "S07", cfg)
+                col.flags = {"hot_pages": "2", "rounds": "1", "vcpus": "1"}
+                memory.s07(col)
+        on = dict.fromkeys(events, "1")
+        self.assertEqual(seen, [("sweep/guest", {**on, "privcmd_lend_fault": "0", "privcmd_lend_resolve": "0",
+                                                 "privcmd_lend_reply": "0"})])
+        self.assertEqual(sent, [on])
+
+
+class S06RefsTests(unittest.TestCase):
+    """R6-B3 (qa round 6): S06 counts the BO's page references after each eviction step's borrower fault, and before the
+    next step's fault on the frames counted the step before"""
+
+    def test_s06_measures_each_placement_on_the_frames_its_phase_resolved(self):
+        # R6-B3, R6-R58: after each phase, still lent, S06 measures the BO's pages on the frames the lend path resolved
+        # in it: after setup, after each eviction (from the second on, before the borrower faults, also the step before's
+        # frames once this move revoked them), and after the GPU use
+        order, calls = [], []
+        resolved = {"setup": [("iomem", 0x105DE00)], "evict-vram": [("ram", 0xD0C600)], "evict-gtt": [("ram", 0xD0C601)],
+                    "gpu-move": [("iomem", 0x105F600)]}
+
+        class ProbeDouble:   # TEST DOUBLE of lend-probe's session
+            proc = mock.Mock(pid=2841)
+
+            def command(self, line, result_key, timeout=600):
+                order.append(line.split()[0])
+
+            def close(self, timeout=600):
+                return 0
+
+        class Phases(NoTrace):   # TEST DOUBLE of lab.Phase: keeps when each phase ends
+            def __init__(self, col, phase, *args, **kwargs):
+                self.phase = phase
+
+            def __exit__(self, *exc):
+                order.append(f"end:{self.phase}")
+                return False
+
+        def page_refs(col, when, step, pid, size, frames):
+            calls.append((when, step, pid, size, frames))
+            order.append(f"refs/{when}-{step}")
+            return list(frames)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(memory, "Phase", Phases), \
+                mock.patch.object(memory, "lender_probe", lambda col, obs: ProbeDouble()), \
+                mock.patch.object(memory, "guest", lambda col, obs, vm, args: order.append(obs)), \
+                mock.patch.object(memory, "lend_window", lambda col, phase, xid, first_gfn, nr: 9), \
+                mock.patch.object(memory, "resolved_frames",
+                                  lambda col, phase, window, first_gfn, pages: resolved[phase] if window == 9 else []), \
+                mock.patch.object(memory, "page_refs", page_refs):
+            col = Dom0Double(Path(tmp))
+            col.flags = {"evict": "vram,gtt"}
+            run = col.run
+            col.run = lambda obs, argv, *args, **kwargs: (order.append(obs), run(obs, argv, *args, **kwargs))[1]
+            memory.s06_lend_and_evict(col, "lend-borrower-a", XID, 0x140000, 256, 1, 8192, "/sys/kernel/debug/dri/0")
+        self.assertEqual([o for o in order if o.startswith(("evict-", "guest-check-", "refs/", "end:", "gem-info-after-"))],
+                         ["guest-check-setup", "end:setup", "refs/during-setup", "evict-vram", "guest-check-vram",
+                          "end:evict-vram", "refs/during-vram", "gem-info-after-vram", "evict-gtt", "refs/before-gtt",
+                          "guest-check-gtt", "end:evict-gtt", "refs/during-gtt", "gem-info-after-gtt", "guest-check-gpu",
+                          "end:gpu-move", "refs/during-gpu", "gem-info-after-gpu"])
+        self.assertEqual([(when, step, frames) for when, step, _, _, frames in calls],
+                         [("during", "setup", resolved["setup"]), ("during", "vram", resolved["evict-vram"]),
+                          ("before", "gtt", resolved["evict-vram"]), ("during", "gtt", resolved["evict-gtt"]),
+                          ("during", "gpu", resolved["gpu-move"])])
+
 S08_CFG = {"borrower": "lend-borrower-a", "slot": 1, "ram_gfn": "0x1000", "assignable_bdf": "0000:03:00.0",
            "assigned_borrower": "lend-borrower-b", "window_lender_unit": "xen-vhost-frontend@{xid}.service"}
+PEER_DOM = 30
+
+
+class PeerDouble(S08Double):
+    """TEST DOUBLE of S08's dom0 with the peer qube at XID 30: once set-target ran, XenStore names the peer's XID
+    `renamed` (when set)"""
+    renamed = None
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        proc = super().run(obs, argv, where, stdin, cwd, timeout)
+        if argv[1:2] == ["set-target"] and self.renamed:
+            self.names[PEER_DOM] = self.renamed
+        return proc
+
+
+class BrokenCellDouble(PeerDouble):
+    """TEST DOUBLE of S08's dom0 whose first matrix cell raises, as a lost qrexec connection would"""
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        if obs.startswith("cells/"):
+            raise CellFails(obs)
+        return super().run(obs, argv, where, stdin, cwd, timeout)
+
+
+def s08_untraced():
+    """S08's phases and traces replaced by NoTrace: they are not under test here"""
+    stack = contextlib.ExitStack()
+    for name, double in (("Phase", NoTrace), ("trace_from_now", NoTrace), ("ftrace_start", lambda col: None),
+                         ("ftrace_save", lambda col, phase: None)):
+        stack.enter_context(mock.patch.object(isolation, name, double))
+    return stack
 
 
 @mock.patch.object(lab, "trace_preflight", no_trace_preflight)
@@ -483,9 +1809,27 @@ S08_CFG = {"borrower": "lend-borrower-a", "slot": 1, "ram_gfn": "0x1000", "assig
 class S08CellTests(unittest.TestCase):
     """diag5 (L2): S08 collect crashed on its first dom0 cell, so no dom0, IOMMU or peer record was taken"""
 
+    def test_s08_matrix_trace_starts_after_tracing_was_turned_on(self):
+        # R6-R53: the matrix's Xen trace begins with trace_from_now(), so its first cells cannot fall into xentrace's
+        # start-up
+        armed, unarmed = [], []
+
+        class Unarmed(NoTrace):   # TEST DOUBLE: keeps the file of a Xen trace started without trace_from_now
+            def __init__(self, col, rel, *args, **kwargs):
+                unarmed.append(rel)
+
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced(), \
+                mock.patch.object(isolation, "trace_from_now", lambda col, rel, *args, **kwargs: armed.append(rel) or NoTrace()), \
+                mock.patch.object(isolation, "XenTrace", Unarmed):
+            col = S08Double(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present", "actors": "dom0"}
+            with self.assertRaises(S08Double.Reached):   # the double ends the run after the matrix
+                isolation.s08(col)
+        self.assertEqual((armed, unarmed), (["matrix-xen-trace.bin"], []))
+
     def test_s08_dom0_cells_reach_the_iommu_records(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(isolation, "Phase", NoTrace), \
-                mock.patch.object(isolation, "XenTrace", NoTrace), \
+                mock.patch.object(isolation, "trace_from_now", NoTrace), \
                 mock.patch.object(isolation, "ftrace_start", lambda col: None), \
                 mock.patch.object(isolation, "ftrace_save", lambda col, phase: None):
             col = S08Double(Path(tmp), "S08", S08_CFG)
@@ -494,6 +1838,196 @@ class S08CellTests(unittest.TestCase):
                 COLLECTORS["S08"](col)
         self.assertEqual(col.stdins["cells/present-dom0-foreign-map-window"], f"foreign-map {XID} 0x140000\n".encode())
         self.assertEqual(col.stdins["cells/present-dom0-foreign-map-ram"], f"foreign-map {XID} 0x1000\n".encode())
+
+    def test_s08_peer_is_the_borrowers_device_model_only_around_its_cells(self):
+        cfg = {**S08_CFG, "peer": "lend-peer", "peer_cmd": "/usr/local/bin/lend-guest hcall"}
+        cells = [["qvm-run", "-p", "--no-gui", "-u", "root", "lend-peer", f"/usr/local/bin/lend-guest hcall {op} {XID} {gfn}"]
+                 for op in ("grant-map", "grant-copy", "foreign-map") for gfn in ("0x140000", "0x1000")]
+        name = ["xenstore-read", f"/local/domain/{PEER_DOM}/name"]
+        for renamed, end in ((None, [["xl", "destroy", str(PEER_DOM)]]), ("sys-usb", [])):
+            with self.subTest(renamed=renamed), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(isolation, "Phase", NoTrace), mock.patch.object(isolation, "trace_from_now", NoTrace), \
+                    mock.patch.object(isolation, "ftrace_start", lambda col: None), \
+                    mock.patch.object(isolation, "ftrace_save", lambda col, phase: None):
+                col = PeerDouble(Path(tmp), "S08", cfg, doms={"lend-peer": PEER_DOM},
+                                 names={PEER_DOM: "lend-peer", XID: "lend-borrower-a"})
+                col.renamed, col.flags = renamed, {"matrix": "present", "actors": "peer"}
+                with self.assertRaises(S08Double.Reached):
+                    COLLECTORS["S08"](col)
+                tail = col.argvs[col.argvs.index([TOOLS["s10_set_target"]]):]
+                tail = tail[:tail.index(["qvm-shutdown", "--wait", "--timeout", "120", "lend-borrower-a"])]   # probe_only's end
+                self.assertEqual(tail, [
+                    [TOOLS["s10_set_target"]], ["qvm-start", "--skip-if-running", "lend-peer"], ["xl", "domid", "lend-peer"],
+                    name, ["xenstore-read", f"/local/domain/{XID}/name"],
+                    [TOOLS["s10_set_target"], "set-target", str(PEER_DOM), str(XID)], *cells, name, *end])
+
+    def test_s08_peer_dies_when_the_matrix_fails(self):
+        # R6-C8: set-target cannot be undone, so collect destroys the peer when anything after set-target fails
+        cfg = {**S08_CFG, "peer": "lend-peer", "peer_cmd": "/usr/local/bin/lend-guest hcall"}
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced(), self.assertRaises(CellFails):
+            col = BrokenCellDouble(Path(tmp), "S08", cfg, doms={"lend-peer": PEER_DOM},
+                                   names={PEER_DOM: "lend-peer", XID: "lend-borrower-a"})
+            col.flags = {"matrix": "present", "actors": "peer"}
+            COLLECTORS["S08"](col)
+        target = col.argvs.index([TOOLS["s10_set_target"], "set-target", str(PEER_DOM), str(XID)])
+        self.assertEqual(col.argvs[target + 1:target + 3], [["xenstore-read", f"/local/domain/{PEER_DOM}/name"],
+                                                            ["xl", "destroy", str(PEER_DOM)]])
+
+    def test_s08_stops_its_xen_trace_when_the_matrix_fails(self):
+        # R6-R2: xentrace outlives a failed collect, and while it holds VIRQ_TBUF the next case's trace preflight fails
+        stopped = []
+
+        class Trace(NoTrace):
+            def __init__(self, col, rel, *args, **kwargs):
+                self.rel = rel
+
+            def stop(self):
+                stopped.append(self.rel)
+
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced(), mock.patch.object(isolation, "trace_from_now", Trace), \
+                self.assertRaises(CellFails):
+            col = BrokenCellDouble(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present", "actors": "dom0"}
+            COLLECTORS["S08"](col)
+        self.assertEqual(stopped, ["matrix-xen-trace.bin"])
+
+    def test_s08_stops_before_lending_without_room_for_a_dump(self):
+        # R6-C4: a console ring below 32 MiB, or a preflight dump whose opening marker the ring dropped, stops S08
+        # before any lending setup
+        lost = S08Double.dmesg.split("\n", 1)[1]
+        for attr, value, said in (("xl_info", "xen_commandline        : placeholder console=none\n", "conring_size is None"),
+                                  ("xl_info", "xen_commandline        : placeholder conring_size=16M\n",
+                                   f"conring_size is {16 << 20},"),
+                                  ("dmesg", lost, "kept 1 of its 2 'h' markers")):
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as tmp, s08_untraced(), \
+                    self.assertRaises(SystemExit) as stop:
+                col = S08Double(Path(tmp), "S08", S08_CFG)
+                setattr(col, attr, value)
+                col.flags = {"matrix": "present", "actors": "dom0"}
+                COLLECTORS["S08"](col)
+            self.assertIn(said, str(stop.exception))
+            self.assertNotIn("holder", col.sessions)
+
+    def test_s08_records_the_borrowers_hugetlb_pool_before_the_matrix(self):
+        # R6-R59: the populate-2m RAM cells map the hugetlb page the borrower reserved at boot
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced():
+            col = TimelineDouble(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present", "actors": "borrower"}
+            with self.assertRaises(S08Double.Reached):
+                COLLECTORS["S08"](col)
+        cells = [i for i, obs in enumerate(col.timeline) if obs.startswith("cells/")]
+        self.assertIn("borrower/hugepages", col.timeline[:cells[0]])
+        self.assertIn(["qvm-run", "-p", "--no-gui", "-u", "root", "lend-borrower-a",
+                       "grep -E '^HugePages_(Total|Free|Rsvd):' /proc/meminfo"], col.argvs)
+
+    def test_s08_turns_the_borrowers_thp_on_for_the_matrix_and_back_after_it(self):
+        settings = b"always madvise [never]\nalways defer defer+madvise madvise [never]\n"
+
+        class SmallBorrower(TimelineDouble):   # TEST DOUBLE: a 400 MiB borrower, THP off by Linux's small-memory default
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv[-1].startswith("cat /sys/kernel/mm/transparent_hugepage/"):
+                    self.timeline.append(obs)
+                    self.argvs.append(list(argv))
+                    self._record(obs, list(argv), where, 0, settings, b"", (0, 0), (0, 0))
+                    return subprocess.CompletedProcess(argv, 0, settings, b"")
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced():
+            col = SmallBorrower(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present,revoked", "actors": "borrower"}
+            with self.assertRaises(S08Double.Reached):
+                COLLECTORS["S08"](col)
+        cells = [i for i, obs in enumerate(col.timeline) if obs.startswith("cells/")]
+        self.assertIn("cells/present-borrower-populate-2m-ram", col.timeline)
+        self.assertLess(col.timeline.index("borrower/thp-madvise"), cells[0])
+        self.assertGreater(col.timeline.index("borrower/thp-restore"), cells[-1])
+        thp = "/sys/kernel/mm/transparent_hugepage"
+        self.assertEqual([a[-1] for a in col.argvs if a[0] == "qvm-run" and a[-1].startswith("echo ")],
+                         [f"echo madvise > {thp}/enabled && echo madvise > {thp}/defrag",
+                          f"echo never > {thp}/enabled && echo never > {thp}/defrag"])
+
+    def test_s08_turns_the_borrowers_thp_back_when_set_target_fails(self):
+        settings = b"always madvise [never]\nalways defer defer+madvise madvise [never]\n"
+        cfg = {**S08_CFG, "peer": "lend-peer", "peer_cmd": "/usr/local/bin/lend-guest hcall"}
+
+        class SmallBorrower(PeerDouble):   # TEST DOUBLE: a 400 MiB borrower, THP off by Linux's small-memory default
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if argv[-1].startswith("cat /sys/kernel/mm/transparent_hugepage/"):
+                    self.argvs.append(list(argv))
+                    self._record(obs, list(argv), where, 0, settings, b"", (0, 0), (0, 0))
+                    return subprocess.CompletedProcess(argv, 0, settings, b"")
+                return super().run(obs, argv, where, stdin, cwd, timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced(), self.assertRaises(SystemExit):
+            col = SmallBorrower(Path(tmp), "S08", cfg, failing=["set-target"], doms={"lend-peer": PEER_DOM},
+                                names={PEER_DOM: "lend-peer", XID: "lend-borrower-a"})
+            col.flags = {"matrix": "present", "actors": "peer"}
+            COLLECTORS["S08"](col)
+        target = col.argvs.index([TOOLS["s10_set_target"], "set-target", str(PEER_DOM), str(XID)])
+        thp = "/sys/kernel/mm/transparent_hugepage"
+        self.assertEqual(col.argvs[target + 1], ["qvm-run", "-p", "--no-gui", "-u", "root", "lend-borrower-a",
+                                                 f"echo never > {thp}/enabled && echo never > {thp}/defrag"])
+
+    def test_s08_leaves_the_borrowers_thp_alone_when_it_cannot_read_it(self):
+        class ThpReadTimesOut(TimelineDouble):   # TEST DOUBLE: the borrower's THP read times out, recorded as collect does
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs != "borrower/thp-before":
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                self.timeline.append(obs)
+                self.argvs.append(list(argv))
+                self._record(obs, list(argv), where, None, b"", b"", (0, 0), (0, 0), error="TimeoutExpired()")
+                return None
+
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced():
+            col = ThpReadTimesOut(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present,revoked", "actors": "borrower"}
+            with self.assertRaises(S08Double.Reached):
+                COLLECTORS["S08"](col)
+            skip = col.private / "borrower" / "thp-skip.cmd.json"
+            error = json.loads(skip.read_text()).get("error", "") if skip.is_file() else None
+        self.assertIn("cells/present-borrower-populate-2m-ram", col.timeline)
+        self.assertEqual([a[-1] for a in col.argvs if a[0] == "qvm-run" and a[-1].startswith("echo ")], [])
+        self.assertIn("thp-before", error or "")
+
+    def test_s08_leaves_the_borrowers_thp_alone_when_it_reads_one_setting(self):
+        class OneSettingShown(TimelineDouble):   # TEST DOUBLE: defrag reads back without brackets, so one setting shows
+            def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+                if obs != "borrower/thp-before":
+                    return super().run(obs, argv, where, stdin, cwd, timeout)
+                out = b"always madvise [never]\nmadvise\n"
+                self.timeline.append(obs)
+                self.argvs.append(list(argv))
+                self._record(obs, list(argv), where, 0, out, b"", (0, 0), (0, 0))
+                return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced():
+            col = OneSettingShown(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present,revoked", "actors": "borrower"}
+            with self.assertRaises(S08Double.Reached):
+                COLLECTORS["S08"](col)
+            skip = col.private / "borrower" / "thp-skip.cmd.json"
+            error = json.loads(skip.read_text()).get("error", "") if skip.is_file() else None
+        self.assertIn("cells/present-borrower-populate-2m-ram", col.timeline)
+        self.assertEqual([a[-1] for a in col.argvs if a[0] == "qvm-run" and a[-1].startswith("echo ")], [])
+        self.assertIn("1 of the 2 settings", error or "")
+
+    def test_s08_dumps_the_iommu_tables_in_each_state(self):
+        # R6-C3: the preflight dump before the holder's lend session; one dump after make-present, while the 16 pages
+        # are lent, before the first cell; one after the revocation and the last cell, before the holder's READBACK
+        with tempfile.TemporaryDirectory() as tmp, s08_untraced():
+            col = TimelineDouble(Path(tmp), "S08", S08_CFG)
+            col.flags = {"matrix": "present,revoked", "actors": "dom0"}
+            with self.assertRaises(S08Double.Reached):
+                COLLECTORS["S08"](col)
+        line = col.timeline.index
+        cells = [i for i, obs in enumerate(col.timeline) if obs.startswith("cells/")]
+        mprotects = [i for i, obs in enumerate(col.timeline) if obs == "holder: mprotect"]
+        self.assertEqual(col.argvs.count(["xl", "debug-keys", "hoh"]), 3)
+        self.assertLess(line("iommu/preflight"), line("holder: restrict"))
+        self.assertLess(line("make-present"), line("iommu/present-keys"))
+        self.assertLess(line("iommu/present"), cells[0])
+        self.assertLess(max(cells[-1], mprotects[-1]), line("iommu/revoked-keys"))
+        self.assertLess(line("iommu/revoked"), line("holder: readback"))
 
 
 class CalibrationTests(unittest.TestCase):
@@ -623,6 +2157,28 @@ class S11Double(DesktopDouble):
         return SessionDouble()
 
 
+S11_DRI = ("total 0\n"
+           "drwxr-xr-x  2 root root         80 Dec 10 09:41 by-path\n"
+           "crw-rw----+ 1 root video  226,   1 Dec 10 09:41 card1\n"
+           "crw-rw----+ 1 root video  226,   2 Dec 10 09:41 card2\n"
+           "lrwxrwxrwx  1 root root         10 Dec 10 09:41 qubes-virtgpu-render -> renderD128\n"
+           "crw-rw-rw-+ 1 root render 226, 128 Dec 10 09:41 renderD128\n"
+           "crw-rw-rw-+ 1 root render 226, 129 Dec 10 09:41 renderD129\n")
+
+
+class S11DriDouble(S11Double):
+    """TEST DOUBLE of S11's dom0 with two GPUs (R6-B9): `ls -l /dev/dri` lists card1, card2, renderD128 and renderD129"""
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        if argv != list(s11.DRI_LIST):
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        self.stdins[obs], self.ran[obs] = stdin, list(argv)
+        self.order.append(obs)
+        self.argvs.append(list(argv))
+        self._record(obs, list(argv), where, 0, S11_DRI.encode(), b"", (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, 0, S11_DRI.encode(), b"")
+
+
 class S11SandboxProbeTests(unittest.TestCase):
     def test_s11_probes_named_paths_the_context_omits(self):
         # D1 (qa round 5): the sibling probe and the root baseline try every path S11 names, after the context's own
@@ -639,6 +2195,64 @@ class S11SandboxProbeTests(unittest.TestCase):
                     "/dev/xen/xenbus", "/dev/xen/gntdev", f"/run/qubes-virtgpu/{XID}/gpu.sock0"]
             for obs in ("sibling-probe", "root-baseline"):
                 self.assertEqual([line.split(" ", 1)[1] for line in col.stdins[obs].decode().splitlines()], want, obs)
+
+    def test_s11_records_device_policies_and_probes_every_other_dri_node(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ), mock.patch("shutil.which", x_tools_present):
+            col = S11DriDouble(Path(t) / "case", s11_cfg())
+            col.flags = {"apps": "gpu-a,gpu-b"}
+            with self.assertRaises(SystemExit):   # the double's dom0 has no lending window: the cross-qube step stops
+                gpu.s11(col)
+        renderer = [*s11.SHOW_DEVICES, f"qubes-virtgpu-host@{XID}.service"]
+        self.assertEqual([obs for obs, argv in col.ran.items() if argv == renderer], ["gpu-a/devices", "gpu-b/devices"])
+        self.assertLess(col.order.index("dri-nodes"), col.order.index("sibling-probe"))
+        for obs in ("sibling-probe", "root-baseline"):
+            probed = [line.split(" ", 1)[1] for line in col.stdins[obs].decode().splitlines()]
+            self.assertEqual(probed[-3:], ["/dev/dri/card2", "/dev/dri/renderD129", f"/run/qubes-virtgpu/{XID}/gpu.sock0"], obs)
+            self.assertEqual(probed.count("/dev/dri/card1"), 1, obs)
+
+
+class SiblingProbeEnds(Exception):
+    pass
+
+
+class S11ProbeEndDouble(S11DriDouble):
+    """TEST DOUBLE of S11's dom0 whose sibling probe does not exit 0 (R6-R7): it exits `ending`, or times out (None, as
+    collect records a command killed at its timeout), or the error SiblingProbeEnds leaves the run; keeps each timeout"""
+
+    def __init__(self, root: Path, cfg: dict, ending):
+        super().__init__(root, cfg)
+        self.ending, self.timeouts = ending, {}
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        self.timeouts[obs] = timeout
+        done = super().run(obs, argv, where, stdin, cwd, timeout)
+        if obs != "sibling-probe":
+            return done
+        if self.ending is SiblingProbeEnds:
+            raise SiblingProbeEnds(obs)
+        return None if self.ending is None else subprocess.CompletedProcess(argv, self.ending, b"", b"")
+
+
+class S11SiblingProbeEndTests(unittest.TestCase):
+    def test_s11_stops_and_resets_a_sibling_probe_unit_that_did_not_exit_0(self):
+        # R6-R7: a probe that exits 1, times out or leaves the run with an error ran in a named transient unit with
+        # --collect and a bounded wait, and collect then stops that unit and resets its failed state
+        for ending in (1, None, SiblingProbeEnds):
+            with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ), mock.patch("shutil.which", x_tools_present):
+                col = S11ProbeEndDouble(Path(t) / "case", s11_cfg(), ending)
+                col.flags = {"apps": "gpu-a,gpu-b"}
+                with self.assertRaises((SystemExit, SiblingProbeEnds)):
+                    gpu.s11(col)
+            argv = col.ran["sibling-probe"]
+            named = [arg for arg in argv if arg.startswith("--unit=lend-qa-sibling-")]
+            self.assertEqual(len(named), 1, f"{ending}: {argv[:6]}")
+            unit = named[0][len("--unit="):]
+            self.assertEqual(argv[:6], ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", named[0]], ending)
+            self.assertEqual(col.timeouts["sibling-probe"], gpu.SIBLING_PROBE_SECONDS, ending)
+            at = col.order.index("sibling-probe")
+            self.assertEqual(col.order[at + 1:at + 3], ["sibling-probe-stop", "sibling-probe-reset"], ending)
+            self.assertEqual(col.ran["sibling-probe-stop"], ["systemctl", "stop", unit], ending)
+            self.assertEqual(col.ran["sibling-probe-reset"], ["systemctl", "reset-failed", unit], ending)
 
 
 class RefusedControlDouble(Dom0Double):
@@ -672,13 +2286,19 @@ class RefusedControlTests(unittest.TestCase):
         finally:
             self.argvs = col.argvs
 
+    def console(self, vm: str, command: str) -> int:
+        found = [i for i, argv in enumerate(self.argvs) if argv[:6] == ["qvm-run", "-p", "--no-gui", "-u", "root", vm]
+                 and s03.CONSOLE_RUN.fullmatch(argv[-1]) and s03.CONSOLE_RUN.fullmatch(argv[-1]).group(2) == command]
+        self.assertEqual(len(found), 1, f"consoles of {command!r} in {vm}")
+        return found[0]
+
     def test_s03_refused_control_asks_the_launcher_after_the_opt_in_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.collect(tmp, S03_CFG)
         feature = self.argvs.index(["qvm-features", "gpu-nowindow", "virtio-gpu"])
         refusal = self.argvs.index([S03_LAUNCHER, "server", str(XID)])
         backend = self.argvs.index(["xenstore-ls", "-f", "/local/domain/0/backend"])
-        console = self.argvs.index(["qvm-run", "-p", "--no-gui", "-u", "root", "gpu-nowindow", "sh native.sh AMD"])
+        console = self.console("gpu-nowindow", "sh native.sh AMD")
         self.assertLess(feature, refusal)
         self.assertLess(refusal, backend)
         self.assertLess(backend, console)
@@ -699,7 +2319,23 @@ class RefusedControlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.collect(tmp, {key: value for key, value in S03_CFG.items() if key != "no_window_refusal"})
         self.assertFalse(any(argv[0] in (S03_LAUNCHER, "qvm-features") for argv in self.argvs))
-        self.assertIn(["qvm-run", "-p", "--no-gui", "-u", "root", "gpu-nowindow", "sh native.sh AMD"], self.argvs)
+        self.console("gpu-nowindow", "sh native.sh AMD")
+
+    def test_s03_console_echoes_a_fresh_nonce_and_the_log_is_read_from_before_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = time.time_ns() // 1000
+            self.collect(tmp, S03_CFG)
+            after = time.time_ns() // 1000
+        consoles = [i for i, argv in enumerate(self.argvs) if len(argv) == 7 and argv[-1].startswith("echo ")]
+        runs = [s03.CONSOLE_RUN.fullmatch(self.argvs[i][-1]) for i in consoles]
+        self.assertEqual([run.group(2) if run else None for run in runs],
+                         ["sh native.sh AMD", "sh native.sh AMD", "sh software.sh AMD"])
+        self.assertEqual(len({run.group(1) for run in runs}), 3)
+        for i in consoles:
+            log = self.argvs[i + 1]
+            self.assertEqual(log[:3], ["journalctl", "-o", "short-iso-precise"])
+            seconds, micro = log[3].removeprefix("--since=@").split(".")
+            self.assertTrue(before <= int(seconds) * 1_000_000 + int(micro) <= after, log[3])
 
 
 def s11_cfg() -> dict:
@@ -737,6 +2373,11 @@ class S11CollectorTests(unittest.TestCase):
                      f"xen-vhost-frontend@{XID}.service"):
             self.assertIn(["systemctl", "show", "-p", "FileDescriptorStoreMax,NFileDescriptorStore", unit], col.argvs)
             self.assertIn(["systemd-analyze", "fdstore", "--json=short", unit], col.argvs)
+
+    def test_s11_keeps_the_screen_awake_to_its_end(self):
+        col = self.collect()
+        self.assertEqual(col.argvs[:3], [["xset", "q"], ["xset", "q"], ["xset", "s", "off", "-dpms"]])
+        self.assertEqual(col.argvs[-2:], [["xset", "s", "600", "600", "+dpms"], ["xset", "q"]])
 
     def test_s11_kills_the_first_renderer_before_the_survivor_client(self):
         col = self.collect()

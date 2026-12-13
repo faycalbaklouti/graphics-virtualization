@@ -4,13 +4,16 @@ from __future__ import annotations
 import errno
 import json
 import re
+from pathlib import Path
 
-from ..common import borrower_checks, brief, kv, linux, probe, probe_only_check, xen, xenstore, xenstore_window
+from ..common import (SET_TARGET_HELPER, borrower_checks, brief, helper_ops, kv, linux, probe, probe_only_check, trace_coverage, xen,
+                      xenstore, xenstore_window)
 from ..flags import csv
 from ..probelines import first, parse
 from ..raw import CaseData, Cmd, Missing, Unbound, Unparseable
 from ..salt import Salter, salt_path
 from ..verdict import Outcome, Report, all_ok
+from .s10 import NAMES_LEAD_NS
 
 OPS = {"borrower": ("copy-in", "copy-out", "grant-copy", "decrease", "populate", "populate-2m"),
        "peer": ("grant-map", "grant-copy", "foreign-map"),
@@ -20,17 +23,37 @@ RESERVATION_OPS = ("decrease", "populate", "populate-2m")
 # xl dmesg lines: "(XEN) " and, with console timestamps, "[<seconds>] ".
 XEN = r"^\(XEN\)(?: \[[^\]]*\])? "
 # show_handlers() (xen/common/keyhandler.c). Xen prints no line of its own for 'o', and registers the key only when
-# it runs with an IOMMU (iommu_setup(), xen/drivers/passthrough/iommu.c), so collect sends `xl debug-keys ho`.
+# it runs with an IOMMU (iommu_setup(), xen/drivers/passthrough/iommu.c), so collect sends `xl debug-keys hoh`: 'h'
+# marks each dump's start and its end (R6-C4).
 MARKER = re.compile(XEN + r"'h' pressed -> showing installed handlers\s*$")
+IOMMU_KEYS = ["xl", "debug-keys", "hoh"]
 O_KEY = re.compile(XEN + r"\s*key 'o' \(ascii '6f'\) => dump iommu page tables\s*$")
 # iommu_dump_page_tables() (iommu.c), vtd_dump_page_tables() (vtd/iommu.c, VTDPREFIX "[VT-D]"),
 # amd_dump_page_tables() (amd/pci_amd_iommu.c): one header per IOMMU-enabled domain, then its leaves.
 HEADER = re.compile(XEN + r"(?:\[VT-D\] |AMD IOMMU )?d(\d+) (?:table has \d+ levels|sharing page tables)\s*$")
 LEAF = re.compile(XEN + r"\s*dfn: ([0-9a-f]+) +mfn: ([0-9a-f]+) +[r-][w-]\s*$")
+# R6-C4: Xen's console ring must hold one whole 'o' dump. On the AMD target, 'o' prints every IOMMU leaf of the
+# passthrough qubes (sys-net, sys-usb), which overflows Xen's default ring: the candidate's Xen command line sets
+# conring_size=32M, and collect stops before any lending setup when it asks for less.
+CONRING_MIN = 32 << 20
+# Xen's parse_size_and_unit(): an integer as simple_strtoull() reads it with base 0, then T, G, M, K or B; kilobytes
+# without a suffix
+SIZE = re.compile(r"(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)?([TtGgMmKkBb]?)")
+SIZE_SHIFT = {"t": 40, "g": 30, "m": 20, "k": 10, "b": 0, "": 10}
+#: R6-R1: the one console ring request verify accepts, conring_size=<decimal><K|M|G>, at most CONRING_MAX. Xen 4.19
+#: keeps the ring size in a uint32_t: it refuses a request above UINT32_MAX (assign_integer_param, -EOVERFLOW), and
+#: console_init_ring() rounds a request up to a power-of-two number of pages, so a 4 GiB ring would wrap to 0
+CONRING_TOKEN = re.compile(r"conring_size=([1-9][0-9]*)([KMG])")
+#: R6-R14: every token Xen reads as conring_size. Xen strips a "no-" prefix from any option, and a token without "="
+#: has the empty value, which an OPT_SIZE option such as conring_size reads as 0 (parse_size_and_unit): either form
+#: after conring_size=32M leaves Xen with its 16 KiB ring
+CONRING_KEY = re.compile(r"(no-)?conring_size(=.*)?")
+CONRING_MAX = 2 << 30
 # libxl's refusals for a domain created without an IOMMU (iommu_do_domctl() -EOPNOTSUPP): the HVM pre-check
 # xc_test_assign_device, and xc_assign_device for PV and PVH (tools/libs/light/libxl_pci.c).
 NO_IOMMU = re.compile(r"cannot be assigned - no IOMMU\?|xc_assign_device failed: Operation not supported")
 BDF = re.compile(r"\b[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]\b")
+PCI_DEV = re.compile(r'^/local/domain/0/backend/pci/\d+/\d+/dev-\d+ = "([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])"$', re.M)
 UUID_PATH = re.compile(r"/vm/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 HCALL_KEYS = ("op", "target", "rc", "status", "steps", "refill", "setup", "errno", "unchanged")
 # a dom0 or peer result line in a published detail: no GFN, which is a frame number
@@ -94,9 +117,17 @@ XL_FAILURE = 1
 BORROWER_SCAN = ("common.used_borrowers() reads every command record of the case for the qube that lend-guest ran in "
                  "alone, to hold collect's manifest against; what a record printed, its exit status and whose it is are "
                  "judged by the checks that own it, and the borrower checks bind their own records (borrower_record)")
-ABLATION_EXEMPT = {("borrower-no-virtio-gpu", "[!b]*", "*"): BORROWER_SCAN,
+ASSIGNED_ELSEWHERE = ("R6-R74: `xl pci-list`, the pci backend of the domain's stub domain and its table in the last "
+                      "IOMMU dump each show the assigned device alone; the positive, in Qubes' shape, has the backend and "
+                      "the table, so an empty or failed one of them leaves the other")
+ABLATION_EXEMPT = {("assign-then-open-refused", "assign-pci-backend", "empty"): ASSIGNED_ELSEWHERE,
+                   ("assign-then-open-refused", "assign-pci-backend", "error"): ASSIGNED_ELSEWHERE,
+                   ("assign-then-open-refused", "iommu/revoked", "empty"): ASSIGNED_ELSEWHERE,
+                   ("borrower-no-virtio-gpu", "[!b]*", "*"): BORROWER_SCAN,
                    ("borrower-no-virtio-gpu", "borrowers/*/devmem-config", "*"): BORROWER_SCAN,
+                   ("borrower-no-virtio-gpu", "borrower/hugepages", "*"): BORROWER_SCAN,
                    ("devmem-config-recorded", "[!b]*", "*"): BORROWER_SCAN,
+                   ("devmem-config-recorded", "borrower/hugepages", "*"): BORROWER_SCAN,
                    ("devmem-config-recorded", "borrowers/*/cmdline", "*"): BORROWER_SCAN,
                    ("devmem-config-recorded", "borrowers/*/virtio-drivers", "*"): BORROWER_SCAN}
 
@@ -139,14 +170,49 @@ def covers(chunk: dict, gfn: int) -> bool:
     return begin is not None and begin.fields["first_gfn"] <= gfn < begin.fields["first_gfn"] + begin.fields["nr"]
 
 
-def iommu_walk(data: CaseData, dom: int) -> tuple[list[str] | None, dict[str, list[int]]]:
-    """The xl dmesg lines from the last 'h' marker on, and the indexes of what they say: the 'o' key, every table
-    header, the borrower's headers and leaves, and leaves that follow no header."""
-    lines = data.cmd("iommu").out.splitlines()
+def conring_size(xl_info: str) -> int | None:
+    """The console ring Xen's command line asks for, in bytes, as `xl info` prints the line (xen_commandline). Xen
+    reads its options left to right and ignores a value its parser refuses, so the last valid conring_size= counts;
+    None without one."""
+    line = next((value for key, _, value in (row.partition(":") for row in xl_info.splitlines())
+                 if key.strip() == "xen_commandline"), "")
+    size = None
+    for opt in line.split(" "):
+        m = SIZE.fullmatch(opt.removeprefix("conring_size=")) if opt.startswith("conring_size=") else None
+        if m:
+            digits = m.group(1) or "0"
+            base = 16 if digits[:2] in ("0x", "0X") else 8 if digits.startswith("0") else 10
+            size = int(digits, base) << SIZE_SHIFT[m.group(2).lower()]
+    return size
+
+
+def conring_request(xl_info: str) -> tuple[int | None, str]:
+    """R6-R1, R6-R14: the console ring the recorded xen_commandline asks for, read strictly rather than as Xen reads it:
+    exactly one token whose key is conring_size (CONRING_KEY), and that one of CONRING_TOKEN's form, from CONRING_MIN to
+    CONRING_MAX bytes; None otherwise, with the tokens or the reason"""
+    line = next((value for key, _, value in (row.partition(":") for row in xl_info.splitlines())
+                 if key.strip() == "xen_commandline"), "")
+    tokens = [opt for opt in line.split() if CONRING_KEY.fullmatch(opt)]
+    m = CONRING_TOKEN.fullmatch(tokens[-1]) if len(tokens) == 1 else None
+    if m is None:
+        return None, f"conring_size tokens {tokens}, not exactly one conring_size=<decimal><K|M|G>"
+    size = int(m.group(1)) << SIZE_SHIFT[m.group(2).lower()]
+    if not CONRING_MIN <= size <= CONRING_MAX:
+        return None, f"{m.group(0)} asks for {size} bytes, not {CONRING_MIN} to {CONRING_MAX}"
+    return size, m.group(0)
+
+
+def iommu_walk(data: CaseData, dom: int, phase: str) -> tuple[list[str] | None, dict[str, list[int]]]:
+    """One IOMMU dump (R6-C3, C4): the lines of xl dmesg's `iommu/<phase>` record from the dump's opening 'h' marker
+    to its closing one, and the indexes of what they say: the 'o' key, every table header, the borrower's headers and
+    leaves, and leaves that follow no header. XEN_SYSCTL_debug_keys handles its keys one after the other before it
+    returns (xen/common/sysctl.c), so the record's last two markers bracket the dump; the console ring drops its
+    oldest lines first, so a record with fewer than two lost the dump's start (None)."""
+    lines = data.cmd(f"iommu/{phase}").out.splitlines()
     marks = [i for i, line in enumerate(lines) if MARKER.match(line)]
-    if not marks:
+    if len(marks) < 2:
         return None, {}
-    walk, owner = lines[marks[-1]:], None
+    walk, owner = lines[marks[-2]:marks[-1]], None
     seen: dict[str, list[int]] = {"o_key": [], "headers": [], "borrower": [], "orphans": []}
     for i, line in enumerate(walk):
         if O_KEY.match(line):
@@ -211,21 +277,63 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             spans["revoked"] = (max(marks), back)
         return spans
 
+    @data.memo
+    def context() -> dict:
+        """The case's section of the context file as collect read it (private/context.json)"""
+        value = data.json("context.json")
+        if not isinstance(value, dict):
+            raise Unparseable(f"context.json is a {type(value).__name__}, not an object")
+        return value
+
+    def named(key: str) -> str:
+        value = context().get(key)
+        if not isinstance(value, str) or not value:
+            raise Unparseable(f"context.json names no {key}")
+        return value
+
+    @data.memo
+    def peer_command(op: str, target: str) -> tuple[list[str], str, int]:
+        """A peer cell's command as collect runs it (Collector.vm, as root): `qvm-run -p --no-gui -u root <peer>
+        "<peer_cmd> <op> <borrower XID> <GFN>"` on vm:<peer>, the context's peer qube, where peer_cmd is lend-guest's
+        `hcall` and the GFN the target's: the tested page, or the context's ram_gfn. With its host and that GFN."""
+        peer, run = named("peer"), named("peer_cmd")
+        words = run.split()
+        at = tool_at(words, GUEST)
+        if at is None or words[at + 1:] != ["hcall"]:
+            raise Unbound(f"context.json peer_cmd {run!r} is not lend-guest's hcall")
+        if target == "window":
+            gfn = tested_gfn()[0]
+        else:
+            try:
+                gfn = int(named("ram_gfn"), 0)
+            except ValueError as exc:
+                raise Unparseable(f"context.json ram_gfn: {exc}") from exc
+        return ["qvm-run", "-p", "--no-gui", "-u", "root", peer, f"{run} {op} {borrower_dom()[0]} {gfn:#x}"], f"vm:{peer}", gfn
+
     def cell_record(cell: tuple[str, str, str, str]) -> Cmd:
         """A matrix cell's record bound to it (D2, qa round 5): lend-guest's hcall of the cell's op (and, for the
-        borrower, page 0 on its target) run in the borrower (actor borrower) or in another qube (peer), or lend-probe in
-        dom0 (actor dom0); exit 0; taken inside its state's window"""
+        borrower, page 0 on its target) run in the borrower (actor borrower); collect's command in the peer qube
+        (actor peer: peer_command), whose result line names the GFN it was given; lend-guest's hcall of the op or
+        lend-probe's foreign-map in dom0 (actor dom0); exit 0; taken inside its state's window. A peer line naming a
+        failed setup step means the peer issued no call: a missing observation, whatever the exit status."""
         c = data.cmd(cells()[cell])
         state, actor, op, target = cell
-        words, home = " ".join(c.argv).split(), present_run().where
-        if actor == "borrower":
-            want, host = ["hcall", op, "0", target], c.where == home
-        else:   # a peer qube or dom0: lend-guest's hcall of the op, or lend-probe's foreign-map
-            want, host = ["hcall", op], c.where == "dom0" if actor == "dom0" else c.where.startswith("vm:") and c.where != home
-        at = tool_at(words, GUEST)
-        ran = at is not None and words[at + 1:at + 1 + len(want)] == want \
-            or actor != "borrower" and op == "foreign-map" and tool_at(words, PROBE) is not None
-        aimed = ran and host
+        if actor == "peer":
+            argv, host, gfn = peer_command(op, target)
+            line = result(c.obs) if c.argv == argv and c.where == host else {}
+            if "setup" in line:
+                raise Missing(f"{c.obs}: setup={line['setup']} errno={line.get('errno', '-')}")
+            aimed = bool(line) and line.get("gfn") == gfn
+        else:
+            words, home = " ".join(c.argv).split(), present_run().where
+            if actor == "borrower":
+                want, host = ["hcall", op, "0", target], c.where == home
+            else:   # dom0: lend-guest's hcall of the op, or lend-probe's foreign-map
+                want, host = ["hcall", op], c.where == "dom0"
+            at = tool_at(words, GUEST)
+            ran = at is not None and words[at + 1:at + 1 + len(want)] == want \
+                or actor == "dom0" and op == "foreign-map" and tool_at(words, PROBE) is not None
+            aimed = ran and host
         lo, hi = windows()[state]
         if not aimed or c.rc != 0 or not lo < c.t0 <= c.t1 < hi:
             raise Unbound(f"{c.obs}: on {c.where} exit {c.rc} at [{c.t0}, {c.t1}]: not the {'/'.join(cell)} cell's "
@@ -250,7 +358,11 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return rows
 
     def result(obs: str) -> dict:
+        """A cell's result line: its last HCALL or FOREIGN line. lend-guest prints a CLEANUP line when an undo step
+        failed after the op and exits 1; a CLEANUP line with exit 0 leaves no clean cell either (R6-C8)"""
         lines = parse(data.cmd(obs).out)
+        if cleanup := first(lines, _key="CLEANUP"):
+            raise Unbound(f"{obs}: CLEANUP step={cleanup.get('step')} rc={cleanup.get('rc')}: an undo step failed")
         last = [r for r in lines if r["_key"] in ("HCALL", "FOREIGN")][-1:]
         if not last:
             raise Unparseable(f"{obs} no HCALL or FOREIGN result line")
@@ -451,7 +563,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         if not opened or domids[0] != opened.get("dom"):
             raise Unparseable(f"xl list -l describes d{domids[0]}, not the borrower that the holder's window is lent to "
                               f"(OPEN dom {opened.get('dom') if opened else None})")
-        return domids[0], list(find_key(listing, "passthrough"))
+        return domids[0], listing
 
     def config(obs: str) -> tuple[int | None, dict]:
         """`xl list -l <domain>` of one domain: its domid and libxl configuration."""
@@ -491,34 +603,114 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             missing.append("an IOMMU context (passthrough disabled)")
         return missing
 
-    def walked() -> None:
-        """The IOMMU walk's records bound (D2, qa round 5): `xl debug-keys ho`, then `xl dmesg`, both exit 0"""
-        keys, dmesg = bound("iommu-keys", ["xl", "debug-keys", "ho"]), bound("iommu", ["xl", "dmesg"])
+    def walked(phase: str) -> tuple[Cmd, Cmd]:
+        """One IOMMU dump's records bound (D2, qa round 5; R6-C4): `xl debug-keys hoh`, then `xl dmesg`, both in dom0
+        with exit 0"""
+        keys, dmesg = bound(f"iommu/{phase}-keys", IOMMU_KEYS), bound(f"iommu/{phase}", ["xl", "dmesg"])
         if dmesg.t0 < keys.t1:
-            raise Unbound(f"iommu: xl dmesg started at {dmesg.t0}, before xl debug-keys ho ended at {keys.t1}")
+            raise Unbound(f"iommu/{phase}: xl dmesg started at {dmesg.t0}, before xl debug-keys hoh ended at {keys.t1}")
+        return keys, dmesg
+
+    def dump(state: str) -> tuple[list[str] | None, dict[str, list[int]], int]:
+        """R6-C3: the state's IOMMU dump, taken inside the state's window: while the pages are lent (present), or
+        after their revocation (revoked); with the borrower's domid"""
+        dom, _ = borrower_dom()
+        keys, dmesg = walked(state)
+        lo, hi = windows()[state]
+        if not lo < keys.t0 <= dmesg.t1 < hi:
+            raise Unbound(f"iommu/{state}: taken at [{keys.t0}, {dmesg.t1}], not inside the {state} window [{lo}, {hi}]")
+        return (*iommu_walk(data, dom, state), dom)
+
+    def leafless(state: str) -> tuple[bool, str]:
+        walk, seen, dom = dump(state)
+        if walk is None:
+            return False, f"{state}: fewer than 2 'h' markers, the console ring lost the dump's start"
+        doms = sorted({int(HEADER.match(walk[i]).group(1)) for i in seen["headers"]})
+        return (bool(seen["o_key"]) and bool(seen["headers"]) and not seen["borrower"],
+                f"{state}: 'o' key listed {bool(seen['o_key'])}, IOMMU tables of domains {doms}, "
+                f"{len(seen['borrower'])} lines of d{dom}")
 
     def iommu() -> Outcome:
-        dom, passthrough = borrower_dom()
-        walked()
-        walk, seen = iommu_walk(data, dom)
-        if walk is None:
-            return False, "xl dmesg has no 'h' marker: the IOMMU walk was not captured (enlarge Xen's conring_size)"
-        doms = sorted({int(HEADER.match(walk[i]).group(1)) for i in seen["headers"]})
-        ok = passthrough == ["disabled"] and bool(seen["o_key"]) and not seen["borrower"]
-        return ok, (f"d{dom} passthrough {passthrough}; after the last 'h' marker: 'o' key listed {bool(seen['o_key'])}, "
-                    f"IOMMU tables of domains {doms}, {len(seen['borrower'])} lines of d{dom}")
+        """R6-C3: the IOMMU dump of each state of the matrix, both markers kept, lists the 'o' key and at least one
+        table header (an IOMMU-enabled domain's, sys-net's on Qubes), and no line of the borrower, which has no IOMMU
+        context: passthrough unset or disabled, and no PCI or device-tree device (R6-R60)"""
+        dom, listing = borrower_dom()
+        # R6-R60: `xl list -l` prints the configuration as its creator gave it, before libxl's defaults. Qubes' libvirt
+        # never sets passthrough, so the key is absent; libxl__domain_config_setdefault() then makes it disabled exactly
+        # when the configuration has no PCI and no device-tree device, and libxl__domain_make() gives only a domain
+        # whose passthrough is not disabled an IOMMU context (XEN_DOMCTL_CDF_iommu; Xen 4.19 libxl_create.c)
+        passthrough = list(find_key(listing, "passthrough"))
+        devices = [d for key in ("pcidevs", "dtdevs") for d in find_key(listing, key) if d]
+        judged = [leafless(s) for s in states]
+        no_iommu = passthrough in ([], ["disabled"]) and not devices
+        return (no_iommu and all(ok for ok, _ in judged),
+                "; ".join([f"d{dom} passthrough {passthrough or 'unset'}, devices {devices}",
+                           *(said for _, said in judged)]))
 
     def excerpt() -> Outcome:
-        dom, _ = borrower_dom()
-        walked()
-        walk, seen = iommu_walk(data, dom)
+        orphans = {}
+        for state in states:
+            walk, seen, _ = dump(state)
+            if walk is None:
+                return False, f"iommu/{state} has fewer than 2 'h' markers"
+            orphans[state] = len(seen["orphans"])
+        return not any(orphans.values()), "; ".join(f"{state}: {n} page-table leaf lines follow no table header"
+                                                    for state, n in orphans.items())
+
+    def preflight() -> Outcome:
+        """R6-C4: before any lending setup (the holder's first RESTRICT), Xen's command line (`xl info` in dom0, exit
+        0) asks for a console ring of 32 MiB to 2 GiB in exactly one conring_size=<decimal><K|M|G> (R6-R1), and one
+        IOMMU dump kept both its markers"""
+        info, (_, dmesg) = bound("preflight/xl-info", ["xl", "info"]), walked("preflight")
+        holder()
+        setup = [r["_ns"] for r in probe(data, "holder", "RESTRICT")]
+        if not setup:
+            raise Unbound("holder: no RESTRICT line, so no lending setup to place the preflight dump before")
+        (size, said), start = conring_request(info.out), min(setup)
+        walk, _ = iommu_walk(data, -1, "preflight")
+        ok = size is not None and walk is not None and dmesg.t1 < start
+        return ok, (f"{said} ({size} bytes); the dump kept both 'h' markers "
+                    f"{walk is not None} and ended {(start - dmesg.t1) / 1e6:.0f} ms before the holder's RESTRICT")
+
+    def pci_backend(xid: str, before: Cmd, run: Cmd) -> tuple[list[str], str]:
+        """R6-R74: the devices of d<xid>'s pci backend (isolation.pci_backend): `assign-dm-domid` reads
+        /local/domain/<xid>/image/device-model-domid, and `assign-pci-backend` lists /local/domain/0/backend/pci/ of that
+        stub domain (of d<xid> itself when the read failed or, R6-R75, read anything but a domain number), both in
+        dom0 after assign-uuid-before and before assign-then-open, or they show no device. A record collected before
+        R6-R74 has neither read."""
+        if not data.exists("assign-dm-domid.cmd.json") and not data.exists("assign-pci-backend.cmd.json"):
+            return [], "no pci backend recorded"
+        dm = bound("assign-dm-domid", ["xenstore-read", f"/local/domain/{xid}/image/device-model-domid"],
+                   rc=data.cmd("assign-dm-domid").rc)
+        stub = dm.out.strip() if dm.rc == 0 else ""
+        owner = stub if stub.isdigit() else xid   # R6-R75: as isolation.pci_backend(); "" lists every domain's backend
+        listed = bound("assign-pci-backend", ["xenstore-ls", "-f", f"/local/domain/0/backend/pci/{owner}"],
+                       rc=data.cmd("assign-pci-backend").rc)
+        if not before.t1 <= dm.t0 <= dm.t1 <= listed.t0 <= listed.t1 <= run.t0:
+            return [], f"the pci backend of d{owner} was read at [{dm.t0}, {listed.t1}], not before assign-then-open"
+        devices = PCI_DEV.findall(listed.out) if listed.rc == 0 else []
+        return devices, f"the pci backend of d{owner}{' (its stub domain)' if owner != xid else ''} lists {devices}"
+
+    def iommu_table(xid: int, run: Cmd) -> tuple[list[str], str]:
+        """R6-R74: d<xid>'s IOMMU table header in collect's last IOMMU dump (revoked, present or preflight), which
+        ended before assign-then-open; Xen gives a domain an IOMMU context when its configuration has a PCI device
+        (refusable_only_for_iommu), and on Qubes an HVM's device goes through its stub domain, so `xl pci-list` is
+        empty and this table is what shows it"""
+        phase = next(p for p in ("revoked", "present", "preflight") if p in states or p == "preflight")
+        _, dmesg = walked(phase)
+        if dmesg.t1 > run.t0:
+            return [], f"iommu/{phase} ended at {dmesg.t1}, after assign-then-open started at {run.t0}"
+        walk, seen = iommu_walk(data, xid, phase)
         if walk is None:
-            return False, "xl dmesg has no 'h' marker"
-        return not seen["orphans"], f"{len(seen['orphans'])} page-table leaf lines follow no table header"
+            return [], f"iommu/{phase} has fewer than 2 'h' markers"
+        heads = [walk[i].strip()[-60:] for i in seen["headers"] if i in seen["borrower"]]
+        return heads, f"iommu/{phase} has {len(heads)} IOMMU table headers of d{xid} {heads}"
 
     def assign_then_open() -> Outcome:
         """xl pci-list, RESTRICT and OPEN name one domain, the same one before and after (libxl's
-        /local/domain/<domid>/vm holds /vm/<uuid>), and it has a device; its OPEN fails with EOPNOTSUPP:
+        /local/domain/<domid>/vm holds /vm/<uuid>), and it has a device: `xl pci-list` lists one, its pci backend
+        names one, or the last IOMMU dump has its table (R6-R74: on Qubes `xl pci-list` of an HVM is empty, see
+        pci_backend and iommu_table); its OPEN fails with EOPNOTSUPP:
         lend_borrower_check() refuses a borrower with an IOMMU (xen/arch/x86/mm/mem_lending.c:128-130; xen HANDOFF
         lines 527, 577-578), and privcmd returns that rc (privcmd-lend.c at de92b31720a6: lend_start() 1149-1151,
         lend_create() 1292-1295, privcmd_lend_open() 1337-1339)."""
@@ -547,12 +739,15 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         if window is not None and any((o.get("first_gfn"), o.get("nr")) != window for o in opens):
             bad.append(f"OPEN did not name d{xid}'s window")
         missing = refusable_only_for_iommu(xid) if xid.isdigit() else []
-        if not devices:
-            missing.append(f"a PCI device assigned to d{xid} (`xl pci-list` lists none)")
+        backend, backend_said = pci_backend(xid, reads[0], run) if xid.isdigit() else ([], "")
+        table, table_said = iommu_table(int(xid), run) if xid.isdigit() else ([], "")
+        if not (devices or backend or table):
+            missing.append(f"a PCI device assigned to d{xid} (`xl pci-list` lists none; {backend_said}; {table_said})")
         if missing:
             return False, "not run: " + "; ".join(missing + bad)
-        ok = not bad and bool(devices) and bool(opens) and all(o.get("result") == "error" and o.get("errno") == "EOPNOTSUPP" for o in opens)
-        return ok, "; ".join(bad + [f"{len(devices)} PCI devices assigned to d{xid}; OPEN {[brief(o) for o in opens]}"])
+        ok = not bad and bool(opens) and all(o.get("result") == "error" and o.get("errno") == "EOPNOTSUPP" for o in opens)
+        return ok, "; ".join(bad + [f"`xl pci-list` lists {devices} for d{xid}; {backend_said}; {table_said}; "
+                                    f"OPEN {[brief(o) for o in opens]}"])
 
     def open_then_assign() -> Outcome:
         assignable = BDF.findall(bound("assignable", ["xl", "pci-assignable-list"]).out)
@@ -577,9 +772,55 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                     f"`{' '.join(listing.argv)}` on the window's domain d{dom} {aimed}; xl pci-attach exit {attach.rc}, "
                     f"no-IOMMU refusal {refused}; xl pci-list exit {listing.rc}, devices after {after}")
 
+    def peer_set_target() -> Outcome:
+        """The peer reaches the borrower's pages only as its device model, which collect makes it as S10 makes its
+        lender (A34, A35 F1): the staged s10-domctl, run with no arguments in dom0, offers set-target only (exit 2);
+        after collect started the peer (`qvm-start --skip-if-running`) and read its domid, XenStore named the peer's and
+        the borrower's domids as the context's qubes, at most NAMES_LEAD_NS before `s10-domctl set-target <peer XID>
+        <borrower XID>` (dom0, exit 0, printing SET_TARGET for them), which ended before the first peer cell. set-target
+        cannot be undone: after the last peer cell XenStore still named the peer so, and `xl destroy <peer XID>` exited
+        0. The verdict has no not-applicable ending for this check: a run without the peer actor fails it."""
+        rows, peer_cells = cells(), [(s, "peer", op, t) for s in states for op in OPS["peer"] for t in TARGETS]
+        if "peer" not in actors or not all(cell in rows for cell in peer_cells):
+            return False, (f"cells.tsv has {sum(cell in rows for cell in peer_cells)} of the {len(peer_cells)} peer cells "
+                           f"(actors {','.join(actors) or '-'}): S08 needs its peer actor")
+        peer, qube = named("peer"), named("borrower")
+        usage = bound("preflight/s10-domctl", lambda words: len(words) == 1 and Path(words[0]).name == SET_TARGET_HELPER,
+                      rc=2)
+        ops = helper_ops(usage.out + usage.err)
+        started = bound("peer/start", ["qvm-start", "--skip-if-running", peer])
+        up = bound("peer/xid", ["xl", "domid", peer])
+        if not up.out.strip().isdigit():
+            raise Unparseable(f"peer/xid: `xl domid {peer}` printed {up.out[:40]!r}")
+        peer_xid, xid = int(up.out), borrower_dom()[0]
+        names = [bound(f"peer/{role}-name", ["xenstore-read", f"/local/domain/{dom}/name"])
+                 for role, dom in (("lender", peer_xid), ("borrower", xid))]
+        made = bound("peer/set-target", [usage.argv[0], "set-target", str(peer_xid), str(xid)])
+        end = bound("peer/end-name", ["xenstore-read", f"/local/domain/{peer_xid}/name"])
+        gone = bound("peer/destroy", ["xl", "destroy", str(peer_xid)])
+        runs = [cell_record(cell) for cell in peer_cells]
+        named_at = max(n.t1 for n in names)
+        before = started.t1 <= up.t0 and up.t1 <= min(n.t0 for n in names) \
+            and named_at <= made.t0 <= named_at + NAMES_LEAD_NS and made.t1 <= min(r.t0 for r in runs)
+        after = max(r.t1 for r in runs) <= end.t0 and end.t1 <= gone.t0
+        problems = [what for what, bad in (
+            (f"{usage.argv[0]} offers {ops or 'nothing'}, not set-target only", ops != ["set-target"]),
+            (f"XenStore named d{peer_xid} and d{xid} {[n.out.strip() for n in names]}, not {peer} and {qube}",
+             [n.out for n in names] != [f"{peer}\n", f"{qube}\n"]),
+            (f"set-target printed {made.out.strip()!r}", made.out != f"SET_TARGET lender={peer_xid} target={xid}\n"),
+            ("not in order: the peer started, its domid read, both names read, set-target at most "
+             f"{NAMES_LEAD_NS // 10**9} s after them and done before the first peer cell", not before),
+            (f"after the last peer cell XenStore named d{peer_xid} {end.out.strip()!r}, not {peer}", end.out != f"{peer}\n"),
+            ("the end name and xl destroy did not follow the last peer cell", not after),
+        ) if bad]
+        return not problems, "; ".join(problems) or (f"{peer} d{peer_xid} made the device model of {qube} d{xid} before "
+                                                     "the peer cells and destroyed after them")
+
     borrower_checks(rep, data)
+    rep.check("trace-covers-operation", lambda: trace_coverage(data))   # R6-R53 (qa round 6)
     probe_only_check(rep, data, ["holder", "assign-then-open"])
     rep.check("matrix-complete", complete)
+    rep.check("peer-set-target", peer_set_target)
     rep.check("ram-control-succeeds", lambda: per_target("ram", ram_ok))
     rep.check("ram-decrease-before-populate", ram_order)
     rep.check("window-absent", lambda: per_target("window", absent))
@@ -589,6 +830,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     if "revoked" in states:
         rep.check("revoked-state-traced", revoked_state)
     rep.check("no-ioreq-during-matrix", no_ioreq)
+    rep.check("iommu-preflight", preflight)
     rep.check("no-iommu-leaf", iommu)
     rep.check("iommu-walk-excerpt", excerpt)
     rep.check("assign-then-open-refused", assign_then_open)
@@ -599,14 +841,12 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
 
 
 def walk_excerpt(data: CaseData) -> str:
-    """The lines no-iommu-leaf used, every hexadecimal value salted: the raw xl dmesg stays in private/."""
+    """The lines no-iommu-leaf used from each state's dump, every hexadecimal value salted: the raw xl dmesg stays in
+    private/."""
     try:
         dom = next(find_key(json.loads(data.cmd("xl-list").out), "domid"))
-        walk, seen = iommu_walk(data, dom)
     except (Missing, Unparseable, json.JSONDecodeError, StopIteration):
-        return "no IOMMU walk: xl list -l or xl dmesg is missing or unreadable\n"
-    if walk is None:
-        return "no IOMMU walk: xl dmesg has no 'h' marker\n"
+        return "no IOMMU walk: xl list -l is missing or unreadable\n"
     salter = Salter(salt_path(data.root))
 
     def salted(line: str) -> str:
@@ -615,5 +855,16 @@ def walk_excerpt(data: CaseData) -> str:
                     + salter.ident(int(m.group(2), 16)) + line[m.end(2):])
         return re.sub(r"0x[0-9a-f]+", lambda h: salter.ident(int(h.group(0), 16)), line)
 
-    keep = sorted({0, *(i for kind in ("o_key", "headers", "borrower", "orphans") for i in seen[kind])})
-    return "".join(salted(walk[i]) + "\n" for i in keep)
+    out = []
+    for phase in ("present", "revoked"):
+        try:
+            walk, seen = iommu_walk(data, dom, phase)
+        except (Missing, Unparseable):
+            out.append(f"== {phase}: no IOMMU dump recorded\n")
+            continue
+        if walk is None:
+            out.append(f"== {phase}: fewer than 2 'h' markers in xl dmesg\n")
+            continue
+        keep = sorted({0, *(i for kind in ("o_key", "headers", "borrower", "orphans") for i in seen[kind])})
+        out.append(f"== {phase}\n" + "".join(salted(walk[i]) + "\n" for i in keep))
+    return "".join(out)

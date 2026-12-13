@@ -207,10 +207,3 @@ def continued_lease(trace: Trace, where: str, lease: int) -> None:
     if not trace.records or trace.named("OPEN") or trace.leases() != {lease}:
         raise Unbound(f"{where}: {len(trace.records)} LEND records, {len(trace.named('OPEN'))} LEND_OPEN, leases "
                       f"{sorted(trace.leases())[:3]}: not a later phase of w{lease}")
-
-
-def ends_before(first: Trace, then: Trace, where: str) -> None:
-    """D2 (qa round 5): two traces of one Xen boot, in the order collect took them. Xen's TSC is one clock domain
-    (RAW-FORMAT.md 3.1), so every record of the earlier trace precedes every record of the later one."""
-    if not first.records or not then.records or max(r.tsc for r in first.records) >= min(r.tsc for r in then.records):
-        raise Unbound(f"{where}: the two traces do not follow one another in Xen time (TSC) as collect took them")

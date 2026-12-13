@@ -1,5 +1,5 @@
 """S03 positive set: render-check --native and the GL readback probe in gpu-a, plus two controls: the no-window qube,
-and the software session, which runs in gpu-a with LIBGL_ALWAYS_SOFTWARE=1 (the context's software_console_cmd, as
+and the software session, which runs in gpu-a on Mesa's software renderer (the context's software_console_cmd, as
 collectors/gpu.py s03 runs it) and so shares the app's renderer instance.
 
 Second implementation: the 131072 readback bytes are the output of d_src/pattern_rgba.c, a C program
@@ -12,14 +12,20 @@ qube names, UUIDs, invocation IDs, PIDs, times, seqnos.
 Two sets: `basic`, where every qube and the stock control carry Qubes' xen_privcmd.unrestricted (today's
 R4.3), and `stock-without-unrestricted`, where none does (PLAN.md A23's follow-up). The round-2 item negatives
 are copies of the second, the one round 1's verifier can also judge.
+
+R6-A5: the server unit is the qubes lane's, `qubes-virtgpu-host@<xid>.service` (the context's server_unit); each
+console starts with the `LEND_QA_RUN=<nonce>` line that collect's command echoes first; and each server log is
+`journalctl -o short-iso-precise --since=@<1 ms before the console>`, so it holds the renderer's lines from the console
+on, each stamped with dom0's CLOCK_REALTIME (UTC) and, in its message, env_logger's own time to the second.
 """
 import base64
 import json
+import time
 from pathlib import Path
 
-from casedir import CaseDir, make_negative
+from casedir import ARBITRARY_REAL_BASE_NS, CaseDir, make_negative
 from d_common import (GL_RENDERER, GUEST_KERNEL, LLVMPIPE_NAME, MESA, MS, PRIVCMD_PARAMS_CMD, S, UUID, data, edit_json,
-                      fresh, guest_cmdline, privcmd_params, renderer_unit, stock_control)
+                      fresh, guest_cmdline, privcmd_params, stock_control)
 import d_formats as fmt
 import gzipped
 
@@ -34,10 +40,12 @@ SESSIONS = {  # session: (qube, its UUID, renderer InvocationID, renderer PID)
     "software": APP,
 }
 XID = {"gpu-a": 21, "gpu-a-nowindow": 22}
+#: CLOCK_MONOTONIC of each session's console start
+START = {session: (2400 + 120 * index) * S for index, session in enumerate(SESSIONS)}
 #: the case's section of the context file, which collect copies to private/context.json
-CONTEXT = {"server_unit": "qubes-virtgpu-{uuid}-renderer.service", "no_window_vm": "gpu-a-nowindow", "stock_vm": "stock-a",
+CONTEXT = {"server_unit": "qubes-virtgpu-host@{xid}.service", "no_window_vm": "gpu-a-nowindow", "stock_vm": "stock-a",
            "native_console_cmd": "sh /usr/local/lib/lend-qa/native-console.sh AMD",
-           "software_console_cmd": "LIBGL_ALWAYS_SOFTWARE=1 sh /usr/local/lib/lend-qa/native-console.sh AMD", "expect": {}}
+           "software_console_cmd": "LIBGL_ALWAYS_SOFTWARE=1 GBM_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe sh /usr/local/lib/lend-qa/native-console.sh AMD", "expect": {}}
 CONSOLE_COMMAND = {"native": "native_console_cmd", "no-window": "native_console_cmd", "software": "software_console_cmd"}
 #: Rule E (update r6's bare-metal run): Qubes cannot build the no-window control, so the control is a qube without
 #: the opt-in, and its launcher refuses that qube's domain (lendqa/cases/s03.py; this generator does not import lend-qa)
@@ -64,6 +72,25 @@ PROBE_HEAD = ("guest-pci| none\n"
               "PROBE context_init(drm, num_rings=2): ok\n")
 SOFTWARE_EGL = ("MESA-EGL: warning: egl: failed to create dri2 screen\n"
                 "MESA-EGL: warning: DRI2: failed to create screen\n")
+#: R6-A5: the nonce each session's console command echoes first (lendqa/cases/s03.py console_line), hand-chosen
+RUN_MARK = "LEND_QA_RUN"
+RUN = {"native": "3f9c2a7e51d04b86", "no-window": "a81e4c09d7f2365b", "software": "5d07b3e2c9a14f68"}
+SERVER = "qubes-virtgpu-host"   # the journal identifier of the renderer's output
+
+
+def unit_of(vm: str) -> str:
+    """The qubes lane's renderer unit of the qube's domain, as the context's server_unit names it"""
+    return f"qubes-virtgpu-host@{XID[vm]}.service"
+
+
+def console_line(session: str, command: str) -> str:
+    return f"echo {RUN_MARK}={RUN[session]}; {command}"
+
+
+def since(t: int) -> str:
+    """collect's journal start for a console at CLOCK_MONOTONIC t: its CLOCK_REALTIME 1 ms before"""
+    real = ARBITRARY_REAL_BASE_NS + t - MS
+    return f"--since=@{real // S}.{real % S // 1000:06d}"
 
 
 def readback_line(rgba: bytes) -> str:
@@ -107,39 +134,40 @@ def console(session: str, rgba: bytes) -> str:
             + readback_line(rgba) + "SMOKE_DONE mode=native\n")
 
 
-def log(stamp: str, level: str, module: str, text: str) -> str:
-    return f"[2026-12-09T07:{stamp}Z {level:<5} {module}] {text}"
+def log(t: int, level: str, module: str, text: str) -> tuple[int, str]:
+    """A renderer line at CLOCK_MONOTONIC t: its journal CLOCK_REALTIME, and env_logger's message stamped to the second"""
+    real = ARBITRARY_REAL_BASE_NS + t
+    return real, f"[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(real // S))} {level:<5} {module}] {text}"
 
 
-def server_log(session: str) -> str:
+def server_log(session: str, t: int, pid: int) -> str:
+    """The renderer's journal from collect's start time on (R6-A5): the lines of the session's console, which starts at
+    CLOCK_MONOTONIC t; the renderer's start and the guest's boot-time capset probe came before it"""
     dev, vr = "qubes_virtgpu_host::device", "rutabaga_gfx::virgl_renderer"
     nul = "[{}|Err(data provided is not nul terminated)]"
-    lines = [log("14:02", "INFO", "qubes_virtgpu_host", "Starting backend"),
-             log("14:02", "INFO", dev, "GpuBackend using capsets: cross-domain, drm"),
-             log("14:03", "DEBUG", dev, "Acked features: 0x170000019"),
-             log("14:03", "DEBUG", dev, "process_gpu_command: GetCapsetInfo"),
-             log("14:03", "DEBUG", dev, "process_gpu_command: GetCapset")]
-    if session == "software":   # the app's renderer: the native session's journal, then the software run's capset probe
-        return server_log("native") + "\n".join(
-            log("18:02", "DEBUG", dev, f"process_gpu_command: {command}")
-            for command in ("GetCapsetInfo", "GetCapset", "CtxCreate", "CtxDestroy")) + "\n"
-    lines += [log("14:03", "DEBUG", dev, "process_gpu_command: CtxCreate"),
-              log("14:03", "INFO", vr, "no valid GPU path provided"),
-              log("14:03", "INFO", vr, f"drm: amdgpu_renderer_create:1245: {nul.format(0)}: amdgpu_renderer_create "
-                                       "name=Err(data provided is not nul terminated) fd=24 (from 25) -> dev=0x7f31a0002950"),
-              log("14:03", "DEBUG", dev, "process_gpu_command: ResourceCreateBlob")]
+    if session == "software":   # R6-R80 (qa round 6): the live S03 record's shape, the capset probe's context only
+        lines = [log(t + 360 * MS, "INFO", vr, "no valid GPU path provided"),
+                 log(t + 370 * MS, "INFO", vr, f"drm: amdgpu_renderer_create:1245: {nul.format(0)}: amdgpu_renderer_create "
+                                             "name=Err(data provided is not nul terminated) fd=24 (from 25) -> dev=0x7f31a0002950")]
+        return fmt.journal_short_iso_precise([(real, SERVER, pid, text) for real, text in lines])
+    lines = [log(t + 350 * MS, "DEBUG", dev, "process_gpu_command: CtxCreate"),
+             log(t + 360 * MS, "INFO", vr, "no valid GPU path provided"),
+             log(t + 370 * MS, "INFO", vr, f"drm: amdgpu_renderer_create:1245: {nul.format(0)}: amdgpu_renderer_create "
+                                         "name=Err(data provided is not nul terminated) fd=24 (from 25) -> dev=0x7f31a0002950"),
+             log(t + 400 * MS, "DEBUG", dev, "process_gpu_command: ResourceCreateBlob")]
     if session == "no-window":
-        lines += [log("14:03", "DEBUG", dev, "process_gpu_command: CtxDestroy")]
-        return "\n".join(lines) + "\n"
-    for ctx, ring, fd, seqno, stamp in ((1, 1, 28, 59, "14:04"), (1, 2, 29, 58, "14:04"),
-                                         (2, 1, 31, 61, "14:05"), (2, 1, 32, 62, "14:05")):
-        lines += [log(stamp, "DEBUG", dev, "process_gpu_command: SubmitCmd"),
-                  log(stamp, "DEBUG", vr, f"drm: amdgpu_ccmd_cs_submit:1026: {nul.format(ctx)}: Set last fd ring_idx: {ring}: {fd}"),
-                  log(stamp, "DEBUG", vr, f"drm: amdgpu_ccmd_cs_submit:1058: {nul.format(ctx)}: ctx: {ctx} -> "
-                                          f"seqno={{v={seqno} a=1}} r=0")]
-    lines += [log("14:05", "DEBUG", dev, "process_gpu_command: CtxDestroy"),
-              log("14:05", "DEBUG", dev, "process_gpu_command: CtxDestroy")]
-    return "\n".join(lines) + "\n"
+        lines += [log(t + 3900 * MS, "DEBUG", dev, "process_gpu_command: CtxDestroy")]
+        return fmt.journal_short_iso_precise([(real, SERVER, pid, text) for real, text in lines])
+    for ctx, ring, fd, seqno, ms in ((1, 1, 28, 59, 1100), (1, 2, 29, 58, 1150), (2, 1, 31, 61, 2200), (2, 1, 32, 62, 2250)):
+        lines += [log(t + ms * MS, "DEBUG", dev, "process_gpu_command: SubmitCmd"),
+                  log(t + (ms + 1) * MS, "DEBUG", vr, f"drm: amdgpu_ccmd_cs_submit:1026: {nul.format(ctx)}: Set last fd "
+                                                    f"ring_idx: {ring}: {fd}"),
+                  log(t + (ms + 2) * MS, "DEBUG", vr, f"drm: amdgpu_ccmd_cs_submit:1058: {nul.format(ctx)}: ctx: {ctx} -> "
+                                                    f"seqno={{v={seqno} a=1}} r=0")]
+    lines += [log(t + 3900 * MS, "DEBUG", dev, "process_gpu_command: CtxDestroy"),
+              log(t + 3950 * MS, "DEBUG", dev, "process_gpu_command: CtxDestroy")]
+    return fmt.journal_short_iso_precise([(real, SERVER, pid, text) for real, text in lines])
+
 
 
 def build(fixtures: Path) -> Path:
@@ -156,9 +184,9 @@ def write(fixtures: Path, name: str, unrestricted: bool, refused: bool = False) 
     cd.expect({})
     cd.file("context.json", json.dumps(REFUSED_CONTEXT if refused else CONTEXT, indent=1) + "\n")
     rgba = data("pattern-123456.rgba")
-    for index, (session, (vm, uuid, invocation, _)) in enumerate(SESSIONS.items()):
-        t = (2400 + 120 * index) * S
-        unit = renderer_unit(uuid)
+    for session, (vm, uuid, invocation, pid) in SESSIONS.items():
+        t = START[session]
+        unit = unit_of(vm)
         p = f"{session}/"
         cd.cmd(p + "start", ["qvm-start", "--skip-if-running", vm], "dom0", 0, "", "", t - 3 * S, t - 2500 * MS)
         absent = refused and session == "no-window"   # no server instance and no device for this qube
@@ -174,10 +202,14 @@ def write(fixtures: Path, name: str, unrestricted: bool, refused: bool = False) 
                    t - 1700 * MS, t - 1640 * MS)
             cd.cmd(p + "backend", BACKEND_LISTING, "dom0", 0,
                    fmt.xenstore_ls(fmt.dom0_backends(sorted(XID.values()), XID["gpu-a"])), "", t - 1600 * MS, t - 1560 * MS)
-        cd.cmd(p + "console", ["qvm-run", "-p", "--no-gui", "-u", "root", vm, CONTEXT[CONSOLE_COMMAND[session]]],
-               f"vm:{vm}", 0, data(REFUSED_CONSOLE) if absent else console(session, rgba), "", t, t + 4200 * MS)
-        cd.cmd(p + "server-log", ["journalctl", "-o", "cat", f"_SYSTEMD_INVOCATION_ID={invocation or 'unknown'}"], "dom0", 0,
-               "" if absent else server_log(session), "", t + 5200 * MS, t + 5200 * MS + 160 * MS)
+        cd.cmd(p + "console", ["qvm-run", "-p", "--no-gui", "-u", "root", vm,
+                               console_line(session, CONTEXT[CONSOLE_COMMAND[session]])], f"vm:{vm}", 0,
+               f"{RUN_MARK}={RUN[session]}\n".encode() + (data(REFUSED_CONSOLE) if absent else console(session, rgba).encode()),
+               "", t, t + 4200 * MS)
+        cd.cmd(p + "server-log", ["journalctl", "-o", "short-iso-precise", since(t),
+                                  f"_SYSTEMD_INVOCATION_ID={invocation or 'unknown'}"], "dom0", 0,
+               fmt.journal_short_iso_precise([]) if absent else server_log(session, t, pid), "", t + 5200 * MS,
+               t + 5200 * MS + 160 * MS)
         cd.cmd(p + "pci-list", ["xl", "pci-list", vm], "dom0", 0, "", "", t + 5500 * MS, t + 5500 * MS + 20 * MS)
         cd.cmd(p + "cmdline", ["qvm-run", "-p", "--no-gui", vm, "cat /proc/cmdline"], f"vm:{vm}", 0,
                guest_cmdline(uuid, unrestricted) + "\n", "", t + 5800 * MS, t + 6500 * MS)
@@ -191,8 +223,120 @@ def negatives(fixtures: Path) -> list[Path]:
     """Round 4's sweep (W48, W53): copies of basic whose app checks read a failed or another qube's observation"""
     pci, unit = "private/native/pci-list", "private/native/server-unit"
     console, log = "private/native/console", "private/native/server-log"
-    other = renderer_unit(SESSIONS["no-window"][1])
+    other = unit_of("gpu-a-nowindow")
+
+    def cached_console(d: Path) -> None:
+        """R6-A5: collect ran the context's cat of an earlier run's console in the two sessions that run the native
+        command; its output is the positive's, the run's nonce line then the cached log"""
+        cached = "cat /var/tmp/cached-native.log"
+        edit_json(d / "private/context.json", lambda c: c.update(native_console_cmd=cached))
+        for session in ("native", "no-window"):
+            edit_json(d / f"private/{session}/console.cmd.json",
+                      lambda r, s=session: r.update(argv=r["argv"][:-1] + [console_line(s, cached)]))
+
+    def cached_software(d: Path) -> None:
+        """R6-R6: the same for the software session: collect ran the context's cat of an earlier run's console there,
+        and its output is the positive's, the run's nonce line then the cached log"""
+        cached = "cat /var/tmp/cached-software.log"
+        edit_json(d / "private/context.json", lambda c: c.update(software_console_cmd=cached))
+        edit_json(d / "private/software/console.cmd.json",
+                  lambda r: r.update(argv=r["argv"][:-1] + [console_line("software", cached)]))
+
+    def no_renderer(d: Path) -> None:
+        """R6-R45: render-check failed before it named a renderer: the software control's console has no GL renderer
+        line, which shows no software rendering"""
+        path = d / "private/software/console.stdout"
+        path.write_bytes(b"".join(line for line in path.read_bytes().splitlines(keepends=True)
+                                  if not line.startswith(b"GL renderer:")))
+
+    def software_accepted(d: Path) -> None:
+        """R6-R45: the software control's own server log holds accepted amdgpu submissions while its console ran"""
+        start = json.loads((d / "private/software/console.cmd.json").read_text())["t0_mono_ns"]
+        (d / "private/software/server-log.stdout").write_text(server_log("native", start, 4398))
+
+    def software_hardware_renderer(d: Path) -> None:
+        """R6-R80: render-check in the software control named the GPU's own driver, radeonsi: it rendered on the GPU,
+        whatever its environment asked for"""
+        path = d / "private/software/console.stdout"
+        path.write_bytes(b"".join(b"GL renderer: AMD Radeon Graphics (radeonsi, gfx1102, LLVM 22.1.8, DRM 3.61)\n"
+                                  if line.startswith(b"GL renderer:") else line
+                                  for line in path.read_bytes().splitlines(keepends=True)))
+
+    def software_log_missing(d: Path) -> None:
+        """R6-R80: no record of the software control's own server log: nothing shows that no submission reached the GPU
+        while it ran"""
+        for path in (d / "private/software").glob("server-log.*"):
+            path.unlink()
+
+    def software_log_late(d: Path) -> None:
+        """R6-R80: the software control's own server log was read from 2 s after its console started, so the run's first
+        2 s are not in it, where an accepted submission would not show"""
+        late = json.loads((d / "private/software/console.cmd.json").read_text())["t0_real_ns"] + 2 * S
+        edit_json(d / "private/software/server-log.cmd.json",
+                  lambda r: r.update(argv=[*r["argv"][:3], f"--since=@{late // S}.{late % S // 1000:06d}", r["argv"][4]]))
+        (d / "private/software/server-log.stdout").write_text(fmt.journal_short_iso_precise([]))
+
+    def software_other_instance(d: Path) -> None:
+        """R6-R80 (review 5b): the software session's server records are another renderer instance's, gpu-a-nowindow's:
+        its unit and its journal, which holds no submission but says nothing of the app's own server"""
+        invocation = "7c3e19a4d2b84f06a5e1c9d38b2f6a17"
+        edit_json(d / "private/software/server-unit.cmd.json", lambda r: r.update(argv=r["argv"][:-1] + [other]))
+        (d / "private/software/server-unit.stdout").write_text(fmt.systemctl_show({"Id": other, "InvocationID": invocation}))
+        edit_json(d / "private/software/server-log.cmd.json",
+                  lambda r: r.update(argv=r["argv"][:-1] + [f"_SYSTEMD_INVOCATION_ID={invocation}"]))
+
+    def software_never_ran(d: Path) -> None:
+        """R6-R80 (review 5b F1): the software session's server unit has no InvocationID: it never ran, and its journal
+        filter matches nothing"""
+        unit = json.loads((d / "private/software/server-unit.cmd.json").read_text())["argv"][-1]
+        (d / "private/software/server-unit.stdout").write_text(fmt.systemctl_show({"Id": unit, "InvocationID": ""}))
+        edit_json(d / "private/software/server-log.cmd.json",
+                  lambda r: r.update(argv=r["argv"][:-1] + ["_SYSTEMD_INVOCATION_ID="]))
+        (d / "private/software/server-log.stdout").write_text(fmt.journal_short_iso_precise([]))
+
+    software_log = sorted(f"private/software/{path.name}" for path in
+                          (fixtures / "positive" / "S03" / "basic" / "private" / "software").glob("server-log.*"))
+
+    def other_run(d: Path) -> None:
+        path, line = d / f"{console}.stdout", f"{RUN_MARK}={RUN['native']}\n".encode()
+        text = path.read_bytes()
+        if not text.startswith(line):
+            raise SystemExit(f"{path}: no nonce line first")
+        path.write_bytes(f"{RUN_MARK}=9e3779b97f4a7c15\n".encode() + text[len(line):])
+
+    def earlier_run(d: Path) -> None:
+        """R6-A5: the journal of an earlier run of the instance, 10 minutes before this console, read from an hour
+        before it"""
+        t = START["native"]
+        edit_json(d / f"{log}.cmd.json", lambda r: r.update(argv=[*r["argv"][:3], since(t - 3600 * S), r["argv"][4]]))
+        (d / f"{log}.stdout").write_text(server_log("native", t - 600 * S, APP[3]))
+
+    def fixed_domain(d: Path) -> None:
+        """R6-A5: a server_unit template without {xid}, naming domain 99's renderer whatever the qube, and the native
+        server records collect made with it: that instance's unit and journal"""
+        fixed, invocation = "qubes-virtgpu-host@99.service", "0be1f5c47a2d4e9b8c6a13d7f0e2b495"
+        edit_json(d / "private/context.json", lambda c: c.update(server_unit=fixed))
+        edit_json(d / f"{unit}.cmd.json", lambda r: r.update(argv=r["argv"][:-1] + [fixed]))
+        (d / f"{unit}.stdout").write_text(fmt.systemctl_show({"Id": fixed, "InvocationID": invocation}))
+        edit_json(d / f"{log}.cmd.json", lambda r: r.update(argv=r["argv"][:-1] + [f"_SYSTEMD_INVOCATION_ID={invocation}"]))
+
+    def named_xid(d: Path) -> None:
+        """R5 D3 (qa round 6): native/server-xid printed a name, no domain ID, and the native server unit record names
+        the unit the context's server_unit makes of it: only the rule that server-xid printed a domain ID rejects it"""
+        (d / "private/native/server-xid.stdout").write_text("dom21\n")
+        for name in (f"{unit}.cmd.json", f"{unit}.stdout"):
+            (d / name).write_text((d / name).read_text().replace(unit_of("gpu-a"), CONTEXT["server_unit"].format(xid="dom21")))
     return [
+        make_negative(fixtures, "S03", "basic", "server-xid-not-a-domain-id", "native/server-xid printed 'dom21', no domain "
+                      "ID, and the native server unit record names qubes-virtgpu-host@dom21.service, as the context's "
+                      "server_unit makes it", ["host-submissions"], named_xid,
+                      ["private/native/server-xid.stdout", f"{unit}.cmd.json", f"{unit}.stdout"]),
+        make_negative(fixtures, "S03", "basic", "cmdline-from-prefs", "native/cmdline ran qvm-prefs gpu-a kernelopts in "
+                      "dom0 (the configured options, not the running kernel's /proc/cmdline); its output is unchanged "
+                      "(R5 D3, qa round 6: S03 binds no cmdline command, so the check alone judges its source)",
+                      ["no-added-privcmd-relaxation"],
+                      lambda d: edit_json(d / "private/native/cmdline.cmd.json",
+                                          lambda r: r.update(argv=["qvm-prefs", "gpu-a", "kernelopts"], where="dom0"))),
         make_negative(fixtures, "S03", "basic", "pci-list-failed", "xl pci-list of the app failed (exit 1) and listed "
                       "nothing", ["no-passthrough"],
                       lambda d: (edit_json(d / f"{pci}.cmd.json", lambda r: r.update(rc=1)),
@@ -205,18 +349,19 @@ def negatives(fixtures: Path) -> list[Path]:
                       "gpu-a-nowindow's renderer, not the app's", ["host-submissions"],
                       lambda d: (edit_json(d / f"{unit}.cmd.json", lambda r: r.update(argv=r["argv"][:-1] + [other])),
                                  (d / f"{unit}.stdout").write_text((d / f"{unit}.stdout").read_text().replace(
-                                     renderer_unit(SESSIONS["native"][1]), other))),
+                                     unit_of("gpu-a"), other))),
                       [f"{unit}.cmd.json", f"{unit}.stdout"]),
         # round 5 (D2): records that name another command, another renderer instance or another qube, or were taken
         # outside their window, whose content alone round 4 judges
         make_negative(fixtures, "S03", "basic", "native-console-software-command", "the native console record ran the "
                       "software control's command (LIBGL_ALWAYS_SOFTWARE=1), not the native one", ["native-radeonsi"],
                       lambda d: edit_json(d / f"{console}.cmd.json",
-                                          lambda r: r.update(argv=r["argv"][:-1] + [CONTEXT["software_console_cmd"]]))),
+                                          lambda r: r.update(argv=r["argv"][:-1] + [console_line(
+                                              "native", CONTEXT["software_console_cmd"])]))),
         make_negative(fixtures, "S03", "basic", "native-log-other-invocation", "the native server log is the journal of "
                       "gpu-a-nowindow's renderer instance, not of the one native/server-unit showed", ["native-verdict"],
                       lambda d: edit_json(d / f"{log}.cmd.json", lambda r: r.update(
-                          argv=["journalctl", "-o", "cat", f"_SYSTEMD_INVOCATION_ID={SESSIONS['no-window'][2]}"]))),
+                          argv=r["argv"][:-1] + [f"_SYSTEMD_INVOCATION_ID={SESSIONS['no-window'][2]}"]))),
         make_negative(fixtures, "S03", "basic", "native-log-before-console", "the native server log was read while the "
                       "console still ran", ["host-submissions"],
                       lambda d: edit_json(d / f"{log}.cmd.json", lambda r: r.update(
@@ -229,11 +374,64 @@ def negatives(fixtures: Path) -> list[Path]:
                       "record ran the native command (no LIBGL_ALWAYS_SOFTWARE=1), not the software control's",
                       ["software-control-rejected"],
                       lambda d: edit_json(d / "private/software/console.cmd.json",
-                                          lambda r: r.update(argv=r["argv"][:-1] + [CONTEXT["native_console_cmd"]]))),
+                                          lambda r: r.update(argv=r["argv"][:-1] + [console_line(
+                                              "software", CONTEXT["native_console_cmd"])]))),
         make_negative(fixtures, "S03", "basic", "no-window-console-in-app", "the no-window control's console record ran in "
                       "gpu-a, not in the qube without a host-visible window", ["no-window-control-rejected"],
                       lambda d: edit_json(d / "private/no-window/console.cmd.json", lambda r: r.update(
                           argv=r["argv"][:-2] + ["gpu-a", r["argv"][-1]], where="vm:gpu-a"))),
+        # R6-A5 (review F5 of qa round 5 stage 2, slice A): a console that is no run of lend-qa's guest script, a console
+        # another run printed, submissions of an earlier run of the renderer, and a server unit of another domain
+        make_negative(fixtures, "S03", "basic", "console-cached-log", "the context's native_console_cmd prints a cached "
+                      "console of an earlier run (cat /var/tmp/cached-native.log), not lend-qa's guest script, and collect "
+                      "ran it in the native and no-window sessions",
+                      ["native-verdict", "native-radeonsi", "shader-rgba", "readback-pixels", "host-submissions",
+                       "no-window-control-rejected"],
+                      cached_console, ["private/context.json", f"{console}.cmd.json", "private/no-window/console.cmd.json"]),
+        make_negative(fixtures, "S03", "basic", "console-other-run", "the native console's first line names another "
+                      "run's nonce, not the one its command echoed: another run printed it",
+                      ["native-verdict", "native-radeonsi", "shader-rgba", "readback-pixels", "host-submissions"], other_run),
+        make_negative(fixtures, "S03", "basic", "native-log-earlier-submissions", "the native server log was read from an "
+                      "hour before the console, and its accepted submissions are an earlier run's, 10 minutes before the "
+                      "console; none came while the console ran", ["host-submissions", "native-verdict"], earlier_run,
+                      [f"{log}.cmd.json", f"{log}.stdout"]),
+        make_negative(fixtures, "S03", "basic", "server-unit-fixed-domain", "the context's server_unit names domain 99's "
+                      "renderer whatever the qube's domain, and the native server records are that instance's",
+                      ["host-submissions"], fixed_domain,
+                      ["private/context.json", f"{unit}.cmd.json", f"{unit}.stdout", f"{log}.cmd.json"]),
+        make_negative(fixtures, "S03", "basic", "software-console-cached-log", "the context's software_console_cmd prints "
+                      "a cached console of an earlier run (cat /var/tmp/cached-software.log), not lend-qa's guest script "
+                      "with LIBGL_ALWAYS_SOFTWARE=1, and collect ran it in the software session (re-review batch 2, F3)",
+                      ["software-control-rejected"], cached_software,
+                      ["private/context.json", "private/software/console.cmd.json"]),
+        # R6-R45 (qa round 6): a software control that shows no software rendering
+        make_negative(fixtures, "S03", "basic", "software-console-no-renderer", "render-check failed in the software "
+                      "control before it named a renderer, so its console has no GL renderer line; that shows no "
+                      "software rendering", ["software-control-rejected"], no_renderer, ["private/software/console.stdout"]),
+        make_negative(fixtures, "S03", "basic", "software-server-accepted", "the software control's own server log holds "
+                      "accepted amdgpu submissions while its console ran: the control rendered on the GPU",
+                      ["software-control-rejected"], software_accepted, ["private/software/server-log.stdout"]),
+        # R6-R80 (qa round 6): the software control must name a software renderer, and its own server log must be
+        # there and cover its whole run
+        make_negative(fixtures, "S03", "basic", "software-hardware-renderer", "render-check in the software control names "
+                      "radeonsi, the GPU's own driver, so the control rendered in hardware", ["software-control-rejected"],
+                      software_hardware_renderer, ["private/software/console.stdout"]),
+        make_negative(fixtures, "S03", "basic", "software-server-log-missing", "there is no record of the software control's "
+                      "own server log, so nothing shows that no submission reached the GPU while it ran",
+                      ["software-control-rejected"], software_log_missing, software_log),
+        make_negative(fixtures, "S03", "basic", "software-server-log-late", "the software control's own server log was read "
+                      "from 2 s after its console started, so the run's first 2 s are not in it",
+                      ["software-control-rejected"], software_log_late,
+                      ["private/software/server-log.cmd.json", "private/software/server-log.stdout"]),
+        make_negative(fixtures, "S03", "basic", "software-server-never-ran", "the software session's server unit has "
+                      "no InvocationID: it never ran, so its empty journal says nothing", ["software-control-rejected"],
+                      software_never_ran, ["private/software/server-unit.stdout", "private/software/server-log.cmd.json",
+                                           "private/software/server-log.stdout"]),
+        make_negative(fixtures, "S03", "basic", "software-server-other-instance", "the software session's server unit and "
+                      "journal are gpu-a-nowindow's renderer instance, not the app's own, so its empty log says nothing of "
+                      "the app's server", ["software-control-rejected"], software_other_instance,
+                      ["private/software/server-unit.cmd.json", "private/software/server-unit.stdout",
+                       "private/software/server-log.cmd.json"]),
         *refused_negatives(fixtures),
     ]
 
@@ -281,18 +479,19 @@ def refused_negatives(fixtures: Path) -> list[Path]:
             lambda d: edit_json(d / (nw + "backend.cmd.json"), lambda r: r.update(rc=1))),
         neg("refused-unit-of-app", "the server unit shown is the app's, with no InvocationID, not the control's own",
             lambda d: (edit_json(d / (nw + "server-unit.cmd.json"),
-                                 lambda r: r.update(argv=r["argv"][:-1] + [renderer_unit(APP[1])])),
+                                 lambda r: r.update(argv=r["argv"][:-1] + [unit_of(APP[0])])),
                        (d / (nw + "server-unit.stdout")).write_text(
-                           fmt.systemctl_show({"Id": renderer_unit(APP[1]), "InvocationID": ""}))),
+                           fmt.systemctl_show({"Id": unit_of(APP[0]), "InvocationID": ""}))),
             [nw + "server-unit.cmd.json", nw + "server-unit.stdout"]),
         neg("refused-not-finished", "the control's workload did not finish: its console has no SMOKE_DONE line",
             lambda d: (d / (nw + "console.stdout")).write_text(
                 (d / (nw + "console.stdout")).read_text().replace("SMOKE_DONE mode=native\n", ""))),
         neg("refused-unit-ran", "the control's server unit has an InvocationID: it ran",
             lambda d: (d / (nw + "server-unit.stdout")).write_text(
-                fmt.systemctl_show({"Id": renderer_unit(uuid), "InvocationID": invocation}))),
+                fmt.systemctl_show({"Id": unit_of(vm), "InvocationID": invocation}))),
         neg("refused-guest-has-node", "the control's guest has a virtio GPU node: its console is a qube's with a device",
-            lambda d: (d / (nw + "console.stdout")).write_text(console("no-window", data("pattern-123456.rgba")))),
+            lambda d: (d / (nw + "console.stdout")).write_text(
+                f"{RUN_MARK}={RUN['no-window']}\n" + console("no-window", data("pattern-123456.rgba")))),
         neg("refused-hardware-renderer", "the control's GL probe names the AMD renderer", amd_renderer),
         neg("refused-undeclared", "the context declares no refusal, so the control is judged as a device without a "
             "window, which this qube does not have",

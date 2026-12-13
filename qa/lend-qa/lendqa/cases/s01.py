@@ -8,10 +8,14 @@ import struct
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..common import probe, xenstore, xenstore_window
+from ..common import HOLDERS, PROBE_ONLY_DROPIN, probe, probe_only_check, probe_only_path, xenstore, xenstore_window
 from ..probelines import first
 from ..raw import CaseData, Cmd, Unbound, Unparseable
 from ..verdict import Outcome, Report, all_ok
+
+#: R6-R3: a window lender unit as collect accepts one (collectors/lab.WINDOW_LENDER_UNIT, the same pattern; the
+#: unit tests keep the two equal): a template unit's instance named by the window's domid
+WINDOW_LENDER_UNIT = re.compile(r"[\w.\\-]+@\{xid\}\.service")
 
 STAGES = ("stock", "candidate", "recovery", "return")
 QUBES_STAGES = ("stock", "candidate", "return")
@@ -64,10 +68,29 @@ QUBES_RECORDS = ("qubes-release", "xl-info", "rpm", "lspci", "lsinitrd", "privcm
 RECOVERY_RECORDS = ("hypervisor", "findmnt", "lsblk", "dmsetup", "swaps")
 #: S01c, candidate and return: besides these, one `dnf-history-tx-<id>` per transaction dnf-history-list names
 SIGNATURE_RECORDS = ("rpm-rsaheader", "dnf-history-list")
+#: R6-A1, candidate and return: the probe qube's window steps run under probe_only (collectors/lab, diag5 L1), the
+#: lend-session holders listed right before the probe session; the probe qube's shutdown afterwards is
+#: `probe-only/shutdown-<probe qube>` (stage-probe-only)
+PROBE_ONLY_RECORDS = ("probe-only/absent", "probe-only/drop-in", "probe-only/daemon-reload", "probe-holders",
+                      "probe-only/undo-drop-in", "probe-only/undo-daemon-reload")
+PROBE_SHUTDOWN = "probe-only/shutdown-"
 RECORDS = {s: COMMON_RECORDS + (QUBES_RECORDS if s in QUBES_STAGES else RECOVERY_RECORDS)
-           + (("dnf-history",) if s == "candidate" else ()) + (SIGNATURE_RECORDS if s in QUBES else ()) for s in STAGES}
-#: Every record must print its evidence (S01b R5), except these, whose empty output is what success looks like
-SILENT = {"probe-start": "qvm-start --skip-if-running prints nothing when it starts the qube or finds it running"}
+           + (("dnf-history",) if s == "candidate" else ())
+           + (SIGNATURE_RECORDS + PROBE_ONLY_RECORDS if s in QUBES else ()) for s in STAGES}
+#: Every record must print its evidence (S01b R5), except these, whose empty output is what success looks like, and
+#: the probe qube's shutdown (PROBE_SHUTDOWN: qvm-shutdown --wait prints nothing when the qube stops)
+SILENT = {"probe-start": "qvm-start --skip-if-running prints nothing when it starts the qube or finds it running",
+          "probe-only/absent": "test ! -e prints nothing: its exit 0 says the drop-in was not there",
+          "probe-only/drop-in": "mkdir -p and cat into the drop-in print nothing",
+          "probe-only/daemon-reload": "systemctl daemon-reload prints nothing",
+          "probe-only/undo-drop-in": "rm -f prints nothing",
+          "probe-only/undo-daemon-reload": "systemctl daemon-reload prints nothing"}
+
+
+def silent(obs: str) -> bool:
+    return obs in SILENT or obs.startswith(PROBE_SHUTDOWN)
+
+
 #: what S01's criterion names (GOAL.md S01, D1): the context and expect.json may add packages, never drop these
 REQUIRED_PACKAGES = ("xen-hypervisor", "kernel-latest")
 #: The stock stage queries only what stock Qubes has installed, so that its query exits 0 (S01b R3, R5); the candidate
@@ -291,7 +314,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         if not (want(c.argv) if callable(want) else c.argv == want) or c.where != WHERE[stage] or c.rc != 0:
             raise Unbound(f"{stage}/{obs}: {c.argv} on {c.where} exit {c.rc}, not S01's command for it on "
                           f"{WHERE[stage]} with exit 0")
-        if obs not in SILENT and not c.stdout.strip():
+        if not silent(obs) and not c.stdout.strip():
             raise Unbound(f"{stage}/{obs}: {c.argv} printed nothing")
         problem = off_boot(stage, obs, c.t0, c.t0_real, anchor)
         if problem:
@@ -327,7 +350,41 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             return ["xl", "domid", probe_qube()]
         if obs == "probe":
             return lambda argv: len(argv) == 1 and Path(argv[0]).name == "lend-probe"
+        if obs in ("probe-only/absent", "probe-only/undo-drop-in"):
+            path = probe_only_path(window_lender_unit())[1]
+            return ["test", "!", "-e", path] if obs == "probe-only/absent" else ["rm", "-f", path]
+        if obs == "probe-only/drop-in":
+            return ["sh", "-c", 'mkdir -p "$1" && cat > "$1/$2"', "sh", probe_only_path(window_lender_unit())[0],
+                    PROBE_ONLY_DROPIN]
+        if obs in ("probe-only/daemon-reload", "probe-only/undo-daemon-reload"):
+            return ["systemctl", "daemon-reload"]
+        if obs == "probe-holders":
+            return HOLDERS
+        if obs.startswith(PROBE_SHUTDOWN):
+            return ["qvm-shutdown", "--wait", "--timeout", "120", probe_qube()]
         return ARGV[obs]
+
+    def window_lender_unit() -> str:
+        """The unit probe_only made a no-op in the candidate and return stages (private/context.json, as collect read it)"""
+        unit = data.json("context.json").get("window_lender_unit")
+        if not (isinstance(unit, str) and WINDOW_LENDER_UNIT.fullmatch(unit)):
+            raise Unparseable(f"context.json window_lender_unit {unit!r} is no <name>@{{xid}}.service instance")
+        return unit
+
+    def stage_probe_only(stage: str) -> Outcome:
+        """R6-A1: the candidate and return stages ran the probe qube's window steps under probe_only (collectors/lab,
+        diag5 L1), in this order: the drop-in that makes the window lender unit a no-op was absent, was written and
+        systemd reloaded, the probe qube started and its window was read, the lend-session holders were listed, the
+        probe session ran, then the probe qube shut down, the drop-in was removed and systemd reloaded. Each record is
+        bound to the stage (rec); the holders listing itself is judged by borrower-window-probe-only."""
+        steps = ["probe-only/absent", "probe-only/drop-in", "probe-only/daemon-reload", "probe-start", "probe-window-xid",
+                 "probe-holders", "probe", f"{PROBE_SHUTDOWN}{probe_qube()}", "probe-only/undo-drop-in",
+                 "probe-only/undo-daemon-reload"]
+        recs = [rec(stage, obs, argv_for(stage, obs)) for obs in steps]
+        late = [f"{a} -> {b}" for a, b, x, y in zip(steps, steps[1:], recs, recs[1:]) if x.t1 > y.t0]
+        return not late, f"{stage}: " + (f"out of order: {late}" if late else
+                                         "the window lender unit was a no-op from before the probe qube started until "
+                                         "after it stopped")
 
     def wanted(key: str, shape: re.Pattern) -> str:
         value = expect[key]
@@ -552,25 +609,29 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         """Every package S01 names and every one expect.json adds has an instance that a dnf transaction installed
         between the stock and candidate stages' boot-id records, each such instance signed with the expected key, read
         from its RSAHEADER; and the expected xen-hypervisor and kernel-latest are among them (S01b R4: rpm lists every
-        installed instance; S01c: dom0's rpmcanon drops SIGPGP, and the install takes several transactions)"""
+        installed instance; S01c: dom0's rpmcanon drops SIGPGP, and the install takes several transactions). The
+        candidate and the return stage, each from its own records (R6-A3)"""
         packages = expect["packages"]
         if not isinstance(packages, list) or not all(isinstance(p, str) and p for p in packages):
             raise Unparseable(f"expect.json packages {packages!r} is not a list of package names")
         dropped = [p for p in REQUIRED_PACKAGES if p not in packages]
         key = wanted("signing_key_id", KEY_ID)
         names = list(dict.fromkeys([*REQUIRED_PACKAGES, *packages]))
-        rpm("candidate", names)
-        table = rpm_table(rec("candidate", "rpm-rsaheader", argv_for("candidate", "rpm-rsaheader")).out)
-        installed = installed_between("candidate")
         bad = []
-        for p in names:
-            ours = [(evra, k) for evra, k in table.get(p, []) if f"{p}-{evra}" in installed]
-            bad += [f"{p}: no instance installed by a transaction between the stock and candidate boots"] if not ours else []
-            bad += [f"{p}-{evra} signed with {k or 'no key'}" for evra, k in ours if k != key]
-        for p, nevra_key in (("xen-hypervisor", "xen_hypervisor_nevra"), ("kernel-latest", "kernel_latest_nevra")):
-            want = wanted_nevra(nevra_key, p)
-            if not any(nevra_matches(p, evra, want) and f"{p}-{evra}" in installed for evra, _ in table.get(p, [])):
-                bad.append(f"{want} is not an instance a transaction between the stock and candidate boots installed")
+        for stage in QUBES:   # R6-A3: the return stage's records too
+            rpm(stage, names)
+            table = rpm_table(rec(stage, "rpm-rsaheader", argv_for(stage, "rpm-rsaheader")).out)
+            installed = installed_between(stage)
+            for p in names:
+                ours = [(evra, k) for evra, k in table.get(p, []) if f"{p}-{evra}" in installed]
+                bad += [f"{stage}: {p}: no instance installed by a transaction between the stock and candidate boots"
+                        ] if not ours else []
+                bad += [f"{stage}: {p}-{evra} signed with {k or 'no key'}" for evra, k in ours if k != key]
+            for p, nevra_key in (("xen-hypervisor", "xen_hypervisor_nevra"), ("kernel-latest", "kernel_latest_nevra")):
+                want = wanted_nevra(nevra_key, p)
+                if not any(nevra_matches(p, evra, want) and f"{p}-{evra}" in installed for evra, _ in table.get(p, [])):
+                    bad.append(f"{stage}: {want} is not an instance a transaction between the stock and candidate boots "
+                               "installed")
         if dropped:
             return False, f"expect.json packages drops {dropped}, which S01 names"
         return not bad, f"unsigned, missing or not installed then: {bad}" if bad else "all packages signed and installed"
@@ -603,12 +664,13 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         distinct partition UUIDs, has all three, and nothing on it (the disk, any partition, any device below them) is
         an md member or array: no md array of Debian's, / and /boot/efi included, has a member there. S01c: Debian
         does not use a device-mapper device there, which its initramfs may have activated: each has open count 0, is
-        not mounted and is not swap; the report names them"""
+        not mounted and is not swap; the report names them. R6-A2: nor the disk or any partition, judged from findmnt
+        (a source's [subvolume] suffix dropped) and /proc/swaps"""
         want = {k: wanted(k, PARTUUID) for k in TARGET_PARTS}
         devices = block_devices(rec("recovery", "lsblk").out)
         mounts = mount_sources(rec("recovery", "findmnt").out)
         counts, areas = open_counts(rec("recovery", "dmsetup").out), swap_areas(rec("recovery", "swaps").out)
-        sources, unused = set(mounts.values()), []
+        sources, unused = {source.split("[", 1)[0] for source in mounts.values()}, []
         disks = [d for d in devices if d.get("type") == "disk"]
         parts = {d["name"]: {(p.get("partuuid") or "").lower(): p for p in d.get("children") or [] if p.get("type") == "part"}
                  for d in disks}
@@ -628,20 +690,18 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         for dev in on_target:
             if dev.get("fstype") == "linux_raid_member" or (dev.get("type") or "").startswith("raid"):
                 bad.append(f"{dev.get('name')} on the target disk is an md member or array")
-        for dev in on_target:
-            if dev.get("type") not in DEVICE_MAPPER:
-                continue
-            name, use = dev.get("name"), []
-            paths = {dev.get("path"), f"/dev/mapper/{name}"}
-            if counts.get(name) != "0":
+        for dev in on_target:   # R6-A2: the disk, each partition and each device-mapper device below them
+            name, mapper, use = dev.get("name"), dev.get("type") in DEVICE_MAPPER, []
+            paths = {dev.get("path"), *([f"/dev/mapper/{name}"] if mapper else [])}
+            if mapper and counts.get(name) != "0":
                 use.append(f"open count {counts.get(name, '(not listed by dmsetup)')}")
             if paths & sources:
                 use.append("mounted")
-            if any(area in paths or DM_KERNEL_NAME.fullmatch(area) for area in areas):
-                use.append(f"maybe swap: /proc/swaps lists {areas}")
+            if any(area in paths or mapper and DM_KERNEL_NAME.fullmatch(area) for area in areas):
+                use.append(f"{'maybe ' if mapper else ''}swap: /proc/swaps lists {areas}")
             if use:
-                bad.append(f"Debian uses {name}, a device-mapper device on the target disk: {', '.join(use)}")
-            else:
+                bad.append(f"Debian uses {name} on the target disk: {', '.join(use)}")
+            elif mapper:
                 unused.append(name)
         for point in ("/", "/boot/efi"):
             source = mounts.get(point)
@@ -657,6 +717,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("stock-open-unavailable", lambda: opened("stock", False))
     rep.check("candidate-open-ok", lambda: opened("candidate", True))
     rep.check("return-open-ok", lambda: opened("return", True))
+    rep.check("stage-probe-only", lambda: all_ok([stage_probe_only(s) for s in QUBES]))
+    probe_only_check(rep, data, [st(s, "probe") for s in QUBES])
     rep.check("stage-window", lambda: all_ok([stage_window(s) for s in QUBES_STAGES]))
     rep.check("physical-qubes", lambda: all_ok([physical(s) for s in QUBES_STAGES]))
     rep.check("same-machine", same_machine)

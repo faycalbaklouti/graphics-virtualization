@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import calendar
 import gzip
 import json
 import os
@@ -17,6 +18,7 @@ from ..desktop import SUBMIT, server_of, server_record
 from ..images import kvm_pattern_rgba
 from ..raw import CaseData, Cmd, Missing, Unbound, Unparseable
 from ..verdict import Outcome, Report
+from .s02 import SERVICES
 
 SOFTWARE = ("llvmpipe", "softpipe", "swrast", "lavapipe")
 SESSIONS = ("native", "no-window", "software")
@@ -39,11 +41,64 @@ REFUSAL = "qubes-virtgpu-launch"
 LAUNCHER = "/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch"
 REFUSED = "qubes-virtgpu-launch: qubesd started no virtio GPU instance for domain {xid}"
 BACKEND_LISTING = ["xenstore-ls", "-f", "/local/domain/0/backend"]
+#: R6-A5: the context values S03 accepts: the console of lend-qa's guest script (guest/native-console.sh), the same
+#: script with Mesa's software renderer forced for the software session (R6-R6), and the qubes lane's renderer unit of
+#: the qube's domain (S02's SERVICES)
+NATIVE_CONSOLE = "sh /usr/local/lib/lend-qa/native-console.sh AMD"
+#: R6-R34 (qa round 6): software for every path render-check --native takes: GL (LIBGL_ALWAYS_SOFTWARE), the GBM device
+#: it opens renderD128 through (GBM_ALWAYS_SOFTWARE) and Gallium's driver (GALLIUM_DRIVER=llvmpipe). With
+#: LIBGL_ALWAYS_SOFTWARE alone, the live S03 run's software control still rendered on radeonsi.
+SOFTWARE_CONSOLE = f"LIBGL_ALWAYS_SOFTWARE=1 GBM_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe {NATIVE_CONSOLE}"
+EXPECTED_CONTEXT = {"native_console_cmd": NATIVE_CONSOLE, "software_console_cmd": SOFTWARE_CONSOLE,
+                    "server_unit": dict(SERVICES)["renderer"]}
+#: R6-A5: collect runs each session's console as `echo LEND_QA_RUN=<nonce>; <command>` (console_line) with a fresh
+#: nonce, so its first line names the run that printed it
+RUN_MARK = "LEND_QA_RUN"
+CONSOLE_RUN = re.compile(rf"echo {RUN_MARK}=([0-9a-f]{{16}}); (.*)", re.S)
+#: R6-A5: a session's server log, `journalctl -o short-iso-precise --since=@<seconds>.<microseconds> <scope>`, read
+#: from a CLOCK_REALTIME taken right before the console; each entry line starts with its CLOCK_REALTIME
+JOURNAL = "short-iso-precise"
+ISO_LINE = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)\.(\d{6})([+-])(\d\d):?(\d\d) .*")
+
+
+#: R6-R80 (qa round 6): the software control renders inside the guest, so the journal of its own GPU server may hold no
+#: line in its window: an emptied software/server-log, still read, bound to the server's InvocationID and covering the
+#: run, is a correct reading of no submission. Removing the record or failing it still fails the check.
+SOFTWARE_LOG_EMPTY = ("the software control renders inside the guest with llvmpipe, so its own server's journal, read and "
+                      "covering the run, may be empty: 0 submissions")
+ABLATION_EXEMPT = {("software-control-rejected", "software/server-log", "empty"): SOFTWARE_LOG_EMPTY}
+
+
+def console_line(run: str, command: str) -> str:
+    return f"echo {RUN_MARK}={run}; {command}"
+
+
+def since_ns(argument: str) -> int:
+    """R6-R80 (qa round 6): a server-log read's start, `--since=@<seconds>.<microseconds>` (desktop.SINCE), as
+    CLOCK_REALTIME ns"""
+    seconds, micros = argument.removeprefix("--since=@").split(".")
+    return int(seconds) * 1_000_000_000 + int(micros) * 1_000
+
+
+def journal_lines(text: str) -> list[tuple[int, str]]:
+    """`journalctl -o short-iso-precise` output -> (CLOCK_REALTIME ns, line) of each entry; a line without a timestamp
+    (`-- No entries --`, a message's continuation) is none"""
+    out = []
+    for line in text.splitlines():
+        m = ISO_LINE.fullmatch(line)
+        if m:
+            year, month, day, hour, minute, second, micro = map(int, m.groups()[:7])
+            offset = (int(m[9]) * 3600 + int(m[10]) * 60) * (1 if m[8] == "+" else -1)
+            seconds = calendar.timegm((year, month, day, hour, minute, second)) - offset
+            out.append((seconds * 1_000_000_000 + micro * 1000, line))
+    return out
 
 
 def project_root() -> Path:
+    """The graphics-virtualization checkout whose files S02 and S03 read: LEND_QA_PROJECT, or else, R6-R57 (qa round 6),
+    the repository root of the published layout, two levels above lend-qa (<repo>/qa/lend-qa/lendqa/cases/s03.py)"""
     env = os.environ.get("LEND_QA_PROJECT")
-    return Path(env) if env else Path(__file__).resolve().parents[3]
+    return Path(env) if env else Path(__file__).resolve().parents[4]
 
 
 def verify_native(console: bytes, server: bytes) -> tuple[int | None, dict | None, str]:
@@ -77,19 +132,24 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         value = data.json("context.json").get(key)
         if not isinstance(value, str) or not value:
             raise Unparseable(f"context.json names no {key}")
+        if key in EXPECTED_CONTEXT and value != EXPECTED_CONTEXT[key]:
+            raise Unparseable(f"context.json {key} is {value!r}, not S03's {EXPECTED_CONTEXT[key]!r} (R6-A5, R6-R6, R6-R34)")
         return value
 
     def qube(session: str) -> str:
         """The qube the session ran in: the app, or for no-window the context's no_window_vm (collectors/gpu.py s03)"""
         return context("no_window_vm") if session == "no-window" else flags.get("app")
 
-    def command(session: str, name: str) -> tuple[list[str], str] | None:
-        """S03's command and host for the session's start and console; None for the other records"""
+    def command(session: str, name: str, argv: list[str]) -> tuple[list[str], str] | None:
+        """S03's command and host for the session's start and console (the console with the nonce its argv names);
+        None for the other records"""
         vm = qube(session)
         if name == "start":
             return ["qvm-start", "--skip-if-running", vm], "dom0"
         if name == "console":
-            return ["qvm-run", "-p", "--no-gui", "-u", "root", vm, context(CONSOLE_COMMAND[session])], f"vm:{vm}"
+            run = CONSOLE_RUN.fullmatch(argv[-1]) if argv else None
+            line = console_line(run.group(1) if run else "(no nonce)", context(CONSOLE_COMMAND[session]))
+            return ["qvm-run", "-p", "--no-gui", "-u", "root", vm, line], f"vm:{vm}"
         if name == "feature":
             return ["qvm-features", vm, "virtio-gpu"], "dom0"
         if name == "refusal":
@@ -119,13 +179,19 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             if name == "server-log":   # the journal of the session's unit, covering the console's run (its end alone is read)
                 bound(session, "server-unit")
                 start = data.clock(f"{session}/console")[1]
-            return server_record(data, f"{session}/", name, (start, end), "cat")
+            return server_record(data, f"{session}/", name, (start, end), JOURNAL, since=True)
         c = data.cmd(f"{session}/{name}")
-        want = command(session, name)
+        want = command(session, name, c.argv)
         if want is not None and (c.argv != want[0] or c.where != want[1]):
             raise Unbound(f"{session}/{name}: {c.argv} on {c.where}, not {want[0]} on {want[1]}")
         if name in EXIT_ZERO and c.rc != 0:
             raise Unbound(f"{session}/{name}: {c.argv} exit {c.rc}")
+        if name == "console":   # R6-A5: printed by this run, whose nonce the command echoed first
+            nonce, first = CONSOLE_RUN.fullmatch(c.argv[-1]).group(1), c.out.split("\n", 1)[0]
+            if first != f"{RUN_MARK}={nonce}":
+                raise Unbound(f"{session}/console: its first line {first[:60]!r} is not its command's {RUN_MARK}={nonce}")
+            if c.t0_real is None:
+                raise Unbound(f"{session}/console has no CLOCK_REALTIME start")
         if name != "start":
             start, end = window(session)
             if not start <= c.t0 <= c.t1 <= end:
@@ -139,10 +205,17 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
 
     @data.memo
     def run(session: str):
-        """verify_native.py on the session's console, with the native session's server log; a control's is judged with an
-        empty one, since a server log only adds verify_native.py's host check, which no control criterion reads"""
-        server = bound(session, "server-log").stdout if session == "native" else b""
+        """verify_native.py on the session's console, with its own server log from the console's start on (R6-R45 (qa
+        round 6): the software control's too); the no-window control's is judged with an empty one, since its server unit
+        never ran"""
+        server = "".join(line + "\n" for line in in_run(session)).encode() if session != "no-window" else b""
         return verify_native(bound(session, "console").stdout, server)
+
+    def in_run(session: str) -> list[str]:
+        """R6-A5: the lines of the session's server log stamped after its console started (CLOCK_REALTIME): a line
+        before it is of an earlier run of the instance and says nothing of this one"""
+        begun = bound(session, "console").t0_real
+        return [line for ns, line in journal_lines(bound(session, "server-log").out) if ns >= begun]
 
     def published(session: str):
         try:
@@ -170,13 +243,16 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
 
     def submissions() -> Outcome:
         bound("native", "server-xid"), bound("native", "server-uuid")
+        context("server_unit")
         unit = dict(l.split("=", 1) for l in bound("native", "server-unit").out.splitlines() if "=" in l)
         log = bound("native", "server-log")
         scoped = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID', '?')}" in log.argv
-        count = sum(1 for line in log.out.splitlines() if SUBMIT.search(line))
+        count = sum(1 for line in in_run("native") if SUBMIT.search(line))
+        earlier = sum(1 for _, line in journal_lines(log.out) if SUBMIT.search(line)) - count
         app_server = server_of(data, "native/", flags.get("app"))
         return (scoped and count >= 2 and app_server[0],
-                f"{count} accepted amdgpu submissions; log scoped to the instance: {scoped}; {app_server[1]}")
+                f"{count} accepted amdgpu submissions after the console started, {earlier} before it; log scoped to the "
+                f"instance: {scoped}; {app_server[1]}")
 
     def workload(session: str):
         """A control's guest run: verify_native.py's exit status, report and note, the console, whether the workload
@@ -202,6 +278,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         listed = backend.rc == 0 and backend.t0 >= refusal.t1 and bool(xenstore(backend.out))
         unit = dict(l.split("=", 1) for l in bound("no-window", "server-unit").out.splitlines() if "=" in l)
         bound("no-window", "server-uuid")
+        context("server_unit")
         own = server_of(data, "no-window/", vm)
         never_ran = own[0] and unit.get("InvocationID") == ""
         rc, report, err, _, booted, checks, hardware = workload("no-window")
@@ -222,10 +299,38 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         rc, report, err, console, booted, checks, hardware = workload(session)
         missing = [k for k in CONTROL_PASSES if checks.get(k) is not True]
         windowless = session != "no-window" or re.search(r"^PROBE param HOST_VISIBLE=0 \(required\)$", console, re.M) is not None
+        software, shown = software_shown(console) if session == "software" else (True, "")
         ok = rc == 1 and (report or {}).get("verdict") == "FAIL" and booted and not hardware and not missing and windowless
+        ok = ok and software   # R6-R45
         return ok, (f"{session}: verify_native.py exit {rc}, verdict {(report or {}).get('verdict')}, booted and finished {booted}, "
                     f"hardware-path checks not failed {hardware}, device or pixel checks not passed {missing}"
-                    + (f", no host-visible region {windowless}" if session == "no-window" else "") + f" {err}".rstrip())
+                    + (f", no host-visible region {windowless}" if session == "no-window" else "") + shown + f" {err}".rstrip())
+
+    def software_shown(console: str) -> Outcome:
+        """R6-R45, R6-R80 (qa round 6): the software control rendered in software, shown rather than inferred from a
+        missing line: render-check's `GL renderer:` line, between the capset probe's result and render-check's own, names
+        llvmpipe; and the server log of the session's own GPU server shows no accepted amdgpu submission (SUBMIT) in the
+        whole run. Its own server: the app's renderer instance, which server_of() finds from the session's server-uuid and
+        server-xid, as the native session's is, and whose journal the log is (bound: the InvocationID that the session's
+        server-unit showed, read after its console ended); that InvocationID is not empty, so the unit ran (review 5b). The whole run: the log was read from a start time at or before
+        the console's CLOCK_REALTIME start. The control renders inside the guest with Mesa's llvmpipe (R6-R34's
+        environment), so the GPU server need not serve it, and nothing in the log has to show the renderer serving it."""
+        block = re.search(r"^SMOKE_RESULT capset_probe=.*?\n(.*?)^SMOKE_RESULT native_render_check=", console, re.M | re.S)
+        renderer = re.search(r"^GL renderer: (.*)$", block.group(1), re.M) if block else None
+        named = renderer is not None and "llvmpipe" in renderer.group(1).lower()
+        bound("software", "server-xid"), bound("software", "server-uuid")
+        context("server_unit")
+        own = server_of(data, "software/", qube("software"))
+        unit = dict(l.split("=", 1) for l in bound("software", "server-unit").out.splitlines() if "=" in l)
+        ran = bool(unit.get("InvocationID"))   # review 5b F1: an InvocationID, so the unit ran and its journal is its own
+        start = since_ns(bound("software", "server-log").argv[3])
+        covers = start <= bound("software", "console").t0_real
+        accepted = sum(1 for line in in_run("software") if SUBMIT.search(line))
+        software = named and own[0] and ran and covers and accepted == 0
+        return software, (f", render-check's renderer {renderer.group(1) if renderer else None!r}, {own[1]}, InvocationID "
+                          f"{unit.get('InvocationID')!r}, its server log "
+                          f"read from {start} ns, {'at or before' if covers else 'after'} the console's start, with "
+                          f"{accepted} accepted amdgpu submissions")
 
     def no_passthrough() -> Outcome:
         """`xl pci-list` of the app's own domain exited 0 and listed no device"""

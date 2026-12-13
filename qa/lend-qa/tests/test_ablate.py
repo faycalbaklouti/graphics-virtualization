@@ -11,9 +11,10 @@ sys.path.insert(0, str(ROOT))
 from lendqa import ablate  # noqa: E402
 from lendqa.cases import VERIFIERS  # noqa: E402
 from lendqa.raw import CaseData  # noqa: E402
-from lendqa.verdict import Report  # noqa: E402
+from lendqa.verdict import TRACE_GAP_NA, NotApplicable, Report  # noqa: E402
 
 POSITIVE = ROOT / "fixtures/positive/S01/basic"
+S05_POSITIVE = ROOT / "fixtures/positive/S05/basic"
 
 
 def careless(data, rep, flags, expect):
@@ -24,6 +25,93 @@ def careless(data, rep, flags, expect):
 def clock_only(data, rep, flags, expect):
     """TEST DOUBLE of a verifier whose one check reads stock's xl info for its clock alone"""
     rep.check("clocked", lambda: (data.clock("stock/xl-info")[2] > 0, "stock's xl info has a realtime start"))
+
+
+def gap_double(data, rep, flags, expect):
+    """TEST DOUBLE of S05's verifier: its trace-covers-operation and a product check read truncate's xl dmesg, and the
+    product check ends not applicable for a capture gap where that record printed nothing"""
+    def crashed() -> tuple[bool, str]:
+        c = data.cmd("truncate/xl-dmesg")
+        return c.rc == 0 and "crashing domain" in c.out, "xl dmesg logs the borrower's crash"
+
+    def product() -> tuple[bool, str]:
+        if not data.cmd("truncate/xl-dmesg").out.strip():
+            raise NotApplicable(TRACE_GAP_NA)
+        return crashed()
+    rep.check("trace-covers-operation", crashed)
+    rep.check("refault", product)
+
+
+def cell(check: str, verdict: str, detail: str = "", variant: str = "empty", positive: str = "basic",
+         obs: str = "pageout/operation/linux-trace.txt", sibling: str = "", case: str = "S05") -> tuple:
+    """One matrix row of a case's positive's observation ablated with `variant` (and `sibling`)"""
+    return (case, positive, check, obs, variant, sibling, verdict, detail)
+
+
+GAP = " ".join(TRACE_GAP_NA.split())
+
+
+class CaptureGapCells(unittest.TestCase):
+    """R6-R93 (qa round 6): a TRACE_GAP_NA cell is no violation only where trace-covers-operation fails on the same
+    positive, observation, variant and sibling"""
+
+    @staticmethod
+    def verdicts(*rows: tuple) -> list[str]:
+        return [row[6] for row in ablate.gap_cells(list(rows))]
+
+    def test_ablation_lists_a_gap_cell_beside_failing_coverage_as_no_violation(self):
+        with mock.patch.dict(VERIFIERS, {"S05": gap_double}), mock.patch.object(ablate, "exemptions", lambda case: {}):
+            rows, problems = ablate.ablate([("S05", S05_POSITIVE)], 1)
+        cells = {(row[2], row[4]): row[6] for row in rows if row[3] == "truncate/xl-dmesg" and not row[5]}
+        self.assertEqual((cells[("refault", "empty")], cells[("trace-covers-operation", "empty")]), (ablate.GAP_NA, "fail"))
+        self.assertEqual(problems, [])
+
+    def test_gap_cell_beside_failing_coverage_is_no_violation(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail"), cell("refault", "n/a", GAP)),
+                         ["fail", ablate.GAP_NA])
+        self.assertNotIn(ablate.GAP_NA, ablate.VIOLATIONS)
+
+    def test_gap_cell_beside_passing_coverage_stays_a_violation(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "pass"), cell("refault", "n/a", GAP)),
+                         ["pass", "n/a"])
+
+    def test_another_failing_check_excuses_no_gap_cell(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "pass"), cell("same-slot-generation", "fail"),
+                                       cell("refault", "n/a", GAP)), ["pass", "fail", "n/a"])
+
+    def test_gap_cell_without_a_coverage_cell_stays_a_violation(self):
+        self.assertEqual(self.verdicts(cell("refault", "n/a", GAP)), ["n/a"])
+
+    def test_other_not_applicable_beside_failing_coverage_stays_a_violation(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail"),
+                                       cell("move-distinct-nodes", "n/a", "not applicable on a one-node host")),
+                         ["fail", "n/a"])
+
+    def test_coverage_failing_on_another_variant_excuses_no_gap_cell(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail", variant="missing"),
+                                       cell("refault", "n/a", GAP)), ["fail", "n/a"])
+
+    def test_gap_cell_of_a_swapped_file_stays_a_violation(self):
+        # R6-R96c (qa round 6): a swapped file is no capture gap: the binding checks judge it
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail", variant="other"),
+                                       cell("refault", "n/a", GAP, variant="other")), ["fail", "n/a"])
+
+    def test_coverage_failing_in_another_case_excuses_no_gap_cell(self):
+        # R6-R99 (qa round 6): one `check ablate` judges every case's positives
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail", case="S06"),
+                                       cell("refault", "n/a", GAP)), ["fail", "n/a"])
+
+    def test_coverage_failing_on_another_positive_excuses_no_gap_cell(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail", positive="one-node"),
+                                       cell("refault", "n/a", GAP)), ["fail", "n/a"])
+
+    def test_coverage_failing_on_another_observation_excuses_no_gap_cell(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail", obs="move-pages/operation/linux-trace.txt"),
+                                       cell("refault", "n/a", GAP)), ["fail", "n/a"])
+
+    def test_coverage_failing_on_another_sibling_excuses_no_gap_cell(self):
+        self.assertEqual(self.verdicts(cell("trace-covers-operation", "fail", sibling="pageout/setup/linux-trace.txt"),
+                                       cell("refault", "n/a", GAP)), ["fail", "n/a"])
 
 
 class AblateTests(unittest.TestCase):

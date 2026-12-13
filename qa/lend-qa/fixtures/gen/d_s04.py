@@ -290,12 +290,10 @@ def border_negatives(fixtures: Path) -> list[Path]:
             r43_text("r43-frameless", "R4.3's calibration window's _NET_FRAME_EXTENTS are 0, 0, 0, 0: its window manager "
                      "gives it no frame, so the calibration learns nothing", both, "private/calibration/xprop-1.stdout",
                      [("_NET_FRAME_EXTENTS(CARDINAL) = 4, 4, 24, 4\n", "_NET_FRAME_EXTENTS(CARDINAL) = 0, 0, 0, 0\n")]),
-            r43_text("r43-window-of-other-qube", "xprop-1 shows another qube's window of the client's bare title, as R4.3 "
-                     "names it: _QUBES_VMNAME gpu-b and class gpu-b:vk-nonce-present, with gpu-a's label colour and guest "
-                     "window ID", ["window-identity"], "private/xprop-1.stdout",
-                     [('_QUBES_VMNAME(STRING) = "gpu-a"\n', '_QUBES_VMNAME(STRING) = "gpu-b"\n'),
-                      ('WM_CLASS(STRING) = "gpu-a:vk-nonce-present", "gpu-a:vk-nonce-present"\n',
-                       'WM_CLASS(STRING) = "gpu-b:vk-nonce-present", "gpu-b:vk-nonce-present"\n')]),
+            r43_text("r43-window-of-other-qube", "xprop-1 shows a window of the client's bare title, as R4.3 names it, "
+                     "whose _QUBES_VMNAME is gpu-b; its class, label colour and guest window ID are gpu-a's (R5 D3, qa "
+                     "round 6: the class names the app, so only _QUBES_VMNAME tells the qube)", ["window-identity"],
+                     "private/xprop-1.stdout", [('_QUBES_VMNAME(STRING) = "gpu-a"\n', '_QUBES_VMNAME(STRING) = "gpu-b"\n')]),
             make_negative(fixtures, "S04", "basic", "calibration-desktop-label-colour", "the desktop around the border "
                           "calibration's window is the label colour itself, so no frame can be told from it (round 4 "
                           "measured a 16-line label band there)", both,
@@ -304,17 +302,70 @@ def border_negatives(fixtures: Path) -> list[Path]:
                               if not (fx <= x < fx + fw and fy <= y < fy + fh)}))]
 
 
+def bound_negatives(fixtures: Path) -> list[Path]:
+    """R6-A6 (review F6 of qa round 5 stage 2, slice A): basic with a cropped window of another qube's class, a calibration
+    window framed on one side alone, a client stdout or session line from outside the client's run, and calibration
+    records from outside its frame's time on screen or after the run started"""
+    first, both = NONCE_S04[0], ["border-calibration", "label-border"]
+    session = ["client-native-radv", "wsi-sw", "distinct-nonces", "presented-in-order", "capture-after-present",
+               "window-identity", "client-area-geometry", "expect-crosscheck", "desktop-pixels", "content-changed",
+               "border-calibration", "label-border", "new-submissions-per-marker", "wrong-nonce-control",
+               "software-icd-control"]
+
+    def swap(obs, old, new):
+        def mutate(d: Path) -> None:
+            path = d / "private" / obs
+            if path.read_text().count(old) != 1:
+                raise SystemExit(f"{path}: {old!r} is not once in it")
+            path.write_text(path.read_text().replace(old, new))
+        return mutate
+
+    def client_t0(d: Path, clock: str) -> int:
+        return json.loads((d / "private/client.cmd.json").read_text())[clock]
+
+    def event_before_run(d: Path) -> None:
+        path = d / "private/client.session.tsv"
+        line = next(l for l in path.read_text().splitlines(keepends=True) if "\tout\tDEVICE " in l)
+        path.write_text(path.read_text().replace(line, f"{client_t0(d, 't0_mono_ns') - 10 * MS}\t" + line.split("\t", 1)[1]))
+
+    def xprop_after_run(d: Path) -> None:
+        start = client_t0(d, "t0_real_ns")
+        edit_json(d / "private/calibration/xprop-1.cmd.json",
+                  lambda r: r.update(t0_real_ns=start + 10 * MS, t1_real_ns=start + 30 * MS))
+    cls = '"gpu-{q}:vk-nonce-present" "gpu-{q}:vk-nonce-present"'
+    prop = 'WM_CLASS(STRING) = "gpu-{q}:vk-nonce-present", "gpu-{q}:vk-nonce-present"'
+    return [make_negative(fixtures, "S04", "basic", defect, description, must_fail, mutate) for defect, description, must_fail, mutate in (
+        ("tree-class-other-qube", "tree-1 gives the cropped window gpu-b's class, gpu-b:vk-nonce-present (review F6)",
+         ["window-identity"], swap("tree-1.stdout", f"({cls.format(q='a')})", f"({cls.format(q='b')})")),
+        ("xprop-class-other-qube", "xprop-1 gives the cropped window gpu-b's WM_CLASS (review F6)", ["window-identity"],
+         swap("xprop-1.stdout", prop.format(q="a"), prop.format(q="b"))),
+        ("calibration-left-side-only", "the calibration window's _NET_FRAME_EXTENTS give it a frame on the left alone "
+         "(3, 0, 20, 0), so the calibration learns one side of the three (review F6)", both,
+         swap("calibration/xprop-1.stdout", "_NET_FRAME_EXTENTS(CARDINAL) = 3, 3, 20, 3", "_NET_FRAME_EXTENTS(CARDINAL) = 3, 0, 20, 0")),
+        ("client-stdout-other-run", f"the client's stdout says it presented nonce 3141592653, not {first}: another run's "
+         "stdout, not its session's out lines (review F6)", session,
+         swap("client.stdout", f"PRESENTED nonce={first}\n", "PRESENTED nonce=3141592653\n")),
+        ("client-event-before-run", "the client's DEVICE line is stamped 10 ms before the client started (review F6)",
+         session, event_before_run),
+        ("calibration-capture-before-present", "calibration/capture-1 was taken 200 ms earlier, before the calibration "
+         "client presented its frame (review F6)", both,
+         lambda d: edit_json(d / "private/calibration/capture-1.cmd.json", lambda r: r.update(
+             {k: r[k] - 200 * MS for k in ("t0_mono_ns", "t1_mono_ns", "t0_real_ns", "t1_real_ns")}))),
+        ("calibration-xprop-after-run", "calibration/xprop-1 is stamped (CLOCK_REALTIME) after the run's client started "
+         "(review F6)", both, xprop_after_run))]
+
+
 def negatives(fixtures: Path) -> list[Path]:
     """Round 4's sweep (W53): a copy of basic whose counted server unit is another qube's; round 5 (D2): records whose
     content round 4 judges alone, but whose command ran elsewhere or otherwise than S04 runs it; round 5's V2
-    (border_negatives)"""
+    (border_negatives); round 6's R6-A6 (bound_negatives)"""
     unit, other = "private/server-unit", renderer_unit(UUID["gpu-b"])
 
     def argv(defect, description, must_fail, obs, change, where=None):
         def mutate(d: Path) -> None:
             edit_json(d / f"private/{obs}.cmd.json", lambda r: r.update(argv=change(r["argv"]), **({"where": where} if where else {})))
         return make_negative(fixtures, "S04", "basic", defect, description, must_fail, mutate)
-    return border_negatives(fixtures) + [
+    return border_negatives(fixtures) + bound_negatives(fixtures) + [
             make_negative(fixtures, "S04", "basic", "server-of-other-qube", "the server unit whose journal is counted is "
                           "gpu-b's renderer, not the app's", ["new-submissions-per-marker"],
                           lambda d: (edit_json(d / f"{unit}.cmd.json", lambda r: r.update(argv=r["argv"][:-1] + [other])),

@@ -63,24 +63,33 @@ CONTINUED_EPOCH, CONTINUED_PCPU = 300, 6
 TWO_CHUNK_ROUND, SWEEP_ALT_PCPU = 730, 3
 REFAULT = dict(seed=0x707, mono0=3_520_400_000_000, owner_pid=2917, helper_pid=None, va=0x7F5C3A000000, lease=44,
                window=27, gen=31, noise=True, upgrade=True)
+NO_SERVICE = dict(seed=0x7071, mono0=3_580_900_000_000, owner_pid=2971, helper_pid=2988, va=0x7F0D92300000, lease=45,
+                  window=28, gen=32, noise=False, upgrade=False)
+#: R6-R54 (qa round 6): the one-page callbacks that shmem's per-folio truncation issues after each punch's whole-range
+#: callback in positive/S07/folio-unmaps (the live S07 record has 8 to 11 a round), and the round whose punch stops a
+#: page short in S07-folio-999-rounds
+FOLIO_UNMAPS, SHORT_ROUND = 3, 640
 TRC_PV_HYPERCALL_V2, HYPERVISOR_DM_OP = 0x0020100D, 41   # public/trace.h TRC_PV_ENTRY + 13; dm_op logs no argument
 
 
-def _probe_setup(probe: sim.Session, lend: sim.Lending, task, t: int, pages: int, gen: int, va: int) -> int:
+def _probe_setup(probe: sim.Session, lend: sim.Lending, task, t: int, pages: int, gen: int, va: int,
+                 slot_pages: int | None = None) -> int:
     t = probe.exch(t, "restrict 7", ["RESTRICT dom=7 result=ok"]) + 300 * US
     probe.send(t, f"open 7 {FIRST_GFN:#x} {WINDOW_NR}")
     t = lend.open(t + 40 * US, task, PROBE_CPU, PROBE_PCPU)
     t = probe.recv(t + 30 * US, f"OPEN dom=7 first_gfn={FIRST_GFN:#x} nr={WINDOW_NR} result=ok fd=4") + 250 * US
     t = probe.exch(t, f"memfd m {pages}", [f"MEMFD name=m pages={pages} result=ok"]) + 200 * US
     t = probe.exch(t, "mmap m rw", ["MMAP name=m prot=rw result=ok"]) + 200 * US
-    lend.add_slot(1, gen, FIRST_GFN, pages, va, True)
-    return probe.exch(t, f"slot-add 1 m {FIRST_GFN:#x} {pages} rw",
-                      [f"SLOT op=add slot=1 gfn={FIRST_GFN:#x} nr={pages} prot=rw result=ok"], took=310 * US)
+    lent = pages if slot_pages is None else slot_pages      # a slot that lends part of the memfd
+    lend.add_slot(1, gen, FIRST_GFN, lent, va, True)
+    return probe.exch(t, f"slot-add 1 m {FIRST_GFN:#x} {lent} rw",
+                      [f"SLOT op=add slot=1 gfn={FIRST_GFN:#x} nr={lent} prot=rw result=ok"], took=310 * US)
 
 
 def _rounds_part(cd: CaseDir, part: str, *, seed: int, mono0: int, owner_pid: int, helper_pid: int | None,
                  va: int, lease: int, window: int, gen: int, noise: bool, upgrade: bool,
-                 split_round: int | None = None, cb_ends: list[int] | None = None) -> dict:
+                 split_round: int | None = None, cb_ends: list[int] | None = None, folio_unmaps: int = 0,
+                 short_round: int | None = None) -> dict:
     rng = random.Random(seed)
     clk = sim.Clocks(-1_870_412, 11_482_337_190)
     frames = sim.Frames(rng, (0x210000, 0xE40000))
@@ -135,11 +144,17 @@ def _rounds_part(cd: CaseDir, part: str, *, seed: int, mono0: int, owner_pid: in
         extra = 1_380 * US if k == TWO_CHUNK_ROUND else rng.randint(0, 25) * US
         if k == split_round:      # round 3b: privcmd revokes this round one frame per DMOP, ending when basic's did
             lend.max_span = 1
-        cb_end = lend.callback(tr + 31 * US, runner, cpu, pcpu, slot, start=va, end=va + HOT * PAGE,
+        punched = HOT - 1 if k == short_round else HOT     # R6-R54: short_round's punch stops a page short
+        cb_end = lend.callback(tr + 31 * US, runner, cpu, pcpu, slot, start=va, end=va + punched * PAGE,
                                event=tf.MMU_NOTIFY_CLEAR, extra_ns=extra,
                                end_at=cb_ends[k] if k == split_round else None)
         lend.max_span = xt.LEND_CHUNK
         ends.append(cb_end)
+        t_folio = cb_end
+        for n in range(folio_unmaps):   # R6-R54 (qa round 6): shmem's per-folio truncation inside the same punch
+            page = (k * 37 + n) % HOT
+            t_folio = lend.callback(t_folio + 4 * US, runner, cpu, pcpu, slot, start=va + page * PAGE,
+                                    end=va + (page + 1) * PAGE, event=tf.MMU_NOTIFY_CLEAR)
         written = cb_end + rng.randint(170, 260) * US
         elapsed = written - tr
         max_ns = max(max_ns, elapsed)
@@ -163,8 +178,8 @@ def _rounds_part(cd: CaseDir, part: str, *, seed: int, mono0: int, owner_pid: in
             for n in range(32):   # another qube (dom 5) balloons down 128 KiB meanwhile
                 x.decrease_reservation(6, clk.xen(tf_ + 3 * US + n * 2 * US), 0x2C4F0 + n, 5)
         tr = tf_ + rng.randint(40, 120) * US
-    done = (f"HELPER name=m owner_stopped=1 done={ROUNDS} max_ns={max_ns}" if helper_pid
-            else f"ROUNDS name=m done={ROUNDS} max_ns={max_ns}")
+    done = (f"HELPER name=m owner_stopped=1 done={ROUNDS} max_ns={max_ns} result=ok" if helper_pid
+            else f"ROUNDS name=m done={ROUNDS} max_ns={max_ns} result=ok")
     probe.recv(tr + 20 * US, done)
     g_end = start + RUN_MS * MS
     reads = sum(seq) * 37
@@ -181,7 +196,12 @@ def _rounds_part(cd: CaseDir, part: str, *, seed: int, mono0: int, owner_pid: in
             "epochs": lend.epoch}
 
 
-def _sweep(cd: CaseDir) -> xt.XenTrace:
+#: R6-B6, R6-R55 (qa round 6): the pages the guest checks before the sweep: collect's default sweep_touch_pages, every
+#: page of the slot
+SWEEP_TOUCH = SWEEP_PAGES
+
+
+def _sweep(cd: CaseDir, touch: int = SWEEP_TOUCH, slot_pages: int = SWEEP_PAGES) -> dict:
     rng = random.Random(0x7077)
     clk = sim.Clocks(-1_870_412, 11_482_337_190)
     frames = sim.Frames(rng, (0x210000, 0xE40000))
@@ -193,13 +213,42 @@ def _sweep(cd: CaseDir) -> xt.XenTrace:
     probe = sim.Session()
     task = ("lend-probe", 3060)
     va = 0x7F1B40000000
-    t = _probe_setup(probe, lend, task, mono0 + 6 * MS, SWEEP_PAGES, 33, va)
+    t = _probe_setup(probe, lend, task, mono0 + 6 * MS, SWEEP_PAGES, 33, va, slot_pages)
     slot = lend.slots[1]
-    # before the sweep the guest read one page per MiB of the slot (`check 256k 1 1`, not recorded)
-    tg = t + 180 * MS
-    for k in range(SWEEP_PAGES // 256):
-        tg, _ = lend.fault(tg, gfn=FIRST_GFN + 256 * k, vcpu=k % VCPUS, bpcpu=4 + k % VCPUS, frame=frames.new())
+    t = probe.exch(t + 200 * US, "pattern m 1", [f"PATTERN name=m gen=1 pages={SWEEP_PAGES} result=ok"], took=1_900 * US)
+    # R6-B6, R6-R55 (qa round 6): before the sweep the guest reads every page of the slot (sweep/guest, collect's
+    # `lend-guest check 0 <sweep_touch_pages> 1`), so the sweep's 1024 chunks each clear and put 256 frames. Xen's
+    # trace keeps one fault per chunk, and the slot's other pages are lent (privcmd's resident bitmap and Xen's leaves)
+    # without fault records: no check reads them, and the fixture stays small. R6-R70 (qa round 6): the touch runs with
+    # privcmd's per-fault tracepoints off, so the Linux trace has none of its faults
+    g0 = t + 3 * MS
+    tg = g0 + 177 * MS
+    switches = ["privcmd_lend_fault", "privcmd_lend_invalidate_end", "privcmd_lend_invalidate_start", "privcmd_lend_reply",
+                "privcmd_lend_resolve", "privcmd_lend_revoke", "privcmd_lend_window"]
+
+    def events(off: bool) -> str:
+        return "".join(f"/sys/kernel/tracing/events/xen_privcmd/{e}/enable:"
+                       f"{0 if off and e in ('privcmd_lend_fault', 'privcmd_lend_resolve', 'privcmd_lend_reply') else 1}\n"
+                       for e in switches)
+    cd.cmd("sweep/touch-events-off", ["grep", "-H", ".", *(f"/sys/kernel/tracing/events/xen_privcmd/{e}/enable"
+                                                            for e in switches)], "dom0", 0, events(True), "",
+           g0 - 2 * MS, g0 - 1 * MS)
+    linux, lend.lt = lend.lt, None
+    # R6-R79 (qa round 6): a touch of fewer pages than the slot, as the live S07-final's context ran it (64), faults in
+    # and lends only those pages, one fault each, so the sweep's one callback revokes them as one span
+    step = 256 if touch == SWEEP_PAGES else 1
+    for k in range(touch // step):
+        tg, _ = lend.fault(tg, gfn=FIRST_GFN + step * k, vcpu=k % VCPUS, bpcpu=4 + k % VCPUS, frame=frames.new())
         tg += rng.randint(60, 140) * US
+    lend.lt = linux
+    for i in range(touch):
+        slot.resident.setdefault(i, False)
+        lend.leaves.setdefault(slot.gfn + i, frames.new())
+    sim.guest(cd, "sweep/guest", "gpu-a", ["check", "0", str(touch), "1"], g0, tg + 35 * MS,
+              f"CHECK first=0 pages={touch} gen=1 bad=0 first_bad=-1\n")
+    cd.cmd("sweep/touch-events-on", ["grep", "-H", ".", *(f"/sys/kernel/tracing/events/xen_privcmd/{e}/enable"
+                                                           for e in switches)], "dom0", 0, events(False), "",
+           tg + 36 * MS, tg + 37 * MS)
     t0 = probe.send(tg + 40 * MS, "sweep m")
     t = lend.callback(t0 + 38 * US, task, PROBE_CPU, PROBE_PCPU, slot, start=va, end=va + SWEEP_PAGES * PAGE,
                       event=tf.MMU_NOTIFY_CLEAR)
@@ -208,7 +257,7 @@ def _sweep(cd: CaseDir) -> xt.XenTrace:
     cd.file("sweep/xen-trace.bin", x.encode(), compress=True)
     cd.file("sweep/linux-trace.txt", lt.render(), compress=True)
     cd.file("sweep/linux-trace-clock.txt", tf.trace_clock_text("global"))
-    return x
+    return {"x": x, "lt": lt}
 
 
 def generate(fixtures: Path) -> None:
@@ -223,9 +272,9 @@ def generate(fixtures: Path) -> None:
     # `xl domid gpu-a`, which collect runs for the window before the TSC records and the parts (D2, qa round 5)
     cd.cmd("window-xid", ["xl", "domid", "gpu-a"], "dom0", 0, "7\n", "", tsc0 - 1_000 * MS, tsc0 - 999 * MS)
     ref = _rounds_part(cd, "refault", **REFAULT)
-    nos = _rounds_part(cd, "no-service", seed=0x7071, mono0=3_580_900_000_000, owner_pid=2971, helper_pid=2988,
-                 va=0x7F0D92300000, lease=45, window=28, gen=32, noise=False, upgrade=False)
-    sweep_x = _sweep(cd)
+    nos = _rounds_part(cd, "no-service", **NO_SERVICE)
+    sweep = _sweep(cd)
+    sweep_x = sweep["x"]
     x: xt.XenTrace = ref["x"]
     lt: tf.TraceText = ref["lt"]
     xen_path = "private/refault/xen-trace.bin.gz"
@@ -316,15 +365,16 @@ def generate(fixtures: Path) -> None:
         ("no-linux-revoke-done", "refault: the privcmd_lend_revoke of epoch 512 is removed",
          ["linux-link"], linux_with([e for e in lt.entries if e is not revoke_line(512)])),
         ("window-mismatch",
-         f"refault: epoch 77's privcmd_lend_revoke names first_gfn={moved_gfn} instead of {first_gfn_77}",
-         ["linux-link"],
+         f"refault: epoch 77's privcmd_lend_revoke names first_gfn={moved_gfn} instead of {first_gfn_77}, so the Xen trace "
+         "has no chunk of that epoch and range: a capture gap (R6-R53)", ["trace-covers-operation"],
          linux_with([dataclasses.replace(e, text=e.text.replace(f"first_gfn={first_gfn_77} ", f"first_gfn={moved_gfn} "))
                      if e is revoke_line(77) else e for e in lt.entries])),
-        ("missing-epoch", "refault: every record of epoch 500 is removed from xen-trace.bin",
-         ["epochs-complete"], xen_with([r for r in x.recs if r.tags.get("epoch") != 500])),
+        ("missing-epoch", "refault: every record of epoch 500 is removed from xen-trace.bin, while the Linux trace shows "
+         "its revoke: a capture gap (R6-R53)", ["trace-covers-operation"], xen_with([r for r in x.recs if r.tags.get("epoch") != 500])),
         ("deadline", "refault: the callback that revoked epoch 17 lasts 251 ms (later Linux events shift with it)",
          ["callback-deadline"], deadline),
-        ("empty-trace", "refault: xen-trace.bin holds no record", ["trace-nonempty"],
+        ("empty-trace", "refault: xen-trace.bin holds no record while the part's Linux trace shows its operations: a "
+         "capture gap (R6-R53)", ["trace-covers-operation"],
          lambda d: (d / xen_path).write_bytes(sim.gz(b""))),
         # F1 (qa round 4): the review's two records, and one per rule epoch_problems gained
         ("no-leaf-clear", "refault: round epoch 101 records FLUSH_DONE and REF_PUT of its frames but no LEAF_CLEAR: "
@@ -379,31 +429,125 @@ def generate(fixtures: Path) -> None:
     starts = sorted((e for e in lt.entries if e.tags.get("step") == "start"), key=lambda e: e.ns)
     ends = {e.tags["cb"]: e for e in lt.entries if e.tags.get("step") == "end"}
 
-    def variant(name: str, rel: str, data: bytes) -> None:
-        """positive/S07/<name>: basic with one raw file replaced."""
+    def variant(name: str, files: dict[str, bytes]) -> None:
+        """positive/S07/<name>: basic with raw files replaced."""
         dst = fixtures / "positive" / CASE / name
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(root, dst)
-        (dst / "private" / rel).write_bytes(data)
-        if rel.endswith("linux-trace.txt.gz"):     # T2: a snapshot's ring-buffer statistics come with it
-            (dst / "private" / rel.replace("linux-trace.txt.gz", "linux-trace-stats.txt")).write_text(
-                tf.stats_text(gzip.decompress(data).decode()))
+        for rel, data in files.items():
+            (dst / "private" / rel).write_bytes(data)
+            if rel.endswith("linux-trace.txt.gz"):     # T2: a snapshot's ring-buffer statistics come with it
+                (dst / "private" / rel.replace("linux-trace.txt.gz", "linux-trace-stats.txt")).write_text(
+                    tf.stats_text(gzip.decompress(data).decode()))
 
     # the event channel's hardirq claims the next fault on the kworker's CPU while it is in lend_install()
     preempted = [dataclasses.replace(e, ns=upgrade_rv.ns + 900, comm=upgrade_rv.comm, pid=upgrade_rv.pid,
                                      cpu=upgrade_rv.cpu, flags=sim.IRQ_FLAGS) if e is next_claim else e
                  for e in lt.entries]
     assert upgrade_rv.ns + 900 < upgrade_res.ns
-    variant("upgrade-preempted", "refault/linux-trace.txt.gz", sim.gz(lt.render(preempted)))
+    variant("upgrade-preempted", {"refault/linux-trace.txt.gz": sim.gz(lt.render(preempted))})
     sweep_alt = [dataclasses.replace(r, cpu=SWEEP_ALT_PCPU) if r.tags.get("epoch", 0) % 2 else r for r in sweep_x.recs]
-    variant("sweep-two-pcpus", "sweep/xen-trace.bin.gz", sim.gz(sweep_x.encode(sweep_alt)))
+    variant("sweep-two-pcpus", {"sweep/xen-trace.bin.gz": sim.gz(sweep_x.encode(sweep_alt))})
     odd = sorted({r.tags["epoch"] for r in sweep_alt if r.tags.get("step") == "refput" and r.tags["epoch"] % 2})
     late = odd[len(odd) // 2]
     make_negative(fixtures, CASE, "sweep-two-pcpus", "sweep-epoch-out-of-order",
                   f"sweep: epoch {late}'s REF_PUT is recorded before its FLUSH_DONE, on pCPU {SWEEP_ALT_PCPU}",
                   ["xen-epoch-order"], lambda d: (d / "private/sweep/xen-trace.bin.gz").write_bytes(
                       sim.gz(sweep_x.encode(swapped(late, "flush", "refput", sweep_alt)))))
+    # R6-R55 (qa round 6): the sweep revokes a fully lent slot
+    refputs = [r for r in sweep_x.recs if r.tags.get("step") == "refput"]
+    e1, e2 = refputs[0].tags["epoch"], refputs[1].tags["epoch"]
+
+    def sparse_touch(d: Path) -> None:
+        path = d / "private/sweep/guest.cmd.json"
+        rec = json.loads(path.read_text())
+        rec["argv"] = [a if a != str(SWEEP_PAGES) else "64" for a in rec["argv"]]
+        path.write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
+        out = d / "private/sweep/guest.stdout"
+        out.write_text(out.read_text().replace(f"pages={SWEEP_PAGES} ", "pages=64 "))
+
+    def chunk_not_cleared() -> list:
+        """epoch e1's chunk clears nothing, and epoch e2's REF_PUT puts e1's frames too"""
+        out = []
+        for r in sweep_x.recs:
+            if r.tags.get("epoch") == e1 and r.tags.get("step") in ("leaf", "flush", "refput"):
+                continue
+            out.append(dataclasses.replace(r, words=[*r.words[:-1], r.words[-1] * 2]) if r is refputs[1] else r)
+        return out
+
+    # R6-R71 (qa round 6): the sweep's cleared chunks tile the slot, each cleared to its end and every frame put once
+    begin_of = {r.tags["epoch"]: r for r in sweep_x.recs if r.tags.get("step") == "begin"}
+    leaf_of = {r.tags["epoch"]: r for r in sweep_x.recs if r.tags.get("step") == "leaf"}
+    chunk_epochs = sorted(leaf_of)
+
+    def one_leaf(r):
+        """a LEAF_CLEAR naming its chunk's first GFN as the last it cleared"""
+        lo = begin_of[r.tags["epoch"]].tags.get("first_gfn")
+        first = begin_of[r.tags["epoch"]].words[3] | (begin_of[r.tags["epoch"]].words[4] << 32) if lo is None else lo
+        return dataclasses.replace(r, words=[*r.words[:3], first & 0xFFFFFFFF, first >> 32])
+
+    def duplicated(epoch: int, as_epoch: int) -> list:
+        """the sweep's records, then epoch's once more as epoch as_epoch, after the last record in time"""
+        own = [r for r in sweep_x.recs if r.tags.get("epoch") == epoch]
+        lo, hi, after = as_epoch & 0xFFFFFFFF, as_epoch >> 32, max(r.ns for r in sweep_x.recs) + 1_000
+        return [*sweep_x.recs, *(dataclasses.replace(x, ns=after + x.ns - own[0].ns, words=[x.words[0], lo, hi, *x.words[3:]],
+                                                     tags={**x.tags, "epoch": as_epoch}) for x in own)]
+
+    last_epoch = max(r.tags.get("epoch", 0) for r in sweep_x.recs)
+    make_negative(fixtures, CASE, "basic", "sweep-one-leaf-per-chunk",
+                  "sweep: every chunk's LEAF_CLEAR names the chunk's first GFN as the last it cleared, while its REF_PUT "
+                  "still puts 256 frames: no chunk was cleared to its end", ["sweep-bound"],
+                  lambda d: (d / "private/sweep/xen-trace.bin.gz").write_bytes(sim.gz(sweep_x.encode(
+                      [one_leaf(r) if r.tags.get("step") == "leaf" else r for r in sweep_x.recs]))))
+    make_negative(fixtures, CASE, "basic", "sweep-chunks-overlap",
+                  f"sweep: epoch {chunk_epochs[3]}'s chunk is revoked, cleared and put a second time, as epoch "
+                  f"{last_epoch + 1}: two cleared chunks overlap", ["sweep-bound"],
+                  lambda d: (d / "private/sweep/xen-trace.bin.gz").write_bytes(sim.gz(sweep_x.encode(
+                      duplicated(chunk_epochs[3], last_epoch + 1)))))
+    # R6-R53 (qa round 6): a revoke that the Linux trace shows and Xen's lacks is a capture gap, which no product check
+    # judges, so the chunk is missing from both traces, as a sweep whose callback revoked less than the slot shows it
+    make_negative(fixtures, CASE, "basic", "sweep-chunk-gap",
+                  f"sweep: epoch {chunk_epochs[5]}, one chunk of 256 pages, is missing from Xen's trace and its "
+                  "privcmd_lend_revoke from the Linux trace: the cleared chunks leave a gap in the slot", ["sweep-bound"],
+                  lambda d: ((d / "private/sweep/xen-trace.bin.gz").write_bytes(sim.gz(sweep_x.encode(
+                      [r for r in sweep_x.recs if r.tags.get("epoch") != chunk_epochs[5]]))),
+                             (d / "private/sweep/linux-trace.txt.gz").write_bytes(sim.gz(sweep["lt"].render(
+                                 [e for e in sweep["lt"].entries if e.tags.get("epoch") != chunk_epochs[5]])))),
+                  files=["private/sweep/xen-trace.bin.gz", "private/sweep/linux-trace.txt.gz",
+                         "private/sweep/linux-trace-stats.txt"])
+    make_negative(fixtures, CASE, "basic", "sweep-put-outside-a-cleared-chunk",
+                  f"sweep: epoch {last_epoch + 1} revokes epoch {chunk_epochs[7]}'s chunk again and puts 256 frames without "
+                  "clearing a leaf or flushing: frames put twice", ["sweep-bound"],
+                  lambda d: (d / "private/sweep/xen-trace.bin.gz").write_bytes(sim.gz(sweep_x.encode(
+                      [r for r in duplicated(chunk_epochs[7], last_epoch + 1)
+                       if not (r.tags.get("epoch") == last_epoch + 1 and r.tags.get("step") in ("leaf", "flush"))]))))
+    make_negative(fixtures, CASE, "basic", "sweep-sparse-touch",
+                  "sweep/guest: `lend-guest check 0 64 1`, as collect's old default ran it on the target: the guest read 64 "
+                  f"of the slot's {SWEEP_PAGES} pages before the sweep", ["sweep-bound"], sparse_touch,
+                  ["private/sweep/guest.cmd.json", "private/sweep/guest.stdout"])
+    # the sweep part's files that a regenerated sweep (_sweep) changes
+    sweep_part = [f"private/sweep/{name}" for name in (
+        "guest.cmd.json", "guest.stdout", "linux-trace-stats.txt", "linux-trace.txt.gz", "probe.cmd.json",
+        "probe.session.tsv", "probe.stdout", "touch-events-on.cmd.json", "xen-trace.bin.gz")]
+    # R6-R79 (qa round 6): the live S07-final's context touched 64 pages, so the guest checked and lent only those and
+    # the sweep's one revoke cleared and put 64 frames. sweep-bound fails it on touched and on R6-R71's tiling gap, each
+    # alone; sparse-touch, over the fully lent slot, is the negative that touched alone fails
+    make_negative(fixtures, CASE, "basic", "sweep-touch-fewer-pages",
+                  "sweep/guest: `lend-guest check 0 64 1`, as the live S07-final's context ran it: the guest "
+                  f"checked and lent 64 of the slot's {SWEEP_PAGES} pages, so the sweep revoked, cleared and put only "
+                  "those 64", ["sweep-bound"], lambda d: _sweep(CaseDir(d, CASE, FLAGS, ARGV), touch=64),
+                  files=sweep_part)
+    make_negative(fixtures, CASE, "basic", "sweep-partial-put",
+                  f"sweep: epoch {e1}'s REF_PUT puts 255 frames, one fewer than its chunk of the fully lent slot holds",
+                  ["sweep-bound"], lambda d: (d / "private/sweep/xen-trace.bin.gz").write_bytes(sim.gz(sweep_x.encode(
+                      [dataclasses.replace(r, words=[*r.words[:-1], r.words[-1] - 1]) if r is refputs[0] else r
+                       for r in sweep_x.recs]))))
+    make_negative(fixtures, CASE, "basic", "sweep-chunk-not-cleared",
+                  f"sweep: epoch {e1}'s chunk clears nothing (no LEAF_CLEAR, FLUSH_DONE or REF_PUT) and epoch {e2}'s REF_PUT "
+                  "puts 512 frames, so the puts add up to the slot's pages while the chunks that cleared do not cover it",
+                  ["sweep-bound"], lambda d: (d / "private/sweep/xen-trace.bin.gz").write_bytes(
+                      sim.gz(sweep_x.encode(chunk_not_cleared()))))
     # round 2's continued-epoch: epoch 300's REF_PUT and END on another pCPU after a dm_op entry there
     epoch = [r for r in x.recs if r.tags.get("epoch") == CONTINUED_EPOCH]
     flush = next(r for r in epoch if r.tags.get("step") == "flush")
@@ -536,3 +680,247 @@ def generate(fixtures: Path) -> None:
     make_negative(fixtures, CASE, "basic", "linux-overrun", "refault: CPU 2's tracefs ring buffer overwrote 3191 events "
                   "(overrun), so rounds and their revokes are missing from the trace, as in diag5's 813 of 1000",
                   ["round-revokes", "guest-before-rounds"], overrun)
+
+    # R6-B5 (qa round 6): callbacks paired by window and slot generation, within their GFN range; one slot per part;
+    # the rounds' own result; the callback deadline on a cross-CPU trace clock
+    def field_changed(entries: list, field: str, change):
+        """refault's Linux trace with field changed in these entries"""
+        ids = {id(e) for e in entries}
+
+        def edit(e):
+            return dataclasses.replace(e, text=re.sub(rf"\b{field}=(\S+)", lambda m: f"{field}={change(m[1])}", e.text,
+                                                      count=1))
+        return linux_with([edit(e) if id(e) in ids else e for e in lt.entries])
+
+    def next_gen(value: str) -> str:
+        return str(int(value) + 1)
+
+    make_negative(fixtures, CASE, "basic", "callback-end-other-generation",
+                  "refault: the invalidate_end that follows round 600's invalidate_start on its pid is of the next slot "
+                  "generation (another slot's), so the round's own callback never ends",
+                  ["callbacks-complete", "linux-link", "round-revokes"],
+                  field_changed([ends[starts[600].tags["cb"]]], "gen", next_gen))
+    def two_frame_round() -> tuple[int, int]:
+        """the first round from 600 on whose revoke covers two frames or more, and that revoke's first GFN"""
+        for k in range(600, ROUNDS):
+            rv = next((e for e in lt.entries if e.text.startswith("privcmd_lend_revoke:")
+                       and e.tags.get("cb") == starts[k].tags["cb"]), None)
+            if rv is not None and int(re.search(r"\bnr=(\d+)", rv.text)[1]) >= 2:
+                return k, int(re.search(r"\bfirst_gfn=(0x[0-9a-f]+)", rv.text)[1], 16)
+        raise SystemExit("S07: no round from 600 on revokes two frames")
+
+    shifted, revoked_from = two_frame_round()
+    make_negative(fixtures, CASE, "basic", "callback-range-shifted",
+                  f"refault: round {shifted}'s invalidate_start names a range starting one page above its revoke's first "
+                  "GFN, so the revoke runs partly outside the callback's range, and the callback partly outside the slot",
+                  ["linux-link", "round-revokes"],
+                  field_changed([starts[shifted]], "first_gfn", lambda value: f"{revoked_from + 1:#x}"))
+    make_negative(fixtures, CASE, "basic", "round-other-slot-generation",
+                  "refault: round 700's callback, invalidate_start to invalidate_end, is of the next slot generation, "
+                  "another slot's", ["round-revokes"],
+                  field_changed([starts[700], ends[starts[700].tags["cb"]]], "gen", next_gen))
+
+    def rounds_failed(d: Path):
+        path = d / "private/refault/probe.session.tsv"
+        text, n = re.subn(rf"\tROUNDS name=m done={ROUNDS} (max_ns=\d+) result=ok$",
+                          r"\tROUNDS name=m done=813 \1 result=error errno=EINTR", path.read_text(), flags=re.M)
+        assert n == 1, n
+        path.write_text(text)
+
+    make_negative(fixtures, CASE, "basic", "rounds-failed",
+                  "refault/probe: ROUNDS done=813 result=error: the probe's rounds failed after 813 of 1000, while the "
+                  "trace still holds 1000 callbacks of the slot", ["round-revokes"], rounds_failed)
+    make_negative(fixtures, CASE, "basic", "deadline-local-clock",
+                  "refault/linux-trace-clock.txt: refault's trace ran on the per-CPU local clock, so a callback that ends "
+                  "on another CPU has no comparable duration", ["callback-deadline", "linux-trace-clock"],
+                  lambda d: (d / "private/refault/linux-trace-clock.txt").write_text(tf.trace_clock_text("local")))
+
+    # R6-B6 (qa round 6): the whole 1 GiB sweep: its one slot, every callback ended, their total duration, and the
+    # guest's check before it
+    sweep_lt, sweep_linux = sweep["lt"], "private/sweep/linux-trace.txt.gz"
+    sweep_start = next(e for e in sweep_lt.entries if e.tags.get("step") == "start")
+    window, gen = (int(re.search(rf"\b{name}=(\d+)", sweep_start.text)[1]) for name in ("window", "gen"))
+    half = SWEEP_PAGES // 2
+
+    def sweep_with(entries: list):
+        return lambda d: (d / sweep_linux).write_bytes(sim.gz(sweep_lt.render(entries)))
+
+    def upper_half(after_ns: int, ended: bool) -> list:
+        """a non-blockable callback of the slot's upper half, after_ns after the sweep's, finding nothing lent there"""
+        start = dataclasses.replace(sweep_start, ns=sweep_start.ns + after_ns, tags={}, text=tf.invalidate_start(
+            window, gen, FIRST_GFN + half, half, False, 7, tf.MMU_NOTIFY_CLEAR))
+        return [start, dataclasses.replace(start, ns=start.ns + 3_000, text=tf.invalidate_end(window, gen, True))][:1 + ended]
+
+    make_negative(fixtures, CASE, "basic", "sweep-split-over-limit",
+                  "sweep/linux-trace.txt: a second, non-blockable callback of the slot's upper half follows 6 s after "
+                  "the sweep's own: each callback short, the whole sweep over 5 s", ["sweep-bound"],
+                  sweep_with(sweep_lt.entries + upper_half(6_000_000_000, True)))
+    make_negative(fixtures, CASE, "basic", "sweep-callback-unclosed",
+                  "sweep/linux-trace.txt: a non-blockable callback of the slot's upper half never ends, so the sweep has "
+                  "no duration", ["linux-link", "sweep-bound"],
+                  sweep_with(sweep_lt.entries + upper_half(1_000_000_000, False)))
+
+    # s07-r6-sweep-slot (survivors at 9b9b87e1): a sweep whose slot lends 1 page of the 1 GiB memfd, consistent in every
+    # other way: the guest checks that page, the callback over the whole mapping revokes it, and SWEEP still counts the
+    # 262144 pages it swept, so only R6-B6's rule that the slot lends the 1 GiB rejects it
+    make_negative(fixtures, CASE, "basic", "sweep-slot-one-page",
+                  "sweep: the slot lends 1 page of the 1 GiB memfd (SLOT op=add nr=1); the guest checked that page and "
+                  "the sweep's callback revoked it, while SWEEP still counts 262144 pages", ["sweep-bound"],
+                  lambda d: _sweep(CaseDir(d, CASE, FLAGS, ARGV), touch=1, slot_pages=1), files=sweep_part)
+
+    def helper_failed(d: Path):
+        path = d / "private/no-service/probe.session.tsv"
+        text, n = re.subn(r"(\tHELPER name=m owner_stopped=1 done=\d+ max_ns=\d+) result=ok$", r"\1 result=error errno=EIO",
+                          path.read_text(), flags=re.M)
+        assert n == 1, n
+        path.write_text(text)
+
+    make_negative(fixtures, CASE, "basic", "helper-failed",
+                  "no-service/probe: the helper's rounds ended with result=error errno=EIO, though it counted every round",
+                  ["no-service-owner-stopped"], helper_failed)
+    make_negative(fixtures, CASE, "basic", "sweep-guest-bad-pages",
+                  "sweep/guest: the guest's check before the sweep read 3 of its 64 pages wrong", ["sweep-bound"],
+                  lambda d: (d / "private/sweep/guest.stdout").write_text(
+                      f"CHECK first=0 pages={SWEEP_TOUCH} gen=1 bad=3 first_bad=17\n"))
+
+    # R6-R10 (qa round 6): sweep-bound counts toward the slot's cover only callbacks that returned true and needs that
+    # cover to reach the slot's end; neither sweep-bound nor callback-deadline takes a callback whose end the trace
+    # stamps before its start
+    sweep_xen, sweep_stats = "private/sweep/xen-trace.bin.gz", "private/sweep/linux-trace-stats.txt"
+    sweep_end = next(e for e in sweep_lt.entries if e.tags.get("step") == "end" and e.tags.get("cb") == sweep_start.tags["cb"])
+
+    def sweep_cut(pages: int, rest_failed: bool, xen_whole: bool = False):
+        """the sweep's callback covers only the slot's first `pages` pages and revokes only what was lent there: its
+        other privcmd_lend_revoke lines and their Xen epochs are gone; with rest_failed a non-blockable callback of the
+        rest of the slot follows it and bails out (ret=false) without a revoke. R6-R55 (qa round 6): with xen_whole,
+        Xen's trace keeps every chunk of the slot revoked, cleared and put, so only the callbacks show the gap"""
+        def revoked_gfn(e) -> int:
+            return int(re.search(r"\bfirst_gfn=(0x[0-9a-f]+)", e.text)[1], 16)
+        gone = {e.tags["epoch"] for e in sweep_lt.entries
+                if e.text.startswith("privcmd_lend_revoke:") and revoked_gfn(e) >= FIRST_GFN + pages}
+        entries = [dataclasses.replace(e, text=re.sub(r"\bnr=\d+", f"nr={pages}", e.text, count=1)) if e is sweep_start
+                   else e for e in sweep_lt.entries if e.tags.get("epoch") not in gone]
+        if rest_failed:
+            start = dataclasses.replace(sweep_end, ns=sweep_end.ns + 5_000, tags={}, text=tf.invalidate_start(
+                window, gen, FIRST_GFN + pages, SWEEP_PAGES - pages, False, 7, tf.MMU_NOTIFY_CLEAR))
+            entries += [start, dataclasses.replace(start, ns=start.ns + 3_000, text=tf.invalidate_end(window, gen, False))]
+        recs = list(sweep_x.recs) if xen_whole else [r for r in sweep_x.recs if r.tags.get("epoch") not in gone]
+        assert gone and (xen_whole or len(recs) < len(sweep_x.recs))
+
+        def mutate(d: Path):
+            (d / sweep_linux).write_bytes(sim.gz(sweep_lt.render(entries)))
+            if not xen_whole:
+                (d / sweep_xen).write_bytes(sim.gz(sweep_x.encode(recs)))
+        return mutate
+
+    def stamped_before_start(lt_: tf.TraceText, start, end, path: str):
+        """the trace with a callback's end line stamped 2 us before its start line, left in its place in the file"""
+        def mutate(d: Path):
+            text, line = lt_.render(), end.render()
+            assert text.count(line) == 1, line
+            (d / path).write_bytes(sim.gz(text.replace(line, dataclasses.replace(end, ns=start.ns - 2_000).render())))
+        return mutate
+
+    make_negative(fixtures, CASE, "basic", "sweep-upper-callback-failed",
+                  "sweep: the sweep's callback covers only the slot's first 64 pages and revokes the one frame lent there; "
+                  "a non-blockable callback of the other 262080 pages bails out (ret=false) and revokes nothing, so the "
+                  "frames lent there stay lent", ["sweep-bound"], sweep_cut(64, True),
+                  files=[sweep_linux, sweep_xen, sweep_stats])
+    make_negative(fixtures, CASE, "basic", "sweep-callback-short",
+                  "sweep: the sweep's one callback, which returned true, stops 256 pages (1 MiB) short of the slot's end, "
+                  "and nothing revokes the frame lent in that last MiB", ["sweep-bound"],
+                  sweep_cut(SWEEP_PAGES - 256, False), files=[sweep_linux, sweep_xen, sweep_stats])
+    # R6-R55 (qa round 6): with the slot fully lent, a gap in the callbacks also leaves frames unput, which sweep-bound's
+    # counts catch on their own; these two keep Xen's trace whole, so only R6-R10's cover rule can reject them
+    make_negative(fixtures, CASE, "basic", "sweep-cover-upper-failed",
+                  "sweep: as S07-sweep-upper-callback-failed, the callbacks that returned true cover only the slot's first "
+                  "64 pages, while Xen's trace still records every chunk of the slot revoked, cleared and put",
+                  ["sweep-bound"], sweep_cut(64, True, xen_whole=True), files=[sweep_linux, sweep_stats])
+    make_negative(fixtures, CASE, "basic", "sweep-cover-short",
+                  "sweep: as S07-sweep-callback-short, the one callback stops 256 pages short of the slot's end, while Xen's "
+                  "trace still records every chunk of the slot revoked, cleared and put", ["sweep-bound"],
+                  sweep_cut(SWEEP_PAGES - 256, False, xen_whole=True), files=[sweep_linux, sweep_stats])
+    round_start = [e for e in lt.entries if e.tags.get("step") == "start" and " blockable=1 " in e.text][10]
+    round_end = next(e for e in lt.entries if e.tags.get("step") == "end" and e.tags.get("cb") == round_start.tags["cb"])
+    make_negative(fixtures, CASE, "basic", "refault-callback-ends-before-start",
+                  "refault/linux-trace.txt: the end line of the 11th blockable round callback is stamped 2 us before its "
+                  "start line, in its place in the file: a callback that ends before it starts", ["callback-deadline"],
+                  stamped_before_start(lt, round_start, round_end, linux_path))
+    make_negative(fixtures, CASE, "basic", "sweep-callback-ends-before-start",
+                  "sweep/linux-trace.txt: the end line of the sweep's callback is stamped 2 us before its start line, in "
+                  "its place in the file: a sweep that ends before it starts", ["sweep-bound"],
+                  stamped_before_start(sweep_lt, sweep_start, sweep_end, sweep_linux))
+
+    # R6-R29 (qa round 6): sweep-bound rejects a negative probe-reported SWEEP time, as it does negative callback times
+    def sweep_elapsed(value: int):
+        def mutate(d: Path):
+            path = d / "private/sweep/probe.session.tsv"
+            text, n = re.subn(rf"(\tSWEEP name=m pages={SWEEP_PAGES} elapsed_ns=)\d+( result=ok)$", rf"\g<1>{value}\2",
+                              path.read_text(), flags=re.M)
+            assert n == 1, n
+            path.write_text(text)
+        return mutate
+
+    make_negative(fixtures, CASE, "basic", "sweep-elapsed-negative",
+                  "sweep/probe: SWEEP reports elapsed_ns=-1, a sweep that ended before it began", ["sweep-bound"],
+                  sweep_elapsed(-1))
+
+    # R6-R54 (qa round 6): a round is a callback over the part's whole hot range. After each punch's own callback,
+    # shmem's per-folio truncation invalidates single pages from the probe itself, as in the live S07 record: those
+    # callbacks find nothing lent and are not rounds
+    with tempfile.TemporaryDirectory(prefix="lend-qa-s07-") as tmp:
+        fcd = CaseDir(Path(tmp), CASE, FLAGS, ARGV)
+        folio = {"refault": _rounds_part(fcd, "refault", **REFAULT, folio_unmaps=FOLIO_UNMAPS),
+                 "no-service": _rounds_part(fcd, "no-service", **NO_SERVICE, folio_unmaps=FOLIO_UNMAPS)}
+        for part in folio:
+            diff = changed_files_except_negative_json(root / "private" / part, Path(tmp) / "private" / part)
+            if diff != ["linux-trace-stats.txt", "linux-trace.txt.gz"]:
+                raise SystemExit(f"the {part} part with per-folio unmaps differs from basic's in {diff}")
+        variant("folio-unmaps", {f"{part}/linux-trace.txt.gz": (Path(tmp) / "private" / part / "linux-trace.txt.gz")
+                                 .read_bytes() for part in folio})
+    with tempfile.TemporaryDirectory(prefix="lend-qa-s07-") as tmp:
+        _rounds_part(CaseDir(Path(tmp), CASE, FLAGS, ARGV), "refault", **REFAULT, folio_unmaps=FOLIO_UNMAPS,
+                     short_round=SHORT_ROUND)
+        short_traces = {p: (Path(tmp) / p).read_bytes() for p in (xen_path, linux_path, stats_path)}
+    f_lt = folio["refault"]["lt"]
+    f_starts = sorted((e for e in f_lt.entries if e.tags.get("step") == "start"), key=lambda e: e.ns)
+    f_ends = {e.tags["cb"]: e for e in f_lt.entries if e.tags.get("step") == "end"}
+    f_rounds = [e for e in f_starts if f" nr={HOT} " in e.text]
+    f_folios = [e for e in f_starts if " nr=1 " in e.text]
+    if (len(f_rounds), len(f_folios)) != (ROUNDS, ROUNDS * FOLIO_UNMAPS):
+        raise SystemExit(f"S07 folio-unmaps: {len(f_rounds)} rounds and {len(f_folios)} one-page callbacks")
+    folio_start = f_folios[FOLIO_UNMAPS * 300]        # the first per-folio callback after round 300's punch
+    folio_end = f_ends[folio_start.tags["cb"]]
+    fwin, fgen = (int(re.search(rf"\b{name}=(\d+)", folio_start.text)[1]) for name in ("window", "gen"))
+    fgfn = int(re.search(r"\bfirst_gfn=(0x[0-9a-f]+)", folio_start.text)[1], 16)
+    failed_revoke = dataclasses.replace(folio_end, ns=folio_end.ns - 1_000, tags={"cb": folio_start.tags["cb"]},
+                                        text=tf.revoke(fwin, fgfn, 1, 0, -16))
+    late = folio_start.ns + 251_000_400 - folio_end.ns
+
+    def f_linux_with(entries: list):
+        return lambda d: (d / linux_path).write_bytes(sim.gz(f_lt.render(entries)))
+
+    folio_negatives = [
+        ("folio-round-without-revoke", "refault: round 600's callback over the whole hot range has no "
+         "privcmd_lend_revoke (its Xen epoch stays), among the per-folio callbacks that revoke nothing",
+         ["round-revokes"], f_linux_with([e for e in f_lt.entries if not (
+             e.text.startswith("privcmd_lend_revoke:") and e.tags.get("cb") == f_rounds[600].tags["cb"])])),
+        ("folio-callback-ret-false", "refault: the first per-folio callback after round 300's punch ends with "
+         "ret=false", ["callbacks-complete"],
+         f_linux_with([dataclasses.replace(e, text=tf.invalidate_end(fwin, fgen, False)) if e is folio_end else e
+                       for e in f_lt.entries])),
+        ("folio-callback-revoke-failed", "refault: the first per-folio callback after round 300's punch traces a "
+         "privcmd_lend_revoke of its page that failed (rc=-16)", ["callbacks-complete", "linux-link"],
+         f_linux_with([x_ for e in f_lt.entries for x_ in ((failed_revoke, e) if e is folio_end else (e,))])),
+        ("folio-callback-over-deadline", "refault: the first per-folio callback after round 300's punch lasts 251 ms "
+         "(later Linux events shift with it)", ["callback-deadline"],
+         f_linux_with([dataclasses.replace(e, ns=e.ns + late) if e.ns >= folio_end.ns else e for e in f_lt.entries])),
+    ]
+    for defect, description, must_fail, mutate in folio_negatives:
+        make_negative(fixtures, CASE, "folio-unmaps", defect, description, must_fail, mutate)
+    make_negative(fixtures, CASE, "folio-unmaps", "folio-999-rounds",
+                  f"refault: round {SHORT_ROUND}'s punch stops a page short of the hot range (nothing was lent on that "
+                  f"page, so its revoke is the same), so its callback covers {HOT - 1} pages and the trace has 999 "
+                  f"callbacks over the whole hot range, while the probe reports {ROUNDS} rounds",
+                  ["round-revokes", "callbacks-complete"],
+                  lambda d: [(d / p).write_bytes(data) for p, data in short_traces.items()])

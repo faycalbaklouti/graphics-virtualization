@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 
 from .. import regress
 from ..raw import CaseData, Cmd, Missing, Unbound, Unparseable
@@ -64,10 +65,10 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         the final run alone, and parse() fails a run without its pass marker or its passing exit status"""
         c = rec(stage, item)
         out = c.out + "\n" + c.err
-        problem = regress.unfinished(item, c.rc, out) if finished else None
+        problem = regress.unfinished(item, c.rc, out, c.argv[-1]) if finished else None
         if problem:
             raise Unbound(f"{stage}/{item.name}: {problem}")
-        return regress.parse(item, c.rc, out)
+        return regress.parse(item, c.rc, out, c.argv[-1])
 
     def complete() -> Outcome:
         """Every required item ran to its harness's verdict in both stages, its record bound to the stage"""
@@ -79,6 +80,17 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                 except (Missing, Unparseable, Unbound) as exc:
                     missing.append(f"{stage}/{item.name} ({exc})")
         return not missing, f"{len(required)} required items x 2 stages; not run to a verdict: {missing[:6]}"
+
+    def commands() -> Outcome:
+        """R6-A7: in each stage's context, every required item's command is its harness's (regress.command_problem); a
+        lab chooses only paths, images, resource limits, cargo's packages and features and run-tests' test names.
+        R6-R21: both stages lint the same trees with identical flags (regress.lint_mismatch)"""
+        judged = [item for item in required if item.argv[:2] == ("sh", "-c")]
+        bad = [f"{stage}/{item.name}: {problem}" for stage in STAGES for item in judged
+               for problem in [regress.command_problem(item, config(stage))] if problem]
+        mismatch = regress.lint_mismatch(config("baseline"), config("final"))
+        bad += [f"frontend-lint: {mismatch}"] if mismatch else []
+        return not bad, "; ".join(bad[:4]) if bad else f"{len(judged)} context commands x 2 stages run their harnesses"
 
     def listing(stage: str) -> dict[str, str]:
         """The stage's suite-inputs record (D2, V6): `git -C <the stage's project checkout> ls-tree -r <its project-rev>
@@ -119,18 +131,28 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return not red, "; ".join(red[:5]) if red else f"all {len(required)} required items pass in the final run"
 
     def no_new() -> Outcome:
+        """No required item fails, fails anew (a failure name, or a lint finding, that baseline did not report as often),
+        skips more or does less (regress.Result.counts) in final than in baseline; and pvh-config reports the same
+        historical strict failures in both stages, whose inputs are identical: one that disappears was turned green
+        (R6-A7, PLAN.md section 4)"""
         new = []
         for item in required:
             base, final = result("baseline", item), result("final", item)
             if base.passed and not final.passed:
                 new.append(f"{item.name}: green in baseline, fails in final: {final.failures[:3]}")
-            elif not base.passed:
-                extra = sorted(set(final.failures) - set(base.failures))
-                if extra:
-                    new.append(f"{item.name}: new failures {extra[:3]}")
+            extra = sorted((Counter(final.failures) - Counter(base.failures)).elements())
+            if extra:
+                new.append(f"{item.name}: new failures {extra[:3]}")
+            gone = sorted((set(base.failures) - set(final.failures)) & regress.HISTORICAL_STRICT_FAILURES)
+            if gone:
+                new.append(f"{item.name}: historical strict failures {gone[:3]} not reported in final")
+            fewer = [f"{key} {n} -> {final.counts.get(key, 0)}" for key, n in base.counts.items()
+                     if final.counts.get(key, 0) < n]
+            if fewer:
+                new.append(f"{item.name}: fewer in final: {fewer[:3]}")
             if final.skipped > base.skipped:
                 new.append(f"{item.name}: skips {base.skipped} -> {final.skipped}")
-        return not new, "; ".join(new[:5]) if new else "no new failure or skip"
+        return not new, "; ".join(new[:5]) if new else "no new failure or skip, no count lower than in baseline"
 
     def not_run(item: regress.Item, reason: str) -> dict:
         """PLAN.md A30: an extra control (the Intel attachlab) that did not run is reported, never failed"""
@@ -141,7 +163,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             cmd = data.cmd(f"{stage}/{item.name}")
             if cmd.rc is None:
                 return not_run(item, data.json(f"{stage}/{item.name}.cmd.json").get("error", "did not start"))
-            r = regress.parse(item, cmd.rc, cmd.out + "\n" + cmd.err)
+            r = regress.parse(item, cmd.rc, cmd.out + "\n" + cmd.err, (cmd.argv or [""])[-1])
             return {"passed": r.passed, "failures": r.failures, "skipped": r.skipped}
         except Missing:
             return not_run(item, "no record")
@@ -149,6 +171,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             return {"unparseable": str(exc)}
 
     rep.check("items-complete", complete)
+    rep.check("suite-commands", commands)
     rep.check("identical-bases", bases)
     rep.check("required-green", green)
     rep.check("no-new-failures", no_new)

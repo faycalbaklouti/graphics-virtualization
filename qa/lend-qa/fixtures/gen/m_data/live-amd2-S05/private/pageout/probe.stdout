@@ -1,0 +1,12 @@
+RESTRICT dom=62 result=ok
+OPEN dom=62 first_gfn=0x100000 nr=262144 result=ok fd=4
+MEMFD name=m pages=64 result=ok
+MMAP name=m prot=rw result=ok
+SLOT op=add slot=1 gfn=0x100000 nr=64 prot=rw result=ok
+PATTERN name=m gen=1 pages=64 result=ok
+READBACK name=m gen=2 pages=64 bad=0 first_bad=-1
+RESIDENCY name=m pages=64 resident=64 map=0xffffffffffffffff
+PAGEOUT name=m result=ok
+RESIDENCY name=m pages=64 resident=12 map=0xfff0000000000000
+RESIDENCY name=m pages=64 resident=64 map=0xffffffffffffffff
+READBACK name=m gen=2 pages=64 bad=0 first_bad=-1

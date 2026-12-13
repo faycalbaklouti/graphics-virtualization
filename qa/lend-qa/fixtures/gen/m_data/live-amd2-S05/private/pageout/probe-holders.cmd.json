@@ -1,0 +1,13 @@
+{
+ "argv": [
+  "sh",
+  "-c",
+  "n=0; for p in /proc/[0-9]*; do ls -l \"$p/fd\" 2>/dev/null | grep -q \"privcmd-lend\" || continue; n=$((n + 1)); echo \"pid=${p#/proc/} unit=$(ps -o unit= -p \"${p#/proc/}\" | tr -d \"[:space:]\")\"; done; echo \"HOLDERS $n\""
+ ],
+ "where": "dom0",
+ "rc": 0,
+ "t0_mono_ns": 6318849361149,
+ "t1_mono_ns": 6319868914039,
+ "t0_real_ns": 1796985258342538700,
+ "t1_real_ns": 1796985259362092061
+}

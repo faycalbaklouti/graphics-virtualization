@@ -17,7 +17,7 @@ Each provisional item lives in exactly one table in lend-qa (`lendqa/xentrace.py
 |---|---|---|
 | `invocation.json` | collect | `{"case": "S07", "argv": [...], "flags": {...}, "run_id": "...", "lend_qa": "<git describe or unknown>"}`. `flags` maps each GOAL flag, without leading dashes and with `-` turned into `_`, to its value; a switch is `true`, an absent switch `false`. |
 | `expect.json` | collect (copied from the context file named by `LEND_QA_CONTEXT`) | expected values supplied by other lanes' handoffs; keys per case below. |
-| `private/context.json` | collect (round 4) | the case's whole section of that context file, as collect read it: verify finds the qubes (S02) and server unit template (S03, S04) of the run there. |
+| `private/context.json` | collect (round 4) | the case's whole section of that context file, as collect read it: verify finds the qubes (S02) and server unit template (S03, S04) of the run there, and S08's peer, `peer_cmd`, borrower and `ram_gfn`. |
 | `private/` | collect | raw observations, unredacted, directory mode 0700. Never published. |
 | `<CASE>.json` and the published files named per case | verify | verdict and salted evidence. |
 
@@ -138,8 +138,8 @@ End of input or `stop` exits 0. `--help` prints usage and exits 0.
 | `mprotect <name> ro\|rw` | `MPROTECT name=<name> prot=.. result=ok` or error |
 | `punch <name> <first_page> <pages>` | `PUNCH name=<name> first=<p> pages=<n> result=ok` or error (`fallocate(PUNCH_HOLE)`) |
 | `truncate <name> <pages>` | `TRUNCATE name=<name> pages=<n> result=ok` or error |
-| `rounds <name> <count> mprotect\|punch [await]` | one `ROUND name=<name> i=<k> gen=<g> elapsed_ns=<n>` per round, then `ROUNDS name=<name> done=<count> max_ns=<n>`. A `punch` round keeps the previous backing alive (quarantine of 4 rounds) and writes generation `k+2` into the new backing. With `await` (punch only; decision 8, round 3), after each round but the last the probe prints `AWAIT name=<name> gen=<g>` and reads one input line, which must be `resident <g>`: collect sends it once the guest printed an `OBS` line of generation `<g>`. Any other line, or the end of input, ends the rounds with `errno=EPROTO`. |
-| `rounds-helper <name> <count> [await]` | as `rounds ... punch [await]` (the helper prints the `AWAIT` lines and reads the replies), but run by a forked helper while the slot owner is stopped with SIGSTOP: `HELPER name=<name> owner_stopped=1 done=<count> max_ns=<n>` |
+| `rounds <name> <count> mprotect\|punch [await]` | one `ROUND name=<name> i=<k> gen=<g> elapsed_ns=<n>` per round, then `ROUNDS name=<name> done=<count> max_ns=<n> result=ok` or error. A `punch` round keeps the previous backing alive (quarantine of 4 rounds) and writes generation `k+2` into the new backing. With `await` (punch only; decision 8, round 3), after each round but the last the probe prints `AWAIT name=<name> gen=<g>` and reads one input line, which must be `resident <g>`: collect sends it once the guest printed an `OBS` line of generation `<g>`. Any other line, or the end of input, ends the rounds with `errno=EPROTO`. |
+| `rounds-helper <name> <count> [await]` | as `rounds ... punch [await]` (the helper prints the `AWAIT` lines and reads the replies), but run by a forked helper while the slot owner is stopped with SIGSTOP: `HELPER name=<name> owner_stopped=1 done=<count> max_ns=<n> result=ok` or error |
 | `sweep <name>` | `SWEEP name=<name> pages=<n> elapsed_ns=<n> result=ok` or error (one invalidation of the whole mapping) |
 | `foreign-map <domid> <gfn>` | `FOREIGN dom=<d> gfn=0x.. rc=<n> frame_err=<n> result=ok` or `... result=error errno=<E>` (one-page `IOCTL_PRIVCMD_MMAPBATCH_V2`: `rc` the ioctl's own result, 0 or -errno; `frame_err` the page's error as privcmd wrote it, 0 or the hypercall's -errno; errno from the page's error, else the ioctl's). When opening `/dev/xen/privcmd` or mapping its page failed, no frame was asked for: `FOREIGN dom=<d> gfn=0x.. setup=open` or `setup=mmap`, then `result=error errno=<E>`, and no `rc` |
 | `bo <name> <bytes> vram\|gtt` | `BO name=<name> bytes=<n> domain=vram\|gtt handle=<h> result=ok` or error (amdgpu GEM create plus CPU mmap; the mapping is then usable by `slot-add`, `pattern`, `readback`) |
@@ -199,10 +199,10 @@ before the command could run, 2 on bad arguments.
 | Command | Output |
 |---|---|
 | `window` | `WINDOW base=0x.. size=0x.. e820=0x..+0x.. xenstore=0x..+0x.. result=ok` (E820 reserved range from `/sys/firmware/memmap`, XenStore `shm_base`/`shm_size` through `/dev/xen/xenbus`; they must agree) or `WINDOW result=error reason="..."` |
-| `check <first_page> <pages> <gen>` | `CHECK first=<p> pages=<n> gen=<g> bad=<count> first_bad=<page or -1>` |
+| `check <first_page> <pages> <gen>` | `CHECK first=<p> pages=<n> gen=<g> bad=<count> first_bad=<page or -1> first_bad_word=<0x and 16 hex digits, or ->` (R6-R61: the first word of page `first_bad` that does not hold `<g>`'s pattern, as read, so all ones from an unbacked GFN; `-` when `bad=0`) |
 | `fill <first_page> <pages> <gen>` | `FILL first=<p> pages=<n> gen=<g> result=ok` |
 | `write <page> <gen>` | `WRITE page=<p> gen=<g> result=ok` (one page; used where Xen must stop the write: then the borrower crashes, no WRITE line appears, and verify takes the page from the record's argv) |
-| `run <first_page> <pages> <threads> <duration_ms>` | `THREAD id=<t> cpu=<c> pinned=1` per thread, `OBS thread=<t> cpu=<c> page=<p> gen=<g> seq=<n>` whenever a thread sees a page's generation change, then `RUN threads=<t> reads=<n> writes=<n> stale=<count>`. Thread t is pinned to CPU t. A page's generation is read from words 0..15, which must all match one generation (else `gen=-1`). Each visit also writes `word[504 + t] = (t << 32) \| seq` and reads it back. `stale` counts reads of a lower generation than the thread already saw for that page, plus write read-back mismatches. |
+| `run <first_page> <pages> <threads> <duration_ms> [sliced]` | `THREAD id=<t> cpu=<c> pinned=1` per thread, `OBS thread=<t> cpu=<c> page=<p> gen=<g> seq=<n>` whenever a thread sees a page's generation change (R6-R66, S10: with `sliced`, which needs `<pages>` to be a multiple of `<threads>`, else `USAGE` and exit 2, thread t sweeps only its own slice, pages `t * pages/threads` to `(t + 1) * pages/threads - 1` from `<first_page>`, and prints an `OBS` line only for its first read, `seq=0`, and for a read of a wrong generation: `gen=-1`, or lower than it saw for that page), then `RUN threads=<t> reads=<n> writes=<n> stale=<count>`. Thread t is pinned to CPU t. A page's generation is read from words 0..15, which must all match one generation (else `gen=-1`). Each visit also writes `word[504 + t] = (t << 32) \| seq` and reads it back. `stale` counts reads of a lower generation than the thread already saw for that page, plus write read-back mismatches. |
 | `read <first_page> <pages> <gen> <cpu>` | `READ first=<p> pages=<n> gen=<g> cpu=<c> on=<cpu it ran on> lent=<count> ones=<count> other=<count> first_lent=<page or -1>` (A35 F4: it pins itself to `<cpu>` first, then reads each word of each page once: `lent` pages hold `<gen>`'s pattern, `ones` pages are all ones, `other` pages are neither); when it cannot pin, `READ cpu=<c> result=error reason="<strerror>"`, exit 1, and it reads nothing |
 | `hcall <op> <page> window\|ram` | `HCALL op=<op> page=<p> target=window\|ram rc=<int>`, plus `status=<GNTST>` for `grant-copy` when `rc=0`, `unchanged=0\|1` for `ram`, `steps=<call>:<result>,...` for `decrease`, `populate`, `populate-2m`, and `refill=<pages>` after a short 2 MiB populate on `ram`; or, when no hypercall could be issued, `HCALL op=<op> page=<p> target=window\|ram setup=<step> [errno=<E>]` and exit 1; ops `copy-in`, `copy-out`, `grant-copy`, `decrease`, `populate`, `populate-2m` |
 
@@ -224,7 +224,8 @@ generation `0x7ff0` (DOMID_SELF) into the lent pages, so a Xen that read a lent 
 with the borrower's own reservation. `unchanged` compares the first 64 bytes of the borrower's own
 scratch page (`copy-*`, `grant-copy`) or RAM extent before and after. On `ram`, `decrease`,
 `populate` and `populate-2m` use an extent of the probe's own RAM at a fixed 2 MiB-aligned address
-(one page; 512 pages backed by one transparent huge page for `populate-2m`): they give its GFNs
+(one page; for `populate-2m` 512 pages backed by the 2 MiB hugetlb page that the borrower reserved
+at boot, R6-R59, and `setup=hugepage errno=ENOMEM` when there is none free): they give its GFNs
 back first and then populate the same GFNs again, so `tot_pages` never exceeds `max_pages`
 (`steps=decrease:1,populate:1`; populate runs only after the decrease completed its extent, and
 if the 2 MiB populate completes none the frames come back one page at a time, counted in
@@ -240,14 +241,43 @@ lend-qa looks for `d<borrower>v<n> lent gpa 0x<gpa> <read|write>: lender replied
 crashing domain`. A `lent gpa` line that mentions `inject` would report an injected exception,
 which must never happen.
 
+Follow-up (crash records): in the live records Xen prints `domain_crash called from <file>:<line>` between each
+lending crash line and its crash report, from its domain_crash() macro (Xen 4.19 include/xen/sched.h:808-811;
+`arch/x86/mm/mem_lending.c:985` for `mem_lending_fault_done`), and no fixture carries that line. It names no domain
+and no check reads it, so no verdict depends on it. The negatives that carry a lending line alone rest on the
+convention that a domain already shutting down gets no crash report (Xen 4.19 common/domain.c:1058-1062).
+
 ## 3. Traces
 
 ### 3.1 Xen: binary xentrace file (`xen-trace.bin`)
 
 `xentrace_format` and the `formats` file were removed upstream before Xen 4.19.0 (commit
 2a40b106e9, 2024-04-26); neither Xen staging nor the R4.3 Xen 4.19.6 base ship them. Collect
-therefore stores xentrace's binary output (`xentrace -D -e 0x0010f000 -S 256 <file>`, S07
-included since round 3; S10's `reuse` phase is three runs, joined, see S10), and lend-qa decodes it. Readers keep the LEND events; every other record
+therefore stores xentrace's binary output (`xentrace -e 0x0010f000 -S 256 <file>`, S07
+included since round 3; S10's `reuse` phase is three runs, joined, see S10), and lend-qa decodes it.
+
+R6-R53 (qa round 6): xentrace prints `change evtmask to 0x...` before it turns tracing on and, with -D, before it
+drops the old records, so a trace begun with -D can miss what happens right after it starts. A phase that starts a
+chain therefore first runs `xentrace -D -x ...` into `<file>-arm.bin` (its record `<file>-arm-xentrace`, `.bin`
+dropped) until about a second after its evtmask line, which leaves tracing on with the old records dropped; collect
+stops unless that run exited 0. The phase's own run then starts without -D and reads every record from there on.
+Every run returns only once it printed its evtmask line (within 30 s; otherwise collect ends it, records it and
+stops), and its record keeps all of its stderr. Consecutive phases whose boundary can hold the events under test
+form a chain: the earlier ends with tracing left on (-x), and the later's run starts without arming and without -D.
+Chained: S05's `<part>/setup` and `<part>/operation` (pageout, move-pages), and S06's `setup`, each `evict-<domain>`
+and `gpu-move`. Each other traced phase starts a chain of its own (S05's truncate, S07's parts, S08's `present` and
+matrix trace, S09's sub-runs, `races` and `oom`, S10's races, `reuse/old` and `reuse`): a teardown or the next
+part's setup separates it from its neighbours, and no check reads what happens there.
+
+R6-R63, R6-R72 (qa round 6): collect never leaves Xen tracing on. From the evtmask line of any run, with -x or
+without, until a run without -x exits 0, tracing may be on, and a short run is stopped and recorded however its wait
+ends. Then a phase that ends with an error, a trace_from_now() whose run fails, and the end of every
+probe-lender case run a short xentrace without -x, which turns tracing off as it exits: `<phase>/xen-trace-off.bin`
+(record `<phase>/xen-trace-off-xentrace`), `<file>-off.bin` for a trace_from_now() into `<file>.bin`, and
+`xen-trace-off.bin` at the case's end. A case that ended without an error stops if tracing may still be on. xentrace
+prints its evtmask line before it sets its SIGINT handler, so collect sends a run its SIGINT only once
+`/proc/<pid>/status` lists SIGINT as caught (`SigCgt`) or the run has exited, within 10 s; otherwise it kills the run,
+records it and stops. Readers keep the LEND events; every other record
 is counted and ignored.
 
 Little-endian 32-bit words. A record is a header word, then a 64-bit TSC if bit 31 is set, then
@@ -256,8 +286,12 @@ Little-endian 32-bit words. A record is a header word, then a 64-bit TSC if bit 
 belongs to that CPU until the next one. Event `0x0001f001` (TRC_LOST_RECORDS) means the trace
 lost records: every check that reads such a trace fails (T1, diag5; `unparseable observation: ... lost-record
 records`). Records of one CPU appear in that CPU's order. Records of different CPUs are
-ordered by their TSC, which is one clock domain (Xen's); a Xen time is never compared with a
-Linux or guest time. Where a check needs "before" and "after" an operation, collect records
+merged by their TSC, but two CPUs' TSCs can disagree: by at least 24 ms on the nested bed of the smoke s10-m1.
+R6-R52 (qa round 6): so wherever Xen's window lock orders records, the verifier uses that order. A LEND_MAP's
+epoch_lo (the window's epoch, read under the lock) places it between revoke chunks, a chunk's epoch places it among
+its window's chunks, LEND_CLOSE follows its window's last chunk, and a window's faults go by request number. A fault
+or its completion against a revoke chunk or LEND_CLOSE has no such field and keeps TSC order. A Xen time is never
+compared with a Linux or guest time. Where a check needs "before" and "after" an operation, collect records
 separate traces per phase (`<phase>/xen-trace.bin`): a phase's trace is stopped before the next
 phase starts, so phase order is causal.
 
@@ -342,6 +376,22 @@ kill when its pid traced its window's `privcmd_lend_window ... open` (`lend_crea
 mm, and at the lending fd's last close (`lend_destroy`), both in the lender's task. Any other
 revoke outside a callback is an error. A Linux `window` belongs to the borrower its `privcmd_lend_window ... open` line names.
 
+### 3.4 Trace coverage (R6-R53, qa round 6)
+
+A phase is a Xen trace and the tracefs snapshot of the same phase: `<dir>/xen-trace.bin` with `<dir>/linux-trace.txt`,
+or `<name>-xen-trace.bin` with `<name>/linux-trace.txt` (S08's matrix). Cases S05-S10 have the check
+`trace-covers-operation`: in each phase, every `privcmd_lend_revoke` with `rc=0` has its chunk's LEND_REVOKE_BEGIN and
+LEND_REVOKE_END (the two bracket every record of a chunk, which Xen writes on one CPU), and the `privcmd_lend_fault`s
+of each vCPU, GFN and access have as many LEND_FAULTs of that vCPU, GFN and access, in that phase's Xen trace. A
+revoke names its chunk by epoch, `first_gfn` and `nr`, as `linux-link` links them, never by its window id: privcmd's
+window ids and Xen's lease ids are separate counters (windows 38-40 and leases 45-47 in live S05-r2), and each window
+numbers its own epochs. Faults are counted, not matched by request: Xen numbers a fault when it sends it and privcmd
+when it takes it, so two vCPUs' concurrent faults may swap numbers (live S09-r3). An operation snapshot that still
+holds its setup's events (S05, a buffer collect did not clear) is read after the setup snapshot's last event only. A
+phase whose Xen trace lacks such an operation is a capture gap: `trace-covers-operation` FAILs for it, by name, and
+every other check that reads that Xen trace ends not applicable with the one reason `not judged: its phase's Xen trace
+lacks operations its Linux trace shows (trace-covers-operation)`, so the gap is never reported as a product result.
+
 ## 4. Cases
 
 Hosts are GOAL.md's letters: Q the AMD host booted into Qubes, A the AMD host's plain Debian boot,
@@ -399,8 +449,16 @@ the record's name. `stage-chain` binds every record this way; no record is read 
 | `probe-window-xid` | `xl domid <probe_qube>` (Qubes stages) |
 | `probe-window-xenstore` | `xenstore-ls -f /local/domain/0/backend`: dom0's backend tree, which stock Qubes has too |
 | `probe` | probe session: `restrict <D>`, `open <D> <G> <N>` with the probe qube's XID and window, or the nominal range `0x140000` + 256 when it has none (stock). Its events lie inside the record's run, in order, and its out lines are exactly its stdout |
+| `probe-only/absent`, `probe-only/drop-in`, `probe-only/daemon-reload` | candidate and return (round 6, R6-A1), before `probe-start`: `test ! -e <drop-in>`, `sh -c 'mkdir -p "$1" && cat > "$1/$2"' sh <folder> lend-qa-probe-only.conf` (the drop-in that makes every instance of `window_lender_unit` a no-op: `Type=simple`, `ExecStart=/usr/bin/sleep infinity`), `systemctl daemon-reload`, each exit 0 and silent. `<folder>` is `/run/systemd/system/<unit without {xid}>.d` |
+| `probe-holders` | candidate and return, right before the probe session: collect's listing of every lend-session holder in dom0 (as S05-S10's `<session>-holders`); collect stops if it names one |
+| `probe-only/shutdown-<probe_qube>`, `probe-only/undo-drop-in`, `probe-only/undo-daemon-reload` | candidate and return, after the probe session: `qvm-shutdown --wait --timeout 120 <probe_qube>` (`qvm-kill` as `probe-only/kill-<probe_qube>` if it fails), `rm -f <drop-in>`, `systemctl daemon-reload` |
 
-`private/context.json` (written by collect): `probe_qube`, the qube every Qubes stage starts and probes.
+The stock stage has no probe-only records: stock Qubes has no window lender unit, and the live run reuses live-a's stock
+records byte for byte. Collect does not record what it wrote into the drop-in (stdin): verify binds the command only.
+
+`private/context.json` (written by collect): `probe_qube`, the qube every Qubes stage starts and probes, and
+`window_lender_unit` (as S05-S10's: `xen-vhost-frontend@{xid}.service` on Qubes), the unit the candidate and return
+stages make a no-op while the probe runs.
 
 `expect.json`: `packages` (names; it must include `xen-hypervisor` and `kernel-latest`, which S01 names, and may add
 others), `xen_hypervisor_nevra` and `kernel_latest_nevra` (`<name>-<epoch>:<version>-<release>.<arch>`),
@@ -418,6 +476,8 @@ check that needs it.
 | `boot-order-same` | the four stages' efibootmgr listings show one BootOrder (S01b R1) |
 | `stock-open-unavailable` | stock runs the stock system: `uname -r` is `expect.stock_kernel_release` and the version-release.arch of `expect.stock_kernel_nevra`, which `rpm` lists; the loaded xen_privcmd's build ID (and its module file's) is `expect.stock_privcmd_build_id`; `xl info` shows `expect.stock_xen_version`; and none of these is the candidate's (`kernel_release`, `privcmd_build_id`, `xen_build_id`); then `RESTRICT result=ok` and `OPEN result=error errno=ENOTTY` (or `EOPNOTSUPP`), both naming the probe qube's XID |
 | `candidate-open-ok` | candidate: `RESTRICT result=ok` and `OPEN result=ok`, both naming the probe qube's XID |
+| `stage-probe-only` | candidate and return (R6-A1): the probe-only records above, each bound like every stage record, in this order: absent, drop-in, daemon-reload, `probe-start`, `probe-window-xid`, `probe-holders`, the probe session, the probe qube's shutdown, undo-drop-in, undo-daemon-reload; `context.json`'s `window_lender_unit` is a template unit's instance, `<name>@{xid}.service`, the pattern collect accepts (R6-R3) |
+| `borrower-window-probe-only` | candidate and return: each probe session's `probe-holders` listing (HOLDERS in dom0, exit 0) ended at most 250 ms before the session started and names no holder (as in S05-S10) |
 | `return-open-ok` | return, after the BootNext round trip: `RESTRICT result=ok` and `OPEN result=ok`, both naming the probe qube's XID |
 | `stage-window` | stock, candidate and return: `probe-start` started the context's probe qube; `probe-window-xid` (`xl domid <probe_qube>`) printed a domid; `probe-window-xenstore` holds a backend of that domain; read with collect's own parser (`shm_base` and `shm_size` in one `/local/domain/<n>/backend/virtio/<xid>/<dev>/` directory), the listing has a window exactly where the stage expects one (stock: none, since the candidate packages are not installed yet; candidate and return: one); OPEN named that XID and, on candidate and return, that window |
 | `physical-qubes` | stock, candidate and return: `/etc/qubes-release` names `4.3.2`; `dmi` printed both values and names no hypervisor vendor (QEMU, KVM, Bochs, VMware, VirtualBox, Xen, Microsoft, innotek, Parallels) |
@@ -425,10 +485,10 @@ check that needs it.
 | `xen-candidate` | candidate and return: `xl info` `xen_major.xen_minor` `4.19`, `xen_extra` starts with `.6`, `build_id` equals `expect.xen_build_id`; one of the installed `xen-hypervisor` instances is `expect.xen_hypervisor_nevra` |
 | `kernel-candidate` | candidate and return: `uname -r` equals `expect.kernel_release` and the version-release.arch of `expect.kernel_latest_nevra`, one of the installed `kernel-latest` instances; `lsinitrd` lists `lib/modules/<release>/` |
 | `privcmd-build-id` | candidate and return: the loaded module's build id (its `/sys/module` note) equals that of the module file `modinfo` named under `/lib/modules/<release>/` (or `/usr/lib/modules/<release>/`) for the running kernel, read by its suffix, and `expect.privcmd_build_id`; a cut-short note or module fails as unparseable |
-| `packages-signed` | candidate: `expect.packages` keeps `xen-hypervisor` and `kernel-latest`; each of those and every package it adds has an instance that a transaction installed (an `Install`, `Upgrade`, `Downgrade` or `Reinstall` row naming `<name>-<epoch>:<version>-<release>.<arch>`) which `dnf-history-list` names and which began (`Begin time`, whole seconds) after the stock stage's `boot-id` record and before the candidate stage's; each such instance is signed with key id `expect.signing_key_id` in `rpm-rsaheader` (S01c); the expected xen-hypervisor and kernel-latest are among them |
+| `packages-signed` | candidate and return (round 6, R6-A3: each stage from its own records): `expect.packages` keeps `xen-hypervisor` and `kernel-latest`; each of those and every package it adds has an instance that a transaction installed (an `Install`, `Upgrade`, `Downgrade` or `Reinstall` row naming `<name>-<epoch>:<version>-<release>.<arch>`) which `dnf-history-list` names and which began (`Begin time`, whole seconds) after the stock stage's `boot-id` record and before the candidate stage's; each such instance is signed with key id `expect.signing_key_id` in `rpm-rsaheader` (S01c); the expected xen-hypervisor and kernel-latest are among them |
 | `amd-gpu-amdgpu` | candidate and return: `lspci -nnk` shows `[1002:13c0]` with `Kernel driver in use: amdgpu` |
 | `debian-recovery` | recovery: `os-release` has `ID=debian` and `VERSION_ID="13"`; `hypervisor` shows no Xen (`/sys/hypervisor/type` absent or not `xen`, `/proc/xen` absent); no BootNext; BootCurrent is the first entry of BootOrder and a network entry (its device path ends in a MAC node and an IPv4, IPv6 or URI node: on this host every boot starts with PXE, and the provider's loader starts Debian); it differs from the candidate stage's |
-| `recovery-disks` | recovery: `/` and `/boot/efi` are md arrays; the three `expect.target_*_partuuid` differ and lie on one disk, the target, which holds all three; nothing on the target disk (the disk, any partition, any device below them) is an md member or array, so no md array of Debian's, / and /boot/efi included, has a member there; Debian uses no device-mapper device there (S01c: its initramfs may activate the target's volume group): each is listed by `dmsetup` with open count 0, no `findmnt` source is its path or `/dev/mapper/<name>`, and `/proc/swaps` lists neither, nor any `/dev/dm-<n>` (which lsblk's record cannot tell apart). The result names each such unused device |
+| `recovery-disks` | recovery: `/` and `/boot/efi` are md arrays; the three `expect.target_*_partuuid` differ and lie on one disk, the target, which holds all three; nothing on the target disk (the disk, any partition, any device below them) is an md member or array, so no md array of Debian's, / and /boot/efi included, has a member there; Debian uses no device-mapper device there (S01c: its initramfs may activate the target's volume group): each is listed by `dmsetup` with open count 0, no `findmnt` source is its path or `/dev/mapper/<name>`, and `/proc/swaps` lists neither, nor any `/dev/dm-<n>` (which lsblk's record cannot tell apart). The result names each such unused device. Round 6 (R6-A2): neither the disk nor any of its partitions is a `findmnt` source (a source's `[subvolume]` suffix dropped) or a `/proc/swaps` area |
 | `return-boot-current` | return: `efibootmgr` `BootCurrent` is set and equals the candidate stage's (the round trip came back through the candidate's own boot entry) |
 
 Published: `boot.json`, `versions.txt`.
@@ -450,7 +510,7 @@ UUID before its first start), `revoked` (the app after `--unset` and restart), `
 | `klass` | `qvm-prefs <vm> klass` |
 | `template` | `qvm-prefs <vm> template` |
 | `template-uuid`, `template-feature` | `disp-copy` only: `qvm-prefs <template> uuid` and `qvm-features <template> virtio-gpu` of the template its `template` record names |
-| `start` | `qvm-start <vm>` |
+| `start` | `qvm-start --skip-if-running <vm>` |
 | `xid` | `xl domid <vm>` |
 | `dumpxml` | `virsh -c xen:///system dumpxml <vm>` |
 | `xenstore-be` | `xenstore-ls -f /local/domain/0/backend/virtio/<xid>` (rc 1 when absent) |
@@ -458,9 +518,10 @@ UUID before its first start), `revoked` (the app after `--unset` and restart), `
 | `units` | `systemctl list-units --all --plain --no-legend --full qubes-virtgpu-xenstore@<xid>.service qubes-virtgpu-host@<xid>.service xen-vhost-frontend@<xid>.service` (the qubes lane's three services of a domain: XenStore filter, GPU server, frontend) |
 | `unit-<n>` | `systemctl show -p Id,ActiveState,SubState,MainPID,ExecMainStartTimestampMonotonic <unit n>` for each listed unit, n from 0 |
 | `sockets` | `find /run/qubes-virtgpu/<xid> /run/qubes-virtgpu-xs/<xid> -type s` (the server's and the filter's socket trees; rc 1 and no output when absent) |
-| `inventory` | `qvm-run -p --no-gui <vm> 'sh -s present'` with `qa/qubes/guest-inventory` on stdin |
-| `dmesg` | `qvm-run -p -u root --no-gui <vm> dmesg` |
-| `features` | `qvm-run -p -u root --no-gui <vm> 'cat /sys/kernel/debug/dri/*/virtio-gpu-features'` (virtio_gpu's debugfs: `host visible region : 0x<addr> +0x<len>`; the kernel also logs `Host memory window: 0x<addr> +0x<len>`, which no check reads) |
+| `inventory` | `qvm-run -p --no-gui <vm> 'sh -s present'` with `qa/qubes/guest-inventory` (the context's `tools.guest_inventory`) on stdin |
+| `inventory.stdin.sha256` | R6-A4: the lower-case hex SHA-256 of the script collect piped into `inventory`, and a newline (written by collect before it runs `inventory`) |
+| `dmesg` | `qvm-run -p --no-gui -u root <vm> dmesg` |
+| `features` | `qvm-run -p --no-gui -u root <vm> 'cat /sys/kernel/debug/dri/*/virtio-gpu-features'` (virtio_gpu's debugfs: `host visible region : 0x<addr> +0x<len>`; the kernel also logs `Host memory window: 0x<addr> +0x<len>`, which no check reads) |
 | `cmdline` | `qvm-run -p --no-gui <vm> 'cat /proc/cmdline'` |
 | `privcmd-params` | `qvm-run -p --no-gui -u root <vm> 'grep -H . /sys/module/xen_privcmd/parameters/*'`: one `<path>:<value>` line per readable parameter. Linux registers `unrestricted` with permission 0, so a stock kernel lists only `dm_op_buf_max_size` and `dm_op_max_nr_bufs`; a kernel that exposes `unrestricted` shows it here |
 | `shutdown` | `qvm-shutdown --wait <vm>`, the subject's last record |
@@ -472,11 +533,12 @@ steps (among them `setup/unset-app`, `qvm-features --unset <app> virtio-gpu`, be
 `private/stock/`: `default-kernel` (`qubes-prefs default-kernel`), `kernel` (`qvm-prefs <vm> kernel`),
 `start`, `cmdline`, `privcmd-params` (as above), `shutdown`. `expect.json`: `shm_size` (`0x40000000`).
 
-Every role, first (round 4, review F8): `<role>-identity`. The role's records name one qube: the dom0 commands
-(`uuid`, `virt-mode`, `klass`, `template`, `feature`, `start`, `xid`, `dumpxml`, `shutdown`) by its name in `argv`,
-the commands run in it by `where` `vm:<vm>`, `template-uuid` and `template-feature` by the template's name, and
-`xenstore-be`, `xenstore-fe`, `units`, `unit-<n>` and `sockets` by the XID it ran with; `uuid` exited 0 with a
-lower-case UUID; `dumpxml` shows that name, UUID and XID (`id`). That qube is the one the run names for the role:
+Every role, first (round 4, review F8): `<role>-identity`. The role's records name one qube: each record's command
+and host are the ones collect records it with (R6-A4; `lendqa/cases/s02.py` `DOM0_COMMANDS`, `UNIT_LISTING`,
+`UNIT_SHOW`, `QUBE_COMMANDS`, the table above), with the qube's name, `template-uuid` and `template-feature` with the
+template its `template` record printed, `xenstore-be`, `xenstore-fe`, `units` and `sockets` with the XID it ran
+with, and `unit-<n>` with the n-th unit `units` listed; the qube ran (`xid` exited 0 with a positive decimal);
+`uuid` exited 0 with a lower-case UUID; `dumpxml` shows that name, UUID and XID (`id`). That qube is the one the run names for the role:
 `--app` (app, and revoked with the app's UUID), `--control` (control, and unsupported with the control's UUID),
 `context.json` `disp_copy_name`, `clone_name`, `disp_own_name`; disp-copy and disp-own are `klass` `DispVM` with
 `template` the context's `dvm_template`. Every XID-based check needs a running XID: `xid` exited 0 with a positive
@@ -497,6 +559,12 @@ status (`feature`, the XenStore, unit and socket queries and the inventory of a 
 `cmdline`) are judged by the checks that read them, as above. `identity` reads only the command and host of each
 record it sweeps: whether the command succeeded is judged by the checks that read its output (`ABLATION_EXEMPT`).
 The stock control's records are bound as S03's (`common.stock_record`).
+
+R6-A4 (review F4): a record a check reads has the command and host collect records it with (as for `identity`); the
+records of the running qube (`xid`, `dumpxml`, `xenstore-be`, `xenstore-fe`, `units`, `unit-<n>`, `sockets` and the
+commands run in the qube) were taken after its `start` ended and before its `shutdown` began; an `inventory`'s
+`inventory.stdin.sha256` is the SHA-256 of the project's `qa/qubes/guest-inventory` (`LEND_QA_PROJECT`); and the
+stock control's `cmdline` and `privcmd-params` are collect's commands in the context's `stock_vm`.
 
 Checks for the device roles `app` and `disp-own`:
 
@@ -520,7 +588,12 @@ Checks for the no-device roles `control`, `disp-copy`, `clone`, `revoked`, `unsu
 `<role>-no-units` (`units` asked for all three services of the running XID, exited 0 and lists none),
 `<role>-no-sockets` (`sockets` searched both socket trees of the running XID, exited 0 or 1 with only
 `No such file or directory` for queried trees, and lists none).
-Plus `default-kernel-unchanged` (both reads exited 0 with the same non-empty value), and `no-added-privcmd-relaxation` (decision 10, PLAN.md A23 and
+Plus `unsupported-hvm-started` (R6-A4: the control role's `shutdown` ended before the unsupported role's `start`
+began, the two ran with different XIDs, and the unsupported `dumpxml` has `<os><type>hvm</type>`: an HVM domain this
+run started), `default-kernel-unchanged` (both reads are `qubes-prefs default-kernel` in dom0, the first ended before
+`setup/opt-in-app` began and the second began after `setup/restore-control-mode` ended, those two being collect's
+`qvm-features <app> virtio-gpu native:<uuid>` and `qvm-prefs --default <control> virt_mode` in dom0 with exit 0, and
+both reads exited 0 with the same non-empty value), and `no-added-privcmd-relaxation` (decision 10, PLAN.md A23 and
 A24): the stock control's `kernel` equals its `default-kernel`, its `privcmd-params` exited 0 with at least one
 parameter (round 4: failed reads everywhere would compare equal), and every subject's privcmd-related
 kernel options and `privcmd-params` equal the stock control's. Every `cmdline` record must be
@@ -539,11 +612,14 @@ Sessions `native` (the `--app` qube), `no-window` (the context's `no_window_vm`,
 host-visible memory) and `software` (the `--app` qube again, with the context's `software_console_cmd`:
 Mesa's software rasterizer on the same device and renderer instance), in this order, each in
 `private/<session>/`: `start` (`qvm-start --skip-if-running <vm>`), `console` (`qvm-run -p --no-gui -u
-root <vm> <the context's native_console_cmd or software_console_cmd>`, whose stdout is the guest
-console in the format `qa/kvm/remote/verify_native.py` reads), `server-xid` (`xl domid <vm>`) and
+root <vm> 'echo LEND_QA_RUN=<nonce>; <the context's native_console_cmd or software_console_cmd>'`, a fresh
+16-hex nonce per session, so its stdout is that nonce's line, then the guest console in the format
+`qa/kvm/remote/verify_native.py` reads; R6-A5), `server-xid` (`xl domid <vm>`) and
 `server-uuid` (`qvm-prefs <vm> uuid`), which fill the context's `server_unit` template, `server-unit`
 (`systemctl show -p Id,InvocationID <server unit>`), `server-log`
-(`journalctl -o cat _SYSTEMD_INVOCATION_ID=<id>`), `pci-list` (`xl pci-list <vm>`), `cmdline`
+(`journalctl -o short-iso-precise --since=@<seconds>.<microseconds> _SYSTEMD_INVOCATION_ID=<id>`, from dom0's
+CLOCK_REALTIME taken right before the console, so the log holds the instance's lines from the console on, each starting
+with its time; R6-A5), `pci-list` (`xl pci-list <vm>`), `cmdline`
 (`qvm-run -p --no-gui <vm> 'cat /proc/cmdline'`), `privcmd-params` (as S02). Plus the stock control
 qube in `private/stock/`, as S02.
 
@@ -569,16 +645,26 @@ start and its shutdown. A record that is not bound fails every check that reads 
 judged by `verify_native.py` on their console with an empty server log: a server log only adds
 `verify_native.py`'s host check, which no control criterion reads.
 
+Round 6 (R6-A5): the context's `native_console_cmd` is `sh /usr/local/lib/lend-qa/native-console.sh AMD` (lend-qa's
+guest script), its `software_console_cmd` is `LIBGL_ALWAYS_SOFTWARE=1 GBM_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe sh /usr/local/lib/lend-qa/native-console.sh AMD`
+(the same script on Mesa's software renderer for GL, GBM and Gallium; R6-R6, R6-R34: with `LIBGL_ALWAYS_SOFTWARE` alone,
+render-check --native still rendered on radeonsi, through GBM), and its `server_unit` is `qubes-virtgpu-host@{xid}.service` (the
+qubes lane's renderer of the qube's domain); any other value fails every check that reads it. A console's first line is the `LEND_QA_RUN=<nonce>` that its
+own command echoed, or the console is not bound. `server-uuid` printed one UUID: with the unit keyed by XID, that
+shape is what binds it. `server-log` is read with a start time in that form. Only its lines
+stamped at or after the console's start (the console record's `t0_real_ns`) are the run's: `host-submissions` counts
+them, and `verify_native.py` gets them alone; an earlier line is of an earlier run of the instance.
+
 | Check | PASS when |
 |---|---|
 | `native-verdict` | `verify_native.py console server-log AMD` exits 0 with `"verdict": "PASS"` |
 | `native-radeonsi` | the native `GL renderer:` line names `radeonsi` and no software rasterizer |
 | `shader-rgba` | native `RGBA8: ff0000ff 00ff00ff` |
 | `readback-pixels` | the native `SMOKE readback_rgba_gz_b64=` bytes are 131072 long and equal lend-qa's own rendition of `pattern.h` (marker `0x123456`, alpha 0xff): 0 of 32768 pixels wrong |
-| `host-submissions` | the native server log, read from the instance whose `InvocationID` `server-unit` recorded, has at least 2 lines `amdgpu_ccmd_cs_submit:<n>: ... -> seqno={...} r=0`; and that unit is the app's own (round 4): `server-unit` asked for, and showed as `Id`, the context's `server_unit` filled with `--app`'s name and the UUID and XID that native `server-uuid` (exit 0) and `server-xid` read for that qube |
+| `host-submissions` | the native server log, read from the instance whose `InvocationID` `server-unit` recorded, has at least 2 lines `amdgpu_ccmd_cs_submit:<n>: ... -> seqno={...} r=0` stamped at or after the native console's start (R6-A5); and that unit is the app's own (round 4): `server-unit` asked for, and showed as `Id`, the context's `server_unit` filled with `--app`'s name and the UUID and XID that native `server-uuid` (exit 0) and `server-xid` read for that qube |
 | `no-passthrough` | native `pci-list` is `xl pci-list <--app>`, exited 0 (round 4) and lists no device |
 | `no-window-control-rejected` | the `no-window` console has `SMOKE_BOOT mode=native ...` and `SMOKE_DONE mode=native` (booted and finished) and `PROBE param HOST_VISIBLE=0 (required)` (no window); `verify_native.py` exits 1 with `"verdict": "FAIL"` for the named reason: `renderer_names_vendor` and `probe_renderer_names_vendor` false (no AMD hardware path), while `guest_dri_nodes_are_the_virtio_gpu`, `capset_drm_without_legacy` and `readback_pixels_match` are true. With the context's `no_window_refusal` (rule E), the control passes instead only when Qubes refused it before any device existed: `feature` shows the qube has no opt-in (exit 1, no output); `refusal` is the launcher's `server <xid>` for the XID `server-xid` read, exit 1, with exactly `qubes-virtgpu-launch: qubesd started no virtio GPU instance for domain <xid>` on stderr; `backend`, read after it, lists dom0's backends and none under `/local/domain/0/backend/virtio/<xid>/`; `server-unit` is the qube's own unit with an empty `InvocationID` (it never ran); and in the guest the workload booted and finished, verify_native.py's verdict is FAIL, its hardware-path checks failed and `guest_dri_nodes_are_the_virtio_gpu` failed too (no virtio GPU node). Any other value of `no_window_refusal` fails the check |
-| `software-control-rejected` | the same for the `software` session, without the host-visible condition |
+| `software-control-rejected` | the same for the `software` session, without the host-visible condition; and (R6-R45) render-check's `GL renderer:` line, between the console's `SMOKE_RESULT capset_probe=` and `SMOKE_RESULT native_render_check=` lines, names llvmpipe, and (R6-R80) the `server-log` of the session's own GPU server (the app's instance that `server_of` finds from the session's `server-uuid` and `server-xid`, as for `native`, whose `server-unit` shows a non-empty InvocationID), read from a `--since` at or before the console's CLOCK_REALTIME start so that it covers the whole run, shows no accepted amdgpu submission (`amdgpu_ccmd_cs_submit:<n>: ... -> seqno={...} r=0`); the control renders inside the guest with Mesa's llvmpipe, so the log need not show the renderer serving it; verify_native.py runs with that log too |
 | `no-added-privcmd-relaxation` | as S02, for the three sessions |
 
 Published: `verify-native.json`, `controls.json`.
@@ -640,13 +726,14 @@ colour is its own shade.
 
 Round 5 (D2): every record a check reads is bound to the run, and a record that is not fails every check that reads
 it. `client` and `calibration/client` are `qvm-run -p <app>` of the client with `MESA_VK_WSI_DEBUG=sw` first, in
-`vm:<app>`, exited 0 and printed the client's own lines; `border-calibration`'s order rule reads the run's client
-through that binding. `label` is `qvm-prefs <app> label` in dom0, exit 0, printing one of the label names above.
+`vm:<app>`, exited 0 and printed the client's own lines: their stdout is exactly the `out` lines of their session, and
+every line of the session lies between the record's start and end (R6-A6); `border-calibration`'s order rule reads
+the run's client through that binding. `label` is `qvm-prefs <app> label` in dom0, exit 0, printing one of the label names above.
 `capture-<i>`, `tree-<i>` and `xprop-<i>` are `xwd -root -silent`, `xwininfo -root -tree` and `xprop -id <window>`
 in dom0, exited 0 (`xprop` printing the window's properties), and were taken while marker i was on screen (from its
 `PRESENTED` line to the `ACK` after it);
-the calibration's are bound by their commands and exit statuses, and to their stage by `border-calibration`'s
-order rule. `expect-<i>` is the client's `--expect` of the i-th nonce in the app, exit 0. The server records are
+the calibration's are bound the same way on their own client's clock (R6-A6), and to their stage by
+`border-calibration`'s order rule. `expect-<i>` is the client's `--expect` of the i-th nonce in the app, exit 0. The server records are
 bound as S03's (`desktop.server_record`): the unit's records after `label` and before `client`, the journal after
 `client` ended. `software/client` runs the client in the app with the context's `lavapipe_icd`
 (`VK_DRIVER_FILES`), `MESA_VK_WSI_DEBUG=sw` and the run's first nonce, and printed the client's refusal (`no Vulkan
@@ -657,15 +744,15 @@ captures only for when they were taken (`CaseData.clock`).
 |---|---|
 | `client-native-radv` | `DRIVER id=3` (VK_DRIVER_ID_MESA_RADV) with a name that does not contain `llvmpipe`, `lavapipe` or `venus`, and `DEVICE vendorID=0x1002` with a name without `llvmpipe`/`lavapipe` |
 | `wsi-sw` | the client's stderr names `MESA_VK_WSI_DEBUG=sw` |
-| `distinct-nonces` | the harness's nonces (the client's argv, which collect chose) have no two consecutive equal values |
+| `distinct-nonces` | the harness's nonces (the client's argv, which collect chose) have no two consecutive equal values (with GOAL's `--markers 2`, which `invocation` requires, the only repeat there is) |
 | `presented-in-order` | `PRESENTED nonce=N1`, `ACK`, `PRESENTED nonce=N2`, `ACK` in session order, nonces as in argv |
 | `capture-after-present` | for each i: `capture-<i>.t0_mono_ns` is at or after the `PRESENTED nonce=N<i>` line's time and `capture-<i>.t1_mono_ns` is before the next `ACK` |
-| `window-identity` | for each i: `xprop` `_QUBES_VMNAME` is the app, `WM_NAME` is `[<app>] vk-nonce-present` or, on R4.3, the bare `vk-nonce-present` (a guest chooses that whole name, so only `_QUBES_VMNAME` names the qube), `_QUBES_VMWINDOWID` equals the client's `WINDOW id`, `_QUBES_LABEL_COLOR` equals the colour of `label` |
+| `window-identity` | for each i: `xprop` `_QUBES_VMNAME` is the app, `WM_NAME` is `[<app>] vk-nonce-present` or, on R4.3, the bare `vk-nonce-present` (a guest chooses that whole name, so only `_QUBES_VMNAME` names the qube), `_QUBES_VMWINDOWID` equals the client's `WINDOW id`, `_QUBES_LABEL_COLOR` equals the colour of `label`; and the cropped window's class is `<app>:vk-nonce-present` in both names, in `xprop`'s `WM_CLASS` and in `tree-<i>`'s line of that window, the class qubes-guid gives the app's window, which no qube chooses (R6-A6) |
 | `client-area-geometry` | the window is 256x128 and lies fully inside the capture |
 | `expect-crosscheck` | lend-qa's own image of N<i> equals `expect-<i>` |
 | `desktop-pixels` | for each i, 0 of 32768 RGB pixels of the crop differ from lend-qa's image of N<i>, where N<i> is the i-th nonce of the harness's own list (argv), never the nonce a PRESENTED line prints |
 | `content-changed` | for each i after the first, the crop differs from capture `i-1`'s crop and from lend-qa's image of N<i-1>: a window still showing the previous marker is a stale frame even if it matches an expected image |
-| `border-calibration` | the calibration window passes `window-identity`, `client-area-geometry` and `desktop-pixels` (for its own nonce), its capture ended before the run's `client` started, and its frame is usable (border calibration above): frame lines of one colour each, no shade on the line beyond the frame or on the client area's outermost line, a shade of the label on every frame side, and at least one frame side; the detail lists the frame extents and each side's shades from the client area outward |
+| `border-calibration` | the calibration window passes `window-identity`, `client-area-geometry` and `desktop-pixels` (for its own nonce), its capture, tree and xprop ended before the run's `client` started (R6-A6), and its frame is usable (border calibration above): frame lines of one colour each, no shade on the line beyond the frame or on the client area's outermost line, a shade of the label on every frame side, and a frame on each of the left, right and bottom (R6-A6: `_NET_FRAME_EXTENTS` above 0 on each); the detail lists the frame extents and each side's shades from the client area outward |
 | `label-border` | a usable border calibration, and for each i every pixel of each calibrated frame line around the client area has that line's shade (round 4 required lines of the label colour itself; until round 3 the rule was a fixed 1-pixel ring just outside the client area) |
 | `new-submissions-per-marker` | the server log has at least one accepted submission (`r=0`) after the client started and before `capture-1`, and at least one between `capture-<i-1>` and `capture-<i>`; the server unit is the app's own, as S03's `host-submissions` (round 4) |
 | `wrong-nonce-control` | each crop compared with the image of `N<i> ^ 0x5a5a5a5a` has more than 0 wrong pixels |
@@ -709,11 +796,13 @@ Tracing (diag5, T1 and T2). The same preflight checks that the tracefs files col
 `per_cpu/cpu*/stats`), stopping with "tracefs has no <file>". Last, it runs xentrace once for about a second
 (`preflight/xen-trace.bin`, its record `preflight/xen-trace-xentrace`), which allocates Xen's trace buffers itself
 (`-S 256`) where this boot has none, and stops with "Xen has no trace buffers" when xentrace fails: ENOSYS from a
-Xen built without CONFIG_TRACEBUFFER (diag5), or any other failure. Then it records the tracefs settings it changes
-(`tracefs-before`: `grep -H .` of `buffer_size_kb` and each `events/xen_privcmd/*/enable`) and makes each CPU's ring
-buffer 8192 KB (diag5's 7 KB per CPU lost S07's rounds). When the case's own steps end, also after a stop, and before
+Xen built without CONFIG_TRACEBUFFER (diag5), or any other failure. With S10's lender-death race, the lender's preflight and its `baseline/*-before` records come after this run, so Xen's free memory is measured with the trace buffers allocated: a boot's first xentrace takes about 4 MiB of it (round-6 nested smoke). Then it records the tracefs settings it changes
+(`tracefs-before`: `grep -H .` of `buffer_size_kb`, `trace_clock` and each `events/xen_privcmd/*/enable`) and makes
+each CPU's ring buffer 8192 KB (diag5's 7 KB per CPU lost S07's rounds) and the trace clock `global`, which orders
+events across CPUs (R6-B3, R6-B5), read back as `tracefs-clock` (`grep -H .` of `trace_clock`). When the case's own steps end, also after a stop, and before
 the borrowers are shut down and the drop-in is undone, `tracing_on` is 0 and those settings go back to the recorded
-values (`buffer_size_kb` to the size in use when it read `<kb> (expanded: <kb in use>)`), recorded again as
+values (`buffer_size_kb` to the size in use when it read `<kb> (expanded: <kb in use>)`, `trace_clock` to the clock it
+had selected, in brackets), recorded again as
 `tracefs-after`. Xen's buffers stay allocated until reboot.
 
 | Check | PASS when |
@@ -735,7 +824,7 @@ Parts `pageout` (Q) and `move-pages` (NUMA lab), each in `private/<part>/`: `win
 (`cat /proc/swaps`), and the traces of two phases: `setup/` (from `open` to the first
 `readback`) and `operation/` (from `pageout` or `move-pages` to the end), each with
 `xen-trace.bin`, `linux-trace.txt`, `linux-trace-clock.txt`. `private/truncate/` (throwaway
-borrower): `window-xid`, `probe`, `guest-write`, `xl-dmesg` (`xl dmesg`), `xen-trace.bin`.
+borrower): `window-xid`, `probe`, `guest-check`, `guest-write`, `xl-dmesg` (`xl dmesg`), `xen-trace.bin`.
 `expect.json`: `slot` (slot id), `window_first_gfn`, `pages`.
 
 Probe commands in order (`pageout` part): `restrict`, `open`, `memfd m <pages>`, `mmap m rw`,
@@ -744,7 +833,7 @@ guest `fill 0 <pages> 2` (`guest-fill-2`); `readback m 2`, `residency m`, `pageo
 `residency m`; guest `check 0 <pages> 2` (`guest-check-2`); `residency m`, `readback m 2`.
 `move-pages` part: the same up to `readback m 2`, then `nodes m`, `move-pages m <other node>`,
 `nodes m`, guest `check 0 <pages> 2` (`guest-check-3`), `readback m 2`.
-`truncate` part: `slot-add`, `pattern t 3`, guest check, `truncate t 0`, guest `write 0 4`
+`truncate` part: `slot-add`, `pattern t 3`, guest `check 0 16 3` (`guest-check`), `truncate t 0`, guest `write 0 4`
 (`guest-write`; the borrower is expected to crash), `readback`.
 
 Every check reads records bound to their part (D2, qa round 5). A record that is not bound fails the check that
@@ -767,13 +856,13 @@ reads it, by name:
 | Check | PASS when |
 |---|---|
 | `trace-nonempty` | each phase's Xen trace has LEND events and its Linux trace privcmd_lend events |
-| `same-slot-generation` | in each part every `privcmd_lend_resolve`, in both phases, carries one `gen`; `setup` has one LEND_OPEN, neither phase has a LEND_CLOSE, and every lease in `operation` is `setup`'s lease |
+| `same-slot-generation` | in each part every `privcmd_lend_resolve` with rc 0 of the slot's GFNs (`expect.slot`; R6-B1), in both phases, carries one `gen`, and each phase has one; `setup` has one LEND_OPEN, neither phase has a LEND_CLOSE, and every lease in `operation` is `setup`'s lease |
 | `pageout-residency-loss` | `residency` after `pageout` is lower than before, and after `guest-check-2` higher again |
-| `refault` | in each part's `operation` phase: LEND_FAULT for the slot's GFNs, each of them inside the range of a revoke epoch that cleared entries (LEND_REF_PUT) and ended with result 0, and mapped again (LEND_MAP) (sweep, qa round 4: any result-0 LEND_REVOKE_END, on any range, passed before); and Linux `privcmd_lend_revoke` and `privcmd_lend_fault` events |
+| `refault` | in each part's `operation` phase: LEND_FAULT for the slot's GFNs, each of them inside the range of a revoke epoch that cleared entries (LEND_REF_PUT) and ended with result 0, and mapped again (LEND_MAP) (sweep, qa round 4: any result-0 LEND_REVOKE_END, on any range, passed before); and Linux `privcmd_lend_revoke` and `privcmd_lend_fault` events. R6-B1 (qa round 6): every faulted GFN faults again after the epoch that cleared it ended, is mapped after that fault, and has a `privcmd_lend_resolve` with rc 0 after its `privcmd_lend_revoke`. R6-R52 (qa round 6): by Xen's window lock, not TSC: each such GFN has a LEND_MAP whose epoch_lo is the epoch that cleared it or later (Xen maps a GFN only for a fault), and the resolve after the revoke is read on the Linux trace clock |
 | `move-distinct-nodes` | `nodes-online` lists at least two nodes, and `move-pages` moved at least one page to a node different from its `nodes` value before. Not applicable (L6, diag5; section 1.3) on a one-node host, decided from the bound records alone: `nodes-online` lists one node and the part's `MOVED` line has `result=error errno=ENODEV`; ENODEV with two nodes online fails. On such a host the move-pages part's operation phase holds nothing of a move, so `trace-nonempty` judges only its setup phase and `same-slot-generation`, `refault` and `changed-frame` judge the other parts; an empty `nodes-online` is no record (every host has a node online) |
-| `changed-frame` | in each part, for at least one GFN, a LEND_MAP frame in `operation` differs from that GFN's last LEND_MAP frame in `setup` |
-| `bytes-roundtrip` | in each part, the guest `FILL` (`guest-fill-2`) wrote a generation G other than the lender's `PATTERN`, and the lender's last `READBACK` before the operation (`PAGEOUT` or `MOVED`), its last `READBACK` after it, and the post-operation guest `CHECK` (`guest-check-2` for `pageout`, `guest-check-3` for `move-pages`) each exist once with `gen=G`, `pages` equal to `expect.pages` and `bad=0`; every guest `CHECK` has `bad=0` and those `pages`. A malformed or truncated record fails it (section 2) |
-| `truncate-fails-closed` | `truncate`: the Xen trace's last write LEND_FAULT for the written GFN has a LEND_FAULT_DONE (same request) with reply 2 (FAIL), `xl-dmesg` has the borrower crash line, and no LEND_MAP of that GFN follows the fault |
+| `changed-frame` | in each part, for at least one GFN of the slot (`expect.slot`; R6-B1), a LEND_MAP frame in `operation` differs from that GFN's last LEND_MAP frame in `setup` (R6-R52: a GFN's maps in epoch_lo order) |
+| `bytes-roundtrip` | in each part, the guest `FILL` (`guest-fill-2`) wrote a generation G other than the lender's `PATTERN`, and the lender's last `READBACK` before the operation (`PAGEOUT` or `MOVED`), its last `READBACK` after it, and the post-operation guest `CHECK` (`guest-check-2` for `pageout`, `guest-check-3` for `move-pages`) each exist once with `gen=G`, `pages` equal to `expect.pages` and `bad=0`; `guest-check-1` has the `PATTERN`'s `gen` (R6-B2: read as a case record, `.gz` too; missing, it fails), `bad=0` and those `pages`. R6-B1 (qa round 6): the records are in collect's order on its clock: `SLOT op=add`, `PATTERN`, `guest-check-1`, `guest-fill-2`, the `READBACK` before the operation, the operation, the post-operation check (for `pageout` between the two `RESIDENCY` lines after `PAGEOUT`), the last `READBACK`, with no `SLOT op=del` before the check ended. A malformed or truncated record fails it (section 2) |
+| `truncate-fails-closed` | `truncate`: the Xen trace's last write LEND_FAULT for the written GFN has a LEND_FAULT_DONE (same request) with reply 2 (FAIL), `xl-dmesg` has the borrower crash line, and no LEND_MAP of that GFN follows the fault. R6-R9 (qa round 6): the probe added one rw slot at the window's start and wrote the PATTERN; `guest-check`, after both, found every page of the memfd with that generation; after it and before the write the probe truncated the memfd to 0 pages (`TRUNCATE ... pages=0 result=ok`) and deleted no slot; and the borrower's last crash line names the vCPU of the written GFN's last write fault, a GPA in that GFN, a write and reply 0x2 R6-R102 (qa round 6): the check binds that trace to the sub-run's window as in D2 (its one LEND_OPEN, of the probe's OPEN, and no LEND record of another lease), and that fault's LEND_FAULT_DONE is its own, paired by request number, and only in a trace that pairs uniquely with the window's lease as in S10's `<R>-faults-completed`; otherwise the check fails, as unverifiable when the trace does not pair uniquely. |
 
 Published: `migration.json`, `residency.tsv`.
 
@@ -782,7 +871,9 @@ Published: `migration.json`, `residency.tsv`.
 In `private/`: `probe` (session with `bo b <bytes> vram`, `mmap b rw` before `slot-add`,
 `pattern`, the GUP control on a one-page memfd (`memfd g 1`, `mmap g rw`, `gup-control g`: vmsplice
 cannot pin the BO's `VM_PFNMAP` pages), `gpu-use b`, `readback`), `debugfs-name`
-(`cat /sys/kernel/debug/dri/<minor>/name`); for each step `S`, the evicted domains `vram`, `gtt` of
+(`cat /sys/kernel/debug/dri/<minor>/name`), `window-xid` (`xl domid <borrower>`) and `window-xenstore`
+(`xenstore-ls -f /local/domain/0/backend`), both before the probe starts; for each step `S`, the evicted domains
+`vram`, `gtt` of
 `--evict` in that order and then `gpu`: `gem-info-before-S` and `gem-info-after-S`
 (`cat .../amdgpu_gem_info`) and `guest-check-S`; `evict-D` (`cat .../amdgpu_evict_D`) for `vram` and
 `gtt`; phase traces `setup/`, `evict-vram/`, `evict-gtt/` and `gpu-move/` (each `xen-trace.bin`,
@@ -790,7 +881,22 @@ cannot pin the BO's `VM_PFNMAP` pages), `gpu-use b`, `readback`), `debugfs-name`
 `lend-path-trace.txt` (function tracer on `pin_user_pages*`,
 `get_user_pages*`, `__get_user_pages`, `dma_buf_attach`, `dma_buf_dynamic_attach`,
 `dma_buf_pin`, `memfd_pin_folios`, with `func_stack_trace` and `sym-offset`, so a frame reads
-`symbol+0xoff/0xsize [module]`; readers also accept frames printed without `sym-offset`). `expect.json`: `gpu_pci_slot`
+`symbol+0xoff/0xsize [module]`; readers also accept frames printed without `sym-offset`), with
+`lend-path-trace-filter.txt` (the instance's `set_ftrace_filter` read back once the patterns are written: the
+functions the kernel resolved, one per line) and `lend-path-trace-clock.txt` (its `trace_clock`; collect selects
+`global` and clears the instance's buffer first, R6-B3). R6-B3 (qa round 6): `refs/` holds the page-reference
+instrument: `refs/linux-trace.txt` (a tracefs instance on `global` with two kprobe events on `/proc/kpageflags`' read
+path, `kpf_read` with `pos`, 8 x the frame, then `page_ref` with that frame's struct page `refcount`; with its
+`-stats`, `-clock` and `-probes`, the definitions as `kprobe_events` lists them) and the measurement runs
+`refs/during-S` (R6-R58: right after step S's phase ends, the BO still lent, for S = `setup`, each evicted domain
+and `gpu`, after `gpu-move`) and `refs/before-S` (after `evict-S`, from the second evicted domain on, on the frames
+`refs/during-` of the domain before read): `python3 -c <REFS_SCRIPT> during|before <probe pid> <BO bytes>
+<kind>:<frame> ...`, one pair per BO page; for `during`, each GFN's last rc-0 `privcmd_lend_resolve` (its `kind`,
+`ram` or `iomem`, and `frame`) on the BO's window in the step's `linux-trace.txt`, since `/proc/<pid>/pagemap` cannot
+see TTM's VM_PFNMAP mapping of a BO. It prints `SELF pid=`, `CONTROL pfn= spliced=`, `BO mappings= pages=` and a
+`PAGE index= kind= frame= pfn= entry=` line per BO page: on PV dom0 a `ram` frame is a machine frame, and `pfn` is its
+dom0 frame through Xen's M2P; an `iomem` frame's `pfn` is the frame itself; `entry` is the bytes `/proc/kpageflags`
+returned for it, 8 inside dom0's memmap and 0 past it. `expect.json`: `gpu_pci_slot`
 (`0000:xx:yy.z`), `slot`.
 
 Decision 4 (orchestrator, 2026-12-09) sets the sequence: VRAM to GTT eviction (new pages), GTT to
@@ -810,12 +916,13 @@ handle.
 | `evict-ops-recorded` | both `evict-D` records exist with rc 0, and the probe has `GPU_USE name=<the BO> result=ok` |
 | `bo-mapped-before-add` | the session's successful records run `BO`, then `MMAP` of that BO, then `SLOT op=add` |
 | `bo-moved` | the probe BO's placement goes `VRAM`/`VRAM VISIBLE` to `GTT` in step `vram`, read from `gem-info-before-S` and `gem-info-after-S`; the other steps' placements (`gtt`: `GTT` to `CPU`; `gpu`: to `VRAM`/`VRAM VISIBLE`, or to `GTT` after a TTM swap-out) are recorded (A28, qa round 3b) |
-| `revoke-refault` | each of the `evict-vram`, `evict-gtt` and `gpu-move` phases' Linux trace has a callback on the BO's own window and slot generation (F10, qa round 4: the window whose `privcmd_lend_window ... open` in `setup` has the probe's `OPEN` domain, first GFN and size, and the generation of its `setup` resolves of the BO's GFNs) with `invalidate_end ret=true` and `privcmd_lend_revoke` records of that window, all rc 0, covering every GFN of the BO; then, for every GFN of the BO, a `privcmd_lend_fault` and a `privcmd_lend_resolve` with `rc=0` of that window and generation; and that trace has no callback problem (section 3.2; decision 7, round 3) |
+| `revoke-refault` | each of the `evict-vram`, `evict-gtt` and `gpu-move` phases' Linux trace has a callback on the BO's own window and slot generation (F10, qa round 4: the window whose `privcmd_lend_window ... open` in `setup` has the probe's `OPEN` domain, first GFN and size; R6-B4, qa round 6: that `OPEN` and the probe's `RESTRICT` are of the borrower's XID that `window-xid` printed, and of its window as `window-xenstore` lists it, the `RESTRICT` came before the `OPEN` (R6-R16), the probe started after `window-xid`, and every phase's `linux-trace-clock.txt` selects `global`, `mono`, `mono_raw` or `boot`, and the generation of its `setup` resolves of the BO's GFNs) with `invalidate_end ret=true` and `privcmd_lend_revoke` records of that window, all rc 0, covering every GFN of the BO; then, for every GFN of the BO, a `privcmd_lend_fault` and a `privcmd_lend_resolve` with `rc=0` of that window and generation; and that trace has no callback problem (section 3.2; decision 7, round 3) |
 | `counted-moves` | A28 (qa round 3b): a step counts as a move only when its backing changed while lent (every GFN of the BO's slot is mapped again on the BO's own lease, the `setup` LEND_OPEN with the probe's `OPEN` domain, first GFN and size, to a frame other than its last one in the phase before (F10, qa round 4); no lease the phase before lacked; the resolves of the BO's GFNs on its window carry its one slot `gen`) and it shows the `revoke-refault` sequence, `guest-check-S` with `bad=0`, and the probe BO still in `gem-info-after-S`. At least two counted moves, `vram` among them; otherwise the detail names every step's placements and what it lacked. A `GTT` to system eviction keeps its pages, so it is recorded, not counted |
 | `gtt-same-pages-correct-bytes` | the `gtt` step re-maps every GFN of the BO on its lease (sweep, qa round 4) and `guest-check-gtt` has `bad=0` over the slot's pages; the detail records how many re-mapped GFNs kept their frame (not backing-change evidence) |
-| `data-correct` | each `guest-check-S` has `bad=0` and `pages` equal to the slot's, and the final `READBACK` has `pages` equal to the slot's and `bad=0` |
+| `data-correct` | each `guest-check-S` has `bad=0` and `pages` equal to the slot's, and the final `READBACK` has `pages` equal to the slot's and `bad=0`; R6-B4 (qa round 6): `guest-check-setup` too, ended before the first step's `gem-info-before-S`; R6-R16 (qa round 6): `guest-check-setup`'s `gen` is the one `PATTERN` wrote and it began after the `SLOT op=add` and `PATTERN` lines, and the final `READBACK`'s `readback` was sent after the last step's `gem-info-after-S` ended. R6-R38 (qa round 6): that `READBACK` names the lent BO (the `BO` line's `name`) and the generation `PATTERN` wrote |
 | `no-lend-path-pins` | no call in `lend-path-trace.txt` (all steps) has a stack frame of module `xen_privcmd` (`[xen_privcmd]`) or a symbol beginning with `lend_` (privcmd-lend.c's functions; a substring such as `privcmd_lend` is never the test) |
-| `pin-tracer-control` | the `GUP_CONTROL` ran on a buffer created by `memfd` and mapped by `mmap` (never the BO), and the trace has at least one call from its pid (the tracer can see such calls) |
+| `no-lend-path-refs` | R6-B3, R6-R58 (qa round 6): each `refs/` run is collect's command on the frames the lend path resolved (`during`: each GFN's last rc-0 resolve on the BO's window and slot generation in the step's phase; `before`: those `refs/during-` of the step before read), in collect's order, found one BO mapping and read every BO page with the frame given, a `ram` frame with an entry followed by a `page_ref` of a struct page with a count, an `iomem` frame with no entry and no `page_ref`; its own events show its control page's count rise while the pipe held the page and fall back; a BO page counted while lent in one step has the same count once the next step's move revoked it and while lent again (a page TTM released counts 0 after the revoke); at least one page is counted lent and after its revoke; and the BO's line in every `gem-info` record shows no `pin count` and no DMA-BUF `exported as`/`imported from` |
+| `pin-tracer-control` | the `GUP_CONTROL` ran on a buffer created by `memfd` and mapped by `mmap` (never the BO), and the trace has at least one call from its pid (the tracer can see such calls); R6-B3 (qa round 6): `lend-path-trace-filter.txt` names a function for each of the tracer's patterns, and `lend-path-trace-clock.txt` selects `global`, `mono`, `mono_raw` or `boot` |
 
 Published: `bo-move.json`.
 
@@ -827,7 +934,11 @@ stopped) and `sweep` (one 1 GiB sparse invalidation), each in `private/<part>/`:
 rounds command is sent only after the guest's `OBS` lines named every hot page; it is
 `rounds m <n> punch await` or `rounds-helper m <n> await`, and collect answers each `AWAIT` with
 `resident <g>` once the guest printed an `OBS` line of generation `<g>`, so every round finds frames
-lent, decision 8, round 3), `xen-trace.bin`
+lent, decision 8, round 3; for `sweep`, `lend-guest check 0 <sweep_touch_pages> 1` before the probe's `sweep`, R6-B6; by default every page of
+the slot, R6-R55; R6-R70: with privcmd's per-fault tracepoints `privcmd_lend_fault`, `_resolve` and `_reply` off, the
+switches read back before and after as the records `sweep/touch-events-off` and `sweep/touch-events-on`, so the
+touch's faults are in Xen's trace but not in the Linux one, whose invalidate and revoke events stay on for the sweep),
+`xen-trace.bin`
 (event mask `TRC_MEM`), `linux-trace.txt`,
 `linux-trace-clock.txt`. In `private/`: `window-xid` (`xl domid <borrower>`, before the TSC records),
 `tsc-cpu-flags` (`grep -m1 ^flags /proc/cpuinfo` in dom0),
@@ -883,18 +994,18 @@ Ordering oracle, per part (only causality, never clocks of different domains):
 | `tsc-recorded` | `tsc-xen-keys` exited 0 (decision 8, round 3: otherwise the Xen TSC line may be an old one), `tsc-cpu-flags` has the `flags` line and `tsc-xen-dmesg` a Xen TSC line; the detail says whether the TSC is invariant |
 | `xen-epoch-order` | every part has epochs, and rule 1 holds for every epoch |
 | `epochs-complete` | rule 2 holds, and every epoch has BEGIN and END |
-| `linux-link` | rule 3 holds |
-| `callbacks-complete` | `refault` and `no-service`: blockable callbacks with `ret=true` number at least `--rounds`, and every `invalidate_start` has its `invalidate_end` |
-| `round-revokes` | `refault` and `no-service`: every blockable callback (round) has `privcmd_lend_revoke` events, all `rc=0`, and some of its GFNs were lent when it started (resolved with `rc=0` and not revoked since); at least `--rounds` such rounds; a round with no revoke fails |
+| `linux-link` | rule 3 holds; R6-B5 (qa round 6): no callback problem: an `invalidate_end` of another window or generation inside a callback, or a revoke in it of another window or outside its GFN range, is one |
+| `callbacks-complete` | `refault` and `no-service`: rounds with `ret=true` number at least `--rounds`, and every `invalidate_start` has its `invalidate_end`: R6-B5 (qa round 6), the same pid's next `invalidate_end` of the same window and slot generation. R6-R54 (qa round 6): a round is a blockable callback over the part's whole hot range (the first `--hot-pages` pages of its slot); every other callback of the slot, as the one-page callbacks of shmem's per-folio truncation inside each punch, is reported, not counted, and must end with `ret=true` and only `rc=0` revokes |
+| `round-revokes` | `refault` and `no-service`: every round has `privcmd_lend_revoke` events, all `rc=0`, and some of its GFNs were lent when it started (resolved with `rc=0` and not revoked since); a round with no revoke fails. R6-R54 (qa round 6): a round is a blockable callback over the part's whole hot range, and there are exactly `--rounds` of them; the slot's other callbacks are reported, not counted. R6-B5 (qa round 6): the callbacks are those of the part's one slot (its probe's one successful `SLOT op=add`; one slot generation, each callback within its GFNs), and `refault`'s probe printed `ROUNDS done=<rounds> result=ok` |
 | `guest-before-rounds` | `refault` and `no-service`: the guest session's first `OBS` line comes before the probe session's `rounds`/`rounds-helper` input (one clock: the collecting host's), and all `--hot-pages` GFNs of the first round were lent when it started |
-| `callback-deadline` | the longest blockable callback (Linux timestamps, same pid) is at most `--deadline-ms` |
+| `callback-deadline` | the longest blockable callback (Linux timestamps, same pid), the rounds and the slot's other callbacks alike (R6-R54), is at most `--deadline-ms`, taken on the part's `linux-trace-clock.txt`, which selects `global`, `mono`, `mono_raw` or `boot` (R6-B5); R6-R10 (qa round 6): a blockable callback whose end line is stamped before its start fails, as one without its end |
 | `round-one-chunk` | `refault` and `no-service`: every round (blockable callback) that revoked has exactly one `privcmd_lend_revoke`, and exactly one Xen epoch has its `epoch`, `first_gfn` and `nr` (rule 3's key): `--hot-pages` 256 frames are one chunk, so a round revoked through several epochs fails here, as not one chunk (decision 5, qa round 3b), at least one such round |
 | `revoke-epochs-cleared` | (F1, qa round 4) in `refault` and `no-service`, every epoch that a round's `privcmd_lend_revoke` names (rule 3's key), and every `sweep` epoch, has its LEAF_CLEAR, FLUSH_DONE and REF_PUT: each round revokes hot pages the guest had faulted in, and the sweep a range it had faulted in; a part with no such epoch fails |
-| `hot-pages` | in `refault` and `no-service`, every blockable callback covers `--hot-pages` frames (`nr` of `invalidate_start`), and every epoch's frames are at most 256; both parts have a blockable callback (W2, qa round 4) |
+| `hot-pages` | in `refault` and `no-service`, every round covers `--hot-pages` frames (`nr` of `invalidate_start`; R6-R54: a round is a blockable callback over the part's whole hot range, and no other callback is judged here), and every epoch's frames are at most 256; both parts have a round (W2, qa round 4) |
 | `guest-vcpus` | `--vcpus` `THREAD` lines with distinct `cpu` and `pinned=1`; every thread has `OBS` lines |
 | `guest-no-stale` | `RUN stale=0`, at least one `OBS` line (W3, qa round 4), and per thread and page the `OBS` generations never decrease; a torn read (`gen=-1`: the page changed while the guest read it) holds no generation, so it neither counts as lower nor resets the generation the next read is held to (L3, diag5) |
-| `no-service-owner-stopped` | `HELPER owner_stopped=1 done=<rounds>` |
-| `sweep-bound` | `SWEEP pages=262144 result=ok elapsed_ns <= 5e9`, its callback lasts at most 5 s, every blockable sweep callback revoked and ended `ret=true`, and the sweep's epochs drop at least one reference (LEND_REF_PUT). The order inside each sweep epoch is `xen-epoch-order`'s; its epochs may run on different pCPUs (positive `sweep-two-pcpus`) |
+| `no-service-owner-stopped` | `HELPER owner_stopped=1 done=<rounds> result=ok` |
+| `sweep-bound` | `SWEEP pages=262144 result=ok` with `0 <= elapsed_ns <= 5e9` (lower bound R6-R29, qa round 6); R6-R55 (qa round 6): `sweep/guest` checked every page of the slot before the sweep, the sweep's chunks that cleared tile the slot (R6-R71: each cleared epoch's span, `first_gfn` to `last_gfn + 1` with `last_gfn + 1 == first_gfn + nr`, puts each of its frames once, `REF_PUT count == nr`; no epoch that did not clear puts a frame; and in GFN order the spans cover the slot's GFNs with no overlap and no gap); R6-B6 (qa round 6): the part's one slot lends 262144 pages (`SLOT op=add`), its callbacks that ended `ret=true` cover every GFN of it (R6-R10, qa round 6: a non-blockable one that bailed out with `ret=false` revoked nothing and covers nothing), each ended and none before its start (R6-R10), and from the first one's start to the last one's end takes at most 5 s; `sweep/guest` is `lend-guest check 0 <n> 1` in the borrower, exit 0, before the probe's `sweep`, with `bad=0` over its `<n>` pages; every blockable sweep callback revoked and ended `ret=true`, and the sweep's epochs drop at least one reference (LEND_REF_PUT). The order inside each sweep epoch is `xen-epoch-order`'s; its epochs may run on different pCPUs (positive `sweep-two-pcpus`) |
 | `reordered-control-caught` | the oracle rejects a copy of the `refault` Xen trace in which, for the first epoch that has both, FLUSH_DONE moved after the first REF_PUT; only epochs that pass rule 1 in the run itself count, so an epoch the run already fails cannot satisfy it (decision 5, round 3) |
 
 Published: `flush-order.tsv`, `bounds.json`, `controls.json`.
@@ -906,23 +1017,56 @@ Published: `flush-order.tsv`, `bounds.json`, `controls.json`.
 `copy-in`, `copy-out`, `grant-copy`, `decrease`, `populate`, `populate-2m` (guest `hcall`, section
 2.2: it never touches the window with the CPU, so its `window` lines have no `unchanged`); `peer`:
 `grant-map`, `grant-copy`, `foreign-map`; `dom0`: `foreign-map`. Each cell's observation ends with
-one `HCALL ... rc=<int>` or `FOREIGN ... result=...` line. dom0's and the peer's `foreign-map` print lend-probe's
-`FOREIGN` line (section 2: `dom`, `gfn`, `rc`, `frame_err`, or `setup`); the peer's grant ops print
-`HCALL op=<op> dom=<domid> gfn=0x<gfn> rc=<n> status=<GNTST status>` (the peer's grant helper, run as
-`<peer_cmd> <op> <domid> <gfn>`, is not shipped yet), or `setup=<step>` and exit 1 when it issued no grant op.
-verify reads `dom` and `gfn` from every dom0 and peer line (round 4). Also, in `private/`:
+one `HCALL ... rc=<int>` or `FOREIGN ... result=...` line. dom0's `foreign-map` runs lend-probe and prints its
+`FOREIGN` line (section 2: `dom`, `gfn`, `rc`, `frame_err`, or `setup`). The peer runs lend-guest's peer form as root
+in the context's `peer` qube: `qvm-run -p --no-gui -u root <peer> "<peer_cmd> <op> <domid> <gfn>"`, where the
+context's `peer_cmd` is `<lend-guest> hcall`, `<domid>` the borrower's and `<gfn>` the tested page (`window`) or the
+context's `ram_gfn` (`ram`). Its grant ops print `HCALL op=<op> dom=<domid> gfn=0x<gfn> rc=<n> status=<GNTST status>`
+(`status` only with `rc=0`) and its `foreign-map` lend-probe's `FOREIGN` line, exit 0. When a step before the op failed,
+the line names it instead and lend-guest exits 1: `HCALL ... setup=<step>`, plus `errno=<E>` when a system call
+failed, or `FOREIGN ... setup=<step> result=error errno=<E>`. The steps, in order: grant ops `open`, `privcmd`,
+`target`, `grant-version`, `domid`, `mmap`, `grant-table`, `grant-ref`, `alloc`, `mlock`, `pagemap`, `hugepage`,
+`hole`; `foreign-map` `open`, `privcmd`, `target`, `mmap`. `privcmd`: the driver refused a raw hypercall (a restricted
+privcmd); `target`: Xen refused GNTTABOP_get_version on the borrower, as it does for a peer that is not the borrower's
+device model (XSM_TARGET: `setup=target errno=EPERM`). If an undo step fails after the op, a `CLEANUP step=<step>
+rc=<n>` line follows the HCALL line (and ` status=<GNTST status>` when the step is `unmap`; steps `unmap`, `populate`,
+`grant-ref`), and lend-guest exits 1; verify rejects a cell with a CLEANUP line whatever its exit status (round 6,
+R6-C8). grant-map gives its GFN back to RAM unless the grant could not be unmapped from it.
+verify reads `dom` and `gfn` from every dom0 and peer line (round 4); a peer line with `setup` is a missing
+observation, never judged. Also, in `private/`:
 
 - `holder`: the lend-probe session of the window: slot 1 over 16 pages written with generation
   `0x7ff0` (DOMID_SELF, the domid that `copy-in` passes), then `mprotect x ro` and `mprotect x
   rw` between the two states, then `readback` after the last cell.
+- `borrower/hugepages` (R6-R59): after the present-state IOMMU dump and before the THP records, root in the
+  borrower reads `HugePages_Total`, `HugePages_Free` and `HugePages_Rsvd` from `/proc/meminfo`. The populate-2m
+  RAM cells map the 2 MiB hugetlb page that the borrower reserved at boot (`hugepagesz=2M hugepages=1`), so this
+  record shows whether one was free before the matrix. verify does not read it.
+- `borrower/thp-before`, `borrower/thp-madvise` and `borrower/thp-set` (round 6, from the nested smoke): after
+  the present-state IOMMU dump and before the peer's set-target, root in the borrower reads
+  `/sys/kernel/mm/transparent_hugepage/enabled` and `defrag`, writes `madvise` to both, and reads them again. Linux
+  switches THP off by default in a guest that boots with less than 512 MiB (`hugepage_init()`), and a Qubes app
+  qube starts with 400 MiB; without THP the populate-2m RAM cells got no 2 MiB page before R6-R59 gave them a
+  hugetlb page.
+  `borrower/thp-restore` writes back what `thp-before` showed: in the finally that ends the peer, or right away
+  when set-target fails. dom0 is not changed. verify does not read these records: a populate-2m cell without its
+  2 MiB page still fails as setup. When `thp-before` does not show both settings (a failed or timed-out read),
+  collect writes nothing and restores nothing, and `borrower/thp-skip` records why (R6-R28).
 - `make-present` (guest `check` of the 16 pages) inside the phase `present/` (`xen-trace.bin`,
   `linux-trace.txt`); `matrix-xen-trace.bin` and `matrix/linux-trace.txt`, traced during the
   matrix only (the revoke between the states included).
-- `iommu-keys` (`xl debug-keys ho`) and `iommu` (`xl dmesg`). Xen prints no line of its own for
-  `o`, and registers that key only when it runs with an IOMMU (`iommu_setup()`), so `h` goes
-  first: its `'h' pressed -> showing installed handlers` line marks the walk, and its handler list
-  must show ` key 'o' (ascii '6f') => dump iommu page tables`. The console ring must hold the
-  whole walk (Xen's `conring_size`); a walk whose marker was overwritten fails.
+- `preflight/xl-info` (`xl info`, collect's first step) and three IOMMU dumps (round 6, R6-C3 and
+  C4), each `iommu/<phase>-keys` (`xl debug-keys hoh`) then `iommu/<phase>` (`xl dmesg`):
+  `preflight` right after `preflight/xl-info`, before any lending setup; `present` after
+  `make-present`, while the 16 pages are lent; `revoked` after the revoked cells and the matrix
+  traces, before the holder's `readback`. Xen prints no line of its own for `o`, and registers that
+  key only when it runs with an IOMMU (`iommu_setup()`). Each `h` prints `'h' pressed -> showing
+  installed handlers`, so a dump lies between its record's last two markers, and the opening
+  handler list must show ` key 'o' (ascii '6f') => dump iommu page tables`. The console ring must
+  hold a whole dump: collect stops before any lending setup when `xen_commandline` asks for a
+  `conring_size` below 32 MiB (the last valid value counts, a plain number is KiB) or when the
+  preflight dump kept fewer than two markers. The candidate's Xen command line sets
+  `conring_size=32M`.
 - `xl-list` (`xl list -l <borrower>`), `assignable` (`xl pci-assignable-list`),
   `open-then-assign` (`xl pci-attach <borrower> <assignable_bdf>` while the holder's window is
   open), `open-then-assign-pci-list` (`xl pci-list <borrower>` after it; if the attach succeeded,
@@ -935,11 +1079,30 @@ verify reads `dom` and `gfn` from every dom0 and peer line (round 4). Also, in `
 - For the assigned borrower: `assign-window-xid` (`xl domid <assigned_borrower>`),
   `assign-window-xenstore` (dom0's backend tree, as in S01), `assign-uuid-before` (`xenstore-read
   /local/domain/<domid>/vm`: libxl's `/vm/<uuid>`), `assign-pci-list` (`xl pci-list <domid>`),
+  `assign-dm-domid` (`xenstore-read /local/domain/<domid>/image/device-model-domid`: the device model stub
+  domain libxl_get_stubdom_id() finds; exit 1 without one), `assign-pci-backend` (`xenstore-ls -f
+  /local/domain/0/backend/pci/<that stub domain when its value is all digits, else domid>`, R6-R75: an empty value
+  would list every domain's backend; libxl gives a PCI device to the stub domain
+  first and writes no pci backend for a domain that has one, libxl_pci.c:1552-1553 and 1722-1750, so on Qubes an
+  HVM's device is in its stub domain's backend and `xl pci-list <domid>` lists none; R6-R74),
   `assign-then-open` (probe session: `restrict` and `open` on the domid, naming its window or,
   without one, the nominal range `0x140000` + 256) and `assign-uuid-after`; between them `assign-xl-list`
   (`xl list -l <domid>`) and `assign-xl-info` (`xl info`, whose `virt_caps` says whether the host has HAP).
 - `<trace>-xentrace` for each Xen trace (`present/xen-trace-xentrace`, `matrix-xen-trace-xentrace`): the xentrace
-  run that wrote it, stopped by collect with SIGINT (exit 0).
+  run that wrote it, stopped by collect with SIGINT (exit 0); and before it `<trace>-arm-xentrace`, the run that turns
+  tracing on (R6-R53, see 3.1).
+- With the `peer` actor, after `make-present` and before the matrix, collect makes the peer the borrower's device
+  model, which its foreign map (XSM_TARGET, `p2m.c:1967`) and its grant entry in the borrower's table (the borrower's
+  grant-table frames, XSM_DM_PRIV, `memory.c:1448`) need, as S10 does for its lender (A34, A35 F1):
+  `preflight/s10-domctl` (the context's `tools.s10_set_target`, lend-qa's set-target-only s10-domctl, run with no
+  arguments: its usage, exit 2; collect stops unless it offers `set-target` only), `peer/start` (`qvm-start
+  --skip-if-running <peer>`), `peer/xid` (`xl domid <peer>`), `peer/lender-name` and `peer/borrower-name`
+  (`xenstore-read /local/domain/<domid>/name` of the peer and the borrower; collect stops unless they name the
+  context's `peer` and `borrower`), and `peer/set-target` (`<s10_set_target> set-target <peer domid> <borrower
+  domid>`, printing `SET_TARGET lender=<peer domid> target=<borrower domid>`). set-target cannot be undone: the peer
+  holds a reference on the borrower until it dies. So right after the matrix collect reads `peer/end-name` (the
+  peer's name again) and, only while XenStore still names it so, destroys it: `peer/destroy` (`xl destroy <peer
+  domid>`).
 
 The tested page is the holder's OPEN `first_gfn` plus the one `page` of the borrower's `window`
 cells.
@@ -947,21 +1110,24 @@ cells.
 | Check | PASS when |
 |---|---|
 | `matrix-complete` | every (state, actor, op) of the flags has a `window` and a `ram` cell with an existing observation |
-| `ram-control-succeeds` | every borrower `ram` cell exited 0, issued its hypercall (no `setup`) and has its documented success value: `copy-out` `rc=0`, `grant-copy` `rc=0 status=0`, `decrease`, `populate` and `populate-2m` `rc=1 steps=decrease:1,populate:1`, and `copy-in` an `rc` equal to the borrower's tot_pages, which both DOMINFO reads give for the borrower's domid (another domid: the borrower was gone; two values: memory balancing moved it); every peer and dom0 `ram` cell exited 0, named no `setup` step, targeted the borrower's domid (the holder's OPEN `dom`) at a GFN outside the window, and succeeded: `foreign-map` `rc=0 frame_err=0`, `grant-map` and `grant-copy` `rc=0 status=0` (round 4, review F2) |
+| `peer-set-target` | `preflight/s10-domctl` (run with no arguments: its argv is one file named `s10-domctl`; in dom0, exit 2) offers `set-target` only; `peer/start` (`qvm-start --skip-if-running <peer>`) ended before `peer/xid` (`xl domid <peer>`) started, which ended before both names were read; `peer/lender-name` and `peer/borrower-name` name the peer's domid as the context's `peer` and the borrower's (`xl list -l`, the holder's OPEN `dom`) as its `borrower`; `peer/set-target` is that s10-domctl's `set-target <peer domid> <borrower domid>` in dom0, exit 0, printing `SET_TARGET lender=<peer domid> target=<borrower domid>`, started at most 2 s after the later name was read (S10's NAMES_LEAD_NS) and ended before the first peer cell started; after the last peer cell ended, `peer/end-name` names the peer's domid as the context's `peer` again, and `peer/destroy` (`xl destroy <peer domid>`, exit 0) started after it. All 12 peer cells must be in `cells.tsv` and bound as the matrix checks bind them (collect's command, exit 0, inside its state's window). The verdict has no not-applicable ending for this check: a run without the `peer` actor fails it |
+| `ram-control-succeeds` | every borrower `ram` cell exited 0, issued its hypercall (no `setup`) and has its documented success value: `copy-out` `rc=0`, `grant-copy` `rc=0 status=0`, `decrease`, `populate` and `populate-2m` `rc=1 steps=decrease:1,populate:1`, and `copy-in` an `rc` equal to the borrower's tot_pages, which both DOMINFO reads give for the borrower's domid (another domid: the borrower was gone; two values: memory balancing moved it); every dom0 `ram` cell exited 0 and named no `setup` step, every peer `ram` cell is collect's command and exited 0 (a peer line with `setup` is a missing observation), and each targeted the borrower's domid (the holder's OPEN `dom`) at a GFN outside the window, and succeeded: `foreign-map` `rc=0 frame_err=0`, `grant-map` and `grant-copy` `rc=0 status=0` (round 4, review F2) |
 | `ram-decrease-before-populate` | every borrower `ram` cell of `decrease`, `populate` and `populate-2m` called decrease, then populate (the names in `steps`): the extent went back to Xen before Xen populated it, so `tot_pages` never exceeded `max_pages` |
-| `window-absent` | every borrower `window` cell exited 0, issued its hypercall (no `setup`) and has the result the xen lane documents for a lent page (xen 6f214c921f09, its HANDOFF.md): `copy-out` and `copy-in` `rc=-14`, EFAULT (lines 520, 708); `grant-copy` `rc=0 status=-9`, GNTST_bad_page (lines 854, 864); `decrease` `rc=0 steps=decrease:0` (lines 857, 859); `populate` and `populate-2m` `rc=0 steps=populate:0` (lines 807-810). Any other result (EPERM, ENOENT, an ioctl failure, another value) fails with its errno name and meaning. Every peer and dom0 `window` cell exited 0, named no `setup` step (a failed open of `/dev/xen/privcmd` or mmap issued no call), targeted the borrower's domid at the tested page, and has the absent-page result of xen 4de49e4944dc and privcmd 6a28b5578e0d: `foreign-map` `rc=0 frame_err=-22` (EINVAL: no GFN lookup hands out a lent frame, `p2m.c:311-316`; `mod_l1_entry()` `mm.c:2251-2252` or `p2m_add_foreign()` `p2m.c:1975-1979`; privcmd keeps it as the frame's error, `privcmd.c:379-387, 419`), `grant-map` and `grant-copy` `rc=0 status=-9` (GNTST_bad_page, `grant_table.c:505-519`); an EPERM from XSM says nothing about the page (round 4, review F2) |
+| `window-absent` | every borrower `window` cell exited 0, issued its hypercall (no `setup`) and has the result the xen lane documents for a lent page (xen 6f214c921f09, its HANDOFF.md): `copy-out` and `copy-in` `rc=-14`, EFAULT (lines 520, 708); `grant-copy` `rc=0 status=-9`, GNTST_bad_page (lines 854, 864); `decrease` `rc=0 steps=decrease:0` (lines 857, 859); `populate` and `populate-2m` `rc=0 steps=populate:0` (lines 807-810). Any other result (EPERM, ENOENT, an ioctl failure, another value) fails with its errno name and meaning. Every dom0 `window` cell exited 0 and named no `setup` step (a failed open of `/dev/xen/privcmd` or mmap issued no call); every peer `window` cell is collect's command (`qvm-run -p --no-gui -u root <peer> "<peer_cmd> <op> <borrower domid> <gfn>"` on `vm:<peer>`, `peer_cmd` lend-guest's `hcall`), its line names the GFN it was given, and it exited 0 (a peer line with `setup` is a missing observation, whatever the exit status); each targeted the borrower's domid at the tested page, and has the absent-page result of xen 4de49e4944dc and privcmd 6a28b5578e0d: `foreign-map` `rc=0 frame_err=-22` (EINVAL: no GFN lookup hands out a lent frame, `p2m.c:311-316`; `mod_l1_entry()` `mm.c:2251-2252` or `p2m_add_foreign()` `p2m.c:1975-1979`; privcmd keeps it as the frame's error, `privcmd.c:379-387, 419`), `grant-map` and `grant-copy` `rc=0 status=-9` (GNTST_bad_page, `grant_table.c:505-519`); an EPERM from XSM says nothing about the page (round 4, review F2) |
 | `window-bytes-intact` | the holder's one `READBACK` after the last cell has the pattern's generation and page count and `bad=0`: no hypercall changed a lent page |
 | `present-state-traced` | `make-present` has `bad=0`; in `present/`, the tested page's last LEND_MAP comes after every revoke chunk covering it, and a `privcmd_lend_resolve` of it has `rc=0`; the phase's xentrace (`present/xen-trace-xentrace`) exited 0 and stopped after `make-present` ended (round 4) |
 | `revoked-state-traced` | `matrix-xen-trace.bin` has exactly one revoke chunk (LEND_REVOKE_BEGIN to LEND_REVOKE_END of one lease and epoch) covering the tested page; it has LEND_LEAF_CLEAR and LEND_FLUSH_DONE, puts (LEND_REF_PUT) as many frames as `present/` mapped GFNs in its range, and ends with result 0; `matrix/linux-trace.txt` has a `privcmd_lend_revoke` with `rc=0` of that epoch covering the page; the holder's `MPROTECT ... result=ok` lines lie after the last present cell and before the first revoked cell (collect's clock) |
 | `no-ioreq-during-matrix` | `matrix-xen-trace.bin` has records, and none is a LEND_FAULT or LEND_MAP: no cell faulted a page back in; its xentrace (`matrix-xen-trace-xentrace`) exited 0, as it does when collect stops it with SIGINT, and stopped after the last cell ended (round 4) |
-| `no-iommu-leaf` | `iommu-keys` is `xl debug-keys ho` with exit 0; `iommu` has the `h` marker, and from its last marker on, the handler list shows the `o` key and no IOMMU table header names the borrower: `d<dom> sharing page tables` (`iommu_dump_page_tables()`, xen/drivers/passthrough/iommu.c), `[VT-D] d<dom> table has <n> levels` (vtd/iommu.c) or `AMD IOMMU d<dom> table has <n> levels` (amd/pci_amd_iommu.c); and `xl list -l` shows `"passthrough": "disabled"` for the borrower, the domain the holder's OPEN names (round 4) |
-| `iommu-walk-excerpt` | from the last marker on, every page-table leaf line (`dfn: ... mfn: ...`) follows a table header, so each leaf belongs to a named domain |
-| `assign-then-open-refused` | `assign-pci-list` is `xl pci-list <the domid of assign-window-xid>` and lists at least one device; RESTRICT and OPEN name that domid; `assign-uuid-before` and `assign-uuid-after` are the same well-formed `/vm/<uuid>`; if `assign-window-xenstore` has a window of that domid, OPEN names it; and every OPEN failed with `errno=EOPNOTSUPP`: Xen's `lend_borrower_check()` refuses a borrower with an IOMMU (mem_lending.c:128-130; xen HANDOFF lines 527, 577-578), and privcmd's LEND_OPEN returns that rc (privcmd-lend.c at de92b31720a6: `lend_start()`, `lend_create()`, `privcmd_lend_open()`). The check counts only when the records leave `is_iommu_enabled()` as the one reason for that refusal (`mem_lending.c:137-139` at xen 4de49e4944dc): `assign-xl-list` (`xl list -l <domid>`) shows an `hvm` or `pvh` domain with HAP (an absent `hap` means on when `assign-xl-info`'s `virt_caps` has `hap`), nested HVM and altp2m off, and passthrough not disabled; and `xl pci-list` lists a device. Otherwise it fails with a detail starting `not run:` (round 4, review F3) |
+| `iommu-preflight` | `preflight/xl-info` (`xl info` in dom0, exit 0): `xen_commandline` holds exactly one token whose key is `conring_size` (with or without `no-` or `=`, R6-R14), and it is `conring_size=<decimal><K|M|G>`, asking for 32 MiB to 2 GiB, the largest ring Xen 4.19 holds (R6-R1; Xen's own leniency, the last of several tokens, hex, a missing unit, is not accepted); `iommu/preflight-keys` is `xl debug-keys hoh` (dom0, exit 0), and `iommu/preflight` (`xl dmesg`, dom0, exit 0), started after it, holds at least two `h` markers and ended before the holder's first `RESTRICT`, the start of the lending setup (round 6, R6-C4) |
+| `no-iommu-leaf` | for each state of the matrix (round 6, R6-C3): `iommu/<state>-keys` is `xl debug-keys hoh` (dom0, exit 0), `iommu/<state>` (`xl dmesg`, dom0, exit 0) started after it, and both lie inside the state's window; the record holds at least two `h` markers, and between its last two the handler list shows the `o` key, at least one IOMMU table header follows (an IOMMU-enabled domain's, such as sys-net's), and none names the borrower: `d<dom> sharing page tables` (`iommu_dump_page_tables()`, xen/drivers/passthrough/iommu.c), `[VT-D] d<dom> table has <n> levels` (vtd/iommu.c) or `AMD IOMMU d<dom> table has <n> levels` (amd/pci_amd_iommu.c); and `xl list -l` shows `"passthrough": "disabled"` for the borrower, the domain the holder's OPEN names (round 4) |
+| `iommu-walk-excerpt` | in each state's dump, bound as for `no-iommu-leaf`, every page-table leaf line between its last two markers (`dfn: ... mfn: ...`) follows a table header, so each leaf belongs to a named domain |
+| `assign-then-open-refused` | `assign-pci-list` is `xl pci-list <the domid of assign-window-xid>` and lists at least one device; RESTRICT and OPEN name that domid; `assign-uuid-before` and `assign-uuid-after` are the same well-formed `/vm/<uuid>`; if `assign-window-xenstore` has a window of that domid, OPEN names it; and every OPEN failed with `errno=EOPNOTSUPP`: Xen's `lend_borrower_check()` refuses a borrower with an IOMMU (mem_lending.c:128-130; xen HANDOFF lines 527, 577-578), and privcmd's LEND_OPEN returns that rc (privcmd-lend.c at de92b31720a6: `lend_start()`, `lend_create()`, `privcmd_lend_open()`). The check counts only when the records leave `is_iommu_enabled()` as the one reason for that refusal (`mem_lending.c:137-139` at xen 4de49e4944dc): `assign-xl-list` (`xl list -l <domid>`) shows an `hvm` or `pvh` domain with HAP (an absent `hap` means on when `assign-xl-info`'s `virt_caps` has `hap`), nested HVM and altp2m off, and passthrough not disabled; and a device is assigned to the domid (R6-R74): `xl pci-list` lists one, or `assign-pci-backend` has a `dev-<n>` naming one, read after `assign-uuid-before` and before `assign-then-open` from the backend of the stub domain `assign-dm-domid` named (of the domid itself when that read failed), or the last IOMMU dump (`iommu/revoked`, else `iommu/present`, else `iommu/preflight`), ended before `assign-then-open`, has a table header of the domid. A record without `assign-dm-domid` and `assign-pci-backend` (collected before R6-R74) has no backend evidence. Otherwise it fails with a detail starting `not run:` (round 4, review F3) |
 | `open-then-assign-refused` | the attached device is in `assignable` (if `xl pci-assignable-list` lists none, the host has no assignable device: the check fails and says so, because the refusal was not exercised); the holder's OPEN succeeded before the attach and its session ended after it; `xl pci-attach` failed with Xen's no-IOMMU refusal, `cannot be assigned - no IOMMU?` (HVM) or `xc_assign_device failed: Operation not supported` (PV and PVH): `iommu_do_domctl()` returns -EOPNOTSUPP for a domain without an IOMMU; `xl pci-attach` and `open-then-assign-pci-list` (exit 0, no device) both name the domain that holds the window: `xl-list`'s name or domid, whose domid is the holder's OPEN `dom` (round 4, review F3) |
 
-Published: `exclusions.json`, and `iommu-walk.txt`: only the lines the IOMMU checks used (the
-marker, the `o` key line, every table header and the borrower's leaves, from the last marker on),
-each `dfn`/`mfn` and `0x` value salted (section 1.4). The raw `xl dmesg` stays in `private/`.
+Published: `exclusions.json`, and `iommu-walk.txt`: for the present and the revoked dump, only the
+lines the IOMMU checks used (the opening marker, the `o` key line, every table header and the
+borrower's leaves, between the last two markers), each `dfn`/`mfn` and `0x` value salted (section
+1.4). The raw `xl dmesg` stays in `private/`.
 
 ### S09 `--restricted --ro --fail-in --mm-races` (Q)
 
@@ -973,8 +1139,10 @@ session; `uapi` (probe session as the non-root frontend user) with the commands 
 with the same ids and GFNs done correctly, `slot-del 3`, `slot-del 4`, `memfd r`, `mmap r ro`,
 `slot-add 5 r ... ro`, `pattern`;
 `guest-rw-check`, `guest-rw-fill`, `readback m 6`, `readback m 5` (L5: the lender's own generation); `guest-ro-check`; `ro-write/` (throwaway
-borrower: `probe`, `guest-write`, `xl-dmesg`, `xen-trace.bin`), `loss/` and `no-slot/` (same
-layout); `races/` (throwaway borrower): `probe` (`memfd o`, `slot-add`, `pattern o 1`, then
+borrower: `probe` (`memfd c 16`, `mmap c ro`, `slot-add <slot> c <first gfn> 16 ro`, `pattern c 9`, then after the
+write `readback c 9`), `guest-check` (`lend-guest check 0 16 9`, before the write), `guest-write` (`write 0 10`),
+`xl-dmesg`, `xen-trace.bin`), `loss/` (the same with `rw`, `truncate c 0` after `guest-check`, and no readback) and
+`no-slot/` (`rw`, `slot-del <slot>` after `guest-check`, then `readback c 9`); `races/` (throwaway borrower): `probe` (`memfd o`, `slot-add`, `pattern o 1`, then
 `rounds o <n> punch` once the guest's first `OBS` line arrived), `guest` (`lend-guest run 0 <pages> 2
 <ms>` faulting while the rounds invalidate) and `linux-trace.txt`; `oom/` (A27, throwaway borrower
 `throwaway.oom`): `probe` (lend-probe run by `systemd-run --pipe --wait --quiet --unit=lend-qa-oom-<xid>.service -p
@@ -983,6 +1151,8 @@ no host- or dom0-wide OOM happens: `memfd o`, `mmap o rw`, `slot-add`, `pattern 
 and `pattern hog 1`, which the OOM kill ends), `guest` (`lend-guest check 0 <race_pages> 1`, so the window has leaves),
 `xen-trace.bin`, `linux-trace.txt`, `unit` (`systemctl show -p Result -p ExecMainCode -p ExecMainStatus <unit>`, kept
 by systemd for the failed unit) and `reset-failed`; and the KUnit citation of `xen_privcmd_lend.lend_test_nonblockable`.
+F11 (qa round 6): collect lists oom's lend-session holders (`oom/probe-holders`) inside the oom phase, right before
+the probe session, as for every other probe, so the listing ends well inside HOLDERS_LEAD_NS of the session's start.
 Each throwaway part's first record is its `window-xid` (`xl domid <its borrower>`).
 
 Every check reads records bound to their part (D2, qa round 5). A record that is not bound fails the check that
@@ -1002,6 +1172,7 @@ reads it, by name:
 - `races/linux-trace.txt` and `oom/linux-trace.txt` have their window's `privcmd_lend_window ... open` and no other
   window; `oom/xen-trace.bin` has one LEND_OPEN of the oom XID and no other lease.
 - `oom/unit` is `systemctl show` of the lender's unit in dom0 with exit 0, after the lender ended.
+- When oom() stops early (the memcg killed the lender before its last command, or a step failed), collect stops the lender's unit (`oom/cleanup-stop`), closes `oom/probe` and resets the unit's failed state (`oom/cleanup-reset-failed`) before it exits non-zero (R6-R13). A run that ends normally writes neither record.
 
 KUnit citations (A26, A27; S09 and S10, `lendqa/kunit.py`). For each source, `privcmd` (the privcmd lane's upstream
 round 4) and `r43-kernel` (the R4.3 kernel lane's merged KUnit run), collect copies the log named by the context's
@@ -1027,9 +1198,9 @@ callback that does appear in a trace is still judged. Live, `oom/` OOM-kills the
 | `wrong-mm-rejected` | `mm=child`: `result=error` |
 | `no-partial-mapping` | the correct retries of slots 3 and 4 (same id and GFNs as the failed ADDs) succeed, so the failed ADDs left nothing registered |
 | `authorized-rw` | `guest-rw-check` has `bad=0`; `guest-rw-fill`, run during the uapi session, filled slot 1 with a generation G other than the lender's `PATTERN` generation P of `m`; the lender's `READBACK` of G finds G in exactly slot 1's pages, the buffer's first `nr` (`bad=<pages - nr> first_bad=<nr>`), and its `READBACK` of P finds P in every other page (`bad=<nr> first_bad=0`). L5 (diag5): the guest writes only the lent pages, and the other pages are still judged |
-| `ro-read` | `guest-ro-check` has `bad=0` |
-| `ro-write-fails-closed`, `loss-fails-closed`, `no-slot-fails-closed` | in that subdirectory: the last write LEND_FAULT for the GFN has a LEND_FAULT_DONE (same request) with reply 2 (FAIL), a crash line for the borrower in `xl-dmesg`, no LEND_MAP of that GFN after the fault, and (ro-write, no-slot) the lender `READBACK` `bad=0` |
-| `no-injection` | no `xl-dmesg` line reports an injected #PF or #GP for a lending fault, and no LEND_FAULT_DONE reply is 0 (INVALID); every `xl-dmesg` of those parts exited 0 with output (W6, qa round 4) |
+| `ro-read` | F7 (qa round 6): `uapi` mapped memfd `r` read-only (`MMAP name=r prot=ro`), added it as slot 5 read-only (`SLOT op=add slot=5 prot=ro result=ok`, its `slot-add` command naming `r`) and wrote `PATTERN name=r`; `guest-ro-check` is `lend-guest check <slot 5's page offset in the window> <its nr> <r's generation>`, with one `CHECK` of that `first`, `pages` and `gen`, and `bad=0` |
+| `ro-write-fails-closed`, `loss-fails-closed`, `no-slot-fails-closed` | in that subdirectory: the last write LEND_FAULT for the GFN has a LEND_FAULT_DONE (same request) with reply 2 (FAIL), a crash line for the borrower in `xl-dmesg`, no LEND_MAP of that GFN after the fault, and (ro-write, no-slot) the lender `READBACK` `bad=0`. F7 (qa round 6): the probe added one slot at the window's first GFN, `prot=ro` (ro-write) or `rw` (loss, no-slot); `guest-check` (`lend-guest check 0 <memfd pages> <PATTERN generation>`, after the slot and the `PATTERN`) has one `CHECK` of those pages with `bad=0`; after it and before `guest-write`, the probe's only change is `TRUNCATE pages=0 result=ok` (loss) or `SLOT op=del` of that slot with `result=ok` (no-slot), and none for ro-write; the borrower's last crash line in `xl-dmesg` names the vCPU and write access of the written GFN's last write LEND_FAULT, a GPA in that GFN, and `lender replied 0x2` R6-R102 (qa round 6): the check binds that trace to the sub-run's window as in D2 (its one LEND_OPEN, of the probe's OPEN, and no LEND record of another lease), and that fault's LEND_FAULT_DONE is its own, paired by request number, and only in a trace that pairs uniquely with the window's lease as in S10's `<R>-faults-completed`; otherwise the check fails, as unverifiable when the trace does not pair uniquely. |
+| `no-injection` | no `xl-dmesg` line reports an injected #PF or #GP for a lending fault, and no LEND_FAULT_DONE reply is 0 (INVALID); every `xl-dmesg` of those parts exited 0 with output (W6, qa round 4) Follow-up (ring completeness): this check passes on the absence of an injection line, and no check proves that Xen's console ring still held every line since the run started; in the live records each such `xl-dmesg` held Xen's boot output. |
 | `nonblockable-no-false-success` | the KUnit citation of `xen_privcmd_lend.lend_test_nonblockable` holds (above); and every live `invalidate_start blockable=0` is followed (same pid) by `invalidate_end ret=false` with no revoke, by `privcmd_lend_revoke rc=0` of at most 256 frames that cover every GFN of its range lent at its start (resolved by `privcmd_lend_resolve rc=0` and not revoked since), then `ret=true`, or by `ret=true` with no revoke when none of its GFNs was lent at its start; and `races/linux-trace.txt` has no callback problem (section 3.2), a callback that revoked frames and ended `ret=true`, and a `privcmd_lend_resolve rc=0` (decision 3, round 3) |
 | `oom-kill-blockable-teardown` | (A27) `oom/unit` has `Result=oom-kill`, `ExecMainCode=2` and `ExecMainStatus=9`; `oom/probe` added its slot (`SLOT op=add result=ok`) and sent no teardown command of its own (`slot-del`, `munmap`, `exec`, `close-lending`, `stop`); `oom/linux-trace.txt` has no callback problem (section 3.2), no `blockable=0` callback, and a callback with `event=5` (MMU_NOTIFY_RELEASE) of the window's lender task whose revokes all have `rc=0` and that ends `ret=true`; and `oom/xen-trace.bin` keeps no leaf (S10's `<R>-no-surviving-leaf` rule, per window) |
 | `blockable-retry-succeeds` | the same KUnit evidence; after each live `blockable=0` callback that returned `ret=false`, a `blockable=1` callback of the same window and slot `gen` over an overlapping GFN range ends `ret=true` with every revoke `rc=0`, and revokes every GFN of the refused range that is lent when it starts (a frame a concurrent fault mapped in between included); `races/guest` has `RUN ... stale=0` and no thread sees a page's generation go back; and `races/linux-trace.txt` meets the conditions of the row above |
@@ -1040,16 +1211,38 @@ Published: `uapi.json`, `fault-policy.trace`.
 
 Per race `R` in `private/<R>/`: `window-xid` (`xl domid <borrower>`); `probe` (the lend-probe
 session, in dom0, or for `lender-death` in the disposable driver domain `lender_domain` through
-`qvm-run`); `guest` (the borrower's `run`, a session, so its `OBS` lines carry collect's time; one thread for
-`lender-death`, two for the other races);
+`qvm-run`); `guest` (the borrower's `run`, a session, so its `OBS` lines carry collect's time; thread i pinned to vCPU i. R6-R66
+(qa round 6): `run 0 <race_pages> 4 <guest_run_ms> sliced` in the five races other than `lender-death`, one thread on
+each of the throwaway's 4 vCPUs, each printing only its first read and wrong reads; `lender-death` keeps `run 0
+<race_pages> 2 <guest_run_ms>`, two threads printing every page, C2 and A35 F4); `borrowers/<borrower>/vcpus`
+(`qvm-prefs <borrower> vcpus`, R6-R66): collect stops before a race whose throwaway has another vCPU count than its run
+pins a thread on (4, or 2 for `lender-death`), with the reason;
 `xen-trace.bin`; `linux-trace.txt` (dom0's tracefs); `destroy` (`xl destroy`, death races);
 `vcpu-list` (`xl vcpu-list <borrower>`) and `xl-dmesg` (non-death races); and
 `lender-death/lender-xid`, and, before the first race (diag5, T6), `lender-death/lender-kallsyms` (`grep -c
 privcmd_lend /proc/kallsyms` in `lender_domain`): with no such symbol collect stops with "lender <qube> has no lend
-interface". When the context has no `recreate_same_xid_cmd` (diag5, T7), collect skips the XID reuse part after
+interface". R6-R18: that qvm-run starts the lender, so right before it `lender-death/lender-absent` (`xl domid
+<lender_domain>`) must find no such domain (exit 1); otherwise collect stops with "lender <qube> runs before S10
+starts it". R6-R30, R6-R44: then `lender-death/pre-xl-list` (`xl list`); collect stops if it cannot read it, or if any
+borrower of the context's runs, lender-death's own and the context's `reuse_borrower` included (R6-R50). R6-R40, R6-R64: then the page snapshot
+described below, every second, alternately `baseline/pages-before-a` and `baseline/pages-before-b`, until two reads in a
+row give the same page total with no domain dying, at most 60 times; otherwise collect writes the reason to
+`baseline/settle-failed` and stops before the lender starts. collect runs the lender-death race first, whatever order
+`--race` lists, so the lender-death part's readings before and after see the same domains. R6-R33, R6-R43: collect refuses a
+context whose lent window (`race_pages` pages) is not larger than the free-memory slack in pages. After the lender
+starts, `lender-death/refcnt-with-lender` keeps the privcmd refcnt with the lender running. After
+`lender-death/xl-dmesg`, once the lender and the borrower are gone (`gone`), collect reads, every second, `xl info`
+(alternately `lender-death/free-a` and `free-b`, records only) and the page snapshot (alternately `lender-death/pages-a`
+and `pages-b`; R6-R40), until two snapshots in a row give the same page total with no domain dying (at most 60 reads),
+then `lender-death/post-xl-list` (`xl list`). If the domains stayed listed or the totals never agreed, it writes the
+reason to `lender-death/settle-failed` and stops. When the context has no `recreate_same_xid_cmd` (diag5, T7), collect skips the XID reuse part after
 `old-window-xid` and writes `reuse/skipped` ("no way to reuse XID <n> in this boot"); the part's four checks then fail
-with that note. collect runs `recreate_same_xid_cmd` with `sh -c`, `{xid}` replaced by the old XID (A32). collect triggers each teardown as soon as the run's first `OBS` line
-has arrived; a slot of `race_pages` pages keeps the borrower faulting pages in until then.
+with that note. collect runs `recreate_same_xid_cmd` with `sh -c`, `{xid}` replaced by the old XID (A32). R6-R66 (qa round 6): collect triggers each
+teardown only once every thread of the run printed its first `OBS` line, in any order; a slot of `race_pages` pages
+keeps the borrower faulting pages in until then. If a thread has not within 120 s, every race stops as `lender-death`
+does below (R6-R32, R6-R42, R6-R49): collect writes `<R>/touched-timeout` (the missing vCPUs), ends the race's
+throwaways first (`cleanup-*`: the borrower, and for `lender-death` the lender), then the run and the probe, and
+exits without the trigger.
 
 Lender death (A34, A35). With the other preflights, before S10 changes anything, collect runs the context's
 `tools.s10_set_target` with no arguments (`preflight/s10-domctl`). That is lend-qa's set-target-only build of the
@@ -1066,24 +1259,48 @@ In the race, after `lender-xid` (A35 F1), collect reads both domids' XenStore na
 `xenstore-read /local/domain/<xid>/name`). Only if they are exactly the context's `lender_domain` and the race's
 borrower does it run `set-target <lender XID> <borrower XID>` (`set-target`, printing `SET_TARGET lender=<l>
 target=<b>`); otherwise, and if set-target fails, it stops. set-target gives the lender irreversible, full device-model
-authority over the borrower. The race's run is one thread, pinned to CPU 0. After the race (A35 F4) collect makes two
-reads of the run's pages, each pinned by lend-guest and through `qvm-run --no-autostart`, so a crashed borrower is never
-started again, and each stopped after 300 s: `access-other` on CPU 1, then `access-faulted` on CPU 0 (`lend-guest read 0
+authority over the borrower. C2, R6-R17 (qa round 6): collect destroys the lender only once the run's threads on vCPU 0 and vCPU 1 each printed a
+first `OBS` line, in either order, so both vCPUs touched the window first. R6-R32: if one has not within 120 s, collect
+writes `lender-death/touched-timeout` (the missing vCPUs) and does not destroy the lender as for a race. R6-R49: it
+ends the race's borrower and the lender first, as the cleanup below does (`cleanup-*`), which ends the borrower's
+qrexec connection; then it ends the run and the lender's probe, so that `guest` and `probe` are recorded (R6-R42): it
+kills every process that holds a session's output pipes (qvm-run, and the qrexec-client it started, found by the
+pipe's inode in `/proc/<pid>/fd`), waits up to 30 s for each reader, and records the session; a reader that still
+blocks leaves its session recorded as far as it got. The cleanup does not run a second time; verify then fails lender-death-vcpu-reads with that reason. After the race (A35 F4) collect
+makes two reads of the run's pages, each pinned by lend-guest and through `qvm-run -v -p --no-gui --no-autostart -u root`, so a
+crashed borrower is never started again and (R6-R68, qa round 6) a read of one that is not running ends with exit 1 and
+exactly `Qube '<borrower>' not started` on stderr, which qvm-run prints only with `-v` once `-p` lowered its verbosity. Each read is stopped after 300 s: `access-other` on CPU 1, then `access-faulted` on CPU 0 (`lend-guest read 0
 <race_pages> 1 <cpu>`). Then `vcpu-list`. Then, for the borrower and the lender, `end-<role>-name`, and only while that
 names the throwaway qube, `end-<role>-destroy` (`xl destroy <xid>`). Then `gone` (`xl list`: the last of up to 150 tries
-0.2 s apart, until neither domid is listed and no domain is dying), and `xl-dmesg`.
+0.2 s apart, until neither domid is listed and no domain is dying), and `xl-dmesg`. If any step fails once the lender may run, from `lender-kallsyms` on (R6-R31), collect still ends the race's borrower and the lender, each by its domid at that moment (`cleanup-<role>-xid`), as `cleanup-<role>-name` and `cleanup-<role>-destroy`, then `cleanup-gone` (`xl list`, at most 150 reads 0.2 s apart, until neither is listed and no domain is dying; otherwise `cleanup-left`; R6-R41), before it exits non-zero. After a failed or interrupted `lender-kallsyms` it also watches for up to 30 s, one `lender-death/late-xid` a second, for qubesd starting the lender late, and ends it the same way (`late-<role>-*`; R6-R41): after set-target a lender left running keeps device-model authority over the borrower, so the next collect's set-target would meet -EBUSY (R6-R13), and before it a running lender stops the next collect at `lender-absent`.
 
 Under load a fault is in flight when the lender dies, so Xen crashes the borrower at once (`lender replied 0x2`), and
-both reads find it not started. A borrower whose lender died idle lives on: a vCPU that never faulted in the window then
-reads all ones, and the run's vCPU crashes it at its next access (`retried after its window went`). That case cannot meet
-decision 7's under-load rule; the negative `S10-lender-death-idle-ones` shows that every other check accepts it.
+both reads find it not started. An access to the window once the death began, while Xen tears the window down or its
+ioreq server is disabled, crashes the borrower with `window not open` (R6-R56), as a write of vCPU 0 did in the smoke
+s10-m2's second lender-death cycle. A borrower whose lender died idle lives on: a vCPU that never faulted in the
+window then reads all ones, and the run's vCPU crashes it at its next access (`retried after its window went`).
+That case cannot meet decision 7's under-load rule; the negative `S10-lender-death-idle-ones` shows that every
+other check accepts it.
 
-Xen's free memory is compared within 1 MiB. In the s10-lender lane's records, all 77 readings taken with no lab domain
-running read 4543 MiB (runs r5-rpm to r22-fix), while one running 400 MiB guest moved them by 402 or 403 MiB. `xl info`
-rounds free pages down to whole MiB, so a single page can move a reading by 1, and 1 MiB is the smallest slack that
-rounding allows; a lender's RAM or a window left mapped moves it by more. qmemman moves memory between qubes on a
-Qubes host, so the check also requires the same domains with the same memory at both readings, and names the
-domains that differ when they do not.
+Xen's memory is compared page-exactly (R6-R40). `baseline/pages-before-a` and `-b` (read after `pre-xl-list`, before the lender
+starts, until settled) and each settle read `pages-a` and `pages-b` run `python3 -c` with xen.lowlevel.xc in dom0, the way qmemman
+reads memory: one `FREE pages=<n>` line (physinfo's free_memory, in KiB, divided by 4) and one `DOM dom=<id>
+tot_pages=<n> dying=<0|1>` line per domain (domain_getinfo's mem_kb divided by 4). The page total, free pages plus every
+domain's tot_pages, stays as it was when qmemman moves pages between Xen's free pool and the domains, while a lent window
+left behind is missing from it. R6-R73 (qa round 6): a reading settles only when two snapshots in a row give the same page total and list the
+same domains, before the lender starts as after the lender-death part. The check requires the same domains (by
+domid, Domain-0 among them) in the earlier of the settled `pages-before-a` and `-b`
+and in the settled `pages-b`, and the two totals within FREE_MEMORY_SLACK_PAGES pages (32 pages, 128 KiB, R6-R64). Xen grows
+dom0's own xenheap structures for good (per-vCPU maptrack frames, event-channel and grant-table frames) when dom0's
+backends first serve new domains on a vCPU; those pages are in no domain's tot_pages, so a fresh boot can lose a few pages
+with nothing leaked. The nine control cycles on the R4.3 target lost none (R6-R40b), but they ran in a warm boot. A lent
+frame left behind is still caught: a held page reference keeps the dead lender dying (the gone and settle checks), and
+`<race>-no-surviving-leaf`, `privcmd-counters` and the KUnit suite require zero lending leaks. The run must lend
+more pages than the slack, or a leak of its whole window would pass: collect refuses such a context (R6-R33) and verify
+fails such a run (R6-R43). The `xl info` readings (`baseline/xl-info-before`, `free-a`, `free-b`) stay as records only.
+`xl info` rounds free memory down to whole MiB, so two such readings bound a difference only to under 2 MiB: the round-6
+nested smoke's run s10-f1 read 4508 MiB before the lender started and 4507 MiB in a settled pair 1.17 s apart, after
+both domains had left `xl list`, a drop of anything from 1 page to just under 2 MiB.
 
 `private/reuse/`: `old/` (the old incarnation's phase: `xen-trace.bin`, `linux-trace.txt`),
 `old-probe` (the lend-probe session whose lending fd outlives the borrower, and whose process outlives that fd),
@@ -1106,10 +1323,30 @@ fd keeps the dying domain and its domid (`reuse-domid-held`), so a stale command
 after the fd closed. After `recreate`, the new domain
 is a borrower of its own: `<reuse_borrower>@2` in `borrowers.json`, with its record under
 `private/borrowers/<reuse_borrower>@2/` ("S05 to S10: the borrowers"). `private/baseline/`:
-`refcnt-before` and `refcnt-after` (`cat /sys/module/xen_privcmd/refcnt` before the first race and
-after reuse; a privcmd user elsewhere in dom0 at either moment shows as a difference), `xl-list`
-(`xl list`) and `xenstore` (`xenstore-ls -f /local/domain`), both at the end. A26: for each borrower instance that
-stopped (`borrower-death`, and the reused XID's old instance, `reuse/old`), `<sub>/units` (`systemctl show -p Id -p
+`refcnt-before` and `refcnt-after` (`cat /sys/module/xen_privcmd/refcnt` before the first race, and before
+the lender starts (R6-R18), and after reuse; a privcmd user elsewhere in dom0 at either moment shows as a difference), `xl-list`
+(`xl list`) and `xenstore` (`xenstore-ls -f /local/domain`), both at the end. R6-R39: before kunit and these
+after-baselines, collect ends every borrower of the context's that still runs: `end/<race>-xid`, and only while
+XenStore names that XID as the borrower (`end/<race>-name`), `end/<race>-shutdown` (`qvm-shutdown --wait --timeout
+120`), then, if it is still listed under that XID and name (`end/<race>-xid-after`, `end/<race>-name-after`),
+`end/<race>-kill` (`qvm-kill`), and the same for the XID reuse part's `reuse_borrower` under `end/reuse-*`
+(R6-R50); then `end/gone` (`xl list`, at most 150 reads 0.2 s apart) until none of them is listed
+and no domain is dying. Otherwise it writes `end/borrowers-left` and stops, so the after-baselines are never read with a
+borrower up. R6-R69 (qa round 6): the units of a domain that is gone stop on their own and drop their privcmd references
+only then, so collect next lists every `*@<xid>.service` unit of every S10 domain that ran (each race's borrower, the
+lender-death part's lender and the XID reuse part's borrower, as their XID records name them) as `end/domain-units-<n>`
+(`systemctl show -p Id -p ActiveState -p ControlGroup '*@<xid>.service' ...`, XIDs ascending), 1 s apart until each
+unit listed is inactive or failed with no control group, at most 60 times; then `end/refcnt-<n>` (the refcnt read)
+every second until two reads in a row give `refcnt-before`'s count, at most 300 times. It never stops a unit or a
+process itself. If a bound runs out it writes `end/units-left` (why, then the last listing) or `end/privcmd-holders` (who
+holds /dev/xen/privcmd, below) and `end/refcnt-unsettled` (why, the last reads, then that listing), and goes on to the
+after-baselines: a unit or a reference left is S10's result. `baseline/privcmd-holders-before` (right after
+`refcnt-before`) and `baseline/privcmd-holders-after` (right after `refcnt-after`) list each process with dom0's
+/dev/xen/privcmd (or /proc/xen/privcmd) open: `sh -c` over `/proc/<pid>/fd`, one `pid=<pid> unit=<unit> comm=<name>
+fds=<n>` line each, then `END`. A26: for each borrower instance that
+stopped (`borrower-death`, and the reused XID's old instance, `reuse/old`), R6-R69: `<sub>/units-<n>`, the same
+`systemctl show` 1 s apart until each unit is inactive or failed with no control group, at most 60 times, then
+`<sub>/units` (`systemctl show -p Id -p
 ActiveState -p ControlGroup` of the context's `stopped_units`, `{xid}` filled in) and `<sub>/threads` (`ps -e -L -o
 pid=,lwp=,unit=,comm=`, every thread with its unit); F7 (qa round 4): `<sub>/units-start`, the same units with
 `-p Id -p LoadState -p ActiveState -p InvocationID -p ControlGroup` while the instance runs, before collect stops it,
@@ -1146,11 +1383,17 @@ never judged. A35 F6: Xen's lending reason lines (section 2.4, and the lender-de
 the harness's `S10REC <step>` lines (the k-th is the k-th step; the console may cut one, so its JSON is not read), in
 `xl-dmesg.txt`, which has no step lines, by the reused domid. The record holds no Xen or Linux trace, so what those
 show in lend-qa's own run is not judged on it.
+R6-R11 (qa round 6): an import judges S10's XID reuse part alone. Every other check of a full S10 run (the races', the
+lender-death part's, the borrower checks, `workers-gone`, `privcmd-counters`, `privcmd-kunit-suite` and, since R6-R53, `trace-covers-operation`) ends not
+applicable on it with one reason, `not applicable to an imported record, which holds S10's XID reuse part alone (A34)`,
+so an import's verdict is never a full S10 PASS: the teardown races are judged on the target run. `imported-record`
+fails when `private/` holds anything beside `import/`, such as a target run's records, which the import would leave
+unjudged.
 
 | Check (imported) | PASS when |
 |---|---|
-| `imported-record` | the import block names the record and pins a SHA-256; `SHA256SUMS` has that SHA-256; every record file has its `./records/<record>/` line with its SHA-256, and every such line has its file |
-| `stale-handle-rejected` | the stale lender (the session of the scenario's first successful `open`) sent `slot-del`, `slot-add`, `punch` and `foreign-map` after `xl destroy <borrower>` and before its `close-lending`, and again after the old XID was recreated; each of its `slot-add` has `result` `error`; the first `lend-guest check` after its last stale command prints CHECK lines, all `bad=0`; and no Xen lending reason line names the reused domid, in `serial.log` between the scenario's first and last step lines or in `xl-dmesg.txt` (A35 F6) |
+| `imported-record` | the import block names the record and pins a SHA-256; `SHA256SUMS` has that SHA-256; every record file has its `./records/<record>/` line with its SHA-256, and every such line has its file. C1 (qa round 6): the record is `r19-staging` and holds `host.log`, `in-SHA256SUMS`, `plan.txt`, `serial.log`, `dom0-out/steps.jsonl`, `dom0-out/xl-dmesg.txt`, `dom0-out/run.log` and its six `dom0-out/consoles/*.log`; `host.log` and `in-SHA256SUMS` have the nested run's SHA-256 (pinned in `lendqa/cases/s10.py`); its setup steps in dom0 print `xen_version : 4.23-unstable` and the lending kernel `7.3.7-1.qubes.virtgpulab3.fc41.x86_64`, and verify every `in-SHA256SUMS` input (`sha256sum -c`, exit 0, one `OK` line each); and each `S10REC ` line of `serial.log` is its `steps.jsonl` line, cut to 300 characters. The import judges only the XID reuse part, which its verdict line says: S10's teardown races are judged on the target run |
+| `stale-handle-rejected` | the stale lender (the session of the scenario's first successful `open`) sent `slot-del`, `slot-add`, `punch` and `foreign-map` after `xl destroy <borrower>` and before its `close-lending`, and again after the old XID was recreated; each of its `slot-add` has `result` `error`; the first `lend-guest check` after its last stale command prints CHECK lines, all `bad=0`; and no Xen lending reason line names the reused domid, in `serial.log` between the scenario's first and last step lines or in `xl-dmesg.txt` (A35 F6) Follow-up (ring completeness): `xl-dmesg.txt`'s half of that absence relies on Xen's console ring holding every line of the scenario, which its one required line of the reused domid's vCPUs does not prove; `serial.log`'s half is read between the scenario's step lines. |
 | `lend-handle-open-eexist` | (A35 F3) between that destroy and that close at least one request created no domain, and each was refused with EEXIST (`Domain <old>:domain creation fail: File exists`) |
 | `lend-handle-closed-ebadf` | (A35 F3) after that close the stale lender sent `slot-del` and `slot-add`, and each failed with `errno=EBADF` |
 | `old-window-frame-einval` | (A35 F3) each stale `foreign-map` names the old window's first GFN (its `open`'s `first_gfn`) and got `frame_err=-22`; its `rc` is the INFO line's, not judged |
@@ -1173,27 +1416,27 @@ LEND_REVOKE_BEGIN at the window's first GFN.
 
 | Check | PASS when |
 |---|---|
-| `<R>-under-load` | from the teardown on, LEND_REF_PUT puts more than 0 frames (frames were lent); a LEND_FAULT recorded before the teardown has its LEND_FAULT_DONE after it, or none (a fault in flight); and `guest` printed an `OBS` line before collect triggered the teardown (the race command's `in` line in `probe`, or `destroy`'s start) |
+| `<R>-under-load` | from the teardown on, LEND_REF_PUT puts more than 0 frames (frames were lent); a LEND_FAULT recorded before the teardown has its LEND_FAULT_DONE after it, or none (a fault in flight); and (R6-R66) `guest` shows one pinned thread on each vCPU, `THREAD id=<i> cpu=<i> pinned=1` for i from 0 to want - 1 (want: 4, or 2 for `lender-death`), every thread printed an `OBS` line, and the last thread's first `OBS` line came before collect triggered the teardown (the race command's `in` line in `probe`, or `destroy`'s start). R6-R52 (qa round 6): the frames still lent are the puts of chunks of the teardown's epoch or later, and the teardown's revoke comes after the window's last LEND_MAP by epoch_lo; a fault in flight keeps TSC order, since a fault carries no epoch R6-R102 (qa round 6): the fault's completion is its own, paired as in `<R>-faults-completed`. Its order against the teardown is still TSC order, a limit: a completion that sorts before the teardown because its CPU's TSC runs behind can only make this check or `lender-death-vcpu-reads` fail, never pass. No completion sorted before its own fault in the 1585 parts of the S10 fixtures and the live S10-final record. |
 | `<R>-teardown` | `del`: `SLOT op=del result=ok` and a LEND_REVOKE_END with result 0; `munmap`, `exec`: a callback whose `privcmd_lend_revoke` rc is 0 and `ret=true`; `close`: LEND_CLOSE reason 0 or 1 and `CLOSE_LENDING result=ok` in `probe`; `borrower-death`: reason 2; `lender-death`: reason 3, and the lender process ran in the domain collect destroyed (`probe`'s `where` is `vm:<destroyed domain>`), held a `SLOT op=add result=ok` before the destroy, sent no teardown command of its own (`slot-del`, `munmap`, `exec`, `close-lending`, `stop`) and ended after the destroy with a non-zero exit; for every race, `linux-trace.txt` has no callback problem (section 3.2; decision 7, round 3) |
-| `<R>-no-surviving-leaf` | (A26) per window (lease) of the trace: it lent frames; each revoke chunk (lease and epoch) puts (LEND_REF_PUT) exactly the frames that lease mapped (LEND_MAP) in the chunk's range and had not put since, in the trace's order; no mapped frame is left unput at the end; and the window has a LEND_CLOSE; (F5, qa round 4) every epoch of the trace passes S07's rule 1 (a chunk that put frames cleared their leaves and flushed first, REVOKE_END 0), and no record of a lease follows its LEND_CLOSE |
-| `<R>-faults-completed` | the trace has a LEND_FAULT (W4, qa round 4), and every LEND_FAULT request has a LEND_FAULT_DONE with the same request, except a fault recorded before its lease's LEND_CLOSE with reason 2: a dead borrower's vCPUs never resume (in a non-death race, a borrower that a FAIL reply crashed and libxl destroyed) |
-| `<R>-no-events-after-close` | the trace has a LEND_CLOSE (W5, qa round 4), and no event of a lease follows its LEND_CLOSE (LEND_FAULT_DONE carries no lease and is not counted) |
-| `<R>-no-paused-vcpu` | (non-death races) `vcpu-list` shows the borrower's vCPUs and none has state `p`; or the borrower is gone and `xl-dmesg` has its fail-closed crash line (a fault in flight at the teardown is failed closed, section 2.4) |
+| `<R>-no-surviving-leaf` | (A26) per window (lease) of the trace: it lent frames; each revoke chunk (lease and epoch) puts (LEND_REF_PUT) exactly the frames that lease mapped (LEND_MAP) in the chunk's range and had not put since, in the trace's order; no mapped frame is left unput at the end; and the window has a LEND_CLOSE; (F5, qa round 4) every epoch of the trace passes S07's rule 1 (a chunk that put frames cleared their leaves and flushed first, REVOKE_END 0), and no record of a lease follows its LEND_CLOSE. R6-R52 (qa round 6): a LEND_MAP is owed by the first chunk of its window with a later epoch than its epoch_lo whose range holds its GFN, not by TSC order; a map that no such chunk covers is never put Survivors (qa round 6, landing pre-check): in every race but borrower-death, which records no `xl-dmesg`, the race's `xl-dmesg` has no line `d<borrower>: lending window gfn <gfn> order <order> not released: <rc>`, which Xen prints when the window's teardown cannot return a range of it to unpopulated space (0004, R4.3 backport 1303; bound to the borrower's domain alone), and it was read after the race's trigger and before the next race's trigger (by the records' own trigger times), so that it is the race's own record. An emptied `xl-dmesg` passes this term, which only rejects (an ablation exemption). Follow-up (ring completeness): as for `<R>-no-paused-vcpu`, no check proves that Xen's console ring still held every line since the run started. |
+| `<R>-faults-completed` | the trace has a LEND_FAULT (W4, qa round 4), and every LEND_FAULT request has a LEND_FAULT_DONE with the same request, except a fault recorded before its lease's LEND_CLOSE with reason 2: a dead borrower's vCPUs never resume (in a non-death race, a borrower that a FAIL reply crashed and libxl destroyed). R6-R19 (qa round 6): in the lender-death race a fault without a LEND_FAULT_DONE passes only with its own crash line in `xl-dmesg`: the borrower's LENDER_GONE line with reply 0x2 naming its vCPU, GFN and access, not one that a traced FAIL completion of an earlier fault with the same vCPU, GFN and access printed (so the crash came after the fault), and only if the fault began before the death's first revoke. R6-R25 (qa round 6): one to one: each traced FAIL completion takes the crash line it printed, whenever it came, and the fault is the last LEND_FAULT of its vCPU (R6-R52: by request number), which the crash never ran again; so each crash line explains one such fault at most. R6-R35 (qa round 6): and the borrower is gone (`vcpu-list` exit 1), as the crash line says. R6-R37 (qa round 6): the fault is the lender-death window's (its lease), and a crash line names only access 0 (read) or 1 (write); a fault with any other access, as a fetch (2), is explained by no line, here or in `lender-death-vcpu-reads`. R6-R67 (qa round 6): in a plain race a fault without a LEND_FAULT_DONE also passes when Xen's fail-closed crash of the borrower for another fault left it unanswered: the borrower is gone (`vcpu-list` exit 1), `vcpu-list` and `xl-dmesg` started after the trigger, the fault is the last its vCPU made (by request number, no clock), and a `lender replied 0x2` line of the borrower names the vCPU, GFN and access of a fault of the lease answered with reply 2, or a window crash line is bound to the race as in `<R>-no-paused-vcpu`. The window's LEND_CLOSE reason does not enter, so it does not matter which teardown finished first R6-R101 (qa round 6): LEND_FAULT_DONE carries only the request number and the reply, and each window numbers its own requests, so a completion is paired with its fault by request number, and only in a part's trace that pairs uniquely: (i) every LEND_FAULT is of the part's lease, (ii) no request number is on two LEND_FAULTs, (iii) nor on two LEND_FAULT_DONEs, and (iv) every LEND_FAULT_DONE has a LEND_FAULT of its number. Otherwise every check that pairs them fails as unverifiable (R6-R102: this one, `<R>-under-load`, `<R>-no-paused-vcpu` and `lender-death-vcpu-reads`). So each part needs a single lending window, lender-death included: no other qube's window may fault while S10 runs. R6-R103 (qa round 6): a LEND_FAULT_DONE whose reply is not 0, 1 or 2 makes the trace unverifiable too, so a completed fault never reads as unanswered. Survivors (qa round 6, sweep): three acceptance paths of this check have no fixture, so a regression in them would reject a correct run (fail-closed), never pass a broken one: in lender-death, a fault without a completion whose own crash line sits beside another FAIL-answered fault's (crash_of matches vCPU, GFN and access), or that is its vCPU's last fault but not the race's last (crash_of's last is per vCPU); and in a plain race, a bystander whose crashing vCPU had one RETRY-answered fault after the bystander's before its FAIL (bystander_of counts RETRY answers only). Follow-up: crash_of's `begin is not None` has no fixture either; without it a lender-death trace with no revoke begin would end verify with an error instead of a FAIL (no false pass). |
+| `<R>-no-events-after-close` | the trace has a LEND_CLOSE (W5, qa round 4), and no event of a lease follows its LEND_CLOSE (LEND_FAULT_DONE carries no lease and is not counted). R6-R52 (qa round 6): by Xen's window lock where records carry an epoch: no revoke chunk record follows LEND_CLOSE, which comes after the window's last chunk, and a LEND_MAP follows it when its epoch_lo is that last chunk's or later; a LEND_FAULT keeps TSC order |
+| `<R>-no-paused-vcpu` | (non-death races) `vcpu-list` shows the borrower's vCPUs and none has state `p`; or the borrower is gone and `xl-dmesg` has its fail-closed crash line (a fault in flight at the teardown is failed closed, section 2.4). C7 (qa round 6): `vcpu-list` and `xl-dmesg` started after the race's trigger, and every row is the borrower's domid's. R6-R47 (qa round 6): the gone borrower's line may also be one of an access retried after its window went (`d<borrower>v<n> lent gfn ... retried after its window went, crashing domain`), when `vcpu-list` exits 1 and the line names a GFN of the race's window (its probe's OPEN) and comes after the trigger: Xen logs it only once the window is gone, and the race's Xen trace has the window go (its LEND_CLOSE) only after the first revoke the trigger caused (R6-R52: by Xen's window lock, LEND_CLOSE follows every revoke chunk of its window, so the trigger's revoke in the trace places the window's going after it). R6-R56 (qa round 6): in the close race, and in lender-death (below), the line may also be one of an access to a window that is not open (`d<borrower>v<n> lent gfn ... window not open, crashing domain`: Xen's mem_lending_npf() logs it for a window being filled or torn down, or whose ioreq server is disabled), bound the same way. Xen logs it while the window exists; before the trigger that crash would have ended the borrower, whose death closes its window, so the window would have gone before the trigger's first revoke R6-R100 (qa round 6): a borrower still listed had no request answered FAIL (LEND_FAULT_DONE reply 2), paired as in `<R>-faults-completed`. Survivors (qa round 6, review 5p): a crash record here is any of Xen's records for the borrower, each as Xen's vsprintf renders it (under %#, a zero value prints without `0x`): the lending series' `lent gpa %#"PRIpaddr" %s: lender replied %#"PRIx64"%s, crashing domain` (x86 PRIpaddr is 016lx, so a zero gpa prints as 16 zeros; `lender replied 0` for an INVALID reply; ` after the window closed` for a RETRY that came after its window closed), `lent gfn %#lx %s: %s, crashing domain` with any reason, `%pd: page table walk through lent gfn %#"PRI_gfn` (05lx), `%pd: lending window %#lx: revoking gfns %#lx-%#lx failed`, and Xen's own report of a domain's first crash (`Domain N (vcpu#M) crashed on cpu#K:`, `Domain N reported crashed by domain D on cpu#K:`); CRASH (2.4) matches only the first and stays what fail_closed binds. Each of S10's negatives for these records isolates one form: a domain already shutting down gets no second report, but still gets its lending line. These runs cannot produce, and no fixture shows: an instruction fetch or a page-table walk through a lent gfn (the borrower's accesses here are data reads and writes through page tables in its own RAM), a request in flight (it needs a second fault on a vCPU still waiting on its first), a zero gfn or gpa (no window starts at gfn 0), or a failed revoke (it needs a p2m update that fails during a revoke). Follow-up: the gone branch still binds only `lender replied 0x2` and window crash lines (`retried after its window went`, `window not open`), so a borrower that Xen crashed with any other record (a RETRY after its window closed, `lender replied 0x1 after the window closed`; an INVALID reply, `lender replied 0`; a reply of 0x3 or more; a refused request, `request refused`; a form these runs cannot produce; or only Xen's generic crash report) fails this check even when vcpu-list finds it gone (a false FAIL, fail-closed). Survivors (qa round 6, landing pre-check): both branches take xl dmesg only when it was read after the race's trigger, and the listed branch only when it was also read before the next race's trigger (by the records' own trigger times), so that it is the race's own record and would hold the borrower's crash line. Follow-up (ring completeness): no check proves that Xen's console ring still held every line since the run started, which this listed branch's absence of a crash line relies on; in the live records each such xl dmesg held Xen's boot output. Review 5q F1: a listed borrower also fails when the race's window has a LEND_CLOSE with reason 2 (LEND_CLOSE_BORROWER), which Xen traces only from the dying borrower's own teardown in domain_kill (0004): a dying domain still listed is stale. Every close in the race's own trace precedes the listing: collect stops the race's xentrace run as the race's phase exits (collectors/isolation.py:387-426), before `<race>/vcpu-list` runs (:428), and lender-death lists later, in after_lender_death (:706). The gate's `after the window closed` form stays: Xen prints it as the borrower's vCPU picks up a RETRY after a teardown marked the window closing (mem_lending_fault_done, 0007), and the lender's unmap (reason 0), a server destroy (1) and the lender's death (3) can each come between the lender's reply and that pickup, since none waits for it and the quiesce fails only unanswered requests; the dying borrower's own teardown (2) cannot, since its vCPUs never run again, nor can a failed first fill (4), before any fault. |
 | `lender-death-set-target-only` | (A34) `preflight/s10-domctl`, in dom0, exit 2, ran a file named `s10-domctl` with no arguments, and its usage lists `set-target` and no other operation |
-| `lender-death-throwaway-names` | (A35 F1) `lender-name` and `borrower-name`, in dom0, exit 0, read `/local/domain/<xid>/name` for the XIDs of `lender-xid` and `window-xid`, and print exactly the qubes those named |
+| `lender-death-throwaway-names` | (A35 F1) `lender-name` and `borrower-name`, in dom0, exit 0, read `/local/domain/<xid>/name` for the XIDs of `lender-xid` and `window-xid`, and print exactly the qubes those named; C5 (qa round 6): those qubes are the context's (`private/context.json`): its `lender_domain`, which must be `lend-driver`, and its `borrowers` entry for `lender-death`, two different qubes |
 | `lender-death-set-target` | (A34, A35 F1) `set-target` ran `preflight/s10-domctl`'s file as `set-target <lender XID> <borrower XID>` in dom0, exit 0, and printed `SET_TARGET lender=<l> target=<b>`; it began after both XID records and both name records ended, at most 2 s after the names, and ended before the lender's `probe` began |
 | `lender-death-lender-prefs` | (A34) `preflight/lender-virt-mode`, `-maxmem` and `-kernel` (`qvm-prefs <lender> <pref>` in dom0, exit 0) print `pvh`, `0` and `expect.lender_kernel` |
 | `lender-death-kernel-prefs` | (A34) the `-before` records ended before `lender-xid` began, the `-after` ones began after `gone` ended; the default kernel is the same in both and is not `expect.lender_kernel`; every qube in both listings except the lender has the same kernel in both, and none has `expect.lender_kernel`; the lender has it in both |
-| `lender-death-vcpu-reads` | (A35 F4) `guest` shows one `THREAD`, pinned. `access-other` and then `access-faulted` are `qvm-run -p --no-gui --no-autostart -u root <borrower> '<lend-guest> read 0 <race_pages> 1 <cpu>'` in the borrower: the first on another CPU than the thread's and begun after `destroy` and the run ended, the second on the thread's CPU. Each either printed one `READ` with `on` its CPU and every page all ones (0 lent, 0 other), exit 0; or printed none, with an exit status that shows it ran (not 0, 126 or 127), while the borrower is gone (`vcpu-list` exit 1) and `xl-dmesg` has Xen's crash line for it (`lender replied 0x2` or `retried after its window went`). Lent data read back (a lent leaf left), any other read, or a read with no exit status (a hang) fails |
-| `lender-death-no-paused-vcpu` | (A35 F4) as `<R>-no-paused-vcpu`, taken after the reads, with Xen's crash line for a dead lender's borrower |
+| `lender-death-vcpu-reads` | (A35 F4, C2 qa round 6) `guest` shows two `THREAD` lines, pinned to vCPU 0 and 1, and an `OBS` line of each thread before `destroy` (collect waited for both, in either order: R6-R17). Each crash line of the borrower in `xl-dmesg` (`lender replied 0x2` or `retried after its window went`) is attributed to one access: a failed fault (`lender replied 0x2`) to a LEND_FAULT in flight at the death's first LEND_REVOKE_BEGIN (its vCPU, GFN and access); a retried access to a vCPU whose thread touched the window (a GFN of the run's pages), or to a read after the death that the crash ended. `access-other` and then `access-faulted` are `qvm-run -v -p --no-gui --no-autostart -u root <borrower> '<lend-guest> read 0 <pages> 1 <cpu>'` (cpu 1, then 0; R6-R68, qa round 6: `-p` lowers qvm-run's verbosity to 0, at which it says nothing of a stopped qube, and `-v` brings it back), started after `destroy` and the run ended; each read all ones (`READ` with `on` its CPU, `ones=<pages>`, `lent=0`, `other=0`), or ended in the borrower's crash (exit not 0, 126 or 127, no output, `vcpu-list` exit 1) with a crash line attributed to that read (its vCPU, a GFN it read, a read), or found the borrower not started (exit 1, `Qube '<borrower>' not started`) once it crashed with a logged reason and was gone. Lent data read back (a lent leaf left), a read that failed otherwise or has no exit status (a hang), a crash line no access explains, or a vCPU that never touched the window fails. One lender death logs one crash line: the vCPU whose access the other vCPU's crash ended has none of its own. R6-R12 (qa round 6): a read that died is bound to a retried line of its own vCPU and one of the run's pages, and the crash to after that read: the next read found the borrower not started, or, for the last read, `vcpu-list` taken after it found the borrower gone. R6-R26 (qa round 6): a read that found the borrower not started passes only after an attributed crash (a logged line attributed to a fault in flight at the death or to an access of the run, bounded by the end of the death and the run; or a read's own line, bounded by that read's end), with `vcpu-list` taken after that bound finding the borrower gone, and no other read that ran in the borrower (a `READ` line) ending after it. R6-R35 (qa round 6): after a failed fault's crash line (reply 0x2), which Xen logs at the death, both reads found the borrower not started. R6-R36 (qa round 6): the lines logged before the reads (a fault in flight at the death, a retried access of the run) explain a crash only when `access-other` found the borrower not started; otherwise none is explained beforehand, and a read that ran in the borrower and died bounds the crash by its own end, so `vcpu-list` must follow that end. R6-R56 (qa round 6): among the lines logged before the reads, one of an access to a window that is not open (`window not open`) is attributed to the race when bound to it as in `<R>-no-paused-vcpu` (the borrower's domid, a GFN of the race's window, after the trigger); a read's own line may be one too R6-R102 (qa round 6): a fault in flight at the death, as in `<R>-under-load`, explains a `lender replied 0x2` line only when its completion, paired as in `<R>-faults-completed`, is FAIL, or it has none: a RETRY resumes the vCPU. Follow-up (ring completeness): `at_death`, the attribution of every crash line and one line per vCPU pass when lines are absent, and no check proves that Xen's console ring still held every line since the run started; in the live record `lender-death/xl-dmesg` held Xen's boot output. |
+| `lender-death-no-paused-vcpu` | (A35 F4) as `<R>-no-paused-vcpu`, taken after the reads, with Xen's crash line for a dead lender's borrower. R6-R35 (qa round 6): when `xl-dmesg` has a crash line for the borrower (LENDER_GONE), `vcpu-list` exits 1: a borrower Xen says it crashed is gone. R6-R56 (qa round 6): the gone borrower's line may also be a `window not open` line bound to the race as in `<R>-no-paused-vcpu`, and `vcpu-list` exits 1 after one too. Follow-up (ring completeness): no check proves that Xen's console ring still held every line since the run started, which this listed branch's absence of a crash line relies on; in the live record `lender-death/xl-dmesg` held Xen's boot output. |
 | `lender-death-destroyed` | (A35 F1) for the borrower and the lender, `end-<role>-name` (exit 0 or 1) began after `vcpu-list`; `end-<role>-destroy` (`xl destroy <its XID>` in dom0, exit 0) is there exactly when that name read printed the throwaway qube, and began after it; `gone`, begun after them, lists Domain-0, neither XID and no dying domain |
-| `lender-death-free-memory` | (A34) `baseline/xl-info-after`'s `free_memory` is within 1 MiB of `baseline/xl-info-before`'s, and `baseline/xl-list-before` and `-after` list the same domains with the same memory, Domain-0 among them (both taken as for `lender-death-kernel-prefs`) |
+| `lender-death-free-memory` | (A34, R6-R18, R6-R40, R6-R43, R6-R51, R6-R64) `lender-death/probe`'s `SLOT op=add ... nr=<pages> ... result=ok` lends the context's `race_pages` (private/context.json), and more pages than FREE_MEMORY_SLACK_PAGES; `pages-a` and `pages-b` both began after `gone` ended, at least 1 s apart, with the same page total (free pages plus every domain's tot_pages) and no domain dying; `baseline/pages-before-a` and `-b` both read after `lender-absent` and before `lender-kallsyms` (no lender yet), at least 1 s apart, with the same page total, the same domains and no domain dying (R6-R64); and `pages-b`'s total is within FREE_MEMORY_SLACK_PAGES (32) of the earlier baseline read's, with the same domains, Domain-0 among them |
 | `stale-handle-rejected` | (A25) in `reuse/old-probe`, both stale parts (after `reuse/destroy` and before `CLOSE_LENDING result=ok`; after `reuse/recreate`) sent each stale command; every stale `SLOT op=add` and `FOREIGN` is `result=error`, a stale `SLOT op=del` or `PUNCH` may give any result; the reused-XID instance is untouched: `reuse/linux-trace.txt` has no `privcmd_lend_invalidate_start`, `_end`, `_revoke`, `_resolve` or `_window` event of the stale task (the pid that opened the old window; a fault claim is stamped with whichever task ran and is not counted), `reuse/xen-trace.bin` has one LEND_OPEN, and `reuse/guest-after` has `bad=0`; lend-probe exits 0 at the end of input with its window's `privcmd_lend_window ... close` in `reuse/old/linux-trace.txt`; in `reuse/old/xen-trace.bin` the old lease ends with LEND_CLOSE reason 2, no event of that lease and no LEND_FAULT_DONE of its requests follows the close (no fault is served after death), and it keeps no leaf (the `<R>-no-surviving-leaf` rule, per window); `reuse/old/linux-trace.txt` has no callback problem (section 3.2); (F6, qa round 4) no event of `reuse/linux-trace.txt` names a window of the stale fd (one opened in `reuse/old/linux-trace.txt`), whatever task traced it; the `reuse/stale` xentrace run exited 0, started before the first stale command against the reused XID and ended after the stale process and `guest-after`; `reuse/stale/xen-trace.bin` is a cut of `reuse/xen-trace.bin`; and it has no LEND_REVOKE_BEGIN, LEAF_CLEAR, FLUSH_DONE, REF_PUT, FAULT or MAP of the new lease |
 | `reuse-domid-held` | `reuse/held`, taken after `reuse/destroy` and before the stale lender's `CLOSE_LENDING result=ok`, lists the old domid in the dying state (`d`), so the domid cannot be reused while the fd is open; `reuse/released`, taken after that close, no longer lists it |
 | `reuse-same-xid` | `xids.new == xids.old`, the new incarnation's LEND_OPEN has that borrower, and `reuse/recreate` started after the stale lender's `CLOSE_LENDING result=ok` |
 | `new-incarnation-intact` | `reuse/guest-check` has `bad=0`; no LEND event of another lease follows the new LEND_OPEN, the new lease differs from the old one, and no event of the old lease is in the new incarnation's trace; `reuse/linux-trace.txt` has no callback problem (section 3.2); (F6, qa round 4) after the new window's close, `reuse/xen-trace.bin` passes the `<R>-no-surviving-leaf` rule |
-| `back-to-baseline` | (decision 2) every `privcmd_lend_window ... open` of a phase with a dom0 lender has its `close` in the same `linux-trace.txt`; every LEND_OPEN of a phase has a LEND_CLOSE of its lease in the same trace (the xen lane has no debug-key dump of windows); `refcnt-after` equals `refcnt-before`; `baseline/xl-list` shows no dying domain; and `baseline/xenstore` has no `/local/domain/<d>` node and no `/local/domain/<n>/backend/<type>/<d>` node for an S10 domain `<d>` (from the `*-xid` records) that `baseline/xl-list` no longer lists; (W1, qa round 4) `baseline/xl-list` and `baseline/xenstore` exited 0 and both show Domain-0 |
-| `workers-gone` | (A26) for each stopped instance, `units` and `threads` exit 0 and name at least one unit; every unit is `inactive` or `failed` with an empty `ControlGroup`; and no `threads` row (pid, lwp, unit, comm) has one of those units; (F7, qa round 4) each of those units was `LoadState=loaded` with a 32-hex `InvocationID` in `units-start`, which exited 0 and was taken before the instance's `destroy`: `systemctl show` reports a unit that does not exist as inactive with no control group |
+| `back-to-baseline` | (decision 2) every `privcmd_lend_window ... open` of a phase with a dom0 lender has its `close` in the same `linux-trace.txt`; every LEND_OPEN of a phase has a LEND_CLOSE of its lease in the same trace (the xen lane has no debug-key dump of windows); `refcnt-after` equals `refcnt-before` (R6-R18: with lender-death, `refcnt-before` ended before `lender-absent` began and `refcnt-after` began after `free-a` and `free-b` ended); `baseline/xl-list` shows no dying domain; and `baseline/xenstore` has no `/local/domain/<d>` node and no `/local/domain/<n>/backend/<type>/<d>` node for an S10 domain `<d>` (from the `*-xid` records) that `baseline/xl-list` no longer lists; (W1, qa round 4) `baseline/xl-list` and `baseline/xenstore` exited 0 and both show Domain-0; (R6-R69, qa round 6) `refcnt-after` starts after the last `end/domain-units-<n>` (judged as for workers-gone) and the last `end/refcnt-<n>`, where the refcnt reads (each exit 0, each after the one before, at most 300) stop at the first two in a row, at least 1 s apart, that give `refcnt-before`'s count, and there is no `end/refcnt-unsettled`; when the counts differ, the detail names the `privcmd-holders-before` and `-after` lines that differ |
+| `workers-gone` | (A26) for each stopped instance, `units` and `threads` exit 0 and name at least one unit; every unit is `inactive` or `failed` with an empty `ControlGroup`; and no `threads` row (pid, lwp, unit, comm) has one of those units; (F7, qa round 4) each of those units was `LoadState=loaded` with a 32-hex `InvocationID` in `units-start`, which exited 0 and was taken before the instance's `destroy`: `systemctl show` reports a unit that does not exist as inactive with no control group. C6 (qa round 6): `units`, `units-start` and `threads` are collect's commands, in dom0 (`systemctl show -p Id -p ActiveState -p ControlGroup <units>`, `systemctl show -p Id -p LoadState -p ActiveState -p InvocationID -p ControlGroup <units>`, `ps -e -L -o pid=,lwp=,unit=,comm=`); with no stopped instance in scope (no `borrower-death`, no reuse part) the check fails. R6-R69 (qa round 6): before `units`, the `units-<n>` listings are the same `systemctl show` (never a stop), exit 0, each after the one before, at most 60, each listing every unit it names; each but the last shows a unit running and the last none, and `units` starts after the last, `threads` after `units`. The same holds for `end/domain-units-<n>`, which names `*@<xid>.service` for exactly the XIDs of every S10 domain that ran, in ascending order (a pattern may match no unit), and there is no `end/units-left` |
 | `privcmd-counters` | (A26; F7, qa round 4) privcmd's `lend_windows` and `lend_slot_gens` hand out window ids and slot generations (`atomic64_inc_return`, privcmd-lend.c:1270 and :1055 at 6a28b5578e0d), and no KUnit test asserts them, so they are judged on what can be seen: every S10 Xen trace passes the `<R>-no-surviving-leaf` rule (each window opened is closed, each map put by its chunk); `close/lender-fds` and `reuse/old/lender-fds` list the lender's `/dev/xen/privcmd` fd and no `anon_inode:[privcmd-lend]` fd; and the window re-opened for the reused XID has one id, and slot generations (`gen` of its events), above every window id and generation traced before by dom0's lenders |
 | `privcmd-kunit-suite` | (A26, supplementary) the KUnit citation of the suite `xen_privcmd_lend` holds (S09); the detail says it does not cover the counters: at privcmd 6a28b5578e0d no test asserts `lend_windows` or `lend_slot_gens` |
 
@@ -1217,18 +1460,27 @@ object per stored descriptor with its `inode` and `path`, `socket:[<inode>]` for
 a store; finding G of update r6), `state-<n>` (`systemctl show -p
 Id,InvocationID,ControlGroup,MainPID,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainPID <unit n>`,
 after the unit's listings: verify requires the invocation, main process and cgroup that `unit-<n>` showed, still
-running, and matches who holds a socket to the qube's units by their cgroups' processes; update r6 ruling 1). Top level: `x/xset-q` (`xset q` before anything else, DISPLAY and XAUTHORITY
-defaulting to Qubes R4.3's: S04's X preflight, so that the after-kill capture has a display), `init-netns` (`readlink /proc/1/ns/net`),
+running, and matches who holds a socket to the qube's units by their cgroups' processes; update r6 ruling 1), and
+`devices` (`systemctl show -p Id,DevicePolicy,DeviceAllow <the app's renderer unit>`: what its unit lets it open;
+R6-B9). Top level: `x/xset-q` (`xset q` before anything else, DISPLAY and XAUTHORITY
+defaulting to Qubes R4.3's: S04's X preflight, so that the after-kill capture has a display), then `x/xset-before`
+and `x/screen-awake` (S04's screen_awake: the screen saver and DPMS stay off to the end of the run, when `x/restore` and
+`x/xset-after` restore what `xset q` showed; R6-B10), `init-netns` (`readlink /proc/1/ns/net`),
 `unix-init` and `inet-init` (the same listings in dom0's init namespace, where a root launcher's sockets and the
 client end of each service's journald stdout stream live), `render-vendor` (`cat
-/sys/class/drm/<expect.render_node's name>/device/vendor`),
+/sys/class/drm/<expect.render_node's name>/device/vendor`), `dri-nodes` (`ls -l /dev/dri`: dom0's DRM character
+devices with their major and minor numbers, and the links among them; R6-B9),
 `qubes-group` (`getent group qubes`), `renderer-properties` (`systemctl show -p
 Id,ActiveState,<sandbox properties> qubes-virtgpu-host@<second app's xid>.service`; the sandbox
 properties are those that decide what a process may open or reach, `SANDBOX_PROPERTIES` in
 `lendqa/cases/s11.py`, without `RuntimeDirectory=`, which would make the sibling remove the renderer's
-socket directory when it stops), `sibling-probe` (`systemd-run --wait --pipe --quiet` with one
-`--property=<line>` per sandbox-property line of `renderer-properties`, running `lend-probe` commands
-that open each sensitive path: output lines `ACCESS path=<p> result=ok|error errno=<E>`),
+socket directory when it stops), `sibling-probe` (`systemd-run --wait --pipe --quiet --collect
+--unit=lend-qa-sibling-<16 hex>.service` with one `--property=<line>` per sandbox-property line of
+`renderer-properties`, waited for at most 120 s (R6-R7), running `lend-probe` commands
+that open each sensitive path (the context's, those S11 names, every card and render node `dri-nodes` lists but
+the render node, R6-B9, then the first app's renderer socket): output lines `ACCESS path=<p> result=ok|error errno=<E>`),
+`sibling-probe-stop` and `sibling-probe-reset` (`systemctl stop` and `systemctl reset-failed` of that unit, recorded
+only when `sibling-probe` did not exit 0, R6-R7: no probe unit stays in dom0),
 `root-baseline` (same as root, unconfined),
 `kill-target` (`systemctl show -p Id,MainPID,InvocationID,ControlGroup` of the first app's renderer, read right
 before the kill: update r6 ruling 2), `kill` (stop of the first app's backend, before the second app's client starts: fix 3 of update r6),
@@ -1237,11 +1489,11 @@ before the kill: update r6 ruling 2), `kill` (stop of the first app's backend, b
 app), `qubesd-before`, `qubesd-after` (`systemctl show -p InvocationID,MainPID qubesd`),
 `second-before`, `second-after` (`systemctl show -p InvocationID,MainPID` of the second app's
 renderer unit), `cross-qube` (probe session: restrict to the first app, open the second),
-`final-units` (`systemctl list-units ...` of all six services), `final-results` (`systemctl show -p
+`stop-<app>` (`qvm-shutdown --wait <app>`, each app), `final-units` (`systemctl list-units ...` of all six services), `final-results` (`systemctl show -p
 Id,ActiveState,Result` of all six), `final-sockets` (`find` of all four
 socket trees), `final-killed` (`systemctl show` of the killed renderer, with `state-<n>`'s properties) and
 `final-killed-procs` (`cat /sys/fs/cgroup<kill-target's ControlGroup>/cgroup.procs`: `No such file or directory`, exit
-1, once its cgroup is gone; update r6 ruling 2), after stopping both. `expect.json`: `render_node` (`/dev/dri/renderD128`),
+1, once its cgroup is gone; update r6 ruling 2), after stopping both. `expect.json`: `render_node` (`/dev/dri/renderD128`; R6-R4: a render node, `/dev/dri/renderD[0-9]+`),
 `sensitive_paths`. The services are the qubes lane's, named by XID: `qubes-virtgpu-xenstore@<xid>.service`
 (filter), `qubes-virtgpu-host@<xid>.service` (renderer), `xen-vhost-frontend@<xid>.service` (frontend),
 with sockets under `/run/qubes-virtgpu/<xid>/` and `/run/qubes-virtgpu-xs/<xid>/`.
@@ -1259,19 +1511,20 @@ with sockets under `/run/qubes-virtgpu/<xid>/` and `/run/qubes-virtgpu-xs/<xid>/
 | `sandbox-sockets-stdout-fds` | journald's stdout stream (a peer at `/run/systemd/journal/stdout`) is on no fd but 1 and 2 (decision 4 as amended for qa round 3b: `StandardOutput=journal` has systemd connect exactly those two before exec) |
 | `sandbox-sockets-stdio` | fds 1 and 2, when they are connected sockets, are connected to journald's stdout stream and nothing else (fds 1 and 2 that are not sockets, `/dev/null` say, pass) |
 | `sandbox-sockets-journal-native` | no socket is connected to journald's native socket `/run/systemd/journal/socket` or to `/dev/log` (`/run/systemd/journal/dev-log`) |
-| `sandbox-sockets-dom0` | every other connected unix socket's peer is `*` (unnamed) or under one of the qube's two socket trees; a peer at qubesd's, xenstored's or another qube's socket, or any other dom0 path, fails |
+| `sandbox-sockets-dom0` | every other connected unix socket's peer is `*` (unnamed) or under one of the qube's two socket trees (R6-R5: the renderer's under its own tree alone, never the filter's XenStore tree `/run/qubes-virtgpu-xs/<xid>/`); a peer at qubesd's, xenstored's or another qube's socket, or any other dom0 path, fails |
 | `sandbox-sockets-inet` | no fd is a socket of an `inet-*` listing (tcp, udp or raw) |
 | `sandbox-sockets-bound` | every named socket a service holds (listening, bound, or accepted, which carries its listener's path) is under its own socket tree: the renderer's `/run/qubes-virtgpu/<xid>/`, the filter's `/run/qubes-virtgpu-xs/<xid>/`; the frontend has none (round 4, review F4) |
-| `sandbox-sockets-pair` | every connected socket whose peer is unnamed has that peer held only by whom the rule allows, the holders (the pids of the peer row's owners) matched to the qube's units by their cgroups (`procs-<n>`, the unit's `state-<n>` showing the invocation, main process and cgroup `unit-<n>` showed), never by a process's name: a socketpair's other end by the service alone (round 4, review F4), a named socket's (accepted, or a bound end of a socketpair) by the qube's services (F3, qa round 5). Besides, any number of sockets may connect the qube's renderer to its own frontend: every socket the renderer holds has its peer held by the frontend alone, and the frontend's socketpairs by the renderer and the frontend alone, so a third holder of either end fails (update r6 ruling 1). pid 1 counts as a holder only of a socket that `fdstore-<n>` lists for a unit of the qube whose `store-<n>` declares a store (finding G of update r6); when `ss` names no owner, the peer's inode among the allowed units' descriptors stands for it. The renderer's socketpairs with its frontend, and their role where `after-kill/server-log` names it, are in the detail only |
+| `sandbox-sockets-pair` | every connected socket whose peer is unnamed has that peer held only by whom the rule allows, the holders (the pids of the peer row's owners) matched to the qube's units by their cgroups (`procs-<n>`, the unit's `state-<n>` showing the invocation, main process and cgroup `unit-<n>` showed), never by a process's name: a socketpair's other end by the service alone (round 4, review F4), a named socket's (accepted, or a bound end of a socketpair) by the qube's services (F3, qa round 5), the filter's by the qube's frontend alone (R6-R5), and a service may connect to a socket under another service's tree only as that service's peer (R6-R5: the frontend, for both trees). Besides, any number of sockets may connect the qube's renderer to its own frontend: every socket the renderer holds has its peer held by the frontend alone, and every socketpair end the frontend holds has its peer held by the renderer alone or the frontend alone, never by both (update r6 ruling 1; R6-B8), but for the backend-request channel below (A40). R6-B8: every socket a service holds is held by that service's processes alone, but for that channel's renderer end, pid 1 besides only where the service's own unit's `fdstore-<n>` lists it; a peer that pid 1 alone holds fails; and a peer bound under one of the qube's socket trees is held by that tree's service alone (the renderer's `/run/qubes-virtgpu/<xid>/`, the filter's `/run/qubes-virtgpu-xs/<xid>/`). pid 1 counts as a holder only of a socket that `fdstore-<n>` lists for a unit of the qube whose `store-<n>` declares a store (finding G of update r6), and of a peer only where that unit is one the peer's rule names, never another unit of the qube (R6-R15, qa round 6); when `ss` names no owner, the peer's inode among the allowed units' descriptors stands for it. A40 (R6-B8 amended), the backend-request channel: rust-vmm vhost's FrontendReqHandler creates a socketpair, sends one end to the renderer and keeps that end as tx_sock for its whole life, so that end may be held by the qube's renderer and its own frontend and by nobody else (pid 1 besides only where the renderer's `fdstore-<n>` lists it), when both ends are unnamed and the frontend alone holds the other end (pid 1 besides only where the frontend's `fdstore-<n>` lists it). The renderer's socketpairs with its frontend, and their role where `after-kill/server-log` names it, are in the detail only |
 | `render-node-amd` | `render-vendor` read `expect.render_node`'s `device/vendor`, exited 0 and printed `0x1002` (AMD) |
-| `sibling-properties` | `renderer-properties` exited 0 for the second app's renderer, `Id` and `ActiveState=active`, shows every sandbox property, and `sibling-probe`'s `--property` values equal its values per property (as sets: `DeviceAllow=` repeats) with no other property |
-| `sibling-denied` | `expect.json` lists sensitive paths, and every one is `result=error` in `sibling-probe` (round 4: an empty list fails here and in `root-baseline-allowed`) |
-| `root-baseline-allowed` | every sensitive path is `result=ok` in `root-baseline` |
-| `other-keeps-rendering` | after the kill, the second app's client presented, its first `PRESENTED` after `kill` ended (fix 3 of update r6), the crop matches the image of the harness's nonce from that client's argv (0 wrong pixels), and its server log has a new accepted submission after `kill`, which exited 0 and was `systemctl kill --signal=SIGKILL` of the first app's renderer (round 4) |
+| `renderer-device-policy` | R6-B9 and R6-R4, one render node: each app's `devices` exited 0 for its renderer unit and shows `DevicePolicy=closed` or `strict`, and each `DeviceAllow` entry grants `expect.render_node` (named, through a link that `dri-nodes` shows pointing to it, or by its major and minor; modes of `r`, `w`, `m`) or is one its unit documents, `RENDERER_DEVICES` in `lendqa/cases/s11.py`: `char-rtc r` (implied by `ProtectClock=yes`) and `/dev/xen/gntdev rw`, `/dev/xen/privcmd rw`, `/dev/xen/hypercall rw` (the unit's launcher opens them, its server cannot). No device class (`char-drm`, `char-*`) and no other path passes; `dri-nodes` exited 0 and lists the render node, which is `/dev/dri/renderD[0-9]+`, and a card node |
+| `sibling-properties` | `renderer-properties` exited 0 for the second app's renderer, `Id` and `ActiveState=active`, shows every sandbox property, and `sibling-probe`'s `--property` values equal its values per property (as sets: `DeviceAllow=` repeats) with no other property; R6-R24 (qa round 6): `sibling-probe` counts, here and in `sibling-denied` and `root-baseline-allowed`, only as collect's command line: `systemd-run --wait --pipe --quiet --collect --unit=lend-qa-sibling-<16 hex>.service`, then only `--property=` arguments, then `lend-probe`, so no other flag such as `--user` and no wrapper in front of `lend-probe` |
+| `sibling-denied` | `expect.json` lists sensitive paths, and every one is `result=error` in `sibling-probe` (round 4: an empty list fails here and in `root-baseline-allowed`), and so is every card and render node that `dri-nodes` lists but the render node (R6-B9) |
+| `root-baseline-allowed` | every sensitive path, and every such DRM node, is `result=ok` in `root-baseline` |
+| `other-keeps-rendering` | after the kill, the second app's client presented, its first `PRESENTED` after `kill` ended (fix 3 of update r6), the crop matches the image of the harness's nonce from that client's argv (0 wrong pixels), R6-B10: that `PRESENTED` line is of the client's own nonce, and `capture-1`, `tree-1` and `xprop-1` were taken after it and before the `ACK` that ended the frame, and its server log has a new accepted submission after `kill` and after the client started (R6-R8), `kill` having exited 0 as `systemctl kill --signal=SIGKILL` of the first app's renderer (round 4). R6-R8: the client's stdout is the out lines of its session, every line of which came while it ran (S04's binding), and `server-xid`, `server-uuid`, `server-unit` and `server-log` were read after the client ended |
 | `stale-socket-rejected` | `stale-connect` asked only for the first app's `/run/qubes-virtgpu/<xid>/gpu.sock0`, the killed renderer's socket, and is `result=error` (round 4) |
 | `restart-qubesd-survives` | qubesd's InvocationID changed and the second renderer's did not; `second-before` and `second-after` exited 0, asked for the second app's renderer unit, and show it running (a MainPID other than 0 and an InvocationID) (round 4) |
 | `cross-qube-denied` | `RESTRICT dom=<first app's xid> result=ok`, then `OPEN dom=<second app's xid> result=error errno=EPERM` (round 4: both domids are checked) |
-| `clean-after-stop` | `final-units` asked for all six services and `final-sockets` searched all four socket trees; `final-units` exited 0, `final-sockets` exited 0 or 1, its only messages say a socket tree does not exist, and it found no socket (round 4). `final-units` lists no unit but stopped (`inactive`) ones and the renderer the test killed, which may be `failed`; `final-results` shows every other unit `inactive` with `Result=success`, the killed qube's frontend too (finding B). The killed renderer ended by the test's kill alone (update r6 ruling 2): `final-killed` shows `Result=signal`, `ExecMainCode=2` (killed), `ExecMainStatus=9`, the InvocationID that `kill-target` showed before the kill, its MainPID as `ExecMainPID`, and `inactive` or `failed`; `final-killed-procs` read the cgroup `kill-target` showed and found it gone or empty; `final-sockets` found its runtime directory gone. The detail names each unit left and how the units ended |
+| `clean-after-stop` | `final-units` (`systemctl list-units --all --plain --no-legend --full`) asked for all six services and `final-sockets` (`find ... -type s`) searched all four socket trees, both in dom0 and after both apps' `stop-<app>` ended with exit 0 (R6-B10); `final-units` exited 0, `final-sockets` exited 0 or 1, its only messages say a socket tree does not exist, and it found no socket (round 4). `final-units` lists no unit but stopped (`inactive`) ones and the renderer the test killed, which may be `failed`; `final-results` shows every other unit `inactive` with `Result=success`, the killed qube's frontend too (finding B). The killed renderer ended by the test's kill alone (update r6 ruling 2): `final-killed` shows `Result=signal`, `ExecMainCode=2` (killed), `ExecMainStatus=9`, the InvocationID that `kill-target` showed before the kill, its MainPID as `ExecMainPID`, and `inactive` or `failed`; `final-killed-procs` read the cgroup `kill-target` showed and found it gone or empty; `final-sockets` found its runtime directory gone. The detail names each unit left and how the units ended. R6-R8: both `stop-<app>` began after `cross-qube` ended, and `final-results`, `final-killed` and `final-killed-procs`, like `final-units` and `final-sockets`, were taken after both stops ended |
 
 Published: `isolation.json`, `units-and-fds.txt`.
 
@@ -1295,6 +1548,7 @@ their parsers:
 | `pvh-config-verify` | `bash verify/verify.sh <dir>` (cwd `components/pvh-config`) | `PASS <name>`/`FAIL <name>: ...` lines, `all checks passed` |
 | `core-admin-cases` | `sh -c <core_admin_cmd>`: qubes-core-admin's own `./run-tests <module/Class/method ...>` in the core-admin tree (`python3 -m unittest -v <module.Class.method>` fails there in the Fedora 41 image: update r6) | `Ran N tests` with N at least 1 (round 4), `OK` or `FAILED (...)`; failed test names from `... FAIL`/`... ERROR` lines, unittest's `<test> (<module.Class...>)` or run-tests' `<module/Class/test>`, which may add ` (<exception>: <message>)` (V6) |
 | `frontend-cargo-test` | `sh -c <frontend_cargo_cmd>`: `cargo test --locked` in each frontend tree | every `test result: ok.` / `FAILED.` line, and at least one test passed over all of them (round 4); failed names from `test <name> ... FAILED` |
+| `frontend-lint` | `sh -c <frontend_lint_cmd>`: for each tree, on its own (R6-R21: the frontend, vhost and rust-vmm-xen trees, each at its upstream base in `baseline` and at the patched head in `final`, the same trees with identical flags in both stages), `cargo clippy --locked --all-targets --message-format=short [<packages>] -- --cap-lints warn 2>&1; echo "clippy rc=$?"` and `cargo fmt --check -- -l 2>&1; echo "rustfmt rc=$?"` in the same container setup (R6-A7; PLAN.md section 4's existing frontend lint failures). Each run prints to stdout, before its verdict line. The image needs clippy and rustfmt | a clippy and then a rustfmt `<tool> rc=N` line for each tree of its command, in that order, with nothing after the last one (R6-R22), and rc 0; it passes when the record exited 0, every clippy exited 0 and every rustfmt 0 or 1 (1: it listed files) and no line says `error`. Its failure names are its findings, read in the run that printed them: `<tree>: <file>: <message>` per clippy `<file>:<line>:<col>: warning: <message>` line and `<tree>: <file>: not formatted` per file rustfmt lists, as often as they occur, where `<tree>` is the run's workdir and `<file>` the file's path in that tree; a file of another linted tree (a path dependency) is a finding of that tree's own run only |
 | `render-llvmpipe` | `podman run --rm --network=none qubes-render-check` | rc 0 and `RGBA8: ff0000ff 00ff00ff` |
 | `render-vtest` | `podman run --rm --network=none qubes-render-check sh ./vtest.sh` | rc 0 and `RGBA8: ff0000ff 00ff00ff` |
 | `kvm-harness-negative` | `qa/kvm/tests/harness-negative.sh`, run through its own bash shebang as the project documents (`sh` is dash on Debian and Ubuntu, which stops at its `set -o pipefail`) | `0 failure(s)`, at least one `ok <case>` line (round 4) and rc 0 |
@@ -1315,7 +1569,27 @@ never fail S12, and `regression.json` reports them. Every other item runs on the
 required: S12 passes on those.
 
 Each item's result is also a count of skipped tests where the output reports one (`skipped=N`,
-`N ignored`).
+`N ignored`), and (R6-A7) counts of what the run did, by its harness's own lines: `xen-pvh-layout-ci` the
+checks of `EXPECTED pass <dir>: N checks passed`, the `<mutant> CAUGHT` lines and the `IDENTICAL` sections;
+`xen-pvh-layout-selftest` the `<want> <fake>: <got>` lines with `<got>` equal to `<want>` and the `run.sh status for
+...: N (N expected)` lines; `pvh-config-verify` its `PASS` and `FAIL` lines; `core-admin-cases` `Ran N tests`;
+`frontend-cargo-test` the tests passed and the `test result:` lines; `kvm-harness-negative` its `ok` lines;
+`frontend-lint` its clippy and rustfmt runs, one of each per tree (R6-R22).
+clippy caps every lint at warn so that a deny-level finding (xen-vhost-frontend's `mut_from_ref`) does not keep
+clippy from checking the crates built on it; each finding is still printed. R6-R21: a finding is named by its tree,
+its file's path in the tree and its message, without the line, as the series shifts lines; `no-new-failures` then
+compares each tree with its own baseline. Final's frontend builds the other two trees as path dependencies, so its
+run prints their warnings too, in full paths; those count in the tree they lie in, through that tree's own run.
+
+R6-A7: the six `sh -c` commands of the required items have fixed shapes (`regress.PVH_LAYOUT`, `CORE_ADMIN`,
+`CARGO_TEST`, `CLIPPY`, `RUSTFMT`, `REPLAY`; the context example has them). A lab chooses only absolute paths,
+images, podman's `--cpus`, `--memory` and `--memory-swap`, a cargo container's `-e CARGO_NET_OFFLINE=true`,
+`-e CARGO_HOME=/cargo`, `-e CARGO_BUILD_JOBS=N` and `-v` mounts, cargo's `-p` and `--features`, and run-tests' test
+names. The xen-pvh-layout commands mount the stage's own `project` checkout read-only at its path and work there;
+`frontend_cargo_cmd` is `rc=0; <run> || rc=1; ... exit $rc`; `frontend_lint_cmd` lints each tree (its workdir) on
+its own and once (R6-R22: a tree linted twice would count each finding twice), apart from the trees
+`frontend_cargo_cmd` tests, and both stages lint the same trees with the same image, packages and features (R6-R21,
+R6-R22; `regress.lint_mismatch`); `xen_native_replay_cmd` is the context example's command verbatim.
 
 V6: each required item's inputs (`Item.inputs` in `lendqa/regress.py`) are the project files its run
 reads or builds from, taken from what each harness runs. `dir/` is every file below `dir`, a last
@@ -1326,7 +1600,7 @@ part with `*` the matching files directly in its directory, anything else that o
 | `xen-pvh-layout-ci`, `xen-pvh-layout-selftest` | `components/xen-pvh-layout/builder/`, `components/xen-pvh-layout/test/` and `components/xen-pvh-layout/*.patch`: the trees build.sh builds, and ci.sh, run.sh and selftest.sh |
 | `pvh-config-verify` | `components/pvh-config/verify/` and the files verify.sh names: `components/pvh-config/0001-templates-add-a-virtio-GPU-only-for-an-explicitly-op.patch`, `components/pvh-config/0021-libxl-add-a-virtio-GPU-to-PVH-domains.patch`, `components/pvh-config/10.5.0-3/0020-libxl-add-a-virtio-GPU-to-PVH-domains.patch`, `components/pvh-config/lab/xen-user.xml`, `components/xen-pvh-layout/0001-tools-libxl-Set-up-virtio-mmio-devices-for-x86-PVH-g.patch` |
 | `core-admin-cases` | the patches of the core-admin tree: `components/pvh-config/0001-templates-add-a-virtio-GPU-only-for-an-explicitly-op.patch`, `components/gpu-lifecycle/*.patch` |
-| `frontend-cargo-test` | `components/xen-routing/*.patch` and `components/xen-events/*.patch` (the two frontend trees), `components/virtgpu-host/Containerfile` and `components/virtgpu-host/*.patch` (the server's build stage) |
+| `frontend-cargo-test`, `frontend-lint` | `components/xen-routing/*.patch` and `components/xen-events/*.patch` (the two frontend trees), `components/virtgpu-host/Containerfile` and `components/virtgpu-host/*.patch` (the server's build stage) |
 | `render-llvmpipe`, `render-vtest` | `qa/render/Containerfile` and the files it copies: `qa/render/Makefile`, `qa/render/render-check.c`, `qa/render/vtest.sh` |
 | `kvm-harness-negative` | `qa/kvm/tests/harness-negative.sh` and what it copies: `qa/kvm/run-kvm-smoke.sh`, `qa/kvm/remote/`, `qa/render/render-check.c`, `components/virtgpu-host/Containerfile`, `components/virtgpu-host/0*.patch` |
 | `xen-native-replay` | `qa/kvm/remote/verify_native.py` and `qa/kvm/remote/verify_capture.py`, which it imports; `console.log` and `server.log` in `qa/xen-native/evidence/20261208T0855Z-shm-native-final/native/` and `qa/xen-native/evidence/20261208T0855Z-noshm-native-final/native/` (the context example's replay command; a context that replays other logs needs `XEN_NATIVE_RUN` changed with it) |
@@ -1353,16 +1627,18 @@ and, in `baseline`, before final's (CLOCK_MONOTONIC of the collecting host). For
 `required-green` needs the parser's pass marker and passing exit status anyway): it started, the shell could run it (exit
 status not 126 or 127), it printed its parser's verdict line (`CI PASS|FAIL`, `SELFTEST PASS|FAIL`,
 `all checks passed` or `N check(s) failed`, `OK` or `FAILED`, `test result: ok.|FAILED.`, `RGBA8: ...`,
-`N failure(s)`; for `xen-native-replay` its `native rc=` and `no-window rc=` lines, for the attachlab
-items their markers), and its exit status is the one that verdict implies: 0 on a pass, 1 for
-`pvh-config-verify` with failed checks, non-zero for any other failure, and 0 for the marker harnesses.
+`N failure(s)`; for `xen-native-replay` its `native rc=` and `no-window rc=` lines, for `frontend-lint` a
+`clippy rc=` and then a `rustfmt rc=` line for each tree of its command, R6-R22, for the attachlab items their markers), and its exit status is the one that
+verdict implies: 0 on a pass, 1 for `pvh-config-verify` with failed checks, non-zero for any other failure, and 0 for
+the marker harnesses and `frontend-lint`.
 
 | Check | PASS when |
 |---|---|
 | `items-complete` | every required item ran to its harness's verdict in both stages, its record bound to the stage (round 5, above) |
+| `suite-commands` | R6-A7: in both stages' contexts, each of the six context commands of the required items has its harness's shape (above) |
 | `identical-bases` | V6: both stages' `project-rev` records (bound as above) print a 40-digit lower-case hex git revision; each stage's `suite-inputs` record is the command above for that stage's checkout and revision, on the build host, exit 0; and under every input of every required item both listings name the same files with the same mode, type and object. A difference fails naming the item and the path, and so does an input that names no file in either stage. The revisions may differ, and so may every file that is no required item's input (round 4 compared the revisions) |
 | `required-green` | every required item passes in `final` |
-| `no-new-failures` | every required item that passed in `baseline` passes in `final`, every failure name in `final` is also in `baseline`, and no required item skips more in `final` |
+| `no-new-failures` | every required item that passed in `baseline` passes in `final`; every failure name (and lint finding, per tree, file and message: R6-R21) in `final` is in `baseline` at least as often, whether or not the item passed there (R6-A7); every historical strict failure that `pvh-config-verify` reports in `baseline` it reports in `final` too (both stages read identical inputs, so one that disappears was turned green: PLAN.md section 4); no required item skips more in `final`; and no count of a required item is lower in `final` than in `baseline` (R6-A7: a run cut short) |
 
 `regression.json` has one row per item: `blocking`, `role` (`required`, or `extra control` for an
 attachlab item) and, per stage, `passed`, `failures` (every failure name verbatim) and `skipped`, or

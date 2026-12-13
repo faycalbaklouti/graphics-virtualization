@@ -11,7 +11,11 @@ Three small C programs that `lend-qa collect` drives. The commands and output li
   lending window in the E820 table and in XenStore (they must agree), maps it through `/dev/mem`,
   checks and writes the pattern, runs pinned observer threads, and makes the S08 hypercalls. For S10's
   lender death (PLAN A35 F4), `read` pins itself to one vCPU and sorts each page it reads back into the
-  lent pattern, all ones, or other.
+  lent pattern, all ones, or other. Its peer form, `hcall grant-map|grant-copy|foreign-map DOMID GFN`,
+  runs as root in S08's peer qube, which collect has made the borrower's device model with `s10-domctl`
+  first: it writes one grant entry for the page into the borrower's grant table (mapped with
+  XENMEM_acquire_resource), maps or copies the grant and clears the entry again, or maps the page through
+  privcmd's foreign-memory path. Without set-target it stops at `setup=target`.
 - `s10-domctl` runs in dom0 for S10's lender-death race (PLAN A34). `s10-domctl set-target LENDER TARGET`
   makes the lender domain the borrower's device model (XEN_DOMCTL_set_target), so that a qube can lend to it.
   It is the s10-lender lane's helper (`out/helper/s10-domctl.c`, sha256 `ab760853...`), built with its

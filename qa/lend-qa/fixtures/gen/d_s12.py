@@ -6,9 +6,15 @@ six historical strict libvirt failures, verify_frames.py's verdict and verify_na
 verdicts. Everything else follows the harnesses' own print statements (qa/kvm/tests/harness-negative.sh,
 qa/qubes/*, qa/render, verify_software_frame.py, verify_virgl.py) with hand-chosen names and numbers.
 Both stages print the same results; only times differ. Each stage's suite-inputs record prints `git ls-tree -r <rev> --
-<ROOTS>` of the project, copied verbatim (d_data/s12/suite-inputs-<rev>.txt).
+<ROOTS>` of the project, copied verbatim (d_data/s12/suite-inputs-<rev>.txt). The context commands have the shapes of
+the published S12 run s12-final-20261210T153027Z (podman runs of the harnesses on each stage's own trees). frontend-lint
+(R6-R21) lints three trees each on its own, side by side at /src in both stages, and prints clippy's short format and
+rustfmt's `-l` list to stdout before each verdict line, as Fedora 44's cargo 1.100.0, clippy 0.1.100 and rustfmt 1.11.0
+print them, with the upstream findings that components/xen-routing/upstream-baseline.log records for xen-vhost-frontend.
 
-Five sets: `basic`; `real-bases`, update r6's two stages: baseline at d5ebc231 and final at f2ecab3b, whose listings
+Six sets: `basic`; `upstream-lint`, where the vhost and rust-vmm-xen trees also report the three findings in upstream
+lines that the real run s12-r6-20261211T043651Z showed, at the base's lines in baseline and the head's in final, and
+final's frontend run prints them again for its path dependencies; `real-bases`, update r6's two stages: baseline at d5ebc231 and final at f2ecab3b, whose listings
 differ only in files that are no item's input (xen-pvh-layout's README.md and staging/); `attachlab-not-run`, where the context configures no attachlab harness, so the collector
 records each of them as not started (decision 6: they are non-blocking); `attachlab-red`, where every attachlab
 harness ran and passed in the baseline and exited 1 with no output in the final run (PLAN.md A30: an Intel run is a
@@ -46,6 +52,30 @@ TREES = {"project": PROJECT, "core-admin": "5c1e0fb1e8a4d2c7b6f30a91d5e7c4b2a8f6
          "xen-vhost-frontend": "3c6641d3be7ecd2ae9ef2924db54873dbd011042",
          "vhost": "9a1f3e0c7b5d2468ace13579bdf02468ace13579"}
 W = "/srv/qubes-lab/runs/lend-qa-s12"
+CORE_ADMIN_IMAGE = "localhost/pvh-config-verify:verify-run-1"
+RUST_IMAGE = "localhost/lend-qa-s12-rust:f44"
+#: frontend-lint's trees (R6-R21), each linted on its own at /src/<tree>: (tree, the crate its clippy run checks, cargo's
+#: packages and features); the frontend is one package, and the other two trees give it the crates linted here
+LINT_TREES = (("frontend", "xen-vhost-frontend v0.4.0", ""),
+              ("vhost", "vhost-user-frontend v0.1.0", " -p vhost-user-frontend --features xen"),
+              ("rust-vmm-xen", "xen-ioctls v0.1.0", " -p xen-bindings -p xen-ioctls -p xen-store"))
+#: tree: (clippy's findings in its short format, the files rustfmt would change), in both stages: xen-vhost-frontend's
+#: upstream findings (xen-routing's upstream-baseline.log), every lint capped at warn; the other trees have none
+LINT = {"frontend": (["src/mmio.rs:27:20: warning: unused import: `desc::Descriptor`",
+                      "src/mmio.rs:27:26: warning: use of deprecated type alias `virtio_queue::desc::Descriptor`: "
+                      "Descriptor has been deprecated. Please use RawDescriptor",
+                      "src/xs.rs:9:5: warning: unused import: `xenbus_state_XenbusStateConnected`",
+                      "src/device.rs:83:5: warning: field `xec` is never read",
+                      "src/xfm.rs:67:46: warning: mutable borrow from immutable input(s)"],
+                     ["src/device.rs", "src/mmio.rs", "src/xfm.rs"]),
+        "vhost": ([], []), "rust-vmm-xen": ([], [])}
+#: upstream-lint: the real run's findings in upstream lines, at the base's lines in baseline and the head's in final
+#: (the series adds lines above each)
+UPSTREAM_LINT = {stage: {"vhost": [f"crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs:{at}: warning: use of "
+                                   "deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been "
+                                   "deprecated. Please use RawDescriptor" for at in lines],
+                         "rust-vmm-xen": [f"xen-ioctls/src/xdm/xdm.rs:{xdm}:9: warning: unused variable: `level`"]}
+                 for stage, lines, xdm in (("baseline", ("27:26", "201:55"), 262), ("final", ("29:26", "374:55"), 269))}
 #: attachlab item -> the context key of its command (lend-qa's regression list)
 ATTACHLAB_KEYS = {
     "qubes-disposable-control": "attachlab_cmd_disposable_control", "qubes-selection-control": "attachlab_cmd_selection_control",
@@ -125,20 +155,27 @@ def cargo_output(stage: str) -> tuple[str, str]:
 
 
 def commands(stage: str) -> dict[str, str]:
-    """The shell commands that the stage's context gives collect for the items it runs with `sh -c`: the core-admin
-    and cargo runs, the replay and, where the context has an attachlab, its harnesses (lend-qa's regression list)"""
+    """The shell commands that the stage's context gives collect for the items it runs with `sh -c`: the
+    xen-pvh-layout, core-admin, cargo and lint runs, the replay and, where the context has an attachlab, its harnesses
+    (lend-qa's regression list)"""
     w = f"{W}/{stage}"
-    ev = "qa/xen-native/evidence/20261208T0855Z"
+    tests = " ".join(CORE_ADMIN_CASES)
     return {
         "xen_pvh_layout_ci_cmd": pvh_layout(stage, "ci.sh"),
         "xen_pvh_layout_selftest_cmd": pvh_layout(stage, "selftest.sh"),
-        "core_admin_cmd": f"cd {w}/core-admin && ./run-tests " + " ".join(CORE_ADMIN_CASES),
-        "frontend_cargo_cmd": "rc=0; for tree in xen-vhost-frontend vhost; do (cd \"$tree\" && cargo test --locked) || rc=1; "
-                              "done; exit $rc",
-        "xen_native_replay_cmd": (f"python3 qa/kvm/remote/verify_native.py {ev}-shm-native-final/native/console.log "
-                                  f"{ev}-shm-native-final/native/server.log AMD; echo \"native rc=$?\"; "
-                                  f"python3 qa/kvm/remote/verify_native.py {ev}-noshm-native-final/native/console.log "
-                                  f"{ev}-noshm-native-final/native/server.log AMD; echo \"no-window rc=$?\""),
+        "core_admin_cmd": (f"podman run --rm --network=none --cpus 2 --memory 4g --memory-swap 4g -v {w}/core-admin:/work "
+                           f"-w /work/qubes-core-admin -e QUBES_TEST_SKIP_DEP=1 {CORE_ADMIN_IMAGE} bash -o pipefail -c "
+                           f"'./run-tests {tests}'"),
+        "frontend_cargo_cmd": "rc=0; " + "".join(f"{cargo_run(stage, tree)} test --locked || rc=1; " for tree in CARGO)
+                              + "exit $rc",
+        "frontend_lint_cmd": "; ".join(f"{lint_run(stage, tree)} clippy --locked --all-targets --message-format=short"
+                                       f"{packages} -- --cap-lints warn 2>&1; echo \"clippy rc=$?\"; {lint_run(stage, tree)} "
+                                       "fmt --check -- -l 2>&1; echo \"rustfmt rc=$?\"" for tree, _, packages in LINT_TREES),
+        "xen_native_replay_cmd": ("e=qa/xen-native/evidence/20261208T0855Z; python3 qa/kvm/remote/verify_native.py "
+                                  "$e-shm-native-final/native/console.log $e-shm-native-final/native/server.log AMD; "
+                                  "echo \"native rc=$?\"; python3 qa/kvm/remote/verify_native.py "
+                                  "$e-noshm-native-final/native/console.log $e-noshm-native-final/native/server.log AMD; "
+                                  "echo \"no-window rc=$?\""),
         "attachlab_cmd_disposable_control": f"qa/qubes/disposable-control default-dvm < {w}/render-check",
         "attachlab_cmd_selection_control": f"qa/qubes/selection-control default-dvm {w}/selection.sh",
         "attachlab_cmd_attachment_control": (f"bash qa/qubes/disposable-attachment --private-lab-control default-dvm "
@@ -160,11 +197,45 @@ def commands(stage: str) -> dict[str, str]:
 
 def pvh_layout(stage: str, script: str) -> str:
     """A xen-pvh-layout harness in the component's builder container, with the stage's own copy of the lab directory
-    mounted at the path the scripts hard-code"""
+    mounted at the path the scripts hard-code, once that copy holds the three built trees"""
     w = f"{W}/{stage}"
-    return (f"podman run --rm --network=none --cpus=2 --memory=3g --memory-swap=3g --cap-add=SYS_PTRACE -v {w}/pvh-layout:{LAB} "
-            f"-v {w}/project:{w}/project:ro -w {w}/project localhost/virtgpu9xi0-pvh-layout-fc41 "
-            f"sh components/xen-pvh-layout/test/{script}")
+    return (f"l={w}/pvh-layout; for t in base 0001 patched; do test -d $l/artifact/$t/root || {{ echo \"xen-pvh-layout lab $l "
+            "not prepared: no artifact/$t; build each tree with builder/build.sh first, after mkdir -p $l/tmp (build.sh "
+            "exports TMPDIR=$l/tmp)\"; exit 2; }; done; podman run --rm --network=none --cpus=2 --memory=3g --memory-swap=3g "
+            f"--cap-add=SYS_PTRACE -v $l:{LAB} -v {w}/project:{w}/project:ro -w {w}/project "
+            f"localhost/virtgpu9xi0-pvh-layout-fc41 sh components/xen-pvh-layout/test/{script}")
+
+
+def cargo_run(stage: str, tree: str) -> str:
+    """`podman run ... cargo` on the stage's copy of one frontend tree, offline, with the shared cargo home"""
+    return (f"podman run --rm --network=none --cpus 4 --memory 4g --memory-swap 4g -e CARGO_NET_OFFLINE=true "
+            f"-v {W}/{stage}/frontend/{tree}:/src -v {W}/cargo-home:/cargo -e CARGO_HOME=/cargo -w /src {RUST_IMAGE} cargo")
+
+
+def lint_run(stage: str, tree: str) -> str:
+    """`podman run ... cargo` in one tree of the stage's lint copies (R6-R21: the upstream bases in baseline, the
+    patched heads in final, side by side at /src), offline, with the shared cargo home and the same image in both stages"""
+    return (f"podman run --rm --network=none --cpus 4 --memory 4g --memory-swap 4g -e CARGO_NET_OFFLINE=true "
+            f"-v {W}/{stage}/lint:/src -v {W}/cargo-home:/cargo -e CARGO_HOME=/cargo -w /src/{tree} {RUST_IMAGE} cargo")
+
+
+def lint_output(stage: str, upstream: bool = False) -> str:
+    """frontend-lint's stdout, tree by tree: each run prints there (2>&1), then its verdict line; with `upstream`,
+    upstream-lint's findings, which final's frontend run also prints for its path dependencies, in full"""
+    out = []
+    for n, (tree, crate, _) in enumerate(LINT_TREES):
+        findings, unformatted = LINT[tree]
+        if upstream:
+            findings = findings + UPSTREAM_LINT[stage].get(tree, [])
+            if tree == "frontend" and stage == "final":
+                findings = findings + [f"/src/{dep}/{line}" for dep, lines in UPSTREAM_LINT[stage].items() for line in lines]
+        out += [f"    Checking {crate} (/src/{tree})"] + findings
+        if findings:
+            out.append(f"warning: `{crate.split()[0]}` (lib) generated {len(findings)} warnings")
+        out.append(f"    Finished `dev` profile [unoptimized + debuginfo] target(s) in "
+                   f"{9.43 + 2 * n + (stage == 'final') * 0.4:.2f}s")
+        out += ["clippy rc=0"] + [f"/src/{tree}/{path}" for path in unformatted] + [f"rustfmt rc={int(bool(unformatted))}"]
+    return "\n".join(out) + "\n"
 
 
 def config(stage: str, attachlab: bool) -> dict[str, str]:
@@ -174,9 +245,9 @@ def config(stage: str, attachlab: bool) -> dict[str, str]:
             **{key: value for key, value in commands(stage).items() if attachlab or key not in ATTACHLAB_KEYS.values()}}
 
 
-def items(stage: str, red: bool = False) -> list[tuple[str, list[str], str, int, str | bytes, str]]:
+def items(stage: str, red: bool = False, upstream_lint: bool = False) -> list[tuple[str, list[str], str, int, str | bytes, str]]:
     """(item, argv, where, rc, stdout, stderr) for one stage, each argv as collect formats it from the stage's context;
-    red: kvm-harness-negative fails RED_CHECK"""
+    red: kvm-harness-negative fails RED_CHECK; upstream_lint: frontend-lint as in upstream-lint"""
     w, cmd = f"{W}/{stage}", commands(stage)
     check = data("s12/pvh-config-check.txt").decode()
     verify_sh = "".join(f"== {line}\n" for line in (
@@ -190,6 +261,7 @@ def items(stage: str, red: bool = False) -> list[tuple[str, list[str], str, int,
                       f"{'FAIL' if red and what == RED_CHECK else 'ok  '} {what}\n"
                       for what, rc in NEGATIVE_HARNESS) + f"{int(red)} failure(s)\n"
     cargo_out, cargo_err = cargo_output(stage)
+    lint_out = lint_output(stage, upstream_lint)
     tag = "4e1a9c27" if stage == "baseline" else "b80d3f65"
     absent = (f"Expected absent: vg-absent-{tag} UUID=2c5e8a1f-7b3d-4e90-a6c2-f1d8b4e07a39 guest-kernel={GUEST_KERNEL}\n"
               f"Guest uname: {GUEST_KERNEL}\nControl libvirt video models: []\n"
@@ -239,6 +311,7 @@ def items(stage: str, red: bool = False) -> list[tuple[str, list[str], str, int,
         ("core-admin-cases", ["sh", "-c", cmd["core_admin_cmd"]], "build-host", 0,
          run_tests_output("2.431" if stage == "baseline" else "2.517"), ""),
         ("frontend-cargo-test", ["sh", "-c", cmd["frontend_cargo_cmd"]], "build-host", 0, cargo_out, cargo_err),
+        ("frontend-lint", ["sh", "-c", cmd["frontend_lint_cmd"]], "build-host", 0, lint_out, ""),
         ("render-llvmpipe", ["podman", "run", "--rm", "--network=none", "qubes-render-check"], "build-host", 0, SOFTWARE, ""),
         ("render-vtest", ["podman", "run", "--rm", "--network=none", "qubes-render-check", "sh", "./vtest.sh"], "build-host", 0,
          "Mesa driver: swrast\nGL renderer: virgl (LLVMPIPE (LLVM 22.1.8, 256 bits))\n" + RGBA_LINE,
@@ -276,11 +349,12 @@ def build(fixtures: Path) -> Path:
     write(fixtures, "attachlab-red", red_attachlab=True)
     write(fixtures, "baseline-red", red_baseline=True)
     write(fixtures, "real-bases", final_project=FINAL_PROJECT)
+    write(fixtures, "upstream-lint", upstream_lint=True)
     return write(fixtures, "basic")
 
 
 def write(fixtures: Path, name: str, attachlab: bool = True, red_baseline: bool = False, red_attachlab: bool = False,
-          final_project: str = PROJECT) -> Path:
+          final_project: str = PROJECT, upstream_lint: bool = False) -> Path:
     root = fresh(fixtures / "positive" / "S12" / name)
     cd = CaseDir(root, "S12", FLAGS, ARGV)
     cd.expect({})
@@ -293,7 +367,7 @@ def write(fixtures: Path, name: str, attachlab: bool = True, red_baseline: bool 
                "build-host", 0, data(f"s12/suite-inputs-{rev[:8]}.txt"), "", start - S + 100 * MS, start - S + 300 * MS)
         cd.file(f"{stage}/trees.json", json.dumps({**TREES, "project": rev}, indent=1, sort_keys=True) + "\n")
         t = start
-        for item, argv, where, rc, stdout, stderr in items(stage, red_baseline and stage == "baseline"):
+        for item, argv, where, rc, stdout, stderr in items(stage, red_baseline and stage == "baseline", upstream_lint):
             key = ATTACHLAB_KEYS.get(item)
             if key and not attachlab:
                 cd.cmd(f"{stage}/{item}", ["sh", "-c", "{" + key + "}"], "attachlab", None, t0=t, t1=t,
@@ -345,6 +419,82 @@ def negatives(fixtures: Path) -> list[Path]:
         return final_record(defect, description, must_fail, obs, change)
     none_passed = "".join(f"\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; {n} filtered "
                           "out; finished in 0.00s\n\n" for n in (7, 5))
+    #: R6-A7's review (F7): the five context commands that, in round 5, passed S12 without running a suite
+    echoed = {"xen_pvh_layout_ci_cmd": ("xen-pvh-layout-ci", "echo 'CI PASS'", "CI PASS\n"),
+              "xen_pvh_layout_selftest_cmd": ("xen-pvh-layout-selftest", "echo 'SELFTEST PASS'", "SELFTEST PASS\n"),
+              "core_admin_cmd": ("core-admin-cases", "printf 'Ran 1 test\\nOK\\n'", "Ran 1 test\nOK\n"),
+              "frontend_cargo_cmd": ("frontend-cargo-test", "echo 'test result: ok. 1 passed; 0 failed; 0 ignored'",
+                                     "test result: ok. 1 passed; 0 failed; 0 ignored\n"),
+              "xen_native_replay_cmd": ("xen-native-replay", "printf 'native rc=0\\nno-window rc=1\\n'",
+                                        "native rc=0\nno-window rc=1\n")}
+    echoed_files = ["private/context.json", *(f"private/{stage}/{item}.{part}" for stage in ("baseline", "final")
+                                               for item, _, _ in echoed.values() for part in ("cmd.json", "stdout")),
+                    "private/baseline/frontend-cargo-test.stderr", "private/final/frontend-cargo-test.stderr"]
+
+    def echo_suites(d: Path) -> None:
+        context = json.loads((d / "private/context.json").read_text())
+        for stage in ("baseline", "final"):
+            for key, (item, command, stdout) in echoed.items():
+                context["stages"][stage][key] = command
+                path = d / "private" / stage / f"{item}.cmd.json"
+                record = json.loads(path.read_text())
+                record["argv"] = ["sh", "-c", command]
+                path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+                (d / "private" / stage / f"{item}.stdout").write_text(stdout)
+            (d / "private" / stage / "frontend-cargo-test.stderr").write_text("")
+        (d / "private/context.json").write_text(json.dumps(context, indent=1, sort_keys=True) + "\n")
+
+    def lint_command(stages, change):
+        """mutate(): each of `stages`' frontend_lint_cmd changed by `change`, in context.json and its record's argv"""
+        def mutate(d: Path) -> None:
+            context = json.loads((d / "private/context.json").read_text())
+            for stage in stages:
+                command = change(context["stages"][stage]["frontend_lint_cmd"])
+                context["stages"][stage]["frontend_lint_cmd"] = command
+                path = d / "private" / stage / "frontend-lint.cmd.json"
+                path.write_text(json.dumps({**json.loads(path.read_text()), "argv": ["sh", "-c", command]}, indent=1,
+                                           sort_keys=True) + "\n")
+            (d / "private/context.json").write_text(json.dumps(context, indent=1, sort_keys=True) + "\n")
+        return mutate
+
+    def lint_twice(d: Path) -> None:
+        """mutate(): each stage's frontend_lint_cmd runs its first tree (the frontend) again at its end, and its record
+        prints that tree's two runs again"""
+        verdict = 'echo "rustfmt rc=$?"'
+        lint_command(["baseline", "final"], lambda c: c + "; " + c[:c.index(verdict) + len(verdict)])(d)
+        for stage in ("baseline", "final"):
+            path = d / "private" / stage / "frontend-lint.stdout"
+            text = path.read_text()
+            path.write_text(text + text[:text.index("\n", text.index("\nrustfmt rc=") + 1) + 1])
+
+    def vhost_unformatted(text: str) -> str:
+        """frontend-lint's stdout with the vhost tree's rustfmt run listing a file the series changes"""
+        head, run, tail = text.partition("(/src/vhost)\n")
+        return head + run + tail.replace("clippy rc=0\nrustfmt rc=0\n", "clippy rc=0\n/src/vhost/crates/vhost-user-frontend/"
+                                         "src/generic.rs\nrustfmt rc=1\n", 1)
+
+    def stage_file(stage, rel, change, record_rc=None):
+        """mutate(): `change` applied to the stage's file `rel`, and its record's exit status set to `record_rc`"""
+        def mutate(d: Path) -> None:
+            path = d / "private" / stage / rel
+            path.write_text(change(path.read_text()))
+            if record_rc is not None:
+                cmd = d / "private" / stage / (rel.rsplit(".", 1)[0] + ".cmd.json")
+                cmd.write_text(json.dumps({**json.loads(cmd.read_text()), "rc": record_rc}, indent=1, sort_keys=True) + "\n")
+        return mutate
+
+    def historical(text: str, keep: int) -> str:
+        """pvh-config's check.py output with only the first `keep` historical strict failures still failing"""
+        lines, failing = [], 0
+        for line in text.splitlines():
+            if line.startswith("FAIL "):
+                failing += 1
+                line = line if failing <= keep else "PASS " + line[len("FAIL "):]
+            lines.append(line)
+        summary = f"{keep} check(s) failed" if keep else "all checks passed"
+        return "\n".join(summary if line == "6 check(s) failed" else line for line in lines) + "\n"
+    ci_short = lambda text: "".join(line + "\n" for line in text.splitlines()
+                                    if "-m21-" not in line and "-m22-" not in line and not line.startswith(("m21-", "m22-")))
     events_0003 = "components/xen-events/0003-mmio-Ignore-queue-registers-of-a-queue-that-does-not.patch"
     lifecycle_0002 = "components/gpu-lifecycle/0002-ext-virtgpu-run-the-virtio-GPU-server-of-an-opted-in.patch"
     return [neg("unittest-none-ran", "the final core-admin run-tests run ran 0 tests and printed OK", "core-admin-cases.stdout",
@@ -383,4 +533,59 @@ def negatives(fixtures: Path) -> list[Path]:
                          "not as the build host's", ["identical-bases"], "project-rev", lambda r: r.update(where="dom0")),
             final_record("final-ci-on-attachlab", "the final xen-pvh-layout ci.sh run is recorded on the Intel attachlab, "
                          "not on the build host", ["required-green"], "xen-pvh-layout-ci",
-                         lambda r: r.update(where="attachlab"))]
+                         lambda r: r.update(where="attachlab")),
+            make_negative(fixtures, "S12", "basic", "suite-commands-echo", "R6-A7: both stages' contexts give the five "
+                          "suite commands as echo and printf of their pass lines, and the records ran those",
+                          ["suite-commands"], echo_suites, echoed_files),
+            make_negative(fixtures, "S12", "basic", "lint-new-finding", "R6-A7: final's clippy reports an unneeded return "
+                          "in xen-vhost-frontend's device.rs that baseline's did not", ["no-new-failures"],
+                          stage_file("final", "frontend-lint.stdout", lambda t: t.replace(
+                              "src/device.rs:83:5: warning: field `xec` is never read\n",
+                              "src/device.rs:83:5: warning: field `xec` is never read\n"
+                              "src/device.rs:140:9: warning: unneeded `return` statement\n"))),
+            make_negative(fixtures, "S12", "upstream-lint", "lint-new-in-series-line", "R6-R21: final's rust-vmm-xen "
+                          "run reports an unused variable in a line the series adds to xdm.rs, besides the upstream "
+                          "findings that baseline's run of the same tree reports as often", ["no-new-failures"],
+                          stage_file("final", "frontend-lint.stdout", lambda t: t.replace(
+                              "\nxen-ioctls/src/xdm/xdm.rs:269:9: warning: unused variable: `level`\n",
+                              "\nxen-ioctls/src/xdm/xdm.rs:269:9: warning: unused variable: `level`\n"
+                              "xen-ioctls/src/xdm/xdm.rs:74:13: warning: unused variable: `dom`\n"))),
+            make_negative(fixtures, "S12", "basic", "lint-flags-differ", "R6-R21: final lints the vhost tree without "
+                          "the xen feature that baseline's run enables, so the stages' flags differ", ["suite-commands"],
+                          lint_command(["final"], lambda c: c.replace(" -p vhost-user-frontend --features xen",
+                                                                      " -p vhost-user-frontend")),
+                          ["private/context.json", "private/final/frontend-lint.cmd.json"]),
+            make_negative(fixtures, "S12", "basic", "lint-tree-twice", "R6-R22: both stages lint the frontend tree twice, "
+                          "so each of its findings counts twice", ["suite-commands"], lint_twice,
+                          ["private/context.json"] + [f"private/{stage}/frontend-lint.{part}"
+                                                      for stage in ("baseline", "final") for part in ("cmd.json", "stdout")]),
+            make_negative(fixtures, "S12", "basic", "lint-stopped-after-first-tree", "R6-R22: final's lint record ends "
+                          "after its first tree's two verdict lines and exited 0, so its other two trees were not linted",
+                          ["items-complete", "required-green", "no-new-failures"],
+                          stage_file("final", "frontend-lint.stdout",
+                                     lambda t: t[:t.index("\n", t.index("\nrustfmt rc=") + 1) + 1])),
+            make_negative(fixtures, "S12", "basic", "lint-rustfmt-series-file", "R6-R22: final's rustfmt run in the vhost "
+                          "tree lists a file the series changes, which baseline's run of that tree did not",
+                          ["no-new-failures"], stage_file("final", "frontend-lint.stdout", vhost_unformatted)),
+            final_record("lint-exit-1", "R6-A7: the final frontend-lint record exited 1 after its verdict lines (the "
+                         "shell did not reach its end), its output unchanged",
+                         ["items-complete", "required-green", "no-new-failures"], "frontend-lint",
+                         lambda r: r.update(rc=1)),
+            make_negative(fixtures, "S12", "basic", "core-admin-one-test", "R6-A7: the final run-tests run ran 1 of "
+                          f"baseline's {len(CORE_ADMIN_CASES)} tests and printed OK", ["no-new-failures"],
+                          stage_file("final", "core-admin-cases.stdout", lambda t: f"{CORE_ADMIN_CASES[0]} ... ok\n\n"
+                                     + "-" * 70 + "\nRan 1 test in 0.211s\n\nOK\n")),
+            make_negative(fixtures, "S12", "basic", "harness-one-check", "R6-A7: the final kvm harness passed one of "
+                          "baseline's checks and printed 0 failure(s)", ["no-new-failures"],
+                          stage_file("final", "kvm-harness-negative.stdout",
+                                     lambda t: t.splitlines()[0] + "\n0 failure(s)\n")),
+            make_negative(fixtures, "S12", "basic", "ci-mutants-dropped", "R6-A7: the final ci.sh output lacks mutants "
+                          "m21 and m22 and still ends CI PASS", ["no-new-failures"],
+                          stage_file("final", "xen-pvh-layout-ci.stdout", ci_short)),
+            make_negative(fixtures, "S12", "basic", "historical-new", "R6-A7: baseline's pvh-config check failed 2 of "
+                          "the six historical strict checks, final's all six", ["no-new-failures"],
+                          stage_file("baseline", "pvh-config-verify.stdout", lambda t: historical(t, 2))),
+            make_negative(fixtures, "S12", "basic", "historical-suppressed", "R6-A7: final's pvh-config check passed the "
+                          "six historical strict checks (all checks passed, exit 0), as with the sanitizer flags off",
+                          ["no-new-failures"], stage_file("final", "pvh-config-verify.stdout", lambda t: historical(t, 0), 0),
+                          ["private/final/pvh-config-verify.stdout", "private/final/pvh-config-verify.cmd.json"])]

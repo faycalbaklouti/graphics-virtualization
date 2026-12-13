@@ -150,6 +150,22 @@ def pvh_config_new_failure(d: Path) -> None:
     replace_once(path, "\n6 check(s) failed\n", "\n7 check(s) failed\n")
 
 
+
+def nonce_of(path: Path) -> bytes:
+    """R6-A5: a console's first line, the LEND_QA_RUN nonce line that collect's command echoed first"""
+    return path.read_bytes().split(b"\n", 1)[0] + b"\n"
+
+
+def body_of(path: Path) -> bytes:
+    """a console without its nonce line"""
+    return path.read_bytes().split(b"\n", 1)[1]
+
+
+def keep_nonce(path: Path) -> None:
+    """a console that holds only its nonce line: collect ran the command, which printed nothing else"""
+    path.write_bytes(nonce_of(path))
+
+
 NEGATIVES = [  # case, defect, description, must_fail, mutate(dir)
     ("S01", "stock-open-succeeded", "the stock boot's lending OPEN succeeded", ["stock-open-unavailable"],
      lambda d: replace_once(d / "private/stock/probe.session.tsv", "result=error errno=ENOTTY", "result=ok fd=4")),
@@ -184,10 +200,6 @@ NEGATIVES = [  # case, defect, description, must_fail, mutate(dir)
      "options, not the running kernel's /proc/cmdline); its output is unchanged", ["no-added-privcmd-relaxation"],
      lambda d: edit_json(d / "private/app/cmdline.cmd.json",
                          lambda r: r.update(argv=["qvm-prefs", "gpu-a", "kernelopts"], where="dom0"))),
-    ("S02", "subject-cmdline-from-stock", "the app qube's /proc/cmdline was read in the stock control stock-a",
-     ["no-added-privcmd-relaxation"],
-     lambda d: edit_json(d / "private/app/cmdline.cmd.json",
-                         lambda r: r.update(argv=["qvm-run", "-p", "--no-gui", "stock-a", "cat /proc/cmdline"], where="vm:stock-a"))),
     ("S02", "sockets-one-tree", "the control's socket search left out the XenStore filter's socket tree",
      ["control-no-sockets"], lambda d: drop_argv(d / "private/control/sockets.cmd.json", "/run/qubes-virtgpu-xs/13")),
     ("S02", "units-two-names", "the control's unit listing did not ask for its XenStore filter unit",
@@ -220,7 +232,7 @@ NEGATIVES = [  # case, defect, description, must_fail, mutate(dir)
      lambda d: edit_json(d / "private/stock/cmdline.cmd.json",
                          lambda r: r.update(argv=["qvm-run", "-p", "--no-gui", "gpu-a", "cat /proc/cmdline"], where="vm:gpu-a"))),
     ("S03", "no-window-not-booted", "the no-window control's console is empty: the control never ran",
-     ["no-window-control-rejected"], lambda d: (d / "private/no-window/console.stdout").write_text(""), NO_OPTION),
+     ["no-window-control-rejected"], lambda d: keep_nonce(d / "private/no-window/console.stdout"), NO_OPTION),
     ("S03", "no-window-unfinished", "the no-window control's console has no SMOKE_DONE line: its workload did not finish",
      ["no-window-control-rejected"],
      lambda d: drop_lines(d / "private/no-window/console.stdout", lambda line: line != "SMOKE_DONE mode=native\n")),
@@ -231,7 +243,8 @@ NEGATIVES = [  # case, defect, description, must_fail, mutate(dir)
      ["software-control-rejected"], lambda d: change_readback(d / "private/software/console.stdout", flip(1))),
     ("S03", "software-was-hardware", "the software control ran on radeonsi; verify_native.py, which judges a control "
      "without its server log, rejected it only for the missing host submissions", ["software-control-rejected"],
-     lambda d: (d / "private/software/console.stdout").write_bytes((d / "private/native/console.stdout").read_bytes())),
+     lambda d: (d / "private/software/console.stdout").write_bytes(
+         nonce_of(d / "private/software/console.stdout") + body_of(d / "private/native/console.stdout"))),
     ("S04", "wrong-pixel", "one pixel of capture-1's client area differs", ["desktop-pixels"],
      lambda d: set_xwd_pixel(d / "private/capture-1.stdout.gz", 72 + 100, 60 + 50, (0, 0, 0))),
     ("S04", "software-icd", "the client's DRIVER line reports lavapipe (VK_DRIVER_ID_MESA_LLVMPIPE)",

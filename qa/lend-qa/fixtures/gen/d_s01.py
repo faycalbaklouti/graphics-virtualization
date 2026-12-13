@@ -28,6 +28,7 @@ from casedir import CaseDir, make_negative
 from d_common import MS, S, data, edit_json, fresh
 import d_formats as fmt
 from d_negatives import replace_once
+from m_sim import HOLDERS
 
 FLAGS = {"stock_then_candidate": True, "bootnext_roundtrip": True}
 ARGV = ["lend-qa", "S01", "collect", "--stock-then-candidate", "--bootnext-roundtrip"]
@@ -61,6 +62,11 @@ LAB_KEY_ID = "4f8a2c6e1b3d5a79"
 QUBES_KEY_ID = "1c3d9b627f3fada4"
 PROBE_XID, FIRST_GFN, PAGES = 7, "0x140000", 262144
 PROBE_QUBE, NOMINAL_PAGES = "lend-probe-a", 256   # lab.NOMINAL_RANGE: the stock stage's OPEN, without a window
+#: R6-A1: the candidate and return probe steps run under probe_only, whose drop-in makes every instance of the
+#: context's window_lender_unit a no-op (lendqa/common.py probe_only_path)
+WINDOW_LENDER_UNIT = "xen-vhost-frontend@{xid}.service"
+PROBE_ONLY_FOLDER = "/run/systemd/system/xen-vhost-frontend@.service.d"
+PROBE_ONLY_PATH = f"{PROBE_ONLY_FOLDER}/lend-qa-probe-only.conf"
 PACKAGES = ["xen", "xen-hypervisor", "xen-libs", "xen-runtime", "kernel-latest", "kernel-latest-modules",
             "qubes-core-dom0", "libvirt-daemon-driver-libxl", "qubes-virtgpu-host", "xen-vhost-frontend"]
 #: collect's queries (lendqa/cases/s01.py STOCK_PACKAGES, CANDIDATE_PACKAGES; this generator does not import lend-qa)
@@ -298,23 +304,36 @@ def stage(cd: CaseDir, name: str, t: int, boot_real: dict, kernel_latest: str = 
             fmt.dnf_history_list([(tid, command, begin, n) for tid, begin, command, n, _ in reversed(txs)]), dt=700 * MS)
         for tid, _, _, _, info in reversed(txs):
             run(f"dnf-history-tx-{tid}", DNF_INFO_ARGV + [str(tid)], info, dt=650 * MS)
+    if candidate:
+        run("probe-only/absent", ["test", "!", "-e", PROBE_ONLY_PATH], dt=2 * MS)
+        run("probe-only/drop-in", ["sh", "-c", 'mkdir -p "$1" && cat > "$1/$2"', "sh", PROBE_ONLY_FOLDER,
+                                   "lend-qa-probe-only.conf"], dt=3 * MS)
+        run("probe-only/daemon-reload", ["systemctl", "daemon-reload"], dt=420 * MS)
     run("probe-start", ["qvm-start", "--skip-if-running", PROBE_QUBE], dt=2900 * MS)
     run("probe-window-xid", ["xl", "domid", PROBE_QUBE], f"{PROBE_XID}\n", dt=9 * MS)
     run("probe-window-xenstore", ["xenstore-ls", "-f", "/local/domain/0/backend"],
         fmt.xenstore_ls(fmt.dom0_backends([1, 2, 3, PROBE_XID], PROBE_XID if candidate else None)), dt=30 * MS)
+    if candidate:
+        run("probe-holders", HOLDERS, "HOLDERS 0\n", dt=3 * MS)
     pages = PAGES if candidate else NOMINAL_PAGES
     opened = (f"OPEN dom={PROBE_XID} first_gfn={FIRST_GFN} nr={pages} result=ok fd=4" if candidate else
               f"OPEN dom={PROBE_XID} first_gfn={FIRST_GFN} nr={pages} result=error errno=ENOTTY")
     events = [(t + 5 * MS, "in", f"restrict {PROBE_XID}"), (t + 6 * MS, "out", f"RESTRICT dom={PROBE_XID} result=ok"),
               (t + 7 * MS, "in", f"open {PROBE_XID} {FIRST_GFN} {pages}"), (t + 9 * MS, "out", opened)]
     cd.session(p + "probe", ["lend-probe"], "dom0", 0, events, t, t + 12 * MS, real_base=boot_real[name])
+    if candidate:
+        t += 27 * MS
+        run(f"probe-only/shutdown-{PROBE_QUBE}", ["qvm-shutdown", "--wait", "--timeout", "120", PROBE_QUBE], dt=6800 * MS)
+        run("probe-only/undo-drop-in", ["rm", "-f", PROBE_ONLY_PATH], dt=2 * MS)
+        run("probe-only/undo-daemon-reload", ["systemctl", "daemon-reload"], dt=400 * MS)
 
 
 def positive(fixtures: Path, name: str, boot_real: dict, kernel_latest: str = "one", **variant) -> Path:
     root = fresh(fixtures / "positive" / "S01" / name)
     cd = CaseDir(root, "S01", FLAGS, ARGV)
     cd.expect(EXPECT)
-    cd.file("context.json", json.dumps({"probe_qube": PROBE_QUBE, "expect": EXPECT}, indent=1) + "\n")
+    cd.file("context.json", json.dumps({"probe_qube": PROBE_QUBE, "window_lender_unit": WINDOW_LENDER_UNIT,
+                                        "expect": EXPECT}, indent=1) + "\n")
     for stage_name, t0 in zip(STAGES, (71 * S, 64 * S, 23 * S, 68 * S)):
         stage(cd, stage_name, t0, boot_real, kernel_latest, **variant)
     return root
@@ -457,6 +476,15 @@ def negatives(fixtures: Path) -> list[Path]:
     def lv_neg(defect, description, must_fail, mutate, files=None):
         return make_negative(fixtures, "S01", "target-lv-unused", defect, description, must_fail, mutate, files)
     p = "private/"
+    probe_only_records = [p + f"{stage}/probe-only/{obs}.cmd.json" for stage in ("candidate", "return")
+                          for obs in ("absent", "drop-in", "undo-drop-in")]
+
+    def qubesd_lender_unit(d: Path) -> None:
+        """R6-R3: context.json names qubesd.service{xid}, and the probe-only records put its drop-in under
+        qubesd.service.d"""
+        replace_once(d / (p + "context.json"), json.dumps(WINDOW_LENDER_UNIT), json.dumps("qubesd.service{xid}"))
+        for rel in probe_only_records:
+            replace_once(d / rel, PROBE_ONLY_FOLDER, "/run/systemd/system/qubesd.service.d")
     return [
         neg("return-open-failed", "the return boot's lending OPEN failed (EPERM) on the probe qube's window",
             ["return-open-ok"], lambda d: [replace_once(d / (p + f"return/{f}"), "result=ok fd=4", "result=error errno=EPERM")
@@ -543,6 +571,15 @@ def negatives(fixtures: Path) -> list[Path]:
             lambda d: (d / (p + "recovery/hypervisor.stdout")).write_text("hypervisor xen\nproc-xen present\n")),
         neg("recovery-root-on-target", "Debian's / is mounted from the target disk's XBOOTLDR partition",
             ["recovery-disks"], lambda d: (d / (p + "recovery/findmnt.stdout")).write_text(findmnt(root="/dev/nvme0n1p2"))),
+        neg("recovery-root-not-md", "Debian's / is mounted from nvme1n1p2 of its own disk, a plain ext4 partition that "
+            "no md array holds (R5 D3, qa round 6)", ["recovery-disks"],
+            lambda d: ((d / (p + "recovery/findmnt.stdout")).write_text(findmnt(root="/dev/nvme1n1p2")),
+                       (d / (p + "recovery/lsblk.stdout")).write_text(lsblk(debian=[
+                           blockdevice("nvme1n1p1", "part", DEBIAN_PARTS["esp"], "linux_raid_member",
+                                       children=[blockdevice("md126", "raid1", None, "vfat", ["/boot/efi"])]),
+                           blockdevice("nvme1n1p2", "part", DEBIAN_PARTS["root"], "ext4", ["/"]),
+                           blockdevice("nvme1n1p3", "part", DEBIAN_PARTS["swap"], "swap", ["[SWAP]"])]))),
+            [p + "recovery/findmnt.stdout", p + "recovery/lsblk.stdout"]),
         neg("recovery-root-md-on-target", "Debian's / is an md array with a member on the target disk (its fourth "
             "partition)", ["recovery-disks"],
             lambda d: (d / (p + "recovery/lsblk.stdout")).write_text(lsblk(target_parts=[
@@ -682,4 +719,74 @@ def negatives(fixtures: Path) -> list[Path]:
         lv_neg("target-lv-swap", "Debian swaps on the target's swap volume (/proc/swaps lists /dev/dm-0)", ["recovery-disks"],
                lambda d: (d / (p + "recovery/swaps.stdout")).write_text(fmt.proc_swaps([
                    DEBIAN_SWAP, ("/dev/dm-0", "partition", 4194300, 0, -3)]))),
+        # R6-A1: the candidate and return probe steps run under probe_only, the window's holders listed first
+        neg("candidate-without-probe-only", "the candidate stage as lend-qa c79183a's collector writes it: no probe-only "
+            "records and no holders listing around the probe steps",
+            ["stage-chain", "stage-probe-only", "borrower-window-probe-only"], lambda d: without_probe_only(d, "candidate"),
+            probe_only_files("candidate")),
+        neg("candidate-open-eexist", "c79183a's candidate stage on a system whose probe qube's window lender unit opened "
+            "the window's lend session first: OPEN result=error errno=EEXIST",
+            ["stage-chain", "candidate-open-ok", "stage-probe-only", "borrower-window-probe-only"],
+            lambda d: (without_probe_only(d, "candidate"),
+                       [replace_once(d / (p + f"candidate/{f}"), "result=ok fd=4", "result=error errno=EEXIST")
+                        for f in ("probe.session.tsv", "probe.stdout")]),
+            probe_only_files("candidate") + [p + "candidate/probe.session.tsv", p + "candidate/probe.stdout"]),
+        neg("candidate-window-held", "right before the candidate's probe session, the probe qube's xen-vhost-frontend held "
+            "a lend session", ["borrower-window-probe-only"],
+            lambda d: (d / (p + "candidate/probe-holders.stdout")).write_text(
+                f"pid=4711 unit=xen-vhost-frontend@{PROBE_XID}.service\nHOLDERS 1\n")),
+        neg("candidate-drop-in-after-start", "the candidate's drop-in was written after the probe qube had started",
+            ["stage-probe-only"], lambda d: drop_in_after_start(d, "candidate")),
+        # R6-A2: the disk and its plain partitions too, judged from findmnt and /proc/swaps
+        neg("target-partition-mounted", "Debian mounts the target's ESP (/dev/nvme0n1p1) at /mnt/esp; / and /boot/efi "
+            "stay on its md arrays", ["recovery-disks"],
+            lambda d: (d / (p + "recovery/findmnt.stdout")).write_text(findmnt(extra=[("/mnt/esp", "/dev/nvme0n1p1", "vfat")]))),
+        neg("target-subvolume-mounted", "Debian mounts a subvolume of the target's XBOOTLDR partition (findmnt's source "
+            "/dev/nvme0n1p2[/@]) at /mnt/boot", ["recovery-disks"],
+            lambda d: (d / (p + "recovery/findmnt.stdout")).write_text(findmnt(extra=[("/mnt/boot", "/dev/nvme0n1p2[/@]",
+                                                                                      "btrfs")]))),
+        neg("target-partition-swap", "Debian swaps on the target's third partition (/proc/swaps lists /dev/nvme0n1p3)",
+            ["recovery-disks"], lambda d: (d / (p + "recovery/swaps.stdout")).write_text(fmt.proc_swaps([
+                DEBIAN_SWAP, ("/dev/nvme0n1p3", "partition", 4194300, 0, -3)]))),
+        # R6-A3: the return stage's signatures and transactions
+        neg("return-package-other-key", "return/rpm-rsaheader.stdout: the xen-hypervisor instance the return stage lists "
+            "is signed with another key", ["packages-signed"],
+            lambda d: replace_once(d / (p + "return/rpm-rsaheader.stdout"),
+                                   f"xen-hypervisor {CANDIDATE_EVRA['xen-hypervisor']} RSA/SHA256, Mon Dec  8 21:30:04 2026, "
+                                   f"Key ID {LAB_KEY_ID}",
+                                   f"xen-hypervisor {CANDIDATE_EVRA['xen-hypervisor']} RSA/SHA256, Mon Dec  8 21:30:04 2026, "
+                                   "Key ID 0123456789abcdef")),
+        neg("return-transaction-after-candidate", "return/dnf-history-tx-57.stdout: the return stage's xen transaction began "
+            "after the candidate boot", ["packages-signed"],
+            lambda d: replace_once(d / (p + "return/dnf-history-tx-57.stdout"), "Begin time     : 2026-12-09 05:41:12",
+                                   "Begin time     : 2027-01-01 00:00:00")),
+        neg("window-lender-unit-qubesd", "context.json: window_lender_unit qubesd.service{xid} has {xid} but is no "
+            "<name>@{xid}.service instance, and the probe-only records put the drop-in under qubesd.service.d (R6-R3)",
+            ["stage-probe-only"], qubesd_lender_unit, [p + "context.json"] + probe_only_records),
     ]
+
+
+#: R6-A1: what collect records around a candidate or return stage's probe steps (lendqa/collectors/lab.probe_only)
+PROBE_ONLY_OBS = ("probe-only/absent", "probe-only/drop-in", "probe-only/daemon-reload", "probe-holders",
+                  f"probe-only/shutdown-{PROBE_QUBE}", "probe-only/undo-drop-in", "probe-only/undo-daemon-reload")
+
+
+def probe_only_files(stage_name: str) -> list[str]:
+    return [f"private/{stage_name}/{obs}{suffix}" for obs in PROBE_ONLY_OBS for suffix in (".cmd.json", ".stdout", ".stderr")]
+
+
+def without_probe_only(d: Path, stage_name: str) -> None:
+    for obs in PROBE_ONLY_OBS:
+        for suffix in (".cmd.json", ".stdout", ".stderr"):
+            (d / f"private/{stage_name}/{obs}{suffix}").unlink(missing_ok=True)
+    (d / f"private/{stage_name}/probe-only").rmdir()
+
+
+def drop_in_after_start(d: Path, stage_name: str) -> None:
+    start = json.loads((d / f"private/{stage_name}/probe-start.cmd.json").read_text())
+
+    def later(r):
+        shift = start["t1_mono_ns"] + 5 * MS - r["t0_mono_ns"]
+        for key in ("t0_mono_ns", "t1_mono_ns", "t0_real_ns", "t1_real_ns"):
+            r[key] += shift
+    edit_json(d / f"private/{stage_name}/probe-only/drop-in.cmd.json", later)

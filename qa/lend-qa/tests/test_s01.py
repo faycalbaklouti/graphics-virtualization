@@ -83,5 +83,11 @@ class OpenCountTests(unittest.TestCase):
                 s01.open_counts(TARGET_LV + line)
 
 
+class WindowLenderUnitTests(unittest.TestCase):
+    def test_window_lender_unit_pattern_is_collects(self):
+        from lendqa.collectors import lab
+        self.assertEqual(s01.WINDOW_LENDER_UNIT.pattern, lab.WINDOW_LENDER_UNIT.pattern)
+
+
 if __name__ == "__main__":
     unittest.main()

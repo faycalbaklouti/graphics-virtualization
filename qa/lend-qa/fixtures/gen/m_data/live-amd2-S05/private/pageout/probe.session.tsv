@@ -1,0 +1,24 @@
+6319913501296	in	restrict 62
+6319913607296	out	RESTRICT dom=62 result=ok
+6319913727793	in	open 62 0x100000 262144
+6319942409166	out	OPEN dom=62 first_gfn=0x100000 nr=262144 result=ok fd=4
+6319942599123	in	memfd m 64
+6319942646583	out	MEMFD name=m pages=64 result=ok
+6319942769194	in	mmap m rw
+6319942799130	out	MMAP name=m prot=rw result=ok
+6319942908386	in	slot-add 1 m 0x100000 64 rw
+6319942943422	out	SLOT op=add slot=1 gfn=0x100000 nr=64 prot=rw result=ok
+6319943063889	in	pattern m 1
+6319943280216	out	PATTERN name=m gen=1 pages=64 result=ok
+6320297308766	in	readback m 2
+6320297493804	out	READBACK name=m gen=2 pages=64 bad=0 first_bad=-1
+6320297628458	in	residency m
+6320297660318	out	RESIDENCY name=m pages=64 resident=64 map=0xffffffffffffffff
+6320351178800	in	pageout m
+6320351986262	out	PAGEOUT name=m result=ok
+6320352096349	in	residency m
+6320352130964	out	RESIDENCY name=m pages=64 resident=12 map=0xfff0000000000000
+6320519430938	in	residency m
+6320519499848	out	RESIDENCY name=m pages=64 resident=64 map=0xffffffffffffffff
+6320519548249	in	readback m 2
+6320519669357	out	READBACK name=m gen=2 pages=64 bad=0 first_bad=-1

@@ -100,8 +100,7 @@ def pci_attach_refused(domid: int, bdf: tuple[int, int, int, int], errno_text: s
 def xl_list_long(domid: int, name: str, uuid: str, vcpus: int, maxmem_kib: int, mem_kib: int) -> str:
     """`xl list -l <vm>`: libxl's JSON (yajl beautify, 4-space indent; default-valued fields omitted)."""
     config = {
-        "c_info": {"type": "pvh", "name": name, "uuid": uuid, "run_hotplug_scripts": "True",
-                   "passthrough": "disabled"},
+        "c_info": {"type": "pvh", "name": name, "uuid": uuid, "run_hotplug_scripts": "True"},
         "b_info": {"max_vcpus": vcpus, "avail_vcpus": list(range(vcpus)), "max_memkb": maxmem_kib,
                    "target_memkb": mem_kib, "shadow_memkb": 7168, "sched_params": {},
                    "kernel": "/var/lib/qubes/vm-kernels/6.17.9-1.fc41/vmlinuz",

@@ -18,6 +18,22 @@ struct lq_double {
 	int open_errno;		/* the next lq_open_device fails with this errno, then it is cleared */
 	const char *device;	/* what lq_open_device opens instead of /dev/null (which cannot be mapped), if set */
 	int frame_err;		/* what IOCTL_PRIVCMD_MMAPBATCH_V2 writes as the first frame's error, if not 0 */
+	unsigned long batch_frame;	/* and the frame it was asked for */
+	unsigned fail_call;	/* lq_ioctl call number fail_call (1-based) fails with fail_call_errno, if set */
+	int fail_call_errno;
+	/* The peer form's Xen: GNTTABOP_get_version answers gnt_version; map and copy answer gnt_status (a map handle
+	 * 42); unmap answers 0. gnt_ops holds the last map, unmap and copy as issued, gnt_entry the grant entry the
+	 * last map or copy named, as it was then. IOCTL_PRIVCMD_MMAP_RESOURCE fills its page from resource. */
+	uint32_t gnt_version;
+	int16_t gnt_status;
+	int gnt_leave_reading;	/* map and copy leave GTF_reading set in the entry they named, as a Xen still using it */
+	uint8_t gnt_ops[3][40];
+	uint8_t gnt_entry[8];
+	const void *resource;
+	uint8_t *resource_addr;
+	uint32_t cpuid_base, cpuid_flags, cpuid_domid;	/* lq_cpuid: Xen's leaves at cpuid_base, if set */
+	int mmap_flags;		/* lq_mmap: the flags of the last call */
+	int mmap_errno;		/* the next lq_mmap fails with this errno, then it is cleared */
 };
 
 extern struct lq_double lq_double;

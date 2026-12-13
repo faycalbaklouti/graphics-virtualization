@@ -15,9 +15,27 @@ NA = "n/a"
 #: may give; a check that raises NotApplicable anywhere else, or with another reason, ends FAIL
 #: A33: S10's XID reuse part on the R4.3 target, whose Xen never reuses a domid; its checks share this one reason
 S10_REUSE_NA = "not applicable on R4.3 (Qubes patch 1011 never reuses domids)"
+#: R6-R53 (qa round 6): the one reason any check of S05-S10 but trace-covers-operation gives when it reads a phase's Xen
+#: trace that lacks operations the phase's Linux trace shows (a capture gap, common.trace_gaps): it does not judge that
+#: phase, and the gap is reported once, by trace-covers-operation
+TRACE_GAP_NA = "not judged: its phase's Xen trace lacks operations its Linux trace shows (trace-covers-operation)"
+TRACE_GAP_CASES = ("S05", "S06", "S07", "S08", "S09", "S10")
+#: R6-R11 (qa round 6): an imported record (A34) holds S10's XID reuse part alone; every other check of a full S10 run
+#: ends not applicable on it with this one reason, so none of them passes there and an import's verdict is never a full
+#: S10 PASS: the teardown races are judged on the target run
+S10_IMPORT_NA = "not applicable to an imported record, which holds S10's XID reuse part alone (A34)"
+S10_IMPORT_UNJUDGED = (
+    *(f"{race}-{check}" for race in ("del", "munmap", "exec", "close", "borrower-death", "lender-death")
+      for check in ("under-load", "teardown", "no-surviving-leaf", "faults-completed", "no-events-after-close")),
+    *(f"{race}-no-paused-vcpu" for race in ("del", "munmap", "exec", "close")),
+    *(f"lender-death-{check}" for check in ("set-target-only", "throwaway-names", "set-target", "lender-prefs",
+                                             "kernel-prefs", "vcpu-reads", "no-paused-vcpu", "destroyed", "free-memory")),
+    "borrower-no-virtio-gpu", "devmem-config-recorded", "borrower-window-probe-only", "workers-gone", "privcmd-counters",
+    "privcmd-kunit-suite", "trace-covers-operation")
 NOT_APPLICABLE = {("S05", "move-distinct-nodes"): "not applicable on a one-node host",
                   **{("S10", check): S10_REUSE_NA for check in ("stale-handle-rejected", "reuse-domid-held", "reuse-same-xid",
-                                                                "new-incarnation-intact")}}
+                                                                "new-incarnation-intact")},
+                  **{("S10", check): S10_IMPORT_NA for check in S10_IMPORT_UNJUDGED}}
 
 
 class NotApplicable(Exception):
@@ -51,7 +69,8 @@ class Report:
             ok, detail = fn()
         except NotApplicable as exc:
             ok, detail = False, str(exc)
-            if NOT_APPLICABLE.get((self.case, check_id)) == detail:
+            if NOT_APPLICABLE.get((self.case, check_id)) == detail or (
+                    detail == TRACE_GAP_NA and self.case in TRACE_GAP_CASES and check_id != "trace-covers-operation"):
                 state = NA
             else:
                 detail = f"{check_id} may not end not applicable ({detail})"

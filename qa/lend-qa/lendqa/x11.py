@@ -14,6 +14,8 @@ TREE_LINE = re.compile(r'^\s*(?P<id>0x[0-9a-f]+) (?:"(?P<name>(?:[^"\\]|\\.)*)"|
                        r'\((?P<cls>[^)]*)\)\s+(?P<w>\d+)x(?P<h>\d+)\+(?P<x>-?\d+)\+(?P<y>-?\d+)\s+'
                        r'\+(?P<ax>-?\d+)\+(?P<ay>-?\d+)\s*$')
 PROP_LINE = re.compile(r"^(?P<name>\w+)\((?P<type>\w+)\)(?: = (?P<value>.*)|: (?P<desc>.*))$")
+#: xprop's WM_CLASS line: the window's instance and class names (R6-A6)
+WM_CLASS_LINE = re.compile(r'^WM_CLASS\(STRING\) = "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"$', re.M)
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class Window:
     height: int
     abs_x: int
     abs_y: int
+    cls: str = ""   # its class field as xwininfo prints it, both names quoted (R6-A6)
 
 
 def parse_tree(text: str) -> dict[int, Window]:
@@ -33,7 +36,7 @@ def parse_tree(text: str) -> dict[int, Window]:
         if m:
             name = None if m["name"] is None else re.sub(r"\\(.)", r"\1", m["name"])
             out[int(m["id"], 16)] = Window(int(m["id"], 16), name, int(m["w"]), int(m["h"]),
-                                           int(m["ax"]), int(m["ay"]))
+                                           int(m["ax"]), int(m["ay"]), m["cls"])
     if not out:
         raise Unparseable("xwininfo -tree output lists no window")
     return out
@@ -68,6 +71,12 @@ def parse_xprop(text: str) -> dict[str, str | int]:
         else:
             props[m["name"]] = value
     return props
+
+
+def wm_class(text: str) -> tuple[str, str] | None:
+    """`xprop -id` output -> its WM_CLASS (instance, class), None when it shows none"""
+    m = WM_CLASS_LINE.search(text)
+    return None if m is None else (m[1], m[2])
 
 
 def xprop_window_id(argv: list[str]) -> int:

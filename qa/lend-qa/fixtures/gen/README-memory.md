@@ -109,6 +109,77 @@ accepts every new negative; round 3 rejects it with the check named in `tests/ro
 - S05 (sweep): `S05-refault-unrevoked` drops the revoke epochs of the slot's upper 32 GFNs from the pageout
   operation trace; the pages still fault and are mapped again.
 
+## R6-R53 part 3 (helper ver, 2026-12-11): trace coverage
+
+`trace-covers-operation` (RAW-FORMAT.md 3.4) fails a phase whose Xen trace lacks an operation its Linux snapshot shows,
+and the checks that read that Xen trace then end not applicable. Fixtures:
+
+- `negative/S05-live-amd2-trace-gap` is S05's live record of run live-final-amd2-20261211T0701Z (collect at 8ee6ca6),
+  copied from `m_data/live-amd2-S05/` as collect wrote it: `invocation.json`, `expect.json` and `private/`, without
+  verify's outputs. The evidence pipeline's privacy scan found no address in it. Its pageout operation's Xen trace began
+  after the phase's 52 revokes (privcmd's epochs 65-116, rc 0; the first LEND_MAP carries epoch_lo 116). Its twin is
+  `positive/S05/basic`, and NEGATIVE.json lists every file the two differ in.
+- Capture gaps, each failing `trace-covers-operation` alone: `S05-revoke-end-not-traced` (the operation's last chunk
+  without its REVOKE_END), `S06-gpu-move-trace-empty`, `S08-present-trace-empty`, `S09-oom-trace-empty` and
+  `S10-del-fault-not-traced` (del's trace without one LEND_FAULT that privcmd answered). `S05-empty-trace`,
+  `S07-empty-trace`, `S07-missing-epoch` and `S07-window-mismatch` (epoch 77's revoke names a range no chunk of that
+  epoch has) were product negatives with that shape and now name `trace-covers-operation`.
+- R6-R89 (qa round 6): `S05-chain-lost-window-and-revokes` is pageout's chain with its Linux snapshots missing the
+  window's privcmd_lend_window events and every privcmd_lend_revoke, while Xen's traces hold its LEND_OPEN and 128
+  revoke chunks. It fails `trace-covers-operation`: a chained window is dom0's by its Xen trace, not by the snapshots.
+- Revokes pair with chunks by epoch, `first_gfn` and `nr`, never by window id: the generated positives' window ids
+  already differ from their lease ids (`positive/S05/basic`: window 6, lease 14), which mutant `r6-r53-pair-by-id`
+  fails.
+- Product negatives whose Xen trace alone lacked records now show the defect in both traces, as Xen and privcmd would:
+  `S05-refault-unrevoked`, `S08-revoke-not-traced` and `S08-matrix-trace-empty` (the matrix's Linux snapshot without the
+  revoke, or with no privcmd event), `S10-close-not-under-load` and `S10-del-no-faults` (their Linux snapshots without
+  the faults, and close's without the revoke that cleared a leaf).
+
+## R6-R54 (helper ver, 2026-12-11): S07 rounds
+
+A round is a blockable callback over the part's whole hot range, the first `--hot-pages` pages of its slot.
+`round-revokes` wants exactly `--rounds` of them and `hot-pages` judges them; every other callback of the slot is
+reported, not counted, and must end with `ret=true`, only `rc=0` revokes (`callbacks-complete`) and within the deadline
+(`callback-deadline`). Fixtures:
+
+- `positive/S07/folio-unmaps`: basic with three one-page callbacks (`MMU_NOTIFY_CLEAR`, from the probe) after each
+  punch's whole-range callback in `refault` and `no-service`, as shmem's per-folio truncation issues them in the live
+  S07 record; they find nothing lent. Its refault and no-service `linux-trace.txt.gz` (and their statistics) differ
+  from basic's.
+- Its negatives: `S07-folio-round-without-revoke` (round 600's callback without its revoke), `S07-folio-999-rounds`
+  (round 640's punch a page short: 999 callbacks over the whole hot range, while the probe reports 1000),
+  `S07-folio-callback-ret-false`, `S07-folio-callback-revoke-failed` (an `rc=-16` revoke in a per-folio callback) and
+  `S07-folio-callback-over-deadline` (a per-folio callback of 251 ms).
+
+## R6-R67 (helper ver, 2026-12-11): a fault left by the borrower's crash
+
+In a plain race, `<race>-faults-completed` accepts a fault that Xen's fail-closed crash of the borrower for another
+fault left without a LEND_FAULT_DONE, when it is bound to that crash (RAW-FORMAT.md, `<R>-faults-completed`).
+Fixtures:
+
+- `positive/S10/close-bystander-crash`: basic's close race with a second fault in flight, vCPU 0's read of the next
+  GFN, which Xen sent and nobody claimed or answered. `positive/S10/close-bystander-window-crash` is the same with the
+  borrower's crash line a window-not-open line (R6-R56).
+- Its negatives, one per binding: `S10-close-bystander-borrower-alive` (vcpu-list exit 0 with both vCPUs running),
+  `S10-close-bystander-not-last` (that vCPU faulted again, answered RETRY), `S10-close-bystander-dmesg-before-trigger`,
+  `S10-close-bystander-line-other-gfn` and `S10-close-bystander-line-fault-retried` (the crash line's fault answered
+  RETRY, not FAIL).
+
+## R6-R52 (helper ver, 2026-12-11): records of different CPUs
+
+Where Xen's window lock orders records, the verifier no longer uses TSC order (RAW-FORMAT.md 3.1), since two CPUs'
+TSCs disagreed by 24 ms on the smoke s10-m1's bed. Fixtures:
+
+- `positive/S10/close-map-sorts-late`: basic's close race with the window's last LEND_MAP before the trigger traced
+  on CPU 0, whose TSC runs ahead: it sorts after the trigger's revoke and the teardown, as s10-m1's writable map did,
+  while its epoch_lo places it before them.
+- `S10-close-surviving-leaf`: a writable LEND_MAP of the window's first GFN with epoch_lo 1, after the trigger's
+  revoke, which the window's teardown covers and never puts.
+- The window-crash negatives that moved LEND_CLOSE before the trigger in TSC tested only clock order. Close's are now
+  `S10-close-retried-no-trigger-revoke` and `S10-close-not-open-no-trigger-revoke` (the trigger's revoke in neither
+  trace), and lender-death's is `S10-lender-death-not-open-dmesg-before-trigger` (xl-dmesg read before the destroy).
+- `S05-refault-before-revoke`'s re-timed LEND_MAPs also carry the epoch before the page-out's first revoke.
+
 ## How they were made
 
 - The generator does not import or run anything from lend-qa (`lendqa/`, `lend-qa`, `check`). It
@@ -278,8 +349,15 @@ accepts every new negative; round 3 rejects it with the check named in `tests/ro
   populate-2m `rc=0 steps=populate:0`. RAM: copy-out `rc=0`, grant-copy `rc=0 status=0`, the
   reservation ops `rc=1 steps=decrease:1,populate:1`, copy-in `rc=384000`, gpu-a's tot_pages
   (`xl list -l` target 1536000 KiB): `<cell>-tot-before` and `<cell>-tot-after` say
-  `DOMINFO dom=7 tot_pages=384000`. The peer's lines keep round 1's format (`rc` -9); foreign maps
-  return `errno=EINVAL`.
+  `DOMINFO dom=7 tot_pages=384000`.
+- `private/context.json` is the case's context section: peer `lend-peer`, `peer_cmd`
+  `/usr/local/bin/lend-guest hcall`, `ram_gfn` `0x1f3a0`. Before the matrix, `preflight/s10-domctl` prints the
+  set-target-only usage (exit 2), `peer/start` and `peer/xid` (`8`) follow, then `peer/lender-name` (`lend-peer`),
+  `peer/borrower-name` (`gpu-a`) and `peer/set-target` (`SET_TARGET lender=8 target=7`). After the last cell,
+  `peer/end-name` (`lend-peer`) and `peer/destroy` (`xl destroy 8`).
+- Peer cells are collect's `qvm-run -p --no-gui -u root lend-peer "/usr/local/bin/lend-guest hcall <op> 7 <gfn>"`.
+  Window: grant ops `rc=0 status=-9`, foreign-map `rc=0 frame_err=-22 result=error errno=EINVAL`. RAM: grant ops
+  `rc=0 status=0`, foreign-map `rc=0 frame_err=0 result=ok`. dom0's cells run `lend-probe`.
 - `matrix-xen-trace.bin` holds the holder's `mprotect x ro` between the states: one chunk, epoch
   1, 16 frames put (`matrix/linux-trace.txt` has its `privcmd_lend_revoke`); `mprotect x rw` finds
   nothing to revoke. It also holds grant and decrease-reservation noise, and no FAULT or MAP. The
@@ -325,7 +403,7 @@ accepts every new negative; round 3 rejects it with the check named in `tests/ro
 | `S08-dom0-foreign-outside-page` | that stdout targets `gfn=0x13f000`, not the lent page (round 4, F2) |
 | `S08-dom0-cell-exit-1` | `cells/revoked/dom0-foreign-map-window.cmd.json`: rc 1 (round 4, F2) |
 | `S08-peer-foreign-eperm` | `cells/present/peer-foreign-map-window.stdout`: `frame_err=-1 ... errno=EPERM` (round 4, F2) |
-| `S08-peer-grant-setup-exit-1` | two files: the present peer grant-map window cell prints `setup=open rc=-2` and exits 1 (round 4, F2) |
+| `S08-peer-grant-setup-exit-1` | two files: the present peer grant-map window cell prints `setup=open errno=EACCES` and exits 1 (round 4, F2) |
 | `S08-dom0-ram-other-domain` | `cells/present/dom0-foreign-map-ram.stdout`: `dom=8` (round 4, F2) |
 | `S08-peer-ram-maps-window` | `cells/revoked/peer-foreign-map-ram.stdout`: the window's GFN (round 4, F2) |
 | `S08-assign-borrower-pv` | `assign-xl-list.stdout`: lend-assigned as a PV domain (round 4, F3) |
@@ -335,6 +413,21 @@ accepts every new negative; round 3 rejects it with the check named in `tests/ro
 | `S08-xl-list-other-domain` | `xl-list.stdout`: sys-firewall, dom 2 (round 4, W22) |
 | `S08-matrix-xentrace-failed` | `matrix-xen-trace-xentrace.cmd.json`: rc 1 (round 4, W23) |
 | `S08-present-trace-stopped-early` | `present/xen-trace-xentrace.cmd.json`: stopped when `make-present` started (round 4, W23) |
+| `S08-peer-grant-map-window-leak` | the revoked peer grant-map window line says `status=0`: a leak |
+| `S08-peer-grant-ram-fails` | the present peer grant-copy RAM line says `status=-1` |
+| `S08-peer-foreign-ram-eperm` | the revoked peer foreign-map RAM line says `frame_err=-1 result=error errno=EPERM` |
+| `S08-peer-setup-exit-0` | the present peer grant-copy window line says `setup=grant-ref errno=EBUSY`, exit 0: a missing observation |
+| `S08-peer-ram-other-gfn` | the revoked peer grant-copy RAM line names `gfn=0x1f3b0`, not the GFN collect gave |
+| `S08-peer-helper-more-ops` | `preflight/s10-domctl.stderr`: the usage also offers `create` |
+| `S08-peer-name-other` | `peer/lender-name.stdout`: `sys-firewall` |
+| `S08-peer-set-target-other-domain` | `peer/set-target.stdout`: `SET_TARGET lender=8 target=11` |
+| `S08-peer-set-target-late` | `peer/set-target.cmd.json`: taken after the first peer cell started |
+| `S08-peer-end-name-other` | `peer/end-name.stdout`: `sys-usb` |
+| `S08-peer-end-name-early` | `peer/end-name.cmd.json`: read before the last peer cell ended |
+| `S08-peer-old-argv` | 12 files: the peer cells' argv before qa round 5 (`lend-guest hcall <op> 0 <target>`, lend-probe for foreign-map) |
+| `S08-peer-other-tool` | 13 files: `context.json` names another `peer_cmd`, and the 12 peer cells ran it |
+| `S08-peer-set-target-missing` | 3 files: `peer/set-target` is removed |
+| `S08-peer-no-set-target` | 33 files: no set-target records, and every peer cell prints `setup=target ... errno=EPERM` and exits 1 |
 
 ## S09 `--restricted --ro --fail-in --mm-races`
 
@@ -404,17 +497,24 @@ accepts every new negative; round 3 rejects it with the check named in `tests/ro
 - **import-r19-staging (A34):** the s10-lender harness's nested record r19-staging as it is (kept in
   `m_data/r19-staging/` with the harness's `out/SHA256SUMS`, sha256 5ef781e4...), and an `invocation.json` whose
   `import` block names it. Negatives `S10-import-*` change its `steps.jsonl` or `serial.log`;
-  `import-r19-staging-privcmd-rc` (A35) has other restricted privcmd results (`rc=-1`) and must still pass.
+  `import-r19-staging-privcmd-rc` (A35) has other restricted privcmd results (`rc=-1`) and must still pass. R6-R11:
+  both import positives' `POSITIVE.json` declares the 50 checks (R6-R53 added `trace-covers-operation`) of a full S10 run that end not applicable on an import;
+  `S10-import-beside-target-run` is the target run's directory, its del race failed, with the import added.
 
 | Negative | The one change |
 |---|---|
 | `S10-fault-not-completed` | `close/xen-trace.bin` without the LEND_FAULT_DONE that CLOSE gave the fault in flight |
 | `S10-close-not-under-load` | `close/xen-trace.bin` without any fault, map or leaf-clearing chunk |
 | `S10-close-before-obs` | `close/guest.session.tsv`: every `OBS` line 50 ms later, after the trigger |
+| `S10-del-trigger-before-every-thread-faulted` | `del/guest.session.tsv`: thread 3's first `OBS` line 50 ms later, after `slot-del` (R6-R66) |
+| `S10-del-three-threads` | `del/guest.session.tsv`: no `THREAD id=3` line, 3 `THREAD` lines for the 4-vCPU race (R6-R66) |
 | `S10-lender-in-dom0` | `lender-death/probe.cmd.json`: `"where": "dom0"` |
 | `S10-stale-fault-served` | `reuse/old/xen-trace.bin`: a LEND_FAULT_DONE reply 1 after the old LEND_CLOSE |
 | `S10-domid-reused-while-open` | `reuse/held.stdout` no longer lists dom 28 |
 | `S10-privcmd-ref-leaked` | `baseline/refcnt-after.stdout` says 4 |
+| `S10-refcnt-after-before-the-wait` | `baseline/refcnt-after.cmd.json`: starts 0.1 ms after the last `end/refcnt-1` read started (R6-R69) |
+| `S10-end-unit-active-at-last-listing` | `end/domain-units-1.stdout`: dom 24's GPU server still active with its cgroup (R6-R69) |
+| `S10-end-units-stopped` | `end/domain-units-1`: a `systemctl stop` of the units, printing nothing (R6-R69) |
 | `S10-dying-domain-left` | `baseline/xl-list.stdout` lists dom 25, dying |
 | `S10-xenstore-backend-left` | `baseline/xenstore.stdout` keeps a vbd backend node of dom 25 |
 | `S10-window-not-closed` | `close/linux-trace.txt` without its `privcmd_lend_window ... close` |
@@ -444,6 +544,7 @@ accepts every new negative; round 3 rejects it with the check named in `tests/ro
 | `S10-lender-death-lent-data-read` | `lender-death/access-other`: exit 0, `READ ... lent=64 ones=0` |
 | `S10-lender-death-paused-vcpu` | `lender-death/vcpu-list`: exit 0, dom 27 lives on with vCPU 0 paused |
 | `S10-lender-death-read-hang` | `lender-death/access-other.cmd.json`: no exit status, a qvm-run timeout |
+| `S10-lender-death-read-without-v` | `lender-death/access-other.cmd.json` and `access-faulted.cmd.json`: argv without `-v` (R6-R68), as before the fix |
 | `S10-lender-death-dying-left` | `lender-death/gone.stdout` lists dom 26, dying |
 | `S10-lender-death-other-qube-destroyed` | `lender-death/end-borrower-name` says sys-usb, and an `end-borrower-destroy` of dom 27 |
 | `S10-lender-memory-below-baseline` | `baseline/xl-info-after.stdout`: 400 MiB less free memory |

@@ -20,11 +20,18 @@ whose NetworkManager ICMPv6 raw socket `ss -w` names icmp6 (R6_INIT_INET). `basi
 
 `r6-synthetic-success` is synthetic, derived from that run's S11 record, for the orchestrator's rulings 1 and 2 on it:
 `fd-store`'s stores, the renderer's socketpair with its frontend as r6 shows it (the renderer's end on fd 20, which the
-frontend holds as fd 39 too, the frontend's end on fds 40, 42 and 44; PAIR_ENDS), and r6's final list-units with finding
-B fixed: the killed renderer failed, every other unit inactive with Result=success. Every set records each unit's state
+frontend holds as fd 39 too: the backend-request channel's tx_sock, which A40 accepts; the frontend's end on fds 40,
+42 and 44; PAIR_ENDS), and r6's final list-units with finding B fixed: the killed renderer failed, every other unit
+inactive with Result=success. Its S11-r6-request-* negatives are A40's edges. Every set records each unit's state
 after its listings (state-<n>), the killed renderer right before the kill (kill-target) and once both qubes stopped
 (final-killed: Result=signal, ExecMainCode=2, ExecMainStatus=9, as systemd 255 shows a unit whose main process got
 SIGKILL; final-killed-procs: its cgroup gone). Its negatives, S11-r6-*, each differ from it in one defect.
+
+R6-B9 adds, to every set, each renderer unit's DevicePolicy and DeviceAllow (`<app>/devices`: RENDERER_SHOW's lines of
+those) and dom0's `ls -l /dev/dri` (`dri-nodes`, coreutils' format in the C locale): the AMD GPU's card1 and renderD128 and
+the udev link qubes-virtgpu-render that RENDERER_SHOW's DeviceAllow names, and in every set but r6-synthetic-success a
+second GPU (card2, renderD129; hand-chosen), whose nodes collect adds to the probes' paths (EPERM in the sibling, from
+DevicePolicy=closed).
 
 Every service's fds 1 and 2 are its journald stdout stream (StandardOutput=journal, decision 4 as amended for qa
 round 3b): systemd connects the client end in dom0's init namespace before the service enters its own, as a
@@ -60,7 +67,24 @@ SENSITIVE = ["/dev/xen/privcmd", "/dev/xen/evtchn", "/dev/xen/xenbus", "/dev/xen
              "/run/xenstored/socket", "/var/run/qubesd.sock", socket_path(XID["gpu-a"])]
 SIBLING_ERRNO = {"/dev/xen/privcmd": "EPERM", "/dev/xen/evtchn": "EPERM", "/dev/xen/xenbus": "EPERM",
                  "/dev/xen/gntdev": "EACCES", "/dev/dri/card1": "EPERM", "/run/xenstored/socket": "ENOENT",
-                 "/var/run/qubesd.sock": "ENOENT", socket_path(XID["gpu-a"]): "ENOENT"}
+                 "/var/run/qubesd.sock": "ENOENT", socket_path(XID["gpu-a"]): "ENOENT", "/dev/dri/card2": "EPERM",
+                 "/dev/dri/renderD129": "EPERM"}
+#: R6-R7: the probe's transient unit, which collect names with 16 random hex digits
+SIBLING_UNIT = "lend-qa-sibling-5f0c1e8a2b7d4c96.service"
+#: R6-B9: dom0's /dev/dri with the AMD GPU alone (r6-synthetic-success) and with a second GPU (the other sets)
+DRI_ONE = ("total 0\n"
+           "drwxr-xr-x  2 root root         80 Dec 10 09:41 by-path\n"
+           "crw-rw----+ 1 root video  226,   1 Dec 10 09:41 card1\n"
+           "lrwxrwxrwx  1 root root         10 Dec 10 09:41 qubes-virtgpu-render -> renderD128\n"
+           "crw-rw-rw-+ 1 root render 226, 128 Dec 10 09:41 renderD128\n")
+DRI_TWO = ("total 0\n"
+           "drwxr-xr-x  2 root root         80 Dec 10 09:41 by-path\n"
+           "crw-rw----+ 1 root video  226,   1 Dec 10 09:41 card1\n"
+           "crw-rw----+ 1 root video  226,   2 Dec 10 09:41 card2\n"
+           "lrwxrwxrwx  1 root root         10 Dec 10 09:41 qubes-virtgpu-render -> renderD128\n"
+           "crw-rw-rw-+ 1 root render 226, 128 Dec 10 09:41 renderD128\n"
+           "crw-rw-rw-+ 1 root render 226, 129 Dec 10 09:41 renderD129\n")
+SECOND_GPU = ["/dev/dri/card2", "/dev/dri/renderD129"]   # what collect adds to the probes' paths from DRI_TWO
 EXPECT = {"render_node": RENDER_NODE, "sensitive_paths": SENSITIVE}
 ROUND1_EXPECT = {"renderer_unit_glob": "qubes-virtgpu-host@*.service"}
 #: the case's section of the context file, which collect copies to private/context.json: the qubes lane keys the
@@ -123,6 +147,12 @@ ActiveState=active
 """
 
 
+def devices_show(xid: int) -> str:
+    """`systemctl show -p Id,DevicePolicy,DeviceAllow` of a renderer unit: RENDERER_SHOW's lines of those, in its order"""
+    return "".join(line + "\n" for line in RENDERER_SHOW.format(xid=xid).splitlines()
+                   if line.split("=", 1)[0] in ("Id", "DevicePolicy", "DeviceAllow"))
+
+
 def access(path: str, result: str | None) -> str:
     mode = "connect" if path.endswith((".sock", "/socket", ".sock0")) else "open"
     tail = "result=ok" if result is None else f"result=error errno={result}"
@@ -158,8 +188,8 @@ def owners(vm: str, *held: tuple[str, int]) -> str:
 
 
 #: update r6's record: the renderer's socketpair with its frontend, both ends in the frontend's namespace, as offsets
-#: from base_inode (the renderer's end, the frontend's end); the renderer holds its end as fd 20, the frontend that end
-#: as fd 39 and its own as fds 40, 42 and 44
+#: from base_inode (the renderer's end, the frontend's end); the renderer holds its end as fd 20, the frontend its own
+#: as fds 40, 42 and 44 and the renderer's end as fd 39, the backend-request channel's tx_sock (A40)
 PAIR_ENDS = (87, 88)
 RENDERER_PAIR_FD, FRONTEND_PAIR_FDS = 20, {39: 87, 40: 88, 42: 88, 44: 88}
 
@@ -415,6 +445,8 @@ def app_records(cd: CaseDir, vm: str, t: int, dup_render: bool, fd_store: bool =
                at + 93 * MS, at + 99 * MS)
         cd.cmd(p + f"state-{n}", ["systemctl", "show", "-p", STATE_PROPS, name], "dom0", 0, state_show(vm, kind), "",
                at + 100 * MS, at + 103 * MS)
+    cd.cmd(p + "devices", ["systemctl", "show", "-p", "Id,DevicePolicy,DeviceAllow", units[0][0]], "dom0", 0,
+           devices_show(xid), "", t + 800 * MS, t + 803 * MS)
 
 
 def cgroup(unit: str) -> str:
@@ -488,6 +520,22 @@ def _moved(rel: str, delta: int):
     return mutate
 
 
+def _record(rel: str, change):
+    """the command record with change applied"""
+    def mutate(d: Path) -> None:
+        path = d / "private" / rel
+        record = json.loads(path.read_text())
+        change(record)
+        path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+    return mutate
+
+
+def _client_stdout(d: Path) -> None:
+    """after-kill/client.stdout as collect writes it, the out lines of the client's session, which R6-R8 binds"""
+    rows = [line.split("\t", 2) for line in (d / "private/after-kill/client.session.tsv").read_text().splitlines() if line]
+    (d / "private/after-kill/client.stdout").write_text("".join(text + "\n" for _, stream, text in rows if stream == "out"))
+
+
 def _kill_after_presented(d: Path) -> None:
     """basic's survivor run in the old collector order: the kill 9 ms after the client's first PRESENTED, the same
     nonce presented again 10 ms after the kill ended, and one more accepted submission 5 ms after it"""
@@ -504,6 +552,7 @@ def _kill_after_presented(d: Path) -> None:
     at, submit = end + 5 * MS, max(i for i, row in enumerate(rows) if "amdgpu_ccmd_cs_submit:1058:" in row)
     rows.insert(submit + 1, re.sub(r"^\[\s*\d+\.\d+\]", f"[{at // S:>5}.{at % S // 1000:06d}]", rows[submit]))
     log.write_text("".join(rows))
+    _client_stdout(d)
 
 
 def negatives(fixtures: Path) -> None:
@@ -635,7 +684,8 @@ def negatives(fixtures: Path) -> None:
          "PRESENTED, the order of the collector that killed at the first capture, and the client presented the nonce "
          "again after the kill, after which the second renderer accepted one more submission (fix 3 of update r6)",
          ["other-keeps-rendering"], _kill_after_presented,
-         ["private/after-kill/client.session.tsv", "private/after-kill/server-log.stdout", "private/kill.cmd.json"]),
+         ["private/after-kill/client.session.tsv", "private/after-kill/client.stdout", "private/after-kill/server-log.stdout",
+          "private/kill.cmd.json"]),
         ("basic", "fdstore-no-store", "unix-init: pid 1 also holds gpu-a's frontend end of its XenStore stream, though "
          "none of gpu-a's units declares a descriptor store (finding G of update r6)", ["sandbox-sockets-pair"],
          lambda d: _edit(d / "private/unix-init.stdout", link, stored_link), None),
@@ -731,12 +781,289 @@ def negatives(fixtures: Path) -> None:
          "after the kill", ["clean-after-stop"], _moved("kill-target.cmd.json", 1 * S), None),
     ):
         make_negative(fixtures, "S11", "r6-synthetic-success", defect, description, must_fail, mutate, files)
+    # R6-B9 (review F9 of qa round 5 stage 2, slice B): renderers that may open DRM nodes besides their render node
+    grant, drm = "DeviceAllow=/dev/dri/qubes-virtgpu-render rw\n", "DeviceAllow=char-drm rw\n"
+    devices_a, devices_b, dri = "private/gpu-a/devices.stdout", "private/gpu-b/devices.stdout", "private/dri-nodes.stdout"
+
+    def grants_char_drm(d: Path) -> None:
+        """the review's record: both renderer units grant the char-drm class, which the sibling copies, so it opened
+        every card and render node of dom0"""
+        for rel in ("private/renderer-properties.stdout", devices_a, devices_b):
+            _edit(d / rel, grant, grant + drm)
+        path = d / "private/sibling-probe.cmd.json"
+        record = json.loads(path.read_text())
+        record["argv"].insert(record["argv"].index("--property=" + grant.strip()) + 1, "--property=" + drm.strip())
+        path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+        for node in ("/dev/dri/card1", *SECOND_GPU):
+            _edit(d / "private/sibling-probe.stdout", access(node, "EPERM"), access(node, None))
+
+    def third_gpu(d: Path) -> None:
+        _edit(d / dri, "226,   2 Dec 10 09:41 card2\n",
+              "226,   2 Dec 10 09:41 card2\ncrw-rw----+ 1 root video  226,   3 Dec 10 09:41 card3\n")
+        _edit(d / dri, "226, 129 Dec 10 09:41 renderD129\n",
+              "226, 129 Dec 10 09:41 renderD129\ncrw-rw-rw-+ 1 root render 226, 130 Dec 10 09:41 renderD130\n")
+    for defect, description, must_fail, mutate, files in (
+        ("renderer-grants-char-drm", "both renderer units also grant DeviceAllow=char-drm rw (review F9); sibling-probe, "
+         "which copies it, opened card1, card2 and renderD129", ["sibling-denied", "renderer-device-policy"],
+         grants_char_drm, ["private/renderer-properties.stdout", "private/sibling-probe.cmd.json",
+                           "private/sibling-probe.stdout", devices_a, devices_b]),
+        ("devices-char-drm-one-qube", "gpu-a's renderer unit also grants DeviceAllow=char-drm rw",
+         ["renderer-device-policy"], lambda d: _edit(d / devices_a, grant, grant + drm), None),
+        ("devices-policy-auto", "gpu-b's renderer unit has DevicePolicy=auto, which lets it open any device it may by its "
+         "permissions", ["renderer-device-policy"], lambda d: _edit(d / devices_b, "DevicePolicy=closed\n",
+                                                                   "DevicePolicy=auto\n"), None),
+        ("dri-node-unprobed", "dom0 has a third GPU (card3, renderD130) whose nodes the probes did not try",
+         ["sibling-denied", "root-baseline-allowed"], third_gpu, None),
+        ("devices-link-elsewhere", "the qubes-virtgpu-render link that the renderer units' DeviceAllow names points to "
+         "renderD129, the second GPU's render node", ["renderer-device-policy"],
+         lambda d: _edit(d / dri, "qubes-virtgpu-render -> renderD128", "qubes-virtgpu-render -> renderD129"), None),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description, must_fail, mutate, files)
+    # R6-R4 (re-review batch 2, F1): a renderer unit that grants a device class or a path outside /dev/dri in place of
+    # its render node, and a context whose render node is dom0's card node
+    def render_node_card(d: Path) -> None:
+        """the review's record: expect.json and the context name card1 as the render node, both renderer units grant it
+        and both renderers hold it, render-vendor reads its vendor, and the probes try renderD128 among dom0's other nodes"""
+        card = "/dev/dri/card1"
+        for rel in ("expect.json", "private/context.json"):
+            values = json.loads((d / rel).read_text())
+            section = values.get("expect", values)
+            section["render_node"] = card
+            section["sensitive_paths"] = [RENDER_NODE if path == card else path for path in section["sensitive_paths"]]
+            (d / rel).write_text(json.dumps(values, indent=1, sort_keys=True) + "\n")
+        for rel in ("private/renderer-properties.stdout", devices_a, devices_b):
+            _edit(d / rel, grant, f"DeviceAllow={card} rw\n")
+        for rel in ("private/gpu-a/fds-0.stdout", "private/gpu-b/fds-0.stdout"):
+            (d / rel).write_text((d / rel).read_text().replace(f"-> {RENDER_NODE}\n", f"-> {card}\n"))
+        _record("render-vendor.cmd.json", lambda r: r["argv"].__setitem__(-1, "/sys/class/drm/card1/device/vendor"))(d)
+        _record("sibling-probe.cmd.json", lambda r: r["argv"].__setitem__(r["argv"].index("--property=" + grant.strip()),
+                                                                         f"--property=DeviceAllow={card} rw"))(d)
+        _edit(d / "private/sibling-probe.stdout", access(card, "EPERM"), access(RENDER_NODE, "EPERM"))
+        _edit(d / "private/root-baseline.stdout", access(card, None), access(RENDER_NODE, None))
+    for defect, description, must_fail, mutate, files in (
+        ("devices-char-all", "gpu-a's renderer unit grants DeviceAllow=char-* rwm, every character device of dom0, in "
+         "place of its render node link (re-review batch 2, F1)", ["renderer-device-policy"],
+         lambda d: _edit(d / devices_a, grant, "DeviceAllow=char-* rwm\n"), None),
+        ("devices-path-outside-dri", "gpu-a's renderer unit grants DeviceAllow=/run/qubes-virtgpu/12/card0 rw, a path "
+         "outside /dev/dri, in place of its render node link (re-review batch 2, F1)", ["renderer-device-policy"],
+         lambda d: _edit(d / devices_a, grant, "DeviceAllow=/run/qubes-virtgpu/12/card0 rw\n"), None),
+        ("render-node-card", "the render node that expect.json and the context name is dom0's card node card1, which "
+         "both renderer units grant and both renderers hold (re-review batch 2, F1)",
+         ["renderer-device-policy", "sibling-denied", "root-baseline-allowed"], render_node_card,
+         ["expect.json", "private/context.json", "private/renderer-properties.stdout", devices_a, devices_b,
+          "private/gpu-a/fds-0.stdout", "private/gpu-b/fds-0.stdout", "private/render-vendor.cmd.json",
+          "private/sibling-probe.cmd.json", "private/sibling-probe.stdout", "private/root-baseline.stdout"]),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description, must_fail, mutate, files)
+    # R6-B10 (review F10 of qa round 5 stage 2, slice B): the survivor's frame and the final listings bound in time
+    for defect, description, must_fail, mutate in (
+        ("survivor-capture-before-kill", "after-kill/capture-1 was taken 3 s earlier: a screenshot from before the first "
+         "renderer's kill and the client's PRESENTED (review F10)", ["other-keeps-rendering"],
+         _moved("after-kill/capture-1.cmd.json", -3 * S)),
+        ("survivor-xprop-after-ack", "after-kill/xprop-1 was taken 200 ms later, after the client's ACK ended the frame",
+         ["other-keeps-rendering"], _moved("after-kill/xprop-1.cmd.json", 200 * MS)),
+        ("final-units-before-stop", "final-units was taken 4 s earlier, while gpu-b was still stopping", ["clean-after-stop"],
+         _moved("final-units.cmd.json", -4 * S)),
+        ("final-sockets-in-qube", "final-sockets ran in gpu-a, not in dom0", ["clean-after-stop"],
+         _record("final-sockets.cmd.json", lambda r: r.update(where="vm:gpu-a"))),
+        ("final-units-failed-only", "final-units asked list-units for --failed units alone instead of --full",
+         ["clean-after-stop"], _record("final-units.cmd.json", lambda r: r["argv"].__setitem__(r["argv"].index("--full"), "--failed"))),
+        ("final-sockets-not-sockets", "final-sockets searched the socket trees for directories (-type d), not sockets",
+         ["clean-after-stop"], _record("final-sockets.cmd.json", lambda r: r["argv"].__setitem__(len(r["argv"]) - 1, "d"))),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description, must_fail, mutate)
+    make_negative(fixtures, "S11", "basic", "survivor-other-nonce", "the after-kill client's PRESENTED line names "
+                  "another nonce than the one its argv gave it", ["other-keeps-rendering"],
+                  lambda d: (_edit(d / "private/after-kill/client.session.tsv", f"\tout\tPRESENTED nonce={NONCE_S11}\n",
+                                   "\tout\tPRESENTED nonce=1732050807\n"), _client_stdout(d)),
+                  ["private/after-kill/client.session.tsv", "private/after-kill/client.stdout"])
+    # R6-R8 (re-review batch 2, F5): a stop before the cross-qube probe, final records taken before both stops ended,
+    # and an after-kill client and journal that are not bound to each other in time
+    def log_shifted(d: Path) -> None:
+        """the after-kill journal's four accepted submissions lie 1.5 s earlier: after the kill, before the client"""
+        path = d / "private/after-kill/server-log.stdout"
+        text = path.read_text()
+        if text.count("[ 3012.3") != 4:
+            raise SystemExit(f"{path}: not the four submissions at 3012.3 s")
+        path.write_text(text.replace("[ 3012.3", "[ 3010.8"))
+    for defect, description, must_fail, mutate, files in (
+        ("stop-before-cross-qube", "stop-gpu-a ran 15 s earlier, before the cross-qube probe (re-review batch 2, F5)",
+         ["clean-after-stop"], _moved("stop-gpu-a.cmd.json", -15 * S), None),
+        ("final-results-before-stop", "final-results was taken 3 s earlier, while gpu-b was still stopping",
+         ["clean-after-stop"], _moved("final-results.cmd.json", -3 * S), None),
+        ("final-killed-before-stop", "final-killed was taken 4 s earlier, while gpu-b was still stopping",
+         ["clean-after-stop"], _moved("final-killed.cmd.json", -4 * S), None),
+        ("final-killed-procs-before-stop", "final-killed-procs was taken 4 s earlier, while gpu-b was still stopping",
+         ["clean-after-stop"], _moved("final-killed-procs.cmd.json", -4 * S), None),
+        ("survivor-client-before-kill", "after-kill/client.cmd.json says the client ran 3.1 s earlier, before the kill, "
+         "while its session's lines lie after the kill (re-review batch 2, F5)", ["other-keeps-rendering"],
+         _moved("after-kill/client.cmd.json", -3100 * MS), None),
+        ("survivor-log-during-client", "after-kill/server-log was read 1 s earlier, while the client still ran",
+         ["other-keeps-rendering"], _moved("after-kill/server-log.cmd.json", -1 * S), None),
+        ("survivor-log-before-client", "after-kill/server-log was read 2 s earlier, before the client started, and its "
+         "accepted submissions lie between the kill and the client's start (re-review batch 2, F5)",
+         ["other-keeps-rendering"], lambda d: (_moved("after-kill/server-log.cmd.json", -2 * S)(d), log_shifted(d)),
+         ["private/after-kill/server-log.cmd.json", "private/after-kill/server-log.stdout"]),
+        ("survivor-submissions-before-client", "the after-kill journal's accepted submissions lie between the kill and "
+         "the client's start: none came while the client ran", ["other-keeps-rendering"], log_shifted, None),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description, must_fail, mutate, files)
+    # R6-B8 (review F8 of qa round 5 stage 2, slice B): socket ends that another process shares, a peer held by pid 1
+    # alone, and a peer named in the qube's socket tree that the tree's own service does not hold
+    renderer_n = [kind for _, kind, _ in services(XID["gpu-a"])].index("renderer")
+    unix_re, fds_re = f"private/gpu-a/unix-{renderer_n}.stdout", f"private/gpu-a/fds-{renderer_n}.stdout"
+    fds_fe, store_fe = f"private/gpu-a/fds-{frontend}.stdout", f"private/gpu-a/fdstore-{frontend}.stdout"
+
+    def drop_fd(d: Path, rel: str, fd: int, inode: int) -> None:
+        path = d / rel
+        lines = path.read_text().splitlines(keepends=True)
+        gone = [line for line in lines if line.endswith(f" {fd} -> socket:[{inode}]\n")]
+        if len(gone) != 1:
+            raise SystemExit(f"{path}: fd {fd} of socket {inode} is not listed once")
+        path.write_text("".join(line for line in lines if line not in gone))
+
+    def pid1_alone(d: Path) -> None:
+        """the frontend's self-socketpair: its end 86, which pid 1 alone holds now, sits in the frontend's store"""
+        drop_fd(d, fds_fe, 10, b + 86)
+        _edit(d / unix_fe, owner("gpu-a", "frontend", 10), 'users:(("systemd",pid=1,fd=120))')
+        listed = json.loads((d / store_fe).read_text())
+        listed.append({"fdname": "pair", "type": 0o140777, "devno": [0, 8], "inode": b + 86, "rdevno": None,
+                       "path": f"socket:[{b + 86}]", "flags": "rw"})
+        (d / store_fe).write_text(json.dumps(listed, separators=(",", ":")) + "\n")
+
+    def dom0_holder(d: Path) -> None:
+        """the accepted end of the frontend's connection to gpu.sock0, in the renderer's tree, held by a root process"""
+        drop_fd(d, fds_re, 8, b + 84)
+        _edit(d / unix_re, owner("gpu-a", "renderer", 8), 'users:(("python3",pid=5402,fd=3))')
+
+    frontend_b = PROCS["gpu-b"]["frontend"]
+
+    def request_end_held_by(holder: str):
+        """A40's edge: the renderer's end of the backend-request channel is held by `holder` as well"""
+        return lambda d: _edit(d / unix_fe, x_users, x_users[:-1] + "," + holder + ")")
+
+    def request_other_end_renderer(d: Path) -> None:
+        """A40's edge: the frontend keeps the renderer's end as fd 39, but the pair's other end is the renderer's, fd 21"""
+        _edit(d / unix_fe, owners("gpu-a", *(("frontend", fd) for fd in (40, 42, 44))), owners("gpu-a", ("renderer", 21)))
+        for fd in (40, 42, 44):
+            drop_fd(d, fds_fe, fd, b + theirs)
+        path = d / fds_re
+        lines = path.read_text().splitlines(keepends=True)
+        ends = [line for line in lines if line.endswith(f" {RENDERER_PAIR_FD} -> socket:[{b + mine}]\n")]
+        if len(ends) != 1:
+            raise SystemExit(f"{path}: fd {RENDERER_PAIR_FD} of socket {b + mine} is not listed once")
+        extra = ends[0].replace(f" {RENDERER_PAIR_FD} -> socket:[{b + mine}]", f" 21 -> socket:[{b + theirs}]")
+        path.write_text("".join(line + (extra if line == ends[0] else "") for line in lines))
+    for twin, defect, description, mutate, files in (
+        ("basic", "listener-shared-other-qube", "gpu-a's renderer's listening socket is held by gpu-b's renderer and a root "
+         "process too: one socket shared across qubes and with dom0 (review F8)",
+         lambda d: _edit(d / unix_re, owner("gpu-a", "renderer", 5),
+                         owner("gpu-a", "renderer", 5)[:-1] + f',("{renderer_b[0]}",pid={renderer_b[1]},fd=30),'
+                         '("python3",pid=5402,fd=3))'), None),
+        ("fd-store", "pair-peer-held-by-pid1-alone", "the other end of gpu-a's frontend's socketpair is held by pid 1 alone, "
+         "through the frontend's descriptor store (review F8)", pid1_alone, [fds_fe, unix_fe, store_fe]),
+        ("basic", "named-peer-dom0-holder", "the frontend's connection to gpu-a's gpu.sock0, in the renderer's socket tree, "
+         "has its accepted end held by a root process, not by the renderer (review F8)", dom0_holder, [fds_re, unix_re]),
+        ("r6-synthetic-success", "r6-request-end-other-qube", r6 + "the renderer's end of the backend-request channel is "
+         "also held by gpu-b's frontend (A40's edge: only the qube's own frontend may hold it besides the renderer)",
+         request_end_held_by(f'("{frontend_b[0]}",pid={frontend_b[1]},fd=39)'), None),
+        ("r6-synthetic-success", "r6-request-end-dom0", r6 + "the renderer's end of the backend-request channel is also "
+         "held by a root process in dom0 (A40's edge: only the renderer and its own frontend may hold it)",
+         request_end_held_by('("python3",pid=5402,fd=3)'), None),
+        ("r6-synthetic-success", "r6-request-other-end-renderer", r6 + "the frontend holds the renderer's end of their "
+         "socketpair as fd 39, but the pair's other end is the renderer's, as fd 21 (A40's edge: the frontend alone holds "
+         "the other end)", request_other_end_renderer, [fds_fe, fds_re, unix_fe]),
+    ):
+        make_negative(fixtures, "S11", twin, defect, description, ["sandbox-sockets-pair"], mutate, files)
+    # R6-R5 (re-review batch 2, F2): the renderer reaches its qube's XenStore filter, which only the frontend may reach
+    kinds_b = [kind for _, kind, _ in services(XID["gpu-b"])]
+
+    def renderer_reaches_filter(d: Path) -> None:
+        """the review's record: gpu-b's renderer holds fd 21, a client socket connected to the one that gpu-b's filter
+        accepted on its XenStore socket /run/qubes-virtgpu-xs/21/sock and holds as fd 7"""
+        listening = socket_dirs(XID["gpu-b"])[1] + "/sock"
+        for kind, fd, inode, path, peer, rel in (
+                ("renderer", 21, 59001, "*", 59002, f"gpu-b/unix-{kinds_b.index('renderer')}.stdout"),
+                ("filter", 7, 59002, listening, 59001, "unix-init.stdout")):
+            _rows(rel, ss_row("u_str", "ESTAB", path, inode, peer, owner("gpu-b", kind, fd)))(d)
+            fds = d / f"private/gpu-b/fds-{kinds_b.index(kind)}.stdout"
+            text = fds.read_text()
+            held = next(line for line in text.splitlines(keepends=True) if " -> socket:[" in line)
+            fds.write_text(text + re.sub(r" \d+ -> socket:\[\d+\]", f" {fd} -> socket:[{inode}]", held))
+    make_negative(fixtures, "S11", "basic", "renderer-reaches-filter", "gpu-b's renderer holds a "
+                  "connection to the socket that its filter accepted on /run/qubes-virtgpu-xs/21/sock, the qube's XenStore "
+                  "socket, which only the frontend may reach (re-review batch 2, F2)",
+                  ["sandbox-sockets-dom0", "sandbox-sockets-pair"], renderer_reaches_filter,
+                  [f"private/gpu-b/unix-{kinds_b.index('renderer')}.stdout", "private/unix-init.stdout",
+                   f"private/gpu-b/fds-{kinds_b.index('renderer')}.stdout", f"private/gpu-b/fds-{kinds_b.index('filter')}.stdout"])
+    # the peer rules alone (qa round 6): the client end of a service's accepted socket, whose holders ss names, is not in
+    # the frontend's fd listing, so R6-B8's own-end rule never judges it and only the peer rule can reject it
+    for defect, description, mutate, files in (
+        ("peer-pid1-unstored", "unix-init: pid 1 also holds gpu-a's frontend end of its XenStore stream, which no unit's "
+         "descriptor store declares, and the frontend's fd listing does not show that end",
+         lambda d: (_edit(d / "private/unix-init.stdout", link, stored_link), drop_fd(d, fds_fe, 6, b + 72)),
+         ["private/unix-init.stdout", fds_fe]),
+        ("peer-third-holder", "unix-init: qubesd holds gpu-a's frontend end of its XenStore stream beside the frontend, "
+         "and the frontend's fd listing does not show that end",
+         lambda d: (_edit(d / "private/unix-init.stdout", link, ss_row("u_str", "ESTAB", "*", b + 72, b + 73, link_users[:-1]
+                                                                        + ',("qubesd",pid=2931,fd=23))')),
+                    drop_fd(d, fds_fe, 6, b + 72)),
+         ["private/unix-init.stdout", fds_fe]),
+        ("peer-filter-at-renderer", "gpu-a's filter, not its frontend, holds the client end of the renderer's accepted "
+         "vhost-user connection, and the frontend's fd listing does not show that end",
+         lambda d: (_edit(d / unix_fe, owner("gpu-a", "frontend", 7), owner("gpu-a", "filter", 7)),
+                    drop_fd(d, fds_fe, 7, b + 83)),
+         [unix_fe, fds_fe]),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description, ["sandbox-sockets-pair"], mutate, files)
+    # R6-R15 (qa round 6): pid 1 holds a peer for the unit that the peer rule names only in that unit's own store
+    filter_n = [kind for _, kind, _ in services(XID["gpu-a"])].index("filter")
+    store_fi = f"private/gpu-a/fdstore-{filter_n}.stdout"
+
+    def stored_by_filter(d: Path) -> None:
+        """the frontend's end of its XenStore stream, which pid 1 holds beside the frontend, moved from the frontend's
+        store to the filter's"""
+        drop_fd(d, fds_fe, 6, b + 72)
+        fe, fi = (json.loads((d / rel).read_text()) for rel in (store_fe, store_fi))
+        for rel, listed in ((store_fe, [e for e in fe if e["inode"] != b + 72]),
+                            (store_fi, fi + [e for e in fe if e["inode"] == b + 72])):
+            (d / rel).write_text(json.dumps(listed, separators=(",", ":")) + "\n")
+    make_negative(fixtures, "S11", "fd-store", "peer-stored-by-filter",
+                  "gpu-a's filter, not its frontend, stores the frontend's end of its XenStore stream, which pid 1 holds "
+                  "beside the frontend, and the frontend's fd listing does not show that end", ["sandbox-sockets-pair"],
+                  stored_by_filter, [fds_fe, store_fe, store_fi])
+    # R6-R24 (qa round 6): sibling-probe is collect's systemd-run command line (R6-R7) and nothing else
+    for defect, description, change in (
+        ("sibling-probe-user", "sibling-probe: `systemd-run --user` in place of `--collect`, so the probe ran in a unit "
+         "of root's user service manager, not in a system unit with the renderer's sandbox",
+         lambda argv: argv[:4] + ["--user"] + argv[5:]),
+        ("sibling-probe-fixed-unit", "sibling-probe: the transient unit is lend-qa-sibling.service, a fixed name, not "
+         "the fresh lend-qa-sibling-<16 hex>.service that collect gives each run (R6-R7)",
+         lambda argv: argv[:5] + ["--unit=lend-qa-sibling.service"] + argv[6:]),
+        ("sibling-probe-wrapped", "sibling-probe: a shell, `/bin/sh -c 'cat /root/sibling-probe.stdout'` with "
+         "lend-probe only as its $0, printed a saved copy of the ACCESS lines; lend-probe never ran in the unit",
+         lambda argv: argv[:-1] + ["/bin/sh", "-c", "cat /root/sibling-probe.stdout"] + argv[-1:]),
+    ):
+        make_negative(fixtures, "S11", "basic", defect, description,
+                      ["root-baseline-allowed", "sibling-denied", "sibling-properties"],
+                      _record("sibling-probe.cmd.json", lambda record, change=change: record.update(argv=change(record["argv"]))))
+    # the empty-holders rule alone (qa round 6, s11-v4b-unowned-peer): the other end of the frontend's own socketpair
+    # (fds 9 and 10), whose holders ss does not name, is in no fd listing of the qube's units, so R6-B8's own-end rule
+    # never judges it, and A40's backend-request channel needs a held other end
+    make_negative(fixtures, "S11", "basic", "pair-peer-unowned-unlisted",
+                  "unix-frontend: ss names no holder of the other end of gpu-a's frontend's socketpair, and no fd listing "
+                  "of gpu-a's units shows that end (the frontend's no longer lists it as fd 10)", ["sandbox-sockets-pair"],
+                  lambda d: (_edit(d / unix_fe, ss_row("u_str", "ESTAB", "*", b + 86, b + 85, owner("gpu-a", "frontend", 10)),
+                                   ss_row("u_str", "ESTAB", "*", b + 86, b + 85)),
+                             drop_fd(d, fds_fe, 10, b + 86)),
+                  [unix_fe, fds_fe])
 
 
 def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r6: bool = False) -> Path:
     root = fresh(fixtures / "positive" / "S11" / name)
     cd = CaseDir(root, "S11", FLAGS, ARGV)
-    expect = EXPECT if dup_render else {**EXPECT, **ROUND1_EXPECT}
+    sensitive = SENSITIVE[:-1] + ([] if r6 else SECOND_GPU) + SENSITIVE[-1:]
+    expect = {**(EXPECT if dup_render else {**EXPECT, **ROUND1_EXPECT}), "sensitive_paths": sensitive}
     cd.expect(expect)
     cd.file("context.json", json.dumps({**CONTEXT, "expect": {**expect, "sensitive_paths": SENSITIVE[:-1]}}, indent=1) + "\n")
     t = 3000 * S
@@ -753,6 +1080,7 @@ def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r
     cd.cmd("inet-init", list(SS_INET), "dom0", 0, INIT_INET, "", t + 2025 * MS, t + 2029 * MS)
     cd.cmd("render-vendor", ["cat", f"/sys/class/drm/{RENDER_NODE.rsplit('/', 1)[-1]}/device/vendor"], "dom0", 0,
            "0x1002\n", "", t + 2030 * MS, t + 2031 * MS)
+    cd.cmd("dri-nodes", ["ls", "-l", "/dev/dri"], "dom0", 0, DRI_ONE if r6 else DRI_TWO, "", t + 2032 * MS, t + 2034 * MS)
     cd.cmd("qubes-group", ["getent", "group", "qubes"], "dom0", 0, f"qubes:x:{QUBES_GID}:user\n", "",
            t + 2100 * MS, t + 2100 * MS + 3 * MS)
     second = services(XID["gpu-b"])[0][0]
@@ -760,10 +1088,11 @@ def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r
     cd.cmd("renderer-properties", ["systemctl", "show", "-p", ",".join(SHOW_QUERY), second], "dom0", 0, shown, "",
            t + 2800 * MS, t + 2800 * MS + 35 * MS)
     sandbox = [f"--property={line}" for line in shown.splitlines() if line.split("=", 1)[0] not in ("Id", "ActiveState")]
-    cd.cmd("sibling-probe", ["systemd-run", "--wait", "--pipe", "--quiet", *sandbox, "/usr/libexec/lend-qa/lend-probe"],
-           "dom0", 0, "".join(access(path, SIBLING_ERRNO[path]) for path in SENSITIVE), "", t + 3 * S, t + 3 * S + 620 * MS)
+    cd.cmd("sibling-probe", ["systemd-run", "--wait", "--pipe", "--quiet", "--collect", f"--unit={SIBLING_UNIT}", *sandbox,
+                              "/usr/libexec/lend-qa/lend-probe"],
+           "dom0", 0, "".join(access(path, SIBLING_ERRNO[path]) for path in sensitive), "", t + 3 * S, t + 3 * S + 620 * MS)
     cd.cmd("root-baseline", ["/usr/libexec/lend-qa/lend-probe"], "dom0", 0,
-           "".join(access(path, None) for path in SENSITIVE), "", t + 4 * S, t + 4 * S + 40 * MS)
+           "".join(access(path, None) for path in sensitive), "", t + 4 * S, t + 4 * S + 40 * MS)
     show = ["systemctl", "show", "-p", "InvocationID,MainPID"]
     cd.cmd("qubesd-before", show + ["qubesd"], "dom0", 0,
            fmt.systemctl_show({"MainPID": 2931, "InvocationID": "4c9e0a17b3d2468f9e51a7c0d3b86f24"}), "",
@@ -807,6 +1136,8 @@ def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r
         (tc + 7 * MS, "in", f"open {xb} 0x140000 262144"),
         (tc + 8 * MS, "out", f"OPEN dom={xb} first_gfn=0x140000 nr=262144 result=error errno=EPERM")], tc, tc + 11 * MS)
     tf = t + 50 * S
+    for n, vm in enumerate(("gpu-a", "gpu-b")):   # R6-B10: clean-after-stop reads the final records after these
+        cd.cmd(f"stop-{vm}", ["qvm-shutdown", "--wait", vm], "dom0", 0, "", "", tf - (9 - 4 * n) * S, tf - (6 - 4 * n) * S)
     names = [name for vm in ("gpu-a", "gpu-b") for name, _, _ in services(XID[vm])]
     dirs = [d for vm in ("gpu-a", "gpu-b") for d in socket_dirs(XID[vm])]
     cd.cmd("final-units", ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--full", *names], "dom0", 0,
