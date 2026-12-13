@@ -67,6 +67,10 @@ For a qube on the [CI-only virgl server](components/virtgpu-host/README.md#ci-on
 
 Measured results and the exact scope of each run are in [`evidence/`](evidence/). Nothing here changes a qube's devices by default.
 
+## The status of 2026-12-04
+
+The paragraphs below give the state of 2026-12-04, with additions up to 2026-12-09, and are kept as written. Where they disagree with the table at the top, the table is current. Changed since: the frontend and the GPU server start with each opted-in qube ([qubes-lending](components/qubes-lending/README.md), which supersedes gpu-lifecycle); memory lending replaced host-visible memory; r9 drew on bare-metal Qubes R4.3.2 with this repository's [guest Mesa](components/guest-mesa/README.md); the grant device restriction is a [kernel patch](components/gntdev-restrict/README.md) in r9's dom0 kernel; the [media-engines](components/media-engines/README.md) series keeps GPU qubes off the video engines; and a compositor inside the qube sends a Wayland app's windows over the Qubes GUI protocol, so dom0 parses no Wayland.
+
 The [roadmap comparison](docs/roadmap-status.md) separates the requirements covered by live Xen tests from the rendering, buffer-sharing and frontend-lifecycle requirements that are not implemented.
 
 **Server lifecycle:** a qubesd extension [starts each opted-in qube's server while its domain is paused and stops it with the domain](components/gpu-lifecycle/README.md). A [live run](evidence/private-backend-lifecycle.txt) covered an opted-out control, three starts of an opted-in qube with three domain IDs, and a refused native start. The frontend is still started by hand.
