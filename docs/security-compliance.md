@@ -1,6 +1,6 @@
 # Qubes security requirements for GPU virtualization: what this lab meets
 
-The first two tables are the current ledger, dated 2026-12-13. The first has one row for each item of the security bar that the GPU work for AMD, Intel and NVIDIA must meet; each item names its source in the maintainers' issues and comments. The second has one row for each check that this work must close. Every result names its tier: unit test or container, nested (Xen inside KVM, not Qubes), or bare metal (Qubes R4.3.2 on one host with an AMD Radeon iGPU). "r9" is the set of signed test packages that passed the [acceptance run](../qa/lend-qa/evidence/live-final-amd2-20261211T0701Z/README.md) on that host. "Pending" names the work or the test window that decides a row.
+The sections before the ledger of 2026-12-04 are current, dated 2026-12-13. The first table has one row for each item of the security bar that the GPU work for AMD, Intel and NVIDIA must meet; each item names its source in the maintainers' issues and comments. The second has one row for each check that this work must close. A third section covers NVIDIA GPUs in a passthrough qube, which is outside the native-context design. Every result names its tier: unit test or container, nested (Xen inside KVM, not Qubes), or bare metal (Qubes R4.3.2 on one host with an AMD Radeon iGPU). "r9" is the set of signed test packages that passed the [acceptance run](../qa/lend-qa/evidence/live-final-amd2-20261211T0701Z/README.md) on that host. "Pending" names the work or the test window that decides a row.
 
 ## The security bar, 2026-12-13
 
@@ -33,6 +33,18 @@ The first two tables are the current ledger, dated 2026-12-13. The first has one
 | C6-d4. rutabaga_gfx accepts `CROSS_DOMAIN_CMD_INIT` twice | **Not fixed in rutabaga_gfx; not reachable in the product.** The server serves only the DRM capset, so no cross-domain context exists. Pending for r10: rutabaga_gfx refuses a cross-domain capset at build time when the feature is off (container test). | - | - | - |
 | C6-e. Non-native contexts are off at build time: build flags and a capset probe | **Met in r9** (row 2). | as row 2 | as row 2 | as row 2 |
 | C6-f. Each change has its review recorded, and a review that could not be done is marked incomplete | **Partly met.** The Review column of each row lists the rounds; the texts of the reviews of 2026-12-13 will be published with their components. | - | - | - |
+
+## NVIDIA GPUs through a passthrough qube with nvdriver, 2026-12-13
+
+This path gives one qube a whole NVIDIA GPU through Qubes' standard PCI passthrough and runs the nvdriver kernel modules with NVIDIA's userspace libraries in that qube. nvdriver never runs in dom0. **It has not been tested: no NVIDIA hardware was available.** [Its page](nvidia-passthrough-qube.md) has the details.
+
+Provenance caveat: nvdriver calls itself a clean-room reimplementation of NVIDIA's 580.178.04 kernel driver. But its own repository runs checks against an extraction of NVIDIA's closed binary and names routines of that binary in its commit messages, and a press report cites the section of NVIDIA's driver license that forbids reverse engineering. Whether it is clean-room in law is disputed. This project draws no legal conclusion; Qubes would need to settle the question before anyone ships or recommends nvdriver.
+
+| Check | Status | Test | Evidence | Review |
+|---|---|---|---|---|
+| PT1. The GPU qube runs nvdriver with NVIDIA's userspace and renders with Vulkan on the GPU; in dom0 the device is attached and bound to `pciback` | **Not tested: no NVIDIA host.** | `vulkaninfo` and the Vulkan nonce client, offscreen, in the GPU qube; `qvm-pci` in dom0 | - | - |
+| PT2. nvdriver never runs in dom0 | **Not tested: no NVIDIA host.** | `lsmod` and `rpm -qa` in dom0, before and after PT1 | - | - |
+| PT3. The provenance caveat is documented | **Done (documentation).** | read by the publication review | [the page](nvidia-passthrough-qube.md) and this section | pending: the publication review |
 
 ## The ledger of 2026-12-04
 
