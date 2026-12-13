@@ -1,8 +1,10 @@
-# Guest Mesa with the AMD virtio-GPU native context
+# Guest Mesa with the AMD and Intel virtio-GPU native contexts
 
 **Outcome:** a recipe that rebuilds Fedora 44's own Mesa source package with one meson option added, `-Damdgpu-virtio=true`, the AMD virtio-GPU native-context backend of radeonsi and RADV. Fedora 44 is the release of the Fedora template on the Qubes R4.3.2 ISO. The 13 rebuilt RPMs install over Fedora's Mesa, and their driver libraries contain the backend's code, which Fedora's build lacks. They have **not** run on a virtio GPU, in a qube or on Xen: no frame was drawn with them.
 
 **Vulkan export fix (release `amdvirtio2`).** The recipe now also carries one RADV patch, so that a Vulkan client in a GPU qube can create its swapchain. The section "The Vulkan export fix" below has the cause, the change and the results.
+
+**Intel virtio backend (release `gpuvirtio3`).** The recipe also adds `-Dintel-virtio-experimental=true`, Mesa's backend that lets iris, crocus and ANV use an i915 native context. The section "The Intel virtio backend" below has the change and its checks. These packages have not run on a GPU either.
 
 ## The change
 
@@ -59,6 +61,26 @@ The same libraries in the round-3 rebuild ([`evidence/r3/build-ids.txt`](evidenc
 
 Since that review, update r6 of the R4.3 packages ran `rpmbuild -ba` (above) and the server's GPU tests ([transport-lending](../transport-lending/README.md#the-vulkan-export-fix-server-0050-and-0051-rutabaga_gfx)); checkpoint 4's live run is still open.
 
+## The Intel virtio backend (release `gpuvirtio3`)
+
+**The change.** [`recipe/edit-spec.py`](recipe/edit-spec.py) adds `-Dintel-virtio-experimental=true` next to `-Damdgpu-virtio=true` and sets the release suffix to `.gpuvirtio3`. The AMD option and the RADV patch stay. The new suffix sorts above `amdvirtio2`, so a template with the r9 test packages updates to it. The verify scripts check the new option, and [`verify/release-order.sh`](verify/release-order.sh) now also requires the rebuild to sort above `26.2.8-1.fc44.amdvirtio2`.
+
+**The wire format matches the server.** Mesa 26.2.8 speaks the original i915 protocol. It always sends `I915_CCMD_GEM_EXECBUFFER2` and never reads the host's `wire_format_version`. The GPU server's virglrenderer `7b0f9d6a` advertises version 3 but still serves that command, and both sides use the same request, response and shared-memory structs. So the server keeps its pin; the r9 server library already contains the i915 context. File and line references: [`evidence/intel-virtio/wire-format.txt`](evidence/intel-virtio/wire-format.txt) (a code reading, not a test). With the original protocol, guest contexts that submit to one engine share one host timeline.
+
+All checks ran in containers on the build host (`--network=none` for the build), with the same signed Fedora source package as the earlier rounds (SHA-256 `e9e1232c...`):
+
+| Check | Result | Evidence |
+|---|---|---|
+| `rpmbuild -ba` with the recipe in the Fedora 44 build image | exit 0; 13 binary RPMs, all `26.2.8-1.fc44.gpuvirtio3` | [`mesa-buildroot.txt`](evidence/intel-virtio/mesa-buildroot.txt), [`rpms-SHA256SUMS.txt`](evidence/intel-virtio/rpms-SHA256SUMS.txt) |
+| `build-config.sh` | both options in the build; the 4 Intel virtio sources and all 63 iris, 47 crocus and 172 ANV sources compiled with `-DHAVE_INTEL_VIRTIO`; `MESA_BUILD_CONFIG_PASS` | [`mesa-build-config.txt`](evidence/intel-virtio/mesa-build-config.txt) |
+| `feature-vs-stock.sh`: four strings that occur only in `src/intel/dev/virtio/` | once each in the rebuilt `libvulkan_intel.so` and `libgallium-26.2.8.so`, 0 in Fedora's build; AMD markers as before; `MESA_FEATURE_VS_STOCK_PASS` | [`mesa-feature-vs-stock.txt`](evidence/intel-virtio/mesa-feature-vs-stock.txt) |
+| The same check on r9's `amdvirtio2` packages (the change not made) | fails: the Intel strings occur 0 times | [`mesa-feature-vs-stock-r9-before.txt`](evidence/intel-virtio/mesa-feature-vs-stock-r9-before.txt) |
+| `install.sh fresh` and `install.sh upgrade` | `MESA_INSTALL_PASS fresh`, `MESA_INSTALL_PASS upgrade` | [`mesa-install-fresh.txt`](evidence/intel-virtio/mesa-install-fresh.txt), [`mesa-install-upgrade.txt`](evidence/intel-virtio/mesa-install-upgrade.txt) |
+| `dnf install` over r9's 13 `amdvirtio2` packages | 13 of 13 replaced by `gpuvirtio3` | [`mesa-upgrade-from-r9.txt`](evidence/intel-virtio/mesa-upgrade-from-r9.txt) |
+| `release-order.sh` with this `edit-spec.py`, then with the previous one | passes; the previous one fails, since its release equals `amdvirtio2` | [`release-order-after.txt`](evidence/intel-virtio/release-order-after.txt), [`release-order-before.txt`](evidence/intel-virtio/release-order-before.txt) |
+
+**Not shown.** The `gpuvirtio3` packages have not run on a GPU, in a qube or on Xen, and no Intel host was available. Mesa's Intel virtio backend is experimental upstream. The packages are unsigned.
+
 ## Results
 
 | Check | Result | Evidence |
@@ -78,7 +100,7 @@ The release-order verdicts are also rows of the guest round-2 matrix in [`qa/vk-
 
 ## What this does not show
 
-- The Vulkan export fix: update r6 of the R4.3 packages built the `amdvirtio2` packages from this recipe (results above), but none has been installed in a template or run in a qube. [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) still lists the round-3 `amdvirtio1` packages. The scripts in [`verify/`](verify/) now expect `amdvirtio2`; they have not run on the `amdvirtio2` packages. Round 2's RADV has not run on a GPU: the bare-metal diagnostic runs used round 1's.
+- The Vulkan export fix: update r6 of the R4.3 packages built the `amdvirtio2` packages from this recipe (results above), but none has been installed in a template or run in a qube. [`rpms-SHA256SUMS.txt`](rpms-SHA256SUMS.txt) still lists the round-3 `amdvirtio1` packages. The scripts in [`verify/`](verify/) now expect `gpuvirtio3` and ran on those packages (above); they never ran on the `amdvirtio2` packages. Round 2's RADV has not run on a GPU: the bare-metal diagnostic runs used round 1's.
 - The `amdvirtio1` libraries met a native-context device only in the bare-metal diagnostic runs (DIAGNOSTIC, NOT EVIDENCE): radeonsi drew `render-check`'s image in diag3, and RADV selected the device in diag4 but failed at the swapchain ([records](../../evidence/bare-metal-diagnostics-20261210/README.md)). No acceptance test has used them.
 - The RPMs here are unsigned; whether a Qubes template accepts unsigned local RPMs depends on its dnf configuration.
 - The round-3 RPMs have the same NEVRs as round 1's, so dnf does not replace round 1's packages where they are already installed: such a template needs `dnf reinstall` of the 13 names, or a fresh install. The round-3 RPMs are not yet signed or in the final repository.
@@ -102,7 +124,7 @@ The image build downloads Fedora's source package and checks its signature; `rpm
 
 Round 3 rebuilt the SRPM and the RPMs with `r43-vm/r3/run-mesa-r3.sh` and `rpmbuild-r3.sh` in round 1's Fedora 44 build root, `localhost/lending-guest-mesabuild:f44`, with `--network=none --cpus 6 --memory 12g`, unsigned (`../../qa/vk-nonce-present/receipt.tar.xz: HANDOFF.md`, section "m1: the source RPM that built the shipped Mesa RPMs"). `work/r3/run-m1.sh` ran the provenance check before and after. These scripts are in `receipt.tar.xz: r43-vm/r3/` and `receipt.tar.xz: work/r3/`. The round-3 build log (26 MB) is left out like round 1's; `receipt.tar.xz: LEFT-OUT.txt` gives its SHA-256.
 
-Since the Vulkan export fix, `verify/` here differs from the guest lane's `mesa/verify` in 5 lines: `build-config.sh`, `install.sh` and `release-order.sh` expect `amdvirtio2` instead of `amdvirtio1`.
+Since the Vulkan export fix, `verify/` here differs from the guest lane's `mesa/verify` in 5 lines: `build-config.sh`, `install.sh` and `release-order.sh` expect `amdvirtio2` instead of `amdvirtio1`. Since the Intel backend, `build-config.sh`, `feature-vs-stock.sh`, `install.sh` and `release-order.sh` also check the Intel option or the `gpuvirtio3` release; `release-order.sh` takes the `edit-spec.py` to test as its argument.
 
 ## Source pins
 

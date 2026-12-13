@@ -1,0 +1,38 @@
+i915 native-context wire format: guest Mesa 26.2.8 against the server's virglrenderer pin (code reading, 2026-12-13)
+
+Trees read (full SHAs):
+  virglrenderer 7b0f9d6ad3a8aca067f086fd9999a37a167d3a6e (the GPU server's pin, components/virtgpu-host/Containerfile)
+  virglrenderer main 9dd172116e7939ebb570b2b2f32633c968ca35e3 (read 2026-12-13)
+  Mesa 26.2.8 tag, 36cc09f44f7b267b27c399e039265c21bc98e691 (Fedora 44's mesa-26.2.8-1.fc44 is this release)
+  Mesa main dbfb907dbf0dcc32f49434c7d4d1ba81876ad280 (read 2026-12-13)
+
+Server (virglrenderer 7b0f9d6a):
+  src/drm/i915/i915_renderer.c:33   capset->wire_format_version = 3
+  src/drm/i915/i915_proto.h:29-33   I915_CCMD_GEM_EXECBUFFER2, ..., I915_CCMD_GEM_EXECBUFFER2_V2, I915_CCMD_GEM_EXECBUFFER2_V3
+  src/drm/i915/i915_ccmd.c:741      HANDLER(GEM_EXECBUFFER2, gem_execbuffer2): the original command is still served
+  src/drm/i915/i915_ccmd.c:744-745  the same handler serves _V2 and _V3
+  src/drm/i915/i915_ccmd.c:574-575  context_id must be nonzero; the "> 8" limit applies to _V2 only (6368ab86)
+  src/drm/i915/i915_ccmd.c:587      original command: ring = 1 + (flags & I915_EXEC_RING_MASK), one timeline per engine
+  ac0af3ad (execbuffer2 v3) is an ancestor of the pin; i915_proto.h is identical at the pin and at main.
+
+Guest (Mesa 26.2.8):
+  src/intel/dev/virtio/i915_proto.h: identical to the server's except that the enum ends at I915_CCMD_GEM_BUSY
+    (no _V2, no _V3); the command numbers it does have are the same.
+  src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c:84  req->hdr = I915_CCMD(GEM_EXECBUFFER2, req_len)
+  src/intel/dev/virtio/i915_virtio_ccmd_execbuf.c:89  req->context_id = exec->rsvd1
+  wire_format_version is never read for i915 (only declared in src/virtio/virtio-gpu/drm_hw.h:26).
+  Mesa main reads it (i915_virtio_ccmd_execbuf.c:45, :86-111) and sends _V2 or _V3 when the host offers them.
+
+Shared layout (src/drm_hw.h at the pin against src/virtio/virtio-gpu/drm_hw.h in Mesa 26.2.8):
+  struct vdrm_ccmd_req, struct vdrm_ccmd_rsp, struct vdrm_shmem: identical.
+  struct virgl_renderer_capset_drm: identical; the server also defines context types 4 (asahi) and 5 (panfrost).
+  Mesa reads the capset's u.intel PCI fields (src/intel/dev/virtio/intel_virtio_device.c:57-62).
+
+Verdict: the pair matches on the original protocol, so the server keeps virglrenderer 7b0f9d6a. What the original
+protocol lacks: guest GEM contexts that submit to one engine share one host timeline; per-sub-context timelines
+(v2/v3) need Mesa main's guest code. The iris ioctl retry on EAGAIN that 26.1.0 lacked (mesa!41512) is in 26.2.8:
+src/intel/common/intel_gem.h, intel_ioctl() retries on EINTR or EAGAIN on both paths.
+
+Server library in the r9 dom0 package qubes-virtgpu-dom0-0^20261210.1319-1.virtgpulab1.fc41
+(/usr/lib64/qubes-virtgpu/libvirglrenderer.so.1.11.0, string counts): "intel-sync" 1 (the i915 timeline name,
+i915_ccmd.c:615), "invalid ring_idx" 1 (i915_ccmd.c:602), "i915" 13, "vrend OpenGL renderer is not compiled in" 1.

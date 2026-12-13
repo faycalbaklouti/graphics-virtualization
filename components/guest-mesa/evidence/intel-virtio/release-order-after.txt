@@ -1,0 +1,16 @@
+edit-spec.py under test: 11e0fd6a84342ed01cfe4c8ea53894edc1cb6cbb532253cb4f3626d74e727401
+Fedora's spec: ec522ec492b7d092b532a129fd0ed6c7ae9544877f3b5576c789163094547b7c, 5:    release_number = 1;
+Release:        %{autorelease}.gpuvirtio3
+revision 1: 26.2.8-1.fc44.gpuvirtio3 > 26.2.8-1.fc44 (rpmdev-vercmp exit 11)
+revision 1: first changelog entry: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com> - 26.2.8-1.fc44.gpuvirtio3
+ok: the rebuild of revision 1 sorts above stock 26.2.8-1.fc44
+Release:        %{autorelease}.gpuvirtio3
+revision 2: 26.2.8-2.fc44.gpuvirtio3 > 26.2.8-2.fc44 (rpmdev-vercmp exit 11)
+revision 2: first changelog entry: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com> - 26.2.8-2.fc44.gpuvirtio3
+ok: the rebuild of revision 2 sorts above stock 26.2.8-2.fc44
+revision 1 against the r9 rebuild 26.2.8-1.fc44.amdvirtio2: 26.2.8-1.fc44.gpuvirtio3 > 26.2.8-1.fc44.amdvirtio2 (rpmdev-vercmp exit 11)
+ok: the rebuild of revision 1 sorts above 26.2.8-1.fc44.amdvirtio2
+for reference, not checked:
+  a rebuild of revision 1 against a stock revision 2: 26.2.8-1.fc44.gpuvirtio3 < 26.2.8-2.fc44 (exit 12); a newer Fedora build replaces it
+  %autorelease -e gpuvirtio3 would give: 26.2.8-1.gpuvirtio3.fc44 > 26.2.8-1.fc44 (exit 11), below stock, so it is not used
+RELEASE_ORDER_PASS
