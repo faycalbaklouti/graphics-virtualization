@@ -39,8 +39,8 @@ S03 ran with the lab's `RUST_LOG` drop-in, because its `host-submissions` check 
 
 ## What this does not show
 
-- The release candidate as installed. r10-rc2 installed and reverted cleanly in the second session, but no opted-in qube started on it: its frontend's new system call filter killed the frontend at system call 17 (`pread64`) before `main`. So refusal from an installed package is not measured yet. That attempt's records are not a baseline and are not here.
-- The third round of the series (virglrenderer `d4a6cac1`, which forwards only the info queries that Mesa 26.2.8 sends). It has run in containers only.
+- The series from an installed package. These runs installed the patched server and library by hand, as a systemd drop-in. The r10 packages that carry the series, and a bare-metal run with them, are pending.
+- The series' later rounds. Rounds 3 and 4 (virglrenderer `d4a6cac1` and `35de3f34`, which also forward only the info queries that Mesa 26.2.8 sends) ran in containers and against an i915 test double only. The head is published in [components/media-engines](../../components/media-engines/README.md).
 - Intel. No Intel host was available. The i915 refusal has run only against a test double.
 - Hardware video decoding for qubes. This shows that the native context refuses the video engines. The separate validated decoder device is a design only.
 - Other hosts, GPU models or repeated runs: one host, one iGPU, one run per kit.
