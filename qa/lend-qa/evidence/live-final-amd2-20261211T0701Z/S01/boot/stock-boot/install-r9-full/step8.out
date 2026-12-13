@@ -1,0 +1,86 @@
+fingerprint OK
++ install -m 0644 /home/user/QubesIncoming/dom0/RPM-GPG-KEY-virtgpu-lab /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+exit=0
++ rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+exit=0
+r9 key lines in rpmkeys --list: 1
++ install -m 0644 /home/user/QubesIncoming/dom0/virtgpu-lab-vm.repo /etc/yum.repos.d/virtgpu-lab-vm.repo
+exit=0
+before:
+mesa-dri-drivers-26.1.8-1.fc44.x86_64
+mesa-filesystem-26.1.8-1.fc44.x86_64
+mesa-libEGL-26.1.8-1.fc44.x86_64
+mesa-libGL-26.1.8-1.fc44.x86_64
+mesa-libgbm-26.1.8-1.fc44.x86_64
+mesa-vulkan-drivers-26.1.8-1.fc44.x86_64
++ dnf -y --repo=virtgpu-lab-vm install mesa-dri-drivers-26.2.8-1.fc44.amdvirtio2 mesa-filesystem-26.2.8-1.fc44.amdvirtio2 mesa-libEGL-26.2.8-1.fc44.amdvirtio2 mesa-libGL-26.2.8-1.fc44.amdvirtio2 mesa-libgbm-26.2.8-1.fc44.amdvirtio2 mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio2
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% | 705.9 KiB/s |   5.6 KiB |  00m00s
+Repositories loaded.
+Package                          Arch   Version                    Repository          Size
+Upgrading:
+ mesa-dri-drivers                x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm  53.3 MiB
+   replacing mesa-dri-drivers    x86_64 0:26.1.8-1.fc44            updates         52.3 MiB
+ mesa-filesystem                 x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm   3.6 KiB
+   replacing mesa-filesystem     x86_64 0:26.1.8-1.fc44            updates          3.6 KiB
+ mesa-libEGL                     x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm 398.5 KiB
+   replacing mesa-libEGL         x86_64 0:26.1.8-1.fc44            updates        394.4 KiB
+ mesa-libGL                      x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm 374.2 KiB
+   replacing mesa-libGL          x86_64 0:26.1.8-1.fc44            updates        374.0 KiB
+ mesa-libgbm                     x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm  19.6 KiB
+   replacing mesa-libgbm         x86_64 0:26.1.8-1.fc44            updates         19.5 KiB
+ mesa-vulkan-drivers             x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm 174.1 MiB
+   replacing mesa-vulkan-drivers x86_64 0:26.1.8-1.fc44            updates        169.3 MiB
+
+Transaction Summary:
+ Upgrading:          6 packages
+ Replacing:          6 packages
+
+Total size of inbound packages is 42 MiB. Need to download 42 MiB.
+After this operation, 6 MiB extra will be used (install 228 MiB, remove 222 MiB).
+[1/6] mesa-dri-drivers-0:26.2.8-1.fc44. 100% | 374.5 MiB/s |  13.9 MiB |  00m00s
+[2/6] mesa-filesystem-0:26.2.8-1.fc44.a 100% | 336.0 KiB/s |  10.8 KiB |  00m00s
+[3/6] mesa-libEGL-0:26.2.8-1.fc44.amdvi 100% |   3.7 MiB/s | 142.7 KiB |  00m00s
+[4/6] mesa-libGL-0:26.2.8-1.fc44.amdvir 100% |   2.1 MiB/s | 140.4 KiB |  00m00s
+[5/6] mesa-libgbm-0:26.2.8-1.fc44.amdvi 100% | 258.1 KiB/s |  16.8 KiB |  00m00s
+[6/6] mesa-vulkan-drivers-0:26.2.8-1.fc 100% | 204.5 MiB/s |  27.8 MiB |  00m00s
+--------------------------------------------------------------------------------
+[6/6] Total                             100% | 213.0 MiB/s |  42.0 MiB |  00m00s
+Running transaction
+[ 1/14] Verify package files            100% |  60.0   B/s |   6.0   B |  00m00s
+[ 2/14] Prepare transaction             100% |  96.0   B/s |  12.0   B |  00m00s
+[ 3/14] Upgrading mesa-filesystem-0:26. 100% | 286.2 KiB/s |   4.3 KiB |  00m00s
+[ 4/14] Upgrading mesa-dri-drivers-0:26 100% | 543.7 MiB/s |  53.3 MiB |  00m00s
+[ 5/14] Upgrading mesa-libgbm-0:26.2.8- 100% |   2.8 MiB/s |  20.4 KiB |  00m00s
+[ 6/14] Upgrading mesa-libEGL-0:26.2.8- 100% |  48.8 MiB/s | 399.5 KiB |  00m00s
+[ 7/14] Upgrading mesa-libGL-0:26.2.8-1 100% |  45.8 MiB/s | 375.2 KiB |  00m00s
+[ 8/14] Upgrading mesa-vulkan-drivers-0 100% | 527.5 MiB/s | 174.1 MiB |  00m00s
+[ 9/14] Removing mesa-libEGL-0:26.1.8-1 100% | 600.0   B/s |   6.0   B |  00m00s
+[10/14] Removing mesa-libGL-0:26.1.8-1. 100% | 857.0   B/s |   6.0   B |  00m00s
+[11/14] Removing mesa-dri-drivers-0:26. 100% |   9.3 KiB/s |  76.0   B |  00m00s
+[12/14] Removing mesa-libgbm-0:26.1.8-1 100% | 833.0   B/s |   5.0   B |  00m00s
+[13/14] Removing mesa-vulkan-drivers-0: 100% |   5.4 KiB/s |  55.0   B |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[14/14] Removing mesa-filesystem-0:26.1 100% |   0.0   B/s |   4.0   B |  00m07s
+Complete!
+exit=0
++ dnf --repo=virtgpu-lab-vm versionlock add mesa-dri-drivers-26.2.8-1.fc44.amdvirtio2 mesa-filesystem-26.2.8-1.fc44.amdvirtio2 mesa-libEGL-26.2.8-1.fc44.amdvirtio2 mesa-libGL-26.2.8-1.fc44.amdvirtio2 mesa-libgbm-26.2.8-1.fc44.amdvirtio2 mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio2
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa (Fedora 44 t 100% |   1.1 MiB/s |   2.3 KiB |  00m00s
+Repositories loaded.
+Adding versionlock on "mesa-dri-drivers = 26.2.8-1.fc44.amdvirtio2".
+Adding versionlock on "mesa-filesystem = 26.2.8-1.fc44.amdvirtio2".
+Adding versionlock on "mesa-libEGL = 26.2.8-1.fc44.amdvirtio2".
+Adding versionlock on "mesa-libGL = 26.2.8-1.fc44.amdvirtio2".
+Adding versionlock on "mesa-libgbm = 26.2.8-1.fc44.amdvirtio2".
+Adding versionlock on "mesa-vulkan-drivers = 26.2.8-1.fc44.amdvirtio2".
+exit=0
+amdvirtio2 with r9 key: 6 of 6
+rpm -V clean
+TEMPLATE_MESA_OK

@@ -1,0 +1,3 @@
+after /etc/default/grub: GRUB_CMDLINE_XEN_DEFAULT="console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 watchdog watchdog_timeout=30 conring_size=32M"
+after entry 0 'Qubes, with Xen hypervisor'
+after multiboot2: multiboot2 /xen-4.19.6.gz placeholder  console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 watchdog watchdog_timeout=30 conring_size=32M ${xen_rm_opts}

@@ -1,0 +1,41 @@
+LABTEST_START 2026-12-11T07:20:39Z
+== A35 F2: where the default VM kernel comes from
+default-kernel=6.18.51-1.fc41
++ rpm -qf /var/lib/qubes/vm-kernels/6.18.51-1.fc41/vmlinuz
+kernel-qubes-vm-6.18.51-1.qubes.fc41.x86_64
+exit=0
+origin package name: kernel-qubes-vm
+A35 F2 OK: default from kernel-qubes-vm
+running qubes now: lend-probe-a update-lab 
+== the lender qube, created before the snapshot (s10-lender step 5)
++ qvm-create --class AppVM --template fedora-44-xfce --label red lend-driver
+exit=0
++ qvm-prefs lend-driver virt_mode pvh
+exit=0
++ qvm-prefs lend-driver netvm 
+exit=0
++ qvm-prefs lend-driver memory 1024
+exit=0
++ qvm-prefs lend-driver maxmem 0
+exit=0
+5
+== the lab-test repository file (HOWTO step 5's form for the bundle's virtgpu-lab-test.repo)
+wrote /etc/yum.repos.d/virtgpu-lab-test.repo (undo: sudo rm /etc/yum.repos.d/virtgpu-lab-test.repo)
+e0b9b54da55f547f6eae3adbcfc37fc2710181f91f9a8be754b40e338a7a4843  /etc/yum.repos.d/virtgpu-lab-test.repo
+== install
+kernel-latest-qubes-vm before: package kernel-latest-qubes-vm is not installed 
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab test kernel for t 100% | 394.3 KiB/s |   3.2 KiB |  00m00s
+Repositories loaded.
+Failed to resolve the transaction:
+Problem: conflicting requests
+  - nothing provides kernel-devel = 7.3.7-1.qubes.virtgpulab3.fc41.x86_64 needed by kernel-latest-qubes-vm-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64 from virtgpu-lab-test
+You can try to add to command line:
+  --skip-broken to skip uninstallable packages
+[0mexit=1
+install exit=1
+GATE_FAIL install
+END d0-labtest-kernel.sh rc=1 2026-12-11T07:20:43Z

@@ -1,0 +1,18 @@
+menuentry 'Qubes, with Xen hypervisor' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-simple-/dev/mapper/qubes_dom0-root' {
+	insmod part_gpt
+	insmod ext2
+	search --no-floppy --fs-uuid --set=root e3f58ad1-1712-4d41-906b-a49b1249e0b8
+	echo	'Loading Xen 4.19.6 ...'
+        if [ "$grub_platform" = "pc" -o "$grub_platform" = "" ]; then
+            xen_rm_opts=
+        else
+            xen_rm_opts="no-real-mode edd=off"
+        fi
+	insmod multiboot2
+	multiboot2	/xen-4.19.6.gz placeholder  console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 watchdog watchdog_timeout=30 conring_size=32M ${xen_rm_opts}
+	echo	'Loading Linux 7.3.7-1.qubes.virtgpulab3.fc41.x86_64 ...'
+	module2	/vmlinuz-7.3.7-1.qubes.virtgpulab3.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 systemd.run=/boot/lab-deadman.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.unit=graphical.target systemd.wants=kernel-command-line.service lab.deadman_sec=1500 lab.deadman_lease=1800 panic=30 rd.emergency=reboot rd.shell=0 
+	echo	'Loading initial ramdisk ...'
+	insmod multiboot2
+	module2	--nounzip   /initramfs-7.3.7-1.qubes.virtgpulab3.fc41.x86_64.img
+}

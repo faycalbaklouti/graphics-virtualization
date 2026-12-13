@@ -1,0 +1,103 @@
+INSTALL_START 2026-12-11T07:18:26Z UPDATEVM=update-lab TEMPLATE=fedora-44-xfce BUNDLE=virtgpu-lab-inputs-r9-20261211T045639Z.tar
+running qubes: lend-probe-a 
+grub.cfg before: lab-deadman lines=1 sha256=e4f2ae9d245ce41ebede921e814be4c28ef6f8f44b19e650a321522918c8420f
+== step 2 (dom0's copy)
+sha256=812c670d235cfbaa514f5146cf2dbc18bd4a49a2d0749fe33f14855f4b669a29
+== step 3
+exit=0
+bundle OK
+== step 4
+fingerprint OK
++ install -m 0644 /root/live/live-final-amd2-20261211T0701Z/install-r9-full/RPM-GPG-KEY-virtgpu-lab /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+exit=0
++ rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+exit=0
++ rpm -q gpg-pubkey-f4520614-6b1b80d8
+gpg-pubkey-f4520614-6b1b80d8
+exit=0
+== step 5
+3a031c5925448b2fe2314e68ae96519113100f81dd978219d7b31721a8853494  /etc/yum.repos.d/virtgpu-lab.repo
+== step 6.1-6.2
+PREV_KERNEL=6.18.51-1.fc41
+== step 6.3
+>>> Found initrd image: /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Adding boot menu entry for UEFI Firmware Settings ...                       
+>>> done                                                                        
+>>>                                                                             
+[37/40] Removing libvirt-daemon-lock-10 100% |   1.1 KiB/s |  13.0   B |  00m00s
+[38/40] Removing xen-libs-2001:4.19.5-2 100% |   1.1 KiB/s |  59.0   B |  00m00s
+[39/40] Removing xen-licenses-2001:4.19 100% |   5.5 KiB/s |  51.0   B |  00m00s
+[40/40] Removing libvirt-libs-1000:10.5 100% |  79.0   B/s | 187.0   B |  00m02s
+Complete!
+exit=0
+step6.3 exit=0
+== step 6.4
+>>> Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab3.fc41.x86_64      
+>>> Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab3.fc41.x86_64.im
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Found linux image: /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64                
+>>> Found initrd image: /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Adding boot menu entry for UEFI Firmware Settings ...                       
+>>> done                                                                        
+>>>                                                                             
+Complete!
+exit=0
+step6.4 exit=0
+== step 6.5
+default-kernel=6.18.51-1.fc41 (want 6.18.51-1.fc41)
+== step 7
+virtgpulab=23 with_r9_key=23
++ rpm -V qubes-virtgpu-vm-kernel
+exit=0
+xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:54 AM UTC, Key ID bfe778d7f4520614
+xen-libs-4.19.6-7.virtgpulab3.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:54 AM UTC, Key ID bfe778d7f4520614
+xen-runtime-4.19.6-7.virtgpulab3.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:54 AM UTC, Key ID bfe778d7f4520614
+kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:46 AM UTC, Key ID bfe778d7f452061
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab1.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:48 AM UTC, Key ID bfe778
+qubes-core-dom0-4.3.53-1.virtgpulab2.fc41.noarch  RSA/SHA256, Fri 11 Dec 2026 04:51:51 AM UTC, Key ID bfe778d7f4520614
+qubes-virtgpu-dom0-0^20261210.1319-1.virtgpulab1.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:51 AM UTC, Key ID bfe778
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-2.virtgpulab1.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:53 AM UTC, K
+== step 8.1
+exit=0
+copied
+== step 8.2-8.5 (template, root)
+template exit=0
+fingerprint OK
+exit=0
+exit=0
+r9 key lines in rpmkeys --list: 1
+exit=0
+exit=0
+exit=0
+amdvirtio2 with r9 key: 6 of 6
+rpm -V clean
+TEMPLATE_MESA_OK
+== step 8.6
++ qvm-shutdown --wait fedora-44-xfce
+exit=0
+== step 10 (test tools, Fedora's own signatures; update r7's form, not in r9's HOWTO)
+[2/2] Total                             100% |   2.9 MiB/s |  51.2 KiB |  00m00s
+Running transaction
+[1/4] Verify package files              100% |   0.0   B/s |   2.0   B |  00m00s
+[2/4] Prepare transaction               100% |   7.0   B/s |   2.0   B |  00m00s
+[3/4] Installing xwininfo-0:1.1.5-9.fc4 100% |   3.8 KiB/s | 100.0   B |  00m00s
+[4/4] Installing xwd-0:1.0.8-8.fc41.x86 100% | 272.0   B/s | 100.0   B |  00m00s
+Complete!
+exit=0
+step10 exit=0
++ rpm -q xwd xwininfo xset xprop
+xwd-1.0.8-8.fc41.x86_64
+xwininfo-1.1.5-9.fc41.x86_64
+xset-1.2.5-6.fc41.x86_64
+xprop-1.2.7-2.fc41.x86_64
+exit=0
+== after
+packages: 26 in, 19 out
+xen-watchdog unchanged (same PID and start time)
+xen-watchdog=active xenwatchdogd=/usr/sbin/xenwatchdogd 120 30
+grub.cfg after: lab-deadman lines=3 (before 1; d0-conring.sh apply regenerates it and checks entry 0 next)
+END d0-install-r9-full.sh rc=0 2026-12-11T07:19:46Z

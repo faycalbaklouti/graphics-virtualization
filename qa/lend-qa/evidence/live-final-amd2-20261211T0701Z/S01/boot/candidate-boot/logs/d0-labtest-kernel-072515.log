@@ -1,0 +1,57 @@
+LABTEST_START 2026-12-11T07:25:17Z
+== A35 F2: where the default VM kernel comes from
+default-kernel=6.18.51-1.fc41
++ rpm -qf /var/lib/qubes/vm-kernels/6.18.51-1.fc41/vmlinuz
+kernel-qubes-vm-6.18.51-1.qubes.fc41.x86_64
+exit=0
+origin package name: kernel-qubes-vm
+A35 F2 OK: default from kernel-qubes-vm
+running qubes now: lend-probe-a update-lab 
+== the lender qube, created before the snapshot (s10-lender step 5)
++ qvm-create --class AppVM --template fedora-44-xfce --label red lend-driver
+exit=0
++ qvm-prefs lend-driver virt_mode pvh
+exit=0
++ qvm-prefs lend-driver netvm 
+exit=0
++ qvm-prefs lend-driver memory 1024
+exit=0
++ qvm-prefs lend-driver maxmem 0
+exit=0
+5
+== the lab-test repository file (HOWTO step 5's form for the bundle's virtgpu-lab-test.repo)
+e0b9b54da55f547f6eae3adbcfc37fc2710181f91f9a8be754b40e338a7a4843  /etc/yum.repos.d/virtgpu-lab-test.repo
+== install
+kernel-latest-qubes-vm before: package kernel-latest-qubes-vm is not installed 
+[4/4] Installing kernel-latest-qubes-vm 100% |  10.0   B/s | 100.0   B |  00m09s
+>>> Running %post scriptlet: kernel-latest-qubes-vm-1000:7.3.7-1.qubes.virtgpula
+>>> Finished %post scriptlet: kernel-latest-qubes-vm-1000:7.3.7-1.qubes.virtgpul
+>>> Scriptlet output:                                                           
+>>> --> Building files for 7.3.7-1.qubes.virtgpulab3.fc41.x86_64 in /var/lib/qub
+>>> ---> Generating modules.img                                                 
+>>> Creating regular file /var/tmp/tmp.RnRDUqH5iP/modules.img                   
+>>> resize2fs 1.47.1 (20-May-2024)                                              
+>>> --> Done.                                                                   
+>>>                                                                             
+Complete!
+exit=0
+install exit=0
+kernel-latest-qubes-vm-7.3.7-1.qubes.virtgpulab3.fc41.x86_64  RSA/SHA256, Fri 11 Dec 2026 04:51:55 AM UTC, Key ID bfe778d7f4520614
+4096 .
+4096 ..
+164 default-kernelopts-common.txt
+8452966 initramfs
+0 memory-hotplug-supported
+826474496 modules.img
+14529024 vmlinuz
+== restore the default, set only the lender's kernel
++ qubes-prefs default-kernel 6.18.51-1.fc41
+exit=0
++ qvm-prefs lend-driver kernel 7.3.7-1.virtgpulab3.fc41
+exit=0
+3c3
+< lend-driver kernel                D  6.18.51-1.fc41
+---
+> lend-driver kernel                -  7.3.7-1.virtgpulab3.fc41
+changed lines=2 (want 2: lend-driver's old and new kernel), others=0 (want 0)
+END d0-labtest-kernel.sh rc=0 2026-12-11T07:25:37Z

@@ -1,0 +1,62 @@
+{
+ "invocation": {
+  "ok": true,
+  "detail": "flags equal the GOAL scenario"
+ },
+ "borrower-no-virtio-gpu": {
+  "ok": true,
+  "detail": "1 observations"
+ },
+ "devmem-config-recorded": {
+  "ok": true,
+  "detail": "1 observations"
+ },
+ "borrower-window-probe-only": {
+  "ok": true,
+  "detail": "1 observations"
+ },
+ "debugfs-identity": {
+  "ok": true,
+  "detail": "expected GPU '0000:08:00.0' (a full PCI address); debugfs name 'amdgpu dev=0000:08:00.0 unique=0000:08:00.0', exit 0"
+ },
+ "evict-ops-recorded": {
+  "ok": true,
+  "detail": "evict-vram, evict-gtt printed 0; GPU_USE name=b result=ok"
+ },
+ "bo-mapped-before-add": {
+  "ok": true,
+  "detail": "successful records in session order: ['BO', 'MMAP', 'SLOT']"
+ },
+ "bo-moved": {
+  "ok": true,
+  "detail": "vram: BO 0x1 of pid 299426: VRAM VISIBLE -> GTT (expected VRAM VISIBLE|VRAM -> GTT); gtt: BO 0x1 of pid 299426: GTT -> CPU (expected GTT -> CPU); gpu: BO 0x1 of pid 299426: CPU -> VRAM VISIBLE (expected GTT|CPU -> VRAM VISIBLE|VRAM)"
+ },
+ "revoke-refault": {
+  "ok": true,
+  "detail": "3 observations"
+ },
+ "counted-moves": {
+  "ok": true,
+  "detail": "counted ['vram', 'gpu']; moves made: vram VRAM VISIBLE -> GTT: counted; gtt GTT -> CPU: not counted, no backing change; gpu CPU -> VRAM VISIBLE: counted"
+ },
+ "gtt-same-pages-correct-bytes": {
+  "ok": true,
+  "detail": "gtt: 256 of the BO's 256 GFNs re-mapped on its lease, 256 of them kept their frame (recorded, not backing-change evidence); guest-check-gtt: pages=256 gen=1 bad=0"
+ },
+ "data-correct": {
+  "ok": true,
+  "detail": "5 observations"
+ },
+ "no-lend-path-pins": {
+  "ok": true,
+  "detail": "5262 traced pin/GUP/attach calls in every step, 0 without a stack [], with a lend-path frame: []"
+ },
+ "no-lend-path-refs": {
+  "ok": true,
+  "detail": "256 BO pages TTM kept and 0 it released, each counted lent and after its revoke; 512 iomem reads past dom0's memmap; changed counts []; instrument controls [[3, 4, 3], [3, 4, 3], [3, 4, 3], [3, 4, 3]]; the BO pinned or DMA-BUF-shared in none of 6 gem-info listings"
+ },
+ "pin-tracer-control": {
+  "ok": true,
+  "detail": "GUP_CONTROL on g (a mapped memfd), 8 traced calls with a stack from its pid 299426; the filter traces 14 functions, none for no pattern; trace clock global"
+ }
+}
