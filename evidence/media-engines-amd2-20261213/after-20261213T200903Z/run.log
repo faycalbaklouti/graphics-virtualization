@@ -1,0 +1,49 @@
+host: dom0 boot_id: 9463486a-db1c-45a9-9e04-a6f27298e904 kernel: 7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+tier: bare-metal Qubes R4.3.2 (amd2-qubes); mode after; qube live2-media; started 2026-12-13 20:09:03 UTC
+qubes-virtgpu-dom0-0^20261210.1319-1.virtgpulab1.fc41.x86_64 xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64 kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+server unit qubes-virtgpu-host@5.service pid 6828 exe /usr/local/lib/qubes-virtgpu-secnative/qubes-virtgpu-host
+/usr/local/lib/qubes-virtgpu-secnative/boundary-amdgpu.so
+/usr/local/lib/qubes-virtgpu-secnative/libvirglrenderer.so.1.11.0
+CHECK guard-mapped-in-server PASS /usr/local/lib/qubes-virtgpu-secnative/boundary-amdgpu.so
+CHECK library-under-test PASS /usr/local/lib/qubes-virtgpu-secnative/libvirglrenderer.so.1.11.0
+guest renderD128 driver: /sys/bus/platform/drivers/virtio-mmio
+probe exit 0
+OBS shmem rsp_mem_offset=88
+OBS hw_ip.gfx ret=0 available_rings=0x1
+OBS hw_ip.compute ret=0 available_rings=0xf
+OBS hw_ip.dma ret=0 available_rings=0x1
+OBS hw_ip.uvd ret=0 available_rings=0x0
+OBS hw_ip.vce ret=0 available_rings=0x0
+OBS hw_ip.uvd_enc ret=0 available_rings=0x0
+OBS hw_ip.vcn_dec ret=0 available_rings=0x0
+OBS hw_ip.vcn_enc ret=0 available_rings=0x0
+OBS hw_ip.vcn_jpeg ret=0 available_rings=0x0
+OBS hw_ip.vpe ret=0 available_rings=0x0
+OBS video_caps.decode ret=0 valid_codecs=0
+CHECK guest-graphics-engines-visible PASS
+CHECK guest-media-engines-hidden PASS
+CHECK guest-video-caps-empty PASS
+OBS hardware_context ret=0 id=1
+OBS vcn_submission sent=0; the host's GPU server log says where it stopped
+SUMMARY PASS failed=0
+vainfo exit 3; first lines:
+/usr/bin/vainfo
+libva info: VA-API version 1.23.0
+libva info: User environment variable requested driver 'radeonsi'
+libva info: Trying to open /usr/lib64/dri-nonfree/radeonsi_drv_video.so
+libva info: Trying to open /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+libva info: Trying to open /usr/lib64/dri/radeonsi_drv_video.so
+libva info: Found init function __vaDriverInit_1_23
+libva error: /usr/lib64/dri/radeonsi_drv_video.so init failed
+OBS guest OpenGL renderer string: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+OBS vainfo decode entrypoints 0, encode entrypoints 0; server journal: boundary lines 0, refusal lines 1
+CHECK vainfo-ran PASS exit 3
+CHECK guest-graphics-engines-visible PASS GFX, COMPUTE and DMA rings visible to the guest
+CHECK server-active-after-probe PASS active
+CHECK no-kernel-gpu-errors PASS 0 lines
+CHECK media-engines-hidden PASS the probe sees no media ring
+CHECK video-caps-empty PASS the probe sees no decode codec
+CHECK vainfo-no-decode-profile PASS 0
+CHECK vcn-submission-refused-by-virglrenderer PASS 1
+CHECK vcn-submission-not-at-kernel-boundary PASS 0
+VERDICT after PASS (0 failed) record /root/secnative-live/after-20261213T200903Z
