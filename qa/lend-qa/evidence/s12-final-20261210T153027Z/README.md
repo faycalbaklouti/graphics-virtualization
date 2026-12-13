@@ -1,5 +1,7 @@
 # S12 evidence, run s12-final-20261210T153027Z
 
+**Superseded.** S12's verdict now uses run [`s12-r6-20261211T112616Z`](../s12-r6-20261211T112616Z/README.md), which says why. Round 6 of the harness added a frontend lint item to S12, and this run has no records of it. This run's files are unchanged.
+
 S12 checks that every check that was green before the lending work stays green, and that historical failures are reported as they were. It ran on a build host, not on Xen or Qubes, with [lend-qa](../../README.md) at `lend-qa` (from `S12/invocation.json`).
 
 | Check | Result | Evidence |
