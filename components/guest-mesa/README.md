@@ -4,7 +4,7 @@
 
 **Vulkan export fix (release `amdvirtio2`).** The recipe now also carries one RADV patch, so that a Vulkan client in a GPU qube can create its swapchain. The section "The Vulkan export fix" below has the cause, the change and the results.
 
-**Intel virtio backend (release `gpuvirtio3`).** The recipe also adds `-Dintel-virtio-experimental=true`, Mesa's backend that lets iris, crocus and ANV use an i915 native context. The section "The Intel virtio backend" below has the change and its checks. These packages have not run on a GPU either.
+**Intel virtio backend (release `gpuvirtio3`).** The recipe also adds `-Dintel-virtio-experimental=true`, Mesa's backend that lets iris, crocus and ANV use an i915 native context. The section "The Intel virtio backend" below has the change and its checks. These packages have not run on a GPU either: no Intel host has run them yet. By code reading they can serve Gen9.5 (UHD 630/P630) and newer Intel GPUs, so the first hardware result may well be Gen9.5, not Gen12.
 
 ## The change
 
@@ -80,6 +80,8 @@ All checks ran in containers on the build host (`--network=none` for the build),
 | `release-order.sh` with this `edit-spec.py`, then with the previous one | passes; the previous one fails, since its release equals `amdvirtio2` | [`release-order-after.txt`](evidence/intel-virtio/release-order-after.txt), [`release-order-before.txt`](evidence/intel-virtio/release-order-before.txt) |
 
 **Not shown.** The `gpuvirtio3` packages have not run on a GPU, in a qube or on Xen, and no Intel host was available. Mesa's Intel virtio backend is experimental upstream. The packages are unsigned.
+
+**Which Intel GPUs (code reading, not a test).** Neither side checks for Gen12. In Mesa 26.2.8, iris and ANV refuse only GPUs older than Gen9 (`src/gallium/drivers/iris/iris_bufmgr.c:2668-2672`, `src/intel/vulkan/anv_physical_device.c:2862-2865`), and iris lists the Gen9.5 parts KBL GT2 `0x5912` and CFL GT2 (UHD P630) `0x3e94`, `0x3e96`, `0x3e9a` (`include/pci_ids/iris_pci_ids.h:64`, `:87-91`). virglrenderer `7b0f9d6a` picks its i915 context by the driver name `i915` (`src/drm/drm_renderer.c:84-85`), with no generation check in `src/drm/i915`. So these packages are Gen9.5-capable by reading. Upstream names only Tiger Lake and newer as tested, and nothing here ran on Intel hardware of any generation. A result from a Gen9.5 host would be labelled Gen9.5, never Gen12.
 
 ## Results
 
