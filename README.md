@@ -15,6 +15,8 @@ Three changes to the plan on 2026-12-11 affect how to read the newest evidence: 
 
 Radicle mirrors of this repository and its encrypted backups: see [ops/radicle.md](ops/radicle.md).
 
+Receipts and other `*.tar.xz` archives are stored with Git LFS. Install git-lfs before cloning to get their content.
+
 ## Run a graphics check without a GPU
 
 From this checkout on a Linux build machine:
