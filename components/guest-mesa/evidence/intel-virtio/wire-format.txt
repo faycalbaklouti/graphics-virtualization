@@ -25,7 +25,14 @@ Guest (Mesa 26.2.8):
 
 Shared layout (src/drm_hw.h at the pin against src/virtio/virtio-gpu/drm_hw.h in Mesa 26.2.8):
   struct vdrm_ccmd_req, struct vdrm_ccmd_rsp, struct vdrm_shmem: identical.
-  struct virgl_renderer_capset_drm: identical; the server also defines context types 4 (asahi) and 5 (panfrost).
+  struct virgl_renderer_capset_drm: the header (bytes 0..24) and u.intel (bytes 24..48) match byte for byte; the
+    server also defines context types 4 (asahi) and 5 (panfrost). The total size is not the same everywhere: u.amdgpu
+    holds its alignments and gpu_info only under #ifdef ENABLE_DRM_AMDGPU (server src/drm_hw.h:60-63, Mesa
+    src/virtio/virtio-gpu/drm_hw.h:58-61), so sizeof is 592 bytes where that is defined (the server's virglrenderer,
+    built with the amdgpu context, and Mesa's libvdrm, src/virtio/vdrm/meson.build:7-9) and 160 bytes where it is not
+    (src/intel/dev/virtio/intel_virtio_device.c:50-55, src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c:106-116).
+    This is safe as written: struct vdrm_device keeps caps last because its size varies (src/virtio/vdrm/vdrm.h:74-78),
+    the Intel code reads only the first 160 bytes, and DRM_IOCTL_VIRTGPU_GET_CAPS copies min(160, 592) bytes.
   Mesa reads the capset's u.intel PCI fields (src/intel/dev/virtio/intel_virtio_device.c:57-62).
 
 Verdict: the pair matches on the original protocol, so the server keeps virglrenderer 7b0f9d6a. What the original

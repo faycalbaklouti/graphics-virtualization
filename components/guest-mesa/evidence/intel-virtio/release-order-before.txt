@@ -12,5 +12,8 @@ revision 1 against the r9 rebuild 26.2.8-1.fc44.amdvirtio2: 26.2.8-1.fc44.amdvir
 NOT OK: the rebuild of revision 1 does not sort above 26.2.8-1.fc44.amdvirtio2
 for reference, not checked:
   a rebuild of revision 1 against a stock revision 2: 26.2.8-1.fc44.gpuvirtio3 < 26.2.8-2.fc44 (exit 12); a newer Fedora build replaces it
-  %autorelease -e gpuvirtio3 would give: 26.2.8-1.gpuvirtio3.fc44 > 26.2.8-1.fc44 (exit 11), below stock, so it is not used
+  %autorelease -e TAG puts the tag before .fc44, so the order then depends on whether TAG sorts before fc44:
+    -e amdvirtio2 would give: 26.2.8-1.amdvirtio2.fc44 < 26.2.8-1.fc44 (exit 12), below stock
+    -e gpuvirtio3 would give: 26.2.8-1.gpuvirtio3.fc44 > 26.2.8-1.fc44 (exit 11), above stock only because g sorts after f
+  so the recipe appends the tag after .fc44 instead of using -e
 RELEASE_ORDER_FAIL

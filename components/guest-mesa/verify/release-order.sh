@@ -47,7 +47,11 @@ fi
 echo "for reference, not checked:"
 vrc=0; out=$(rpmdev-vercmp 26.2.8-1.fc44.gpuvirtio3 26.2.8-2.fc44) || vrc=$?
 echo "  a rebuild of revision 1 against a stock revision 2: $out (exit $vrc); a newer Fedora build replaces it"
+echo "  %autorelease -e TAG puts the tag before .fc44, so the order then depends on whether TAG sorts before fc44:"
+vrc=0; out=$(rpmdev-vercmp 26.2.8-1.amdvirtio2.fc44 26.2.8-1.fc44) || vrc=$?
+echo "    -e amdvirtio2 would give: $out (exit $vrc), below stock"
 vrc=0; out=$(rpmdev-vercmp 26.2.8-1.gpuvirtio3.fc44 26.2.8-1.fc44) || vrc=$?
-echo "  %autorelease -e gpuvirtio3 would give: $out (exit $vrc), below stock, so it is not used"
+echo "    -e gpuvirtio3 would give: $out (exit $vrc), above stock only because g sorts after f"
+echo "  so the recipe appends the tag after .fc44 instead of using -e"
 if [ "$rc" -eq 0 ]; then echo "RELEASE_ORDER_PASS"; else echo "RELEASE_ORDER_FAIL"; fi
 exit "$rc"
