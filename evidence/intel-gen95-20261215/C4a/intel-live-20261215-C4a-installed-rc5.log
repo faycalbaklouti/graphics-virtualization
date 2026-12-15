@@ -1,0 +1,59 @@
+OBS boundary_mode=guard (real i915)
+OBS shmem rsp_mem_offset=16
+OBS engine_info probe ret=0 length=128
+OBS engine_info ret=0 length=128 num_engines=2 render0 copy0
+CHECK i915-engine-info-render-present PASS
+CHECK i915-engine-info-video-hidden PASS
+CHECK i915-engine-info-compute-hidden PASS
+CHECK i915-engine-info-length-matches PASS probe 128, answer 128, engines need 128
+drm: i915_ccmd_getparam:624: parameter 10, which the guest may not ask for
+drm: i915_ccmd_getparam:624: parameter 31, which the guest may not ask for
+drm: i915_ccmd_getparam:624: parameter 22, which the guest may not ask for
+drm: i915_ccmd_getparam:624: parameter 42, which the guest may not ask for
+OBS getparam has_bsd=22/4294967295 has_bsd2=22/4294967295 has_vebox=22/4294967295 huc_status=22/4294967295 has_context_isolation=0/0x3 has_execbuf2=0/1
+CHECK i915-getparam-execbuf2-present PASS
+CHECK i915-getparam-video-hidden PASS
+CHECK i915-getparam-huc-hidden PASS ret 22
+CHECK i915-getparam-isolation-video-hidden PASS 0x3
+CHECK i915-getparam-isolation-compute-hidden PASS 0x3
+drm: i915_ccmd_getparam:624: parameter 60, which the guest may not ask for
+OBS unknown_getparam ret=22 reached_kernel_boundary=0
+CHECK i915-getparam-unknown-refused PASS
+drm: i915_ccmd_queryparam:574: query 8, which the guest may not make
+OBS unknown_query ret=0 length=-22 reached_kernel_boundary=0
+CHECK i915-query-unknown-refused PASS
+drm: i915_ccmd_gem_context_create:930: I915_CONTEXT_PARAM_ENGINES names an engine that the guest may not use
+OBS video_engine_map answered=1 ret=22 ctx=0 reached_kernel_boundary=0
+CHECK i915-video-engine-map-refused PASS
+drm: i915_ccmd_gem_context_create:886: I915_CONTEXT_PARAM_SSEU names an engine that the guest may not use
+OBS video_sseu answered=1 ret=22 reached_kernel_boundary=0
+CHECK i915-video-sseu-refused PASS
+drm: i915_ccmd_gem_context_create:930: I915_CONTEXT_PARAM_ENGINES names an engine that the guest may not use
+OBS compute_engine_map answered=1 ret=22 ctx=0 reached_kernel_boundary=0
+CHECK i915-compute-engine-map-refused PASS
+drm: i915_ccmd_gem_context_create:886: I915_CONTEXT_PARAM_SSEU names an engine that the guest may not use
+OBS compute_sseu answered=1 ret=22 reached_kernel_boundary=0
+CHECK i915-compute-sseu-refused PASS
+OBS reused_context ret=0 destroyed=1 new=1
+drm: i915_ccmd_gem_execbuffer2:1080: ring 2 of context 1 is not an engine that the guest may use
+OBS reused_context_bsd rsp_ret=22 reached_kernel_boundary=0 media=0 class=-1
+CHECK i915-reused-context-bsd-refused PASS
+OBS graphics_engine_map answered=1 ret=0 ctx=2 kernel_classes=0xf
+CHECK i915-graphics-engine-map-accepted PASS
+OBS legacy_context ret=0 ctx=3
+OBS legacy_render rsp_ret=1 reached_kernel_boundary=1 media=0 class=0
+CHECK i915-legacy-render-accepted PASS
+OBS map_index_2 rsp_ret=1 reached_kernel_boundary=1 media=0 class=0
+CHECK i915-map-index-accepted PASS
+drm: i915_ccmd_gem_execbuffer2:1080: ring 2 of context 3 is not an engine that the guest may use
+OBS legacy_bsd rsp_ret=22 reached_kernel_boundary=0 media=0 class=-1
+CHECK i915-legacy-bsd-refused PASS
+drm: i915_ccmd_gem_execbuffer2:1080: ring 4 of context 3 is not an engine that the guest may use
+OBS legacy_vebox rsp_ret=22 reached_kernel_boundary=0 media=0 class=-1
+CHECK i915-legacy-vebox-refused PASS
+OBS getparam has_context_freq_hint=0/0
+OBS anv_context force_guc_low_latency=0 low_latency_param=0 answered=1 ret=0 ctx=4
+CHECK i915-anv-context-low-latency-off PASS
+OBS anv_context force_guc_low_latency=1 low_latency_param=0 answered=1 ret=0 ctx=4
+CHECK i915-anv-context-low-latency-on PASS
+SUMMARY PASS failed=0

@@ -1,0 +1,517 @@
+{
+ "case": "S03",
+ "verdict": "PASS",
+ "failed": [],
+ "not_applicable": [],
+ "checks": [
+  {
+   "id": "invocation",
+   "ok": true,
+   "detail": "flags equal the GOAL scenario; vendor intel",
+   "reads": {}
+  },
+  {
+   "id": "native-verdict",
+   "ok": true,
+   "detail": "verify_native.py exit 1, verdict FAIL, failed checks ['host_accepted_gpu_submissions'] (Intel: host_accepted_gpu_submissions reads amdgpu's log line, host-submissions i915's requests) ",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "native-iris",
+   "ok": true,
+   "detail": "GL renderer 'Mesa Intel(R) UHD Graphics P630 (CFL GT2)'; GL readback probe: vendor 'Intel', renderer 'Mesa Intel(R) UHD Graphics P630 (CFL GT2)'",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "shader-rgba",
+   "ok": true,
+   "detail": "native RGBA8 line is ff0000ff 00ff00ff",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "readback-pixels",
+   "ok": true,
+   "detail": "0 of 32768 RGBA pixels differ from pattern.h (marker 0x123456, alpha 0xff)",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "host-submissions",
+   "ok": true,
+   "detail": "7 i915 requests of the app's server (pid 12647) while the console ran, 0 of no named process; server unit ['qubes-virtgpu-host@15.service'] (Id qubes-virtgpu-host@15.service), gpu-a's is qubes-virtgpu-host@15.service",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/i915-trace-clock.txt": [
+     "file"
+    ],
+    "native/i915-trace-stats.txt": [
+     "file"
+    ],
+    "native/i915-trace.txt": [
+     "file"
+    ],
+    "native/server-pid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/server-unit": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/server-uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/server-xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "no-passthrough",
+   "ok": true,
+   "detail": "xl pci-list gpu-a exit 0, devices: []",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/pci-list": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "no-window-control-rejected",
+   "ok": true,
+   "detail": "no-window: refused before any device exists: gpu-nowindow (domain 16) has no opt-in True; launcher exit 1, 'qubes-virtgpu-launch: qubesd started no virtio GPU instance for domain 16'; backend tree read after it True, virtio devices of the domain []; server unit ['qubes-virtgpu-host@16.service'] (Id qubes-virtgpu-host@16.service), gpu-nowindow's is qubes-virtgpu-host@16.service, which never ran True; guest: verify_native.py exit 1, verdict FAIL, booted and finished True, hardware-path checks not failed [], a virtio GPU node in the guest False",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/backend": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/refusal": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/server-unit": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/server-uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/server-xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "software-control-rejected",
+   "ok": true,
+   "detail": "software: verify_native.py exit 1, verdict FAIL, booted and finished True, hardware-path checks not failed [], device or pixel checks not passed [], render-check's renderer 'llvmpipe (LLVM 22.1.8, 256 bits)', server unit ['qubes-virtgpu-host@15.service'] (Id qubes-virtgpu-host@15.service), gpu-a's is qubes-virtgpu-host@15.service, InvocationID '6fb1038805084c6f835bcbb65120521c', 0 i915 requests of its server while the console ran",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/console": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/i915-trace-clock.txt": [
+     "file"
+    ],
+    "software/i915-trace-stats.txt": [
+     "file"
+    ],
+    "software/i915-trace.txt": [
+     "file"
+    ],
+    "software/server-pid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/server-unit": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/server-uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/server-xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "no-added-privcmd-relaxation",
+   "ok": true,
+   "detail": "3 qubes equal the stock control (6.18.51-1.fc41): options {'xen_privcmd.unrestricted': ['']}, parameters {'dm_op_buf_max_size': '4096', 'dm_op_max_nr_bufs': '16'}",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "native/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "native/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "no-window/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "software/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/default-kernel": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/kernel": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  }
+ ],
+ "inputs": {
+  "expect.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "invocation.json": "058262ebe7f9e95ca2c6f1e52c471d38dbf599b3c292e6bd42fd079e057fdbeb",
+  "private/context.json": "8906b3d92b61e89d6301c69cfe1988e5d784b324e1befe1703ffe26675504ccb",
+  "private/native/cmdline.cmd.json": "a183cc91087a67a103ace972358e4f88f0ca67008b2eb8476105eac3efd241b3",
+  "private/native/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/cmdline.stdout": "b6b491f589678b1b3d881ada513f5d728653417cb0e6dcdbda065e31d1bc2c7f",
+  "private/native/console.cmd.json": "77193533e45ad2b379fe09e01c49cf46f1cf4fc6cff7d05e7ee81d8907bf6650",
+  "private/native/console.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/console.stdout": "b959a6a6b471512fe62eebe56f6d397055a8c3bda186011776d74251840db256",
+  "private/native/i915-trace-clock.txt": "57b8026f659ed9f142d087e46947e67bd9b3680c428f599fe408fbf1a5c512ba",
+  "private/native/i915-trace-stats.txt": "c995b2b0dbaf01e9e27c92e3fbc259e0600a3d789d56c19dca3c06d73a67d0fe",
+  "private/native/i915-trace.txt": "ce4ab1d664b160346571309d40701ee5bfa1fb975ab6e73666fd58da5bf7ee4d",
+  "private/native/pci-list.cmd.json": "1bce1b669e4fa54ebc1fdbe5ad4f3d17503713a6b046d10b8429c1ebf4148d08",
+  "private/native/pci-list.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/pci-list.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/privcmd-params.cmd.json": "a3a947305f3b32cafa4279f8b951d2dadb2142ccbf34513301497d32fa90e990",
+  "private/native/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/native/server-log.cmd.json": "021e1f19f313513d73df771229eaa113fad854810180aec46d0f39ecb4986b81",
+  "private/native/server-log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/server-log.stdout": "19c4e28b2f54ea8f217db4e622b0a5c758efa7b77ce2dc0394b6d159568c0b2e",
+  "private/native/server-pid.cmd.json": "5cd2a8be8c59995a6fef45273678c9788e2b496e99edf4fb833eac844b75dbf7",
+  "private/native/server-pid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/server-pid.stdout": "94e6597273327428c32a1ffaa77c1e6b5c7058fd05727fa6470576f8511ca6ba",
+  "private/native/server-unit.cmd.json": "08c4c513931199d787989b84bd1fb5efffc6ec5e95973e18fb81c76cfb987bd8",
+  "private/native/server-unit.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/server-unit.stdout": "c350149d2e224a4e7b4e8d2dbfda3b7470cd208fcd5a6253d7ce608e2ecd3062",
+  "private/native/server-uuid.cmd.json": "c35bb55ca5df9b0a3f15921ad16b8e94c6cc5192e937f4f816c70cb115a6fe11",
+  "private/native/server-uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/server-uuid.stdout": "dd2797f5a0a326df81753b6a26953d7a0ea9220111fefd6625dca26fcd046689",
+  "private/native/server-xid.cmd.json": "c9c9c55c7f7adb5cb1c99e27c9a7572870b43a01ecaed6157375eeb8feae950d",
+  "private/native/server-xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/server-xid.stdout": "238903180cc104ec2c5d8b3f20c5bc61b389ec0a967df8cc208cdc7cd454174f",
+  "private/native/start.cmd.json": "32249f8a9437b3d7001ffa17c83a53ff0164553475255265107483dba004e2e1",
+  "private/native/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/native/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/backend.cmd.json": "b6054717e35147ce4fc924b8e7173cefcfa7409957c9a93d14610bbc4597b801",
+  "private/no-window/backend.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/backend.stdout": "0e6ef5d121d9633f594ee9201ee518ac2de3e26acbc567f307d946ef12c32740",
+  "private/no-window/cmdline.cmd.json": "5492b3f82e045e12bffe499d543105e73132b48bd8e4ec17a59edd18b6b0e5ea",
+  "private/no-window/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/cmdline.stdout": "29a7f8336c7656dd4ab78d195b5bda5b7d564bd14bcb619a280e11a31b250c00",
+  "private/no-window/console.cmd.json": "5a20b3cb18c652e4aa47a08c968521160d4002f43599670efa69255f7b438451",
+  "private/no-window/console.stderr": "52f1a63c069793494aa01c23905728dd5f98ddd7a9b17a92457c8923b8759062",
+  "private/no-window/console.stdout": "08d2acd37dc2d4bf1afcfb179a68b8f93f41d46c44b3388d11d982d8bdd6da1f",
+  "private/no-window/feature.cmd.json": "9d3da3fa7a8a57d741804489dbbb4a8cd27ce39ca58b91a644e9eab65b12846f",
+  "private/no-window/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/feature.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/privcmd-params.cmd.json": "a08b5a41070c4a204839a7182b77ecd7a9f8e70214b1fd944ab65b86c797bb33",
+  "private/no-window/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/no-window/refusal.cmd.json": "52a0825fcc31a56d31ba17efd0a34f80c520be2fbf98f23b638df73389c5a1b0",
+  "private/no-window/refusal.stderr": "4535e2dc90e7cd2ea4f58d8d47cea41a083c14920fe3fcc14ce174246e409453",
+  "private/no-window/refusal.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/server-unit.cmd.json": "8cee763af621f77f5e00b27ea2baac92262eac2a5df6b2f0db91bcd5719ba649",
+  "private/no-window/server-unit.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/server-unit.stdout": "935fc2a1b161cb7fd8402e32081d73b7f8434c031fe4e86c1b1372529752af27",
+  "private/no-window/server-uuid.cmd.json": "8abbfdaa95378ed52120ada50c2c87b0776b09ed5b75d3fde06d4255fa387f89",
+  "private/no-window/server-uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/server-uuid.stdout": "f96fc9c7869ed8433f9ad18cd9a326e628b4e7defaf86bced42c0380a1cde088",
+  "private/no-window/server-xid.cmd.json": "cd7b614439d8373f8a2e16ff5c2647890877b3d352888bb6ea9e1ee940855a70",
+  "private/no-window/server-xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/server-xid.stdout": "e6c21e8d260fe71882debdb339d2402a2ca7648529bc2303f48649bce0380017",
+  "private/no-window/start.cmd.json": "9c364d4d463dcbb0c9a44832fcca74ed838dde7d5a337e7727695276964639d5",
+  "private/no-window/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/no-window/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/cmdline.cmd.json": "d430e72db1c0f722dabb8eb763b2416601404f771ab92d5f97104559401d443c",
+  "private/software/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/cmdline.stdout": "b6b491f589678b1b3d881ada513f5d728653417cb0e6dcdbda065e31d1bc2c7f",
+  "private/software/console.cmd.json": "d0332bb57154014f778ff70ee2e42d7dd59ea4c5f49cfa012b613ebf0683f98b",
+  "private/software/console.stderr": "d4185f7726c7457472da5c94871a8ef04274e75d6d3621dcfa9e29564dc8e07f",
+  "private/software/console.stdout": "a46e91398be551a9772e5d1bb58b58d5759a40d9cee6a140bdd5c686c932d94d",
+  "private/software/i915-trace-clock.txt": "57b8026f659ed9f142d087e46947e67bd9b3680c428f599fe408fbf1a5c512ba",
+  "private/software/i915-trace-stats.txt": "a4d5578ddcae2c907470946ab0e906af433f2fcc1c28f23fd2561161b9252b2f",
+  "private/software/i915-trace.txt": "47140aa6df9a1afbc6869c9b6e49beb1225fd739837b11087a1d2eb1ea0dc0b1",
+  "private/software/privcmd-params.cmd.json": "9bc270dcb2dcb200dadc18f474cceff282c94a978299fbb8f79697973d6cc977",
+  "private/software/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/software/server-pid.cmd.json": "0be412bf1cb7aadb73f610115d054dbaa9aebf5f1d60a8e25e2c799894d00cb1",
+  "private/software/server-pid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/server-pid.stdout": "94e6597273327428c32a1ffaa77c1e6b5c7058fd05727fa6470576f8511ca6ba",
+  "private/software/server-unit.cmd.json": "1fd2e8617d64daf3b1e93cef5d882bb34d654717d3f16dc25c7895bd61373f70",
+  "private/software/server-unit.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/server-unit.stdout": "c350149d2e224a4e7b4e8d2dbfda3b7470cd208fcd5a6253d7ce608e2ecd3062",
+  "private/software/server-uuid.cmd.json": "1d563be3bbf0fe7fdcee533fad3d800117dfac6d9f7146117f9543fe5ae379c7",
+  "private/software/server-uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/server-uuid.stdout": "dd2797f5a0a326df81753b6a26953d7a0ea9220111fefd6625dca26fcd046689",
+  "private/software/server-xid.cmd.json": "c3a5fcd0c6c13e8643a4baca6b430767e817502927f4230f7a87c178dcca105c",
+  "private/software/server-xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/server-xid.stdout": "238903180cc104ec2c5d8b3f20c5bc61b389ec0a967df8cc208cdc7cd454174f",
+  "private/software/start.cmd.json": "6ddf6ea1df3e0ed0d61d51d43d69e112f7c15d852adf18f7fa2b9bffaf3f7d07",
+  "private/software/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/software/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/cmdline.cmd.json": "2f9b8860df06304ee45b1ef1cbe20782efca38b0f563df071c13960da4795eb5",
+  "private/stock/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/cmdline.stdout": "6361f712885a291284c4d3fceb16b9d06ca3c30537947286d92362386737a7da",
+  "private/stock/default-kernel.cmd.json": "36bd24d23440200f7b1bcbc9ed496c84279d6728c6e2c0bbc941065771c257f2",
+  "private/stock/default-kernel.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/default-kernel.stdout": "a27a126b3e0b3d172898eea43cdcfb19dd0c2d1937be6763624136d6827fff75",
+  "private/stock/kernel.cmd.json": "3ef5f515e1849678ad9064a02a57278924da6975bd4cd8dc66fdd27b9dffb40c",
+  "private/stock/kernel.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/kernel.stdout": "a27a126b3e0b3d172898eea43cdcfb19dd0c2d1937be6763624136d6827fff75",
+  "private/stock/privcmd-params.cmd.json": "5ea403e2d08a90fa05b9dbca80ce575865e15693162ca4f592f5b3f6a34ddbc5",
+  "private/stock/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/stock/shutdown.cmd.json": "f22d1a84f0d5cb80ec21c6f0e57587e2dbf75eec16330db70a852a7a30cf4149",
+  "private/stock/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/start.cmd.json": "3c95fca6bb9ca65930d5308251d4d704f89abdb73039c9a55023de18b7a562cf",
+  "private/stock/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ },
+ "tool": {
+  "lend_qa": "6eeb9c31eb1cd46df1b9e2982a6cf22b32a44350c644c7e013eafe9d5f6e2c7a"
+ },
+ "published": [
+  "controls.json",
+  "verify-native.json"
+ ]
+}

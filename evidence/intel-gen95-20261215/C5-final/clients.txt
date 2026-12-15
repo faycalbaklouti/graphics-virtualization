@@ -1,0 +1,51 @@
+dom0 boot_id=811977ac-71f3-4ff5-af70-c8d468c9304d 2026-12-15T19:29:26Z
+== wl-gpu session environment (qrexec-fork-server)
+DISPLAY=:0
+DISPLAY=:0
+WAYLAND_DISPLAY=wayland-0
+WAYLAND_DISPLAY=wayland-0
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_SESSION_TYPE=wayland
+XDG_SESSION_TYPE=wayland
+== wl-gpu renderer strings
+EGL vendor string: Mesa Project
+EGL version string: 1.5
+OpenGL core profile renderer: Mesa Intel(R) UHD Graphics P630 (CFL GT2)
+OpenGL compatibility profile renderer: Mesa Intel(R) UHD Graphics P630 (CFL GT2)
+direct rendering: Yes
+OpenGL renderer string: Mesa Intel(R) UHD Graphics P630 (CFL GT2)
+	deviceName         = Intel(R) UHD Graphics P630 (CFL GT2)
+	driverName         = Intel open-source Mesa driver
+	deviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+	driverName         = llvmpipe
+== starting clients in wl-gpu
+started
+started chromium
+started
+== X11 clients that wl-gpu's Xwayland manages (Firefox must not be here)
+_NET_CLIENT_LIST(WINDOW): window id # 0x600002, 0xa0000c, 0x80000a
+WM_CLASS:  not found.
+WM_CLASS(STRING) = "xterm", "XTerm"
+WM_CLASS(STRING) = "xeyes", "XEyes"
+== client logs
+-- simple-egl
+-- gtk4-demo
+
+(gtk4-demo:980): Gdk-WARNING **: 19:29:28.036: Vulkan: Loader Message: setup_loader_term_phys_devs: Call to 'vkEnumeratePhysicalDevices' in ICD /usr/lib64/libvulkan_radeon.so failed with error code -3
+** Message: 19:29:28.103: For syntax highlighting, install the “highlight” program
+-- firefox
+restorecon: SELinux: Could not get canonical path for /home/user/.config/mozilla/firefox/*/gmp-widevinecdm/* restorecon: No such file or directory.
+-- xeyes
+-- xterm
+-- glxgears
+310 frames in 5.0 seconds = 61.951 FPS
+309 frames in 5.0 seconds = 61.725 FPS
+310 frames in 5.0 seconds = 61.954 FPS
+-- chromium
+libva error: /usr/lib64/dri/virtio_gpu_drv_video.so init failed
+[1237:1237:1215/192928.978199:ERROR:media/gpu/vaapi/vaapi_wrapper.cc:1792] vaInitialize failed: resource allocation failed
+[1034:1034:1215/192929.324444:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /org/freedesktop/portal/desktop: org.freedesktop.DBus.Error.Inval
+== agents
+wl-gpu: qubes-gui-agent=inactive qubes-gui-agent-wayland=active
+wl-control: qubes-gui-agent=active qubes-gui-agent-wayland=inactive

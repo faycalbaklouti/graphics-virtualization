@@ -1,0 +1,530 @@
+{
+ "case": "S06",
+ "verdict": "FAIL",
+ "failed": [
+  "borrower-no-virtio-gpu",
+  "devmem-config-recorded",
+  "borrower-window-probe-only",
+  "shrink-ops-recorded",
+  "bo-mapped-before-add",
+  "bo-pages-released",
+  "revoke-refault",
+  "counted-moves",
+  "data-correct",
+  "pin-tracer-control"
+ ],
+ "not_applicable": [],
+ "checks": [
+  {
+   "id": "invocation",
+   "ok": true,
+   "detail": "flags equal the GOAL scenario; vendor intel",
+   "reads": {}
+  },
+  {
+   "id": "trace-covers-operation",
+   "ok": true,
+   "detail": "1 observations",
+   "reads": {
+    ".": [
+     "listing"
+    ],
+    "borrowers": [
+     "listing"
+    ],
+    "borrowers-xen-trace.bin": [
+     "exists"
+    ],
+    "borrowers/lend-borrower-a": [
+     "listing"
+    ],
+    "borrowers/lend-borrower-a-xen-trace.bin": [
+     "exists"
+    ],
+    "borrowers/lend-borrower-a/linux-trace.txt": [
+     "exists"
+    ],
+    "borrowers/lend-borrower-a/xen-trace.bin": [
+     "exists"
+    ],
+    "borrowers/linux-trace.txt": [
+     "exists"
+    ],
+    "borrowers/xen-trace.bin": [
+     "exists"
+    ],
+    "preflight": [
+     "listing"
+    ],
+    "preflight/linux-trace.txt": [
+     "exists"
+    ],
+    "preflight/xen-trace.bin": [
+     "exists"
+    ],
+    "probe-only": [
+     "listing"
+    ],
+    "probe-only-xen-trace.bin": [
+     "exists"
+    ],
+    "probe-only/linux-trace.txt": [
+     "exists"
+    ],
+    "probe-only/xen-trace.bin": [
+     "exists"
+    ]
+   }
+  },
+  {
+   "id": "borrower-no-virtio-gpu",
+   "ok": false,
+   "detail": "unbound observation: borrowers/lend-borrower-a/cmdline: no record runs lend-guest in the domain of lend-borrower-a this record was taken in",
+   "reads": {
+    "borrowers.json": [
+     "file"
+    ],
+    "borrowers/lend-borrower-a/cmdline": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "borrowers/lend-borrower-a/devmem-config": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "borrowers/lend-borrower-a/lend-guest": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "borrowers/lend-borrower-a/virtio-drivers": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "debugfs-list": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "debugfs-name": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "lender-cgroup": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/cgroup-controllers": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/lend-probe": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/swaps": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/xen-trace-xentrace": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-holders": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/absent": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/daemon-reload": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/drop-in": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/shutdown-lend-borrower-a": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/undo-daemon-reload": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/undo-drop-in": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "tracefs-after": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "tracefs-before": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "tracefs-clock": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "window-xenstore": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "window-xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "devmem-config-recorded",
+   "ok": false,
+   "detail": "unbound observation: borrowers/lend-borrower-a/devmem-config: no record runs lend-guest in the domain of lend-borrower-a this record was taken in",
+   "reads": {
+    "borrowers.json": [
+     "file"
+    ],
+    "borrowers/lend-borrower-a/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "borrowers/lend-borrower-a/devmem-config": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "borrowers/lend-borrower-a/lend-guest": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "borrowers/lend-borrower-a/virtio-drivers": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "debugfs-list": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "debugfs-name": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "lender-cgroup": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/cgroup-controllers": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/lend-probe": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/swaps": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "preflight/xen-trace-xentrace": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-holders": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/absent": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/daemon-reload": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/drop-in": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/shutdown-lend-borrower-a": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/undo-daemon-reload": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "probe-only/undo-drop-in": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "tracefs-after": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "tracefs-before": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "tracefs-clock": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "window-xenstore": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "window-xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "borrower-window-probe-only",
+   "ok": false,
+   "detail": "missing observation: probe.cmd.json",
+   "reads": {
+    "probe": [
+     "clock"
+    ],
+    "probe-holders": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "debugfs-identity",
+   "ok": true,
+   "detail": "expected GPU '0000:00:02.0' (a full PCI address); debugfs name 'i915 dev=0000:00:02.0 unique=0000:00:02.0', exit 0",
+   "reads": {
+    "../expect.json#gpu_pci_slot": [
+     "key"
+    ],
+    "debugfs-name": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "shrink-ops-recorded",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "probe": [
+     "session"
+    ]
+   }
+  },
+  {
+   "id": "bo-mapped-before-add",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "../expect.json#slot": [
+     "key"
+    ],
+    "probe": [
+     "session"
+    ]
+   }
+  },
+  {
+   "id": "bo-pages-released",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "probe": [
+     "session"
+    ]
+   }
+  },
+  {
+   "id": "revoke-refault",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "probe": [
+     "session"
+    ]
+   }
+  },
+  {
+   "id": "counted-moves",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "probe": [
+     "session"
+    ]
+   }
+  },
+  {
+   "id": "data-correct",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "probe": [
+     "session"
+    ]
+   }
+  },
+  {
+   "id": "no-lend-path-pins",
+   "ok": true,
+   "detail": "4116 traced pin/GUP/attach calls in every step, 0 without a stack [], with a lend-path frame: []",
+   "reads": {
+    "lend-path-trace-stats.txt": [
+     "file"
+    ],
+    "lend-path-trace.txt": [
+     "file"
+    ]
+   }
+  },
+  {
+   "id": "pin-tracer-control",
+   "ok": false,
+   "detail": "missing observation: probe.session.tsv",
+   "reads": {
+    "probe": [
+     "session"
+    ]
+   }
+  }
+ ],
+ "inputs": {
+  "expect.json": "34dc5b5e2a50acaef8a8634f847354a3550570072e0e94b40040ebde8769d52f",
+  "invocation.json": "2ebbcdd619d5cda29f5aefa89dfaa7a2421f8b3fb8548653670ac16b09b1acaf",
+  "private/borrowers.json": "efda40aa00eb8430e5aa7c0b5057bcb33eee87f1f7ac500a7fda302e2aefd43c",
+  "private/borrowers/lend-borrower-a/cmdline.cmd.json": "8583bef939c2a93ec80940519ca02730dc454892248cfe9f71835d727f8fec34",
+  "private/borrowers/lend-borrower-a/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/borrowers/lend-borrower-a/cmdline.stdout": "7c3cbc95ce299bdad6726a716f3cdd43b896779901bec737b01beab6d26e7642",
+  "private/borrowers/lend-borrower-a/devmem-config.cmd.json": "c0f3deaf194e9348fc65ee850873577c1ef6094ceb1a41fc710974cc02fff793",
+  "private/borrowers/lend-borrower-a/devmem-config.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/borrowers/lend-borrower-a/devmem-config.stdout": "8ae16160093c4022a1c799392001b21b25cc876688a59755b7777706784e1c35",
+  "private/borrowers/lend-borrower-a/lend-guest.cmd.json": "423f3dd499d437c78c9360df183e00e84fea9b2d7e403c7faa8517e7c321a5a3",
+  "private/borrowers/lend-borrower-a/lend-guest.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/borrowers/lend-borrower-a/lend-guest.stdout": "3d6509bd715942e9a0b3346b2e3d53b1f25485869de787afeb60660c94b39a62",
+  "private/borrowers/lend-borrower-a/virtio-drivers.cmd.json": "55eb33c625928bb06bd1db91033b368baf09ac6191adda790fd2dcc4a15348a2",
+  "private/borrowers/lend-borrower-a/virtio-drivers.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/borrowers/lend-borrower-a/virtio-drivers.stdout": "912731e3494fc721f04be26cde0de15c1444d3252f419c2206671220cff57bb8",
+  "private/debugfs-list.cmd.json": "d5c856d89b5c7c19ff7fa4375f6e31416d51e19b4b48bbd936ad524ac7f0e875",
+  "private/debugfs-list.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/debugfs-list.stdout": "c0ec738308ca7cb60c4f6a61afc569f1b6d61b2f8ce8c317e0d5971608e6c12b",
+  "private/debugfs-name.cmd.json": "b7c4221ecb54cd8b614d3d74b4d4a92f473ac272007629f6a888ec00907856f9",
+  "private/debugfs-name.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/debugfs-name.stdout": "44240b7bca4d1e13a29d8910b14ceba23df993e084876e9fc7ef45cfa363bad3",
+  "private/lend-path-trace-stats.txt": "54e609c7556ae88cd129f8fb8b1c505e72004ad05425d18392d23d1a85fe6382",
+  "private/lend-path-trace.txt": "aadae71a3d468f94f448ae37cf6dba227b13b12c86510c360643afab52e8aea0",
+  "private/lender-cgroup.cmd.json": "52fc7cb66abf9fe1029ec841e20bc8b4aa33263763d04a2456358ea976cf41ad",
+  "private/lender-cgroup.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/lender-cgroup.stdout": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+  "private/preflight/cgroup-controllers.cmd.json": "850fe132ab92131afd98abd6da3807cffb605aa0069fbdbcb1c4311d46d17531",
+  "private/preflight/cgroup-controllers.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/preflight/cgroup-controllers.stdout": "a1d3f9a7963cbedee1c50c26c826b35dfb1af3608d9c611731f8a21e56ea9bde",
+  "private/preflight/lend-probe.cmd.json": "b26dc49097732262843281678f2a5707374f861c6cc8defd12262daa395f8e8b",
+  "private/preflight/lend-probe.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/preflight/lend-probe.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/preflight/swaps.cmd.json": "afa9eca86356d2a8f2fd84d370b423f6906d0a739684b6d1988c7a440aabfe36",
+  "private/preflight/swaps.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/preflight/swaps.stdout": "8c97c78a5aecaa337941dd5846945e886bc61b31348e905cebac168c2608e52c",
+  "private/preflight/xen-trace-xentrace.cmd.json": "d82b2976264ff89fe07724732a211bb47980ffed640cb156b6370822f133ccb8",
+  "private/preflight/xen-trace-xentrace.stderr": "60573c673cf73ee80a8ffad1643218f141d93c10ae8e67ce6acc6a1ee81808da",
+  "private/preflight/xen-trace-xentrace.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-holders.cmd.json": "9c22912a9e059f1169fcedb6c3a09781e0168d245d881510df82656e5a94e362",
+  "private/probe-holders.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-holders.stdout": "854e8e00a9a333878d2b3d92a4bb36eabdfcc4e5c57f9fd634c0df61e35fd9a0",
+  "private/probe-only/absent.cmd.json": "3a39ea6879cdf38a59a3da6954ea771b9ea53a822eaa711d08e3f84e5962cadc",
+  "private/probe-only/absent.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/absent.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/daemon-reload.cmd.json": "6147e5afb69cbabe59f41ad83cfe232d04fd373e23492237357239a63dafb275",
+  "private/probe-only/daemon-reload.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/daemon-reload.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/drop-in.cmd.json": "284f76ead0483f9d67094d88b0ddda173945c18c534d63312e9822a561f4548b",
+  "private/probe-only/drop-in.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/drop-in.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/shutdown-lend-borrower-a.cmd.json": "05fb08aaf1bbcc881b4a997c088b9e5ef2c1a015aaef0e1fd1ade61e0832a468",
+  "private/probe-only/shutdown-lend-borrower-a.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/shutdown-lend-borrower-a.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/undo-daemon-reload.cmd.json": "3819ab76b892375a40493b3fb97285b9cb40d4784fe51af4308e53d83c1e3d8f",
+  "private/probe-only/undo-daemon-reload.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/undo-daemon-reload.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/undo-drop-in.cmd.json": "75003d28407b3d91f58ae2037872b34a345c09cfc86365b9f30314e68bf12498",
+  "private/probe-only/undo-drop-in.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/probe-only/undo-drop-in.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/tracefs-after.cmd.json": "2a38ba70380ec400131d2fb014835fbe6f817cca3cb4107835588a59c309f815",
+  "private/tracefs-after.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/tracefs-after.stdout": "46507b1615c871537facd8e8816edd86a91ef3014d1e303a8bfac8546e3f1c93",
+  "private/tracefs-before.cmd.json": "47793baa8557e6159458c9d4d4ef1416fb4dfed3d0d646306e0e12e8346b0ca9",
+  "private/tracefs-before.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/tracefs-before.stdout": "46507b1615c871537facd8e8816edd86a91ef3014d1e303a8bfac8546e3f1c93",
+  "private/tracefs-clock.cmd.json": "323e790590519e5d1bf03589a80ac7bd4ee878a4e65509b3a2fbe1a601d63b20",
+  "private/tracefs-clock.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/tracefs-clock.stdout": "1a05282cbe42e58f137f565a980f11806b06ba99b5fde569cb105d7a967afb5e",
+  "private/window-xenstore.cmd.json": "e530ef364f6e2eb7f5a7b817a847e4284bc0de2f7305f3a4b8ceb29b2144877e",
+  "private/window-xenstore.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/window-xenstore.stdout": "dc9087addfd4426e398a908d39baa667e5212875d2bd1503527255ceaafcb039",
+  "private/window-xid.cmd.json": "43798cbd391cb76b80ea06175a4a2ab9fcf5c8de67506665af795a6a52f3fc21",
+  "private/window-xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/window-xid.stdout": "6e2ae11dad0616f66bbb2b6e6556f580bb987fd911d7132aa6bee2bfc7cc7b52"
+ },
+ "tool": {
+  "lend_qa": "6eeb9c31eb1cd46df1b9e2982a6cf22b32a44350c644c7e013eafe9d5f6e2c7a"
+ },
+ "published": [
+  "bo-move.json"
+ ]
+}
