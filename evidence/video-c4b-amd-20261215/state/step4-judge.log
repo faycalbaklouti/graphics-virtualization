@@ -1,0 +1,53 @@
+hostname=dom0 boot_id=a07fa530-d691-4cb2-bd35-5a197647b555
+=== STEP 4 START 2026-12-15T17:06:43Z REC=/root/video-rc4/rec-20261215T170537Z ===
+record /root/video-rc4/rec-20261215T170537Z: boot_id a07fa530-d691-4cb2-bd35-5a197647b555, xen 4.19.6, date 2026-12-15T17:05:37Z
+PASS control qube: no /dev/video node
+PASS control qube: no virtio_media module loaded
+PASS control qube: no qubes-video-host unit
+PASS control qube: no video record and no socket directory
+PASS control qube: no virtio-media backend in XenStore
+PASS opted-in qube: its video service is active (7959)
+PASS opted-in qube: the service runs as a dynamic user, not root (65514 65514 65514 65514)
+PASS opted-in qube: no new privileges, seccomp filtering
+PASS opted-in qube: the unit's stage 1 and the service's stage 2 are installed (33 filters)
+PASS opted-in qube: no effective capability
+PASS opted-in qube: the service mapped qubes-video-va-radeonsi's driver
+PASS opted-in qube: /dev/video0 is the virtio-media driver's
+PASS opted-in qube: one virtio-media backend in XenStore
+PASS opted-in qube: qubesd's video record names the qube
+PASS opted-in qube: the frontend is active
+PASS the client and streams in the qube equal the kit's (68/68 files)
+PASS decode: the kit has references (7 streams)
+PASS decode av1-1-b8-00-quantizer-00.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS decode av1-1-b8-01-size-16x16.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS decode av1-1-b8-01-size-66x66.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS decode av1-64x64.ivf: 3 pictures equal the software decode (3 expected, frames whole)
+PASS decode vp9-64x64.ivf: 3 pictures equal the software decode (3 expected, frames whole)
+PASS decode vp90-2-00-quantizer-00.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS decode vp90-2-02-size-66x66.ivf: 10 pictures equal the software decode (10 expected, frames whole)
+PASS decode control: a flipped bit in one picture does not match
+PASS decode control: av1-1-b8-00-quantizer-00.ivf's pictures do not match av1-1-b8-01-size-16x16.ivf's references
+PASS decode: one closed session per stream, none rejected a unit (7 sessions)
+PASS malformed: one closed session per stream (53 sessions, 53 streams)
+PASS malformed: each stream refused at its unit under its rule, planning only the pictures before it (53 streams)
+PASS fuzzed: one closed session per sampled unit (1000 sessions, 1000 units)
+PASS fuzzed: each unit accepted or refused as the unit tier says; a refused one planned no picture (1000 units (received=2; REJECT rej=1 planned=1 shown=0; ACCEPT rej=0 planned=2/shown=0 or planned=1/shown=1))
+PASS follow-up decode: the kit has references (7 streams)
+PASS follow-up decode av1-1-b8-00-quantizer-00.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS follow-up decode av1-1-b8-01-size-16x16.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS follow-up decode av1-1-b8-01-size-66x66.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS follow-up decode av1-64x64.ivf: 3 pictures equal the software decode (3 expected, frames whole)
+PASS follow-up decode vp9-64x64.ivf: 3 pictures equal the software decode (3 expected, frames whole)
+PASS follow-up decode vp90-2-00-quantizer-00.ivf: 2 pictures equal the software decode (2 expected, frames whole)
+PASS follow-up decode vp90-2-02-size-66x66.ivf: 10 pictures equal the software decode (10 expected, frames whole)
+PASS follow-up decode control: a flipped bit in one picture does not match
+PASS follow-up decode control: av1-1-b8-00-quantizer-00.ivf's pictures do not match av1-1-b8-01-size-16x16.ivf's references
+PASS follow-up decode: one closed session per stream, none rejected a unit (7 sessions)
+PASS the service stayed up: same process, no restart (pid 7959)
+PASS no SIGSYS and no core dump of the service (2103 service lines, started + gates)
+PASS no seccomp kill in the kernel log (0 kills in 1536 kernel lines)
+PASS no amdgpu error, timeout or reset in the kernel log (0 bad of 68 amdgpu lines)
+PASS teardown: the unit, the record and the socket directory are gone
+PASS provenance: meta.txt has dom0 boot_id, Xen version and date (boot_id a07fa530, xen 4.19.6, date 2026-12-15T17:05:37Z)
+C4B VERDICT PASS: 48 passed, 0 failed
+=== STEP 4 END 2026-12-15T17:06:43Z rc=0 ===
