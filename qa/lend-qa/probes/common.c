@@ -40,6 +40,11 @@ bool lq_parse_u64(const char *s, uint64_t max, uint64_t *out)
 	return true;
 }
 
+bool lq_parse_dec(const char *s, uint64_t max, uint64_t *out)
+{
+	return (s[0] != '0' || !s[1]) && lq_parse_u64(s, max, out);
+}
+
 bool lq_parse_name(const char *s)
 {
 	size_t n = strlen(s);

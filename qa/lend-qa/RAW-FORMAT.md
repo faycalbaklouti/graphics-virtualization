@@ -15,7 +15,7 @@ Each provisional item lives in exactly one table in lend-qa (`lendqa/xentrace.py
 
 | Path | Written by | Content |
 |---|---|---|
-| `invocation.json` | collect | `{"case": "S07", "argv": [...], "flags": {...}, "run_id": "...", "lend_qa": "<git describe or unknown>"}`. `flags` maps each GOAL flag, without leading dashes and with `-` turned into `_`, to its value; a switch is `true`, an absent switch `false`. |
+| `invocation.json` | collect | `{"case": "S07", "argv": [...], "flags": {...}, "run_id": "...", "lend_qa": "<git describe or unknown>"}`. `flags` maps each GOAL flag, without leading dashes and with `-` turned into `_`, to its value; a switch is `true`, an absent switch `false`. allgpu: plus `"vendor": "<amd or intel>"` when the context file has a top-level `vendor` (collect stops for any other value, for S06 on an Intel host, which has no Intel predicates (`verdict.INTEL_CASES`), and for a stage of a case collected before with another vendor, a context without the key counting as AMD's); without the key the run is AMD's, as every record before it. verify reads it before any check, as it reads the flags: it picks the vendor's checks in section 4, and the `invocation` check fails a vendor that is neither, and an Intel record of S06. |
 | `expect.json` | collect (copied from the context file named by `LEND_QA_CONTEXT`) | expected values supplied by other lanes' handoffs; keys per case below. |
 | `private/context.json` | collect (round 4) | the case's whole section of that context file, as collect read it: verify finds the qubes (S02) and server unit template (S03, S04) of the run there, and S08's peer, `peer_cmd`, borrower and `ram_gfn`. |
 | `private/` | collect | raw observations, unredacted, directory mode 0700. Never published. |
@@ -46,8 +46,10 @@ An interactive process (a probe driven over stdin, the desktop test client) has 
 record plus `<obs>.session.tsv`: one line per event, `<mono_ns>\t<stream>\t<text>`. `stream` is
 `out` (a line read from its stdout), `err` (from stderr) or `in` (a line written to its stdin);
 `text` is the line without its newline. `mono_ns` is the collecting host's CLOCK_MONOTONIC
-when the line was read or written. Lines are in the order collect saw them. The record's
-`.stdout` and `.stderr` hold the full streams as well.
+when the line was read or written, in canonical decimal (round 6: no leading zero, ASCII digits only). Lines are in the order collect saw them. The record's
+`.stdout` and `.stderr` hold the full streams as well. Round 7 (review 6 F3): each line ends with `\n`, the last one
+too, and holds no other line break (`\r`, VT, FF, FS, GS, RS, NEL, U+2028, U+2029: what `str.splitlines()` also splits
+at); a file that does not is unparseable.
 
 ### 1.3 Verdict
 
@@ -117,19 +119,25 @@ generation g" when all 512 words match.
 
 `lend-probe [--privcmd PATH]` reads one command per line from stdin and prints its result lines,
 flushing stdout after each command. A malformed command prints `USAGE reason="..."` and exits 2.
-End of input or `stop` exits 0. `--help` prints usage and exits 0.
+End of input or `stop` exits 0. `--help` prints usage and exits 0. A `<slot>` is a number in canonical decimal (`1`,
+never `0x1` or `01`, review 4 F1), so that each slot has one spelling; other numbers may be `0x` hex. A command may begin
+with `id=<n>`, `<n>` in canonical decimal from 1 (review 5 F1): then each of its result lines has ` id=<n>` right after
+its KEY (`RESTRICT id=1 dom=7 result=ok`, `USAGE id=4 reason="unknown command"`), so that each result names the command
+it answers; a malformed id is a malformed command. Each successful `mmap` gives the mapping the next generation tag of
+the probe, from 1 (at most 65535), so that a buffer unmapped and mapped again, even at the same address, has another
+one; the lines below that show a mapping end their fields with ` addr=0x<address> len=<bytes> tag=<tag>`.
 
 | Command | Output lines |
 |---|---|
 | `restrict <domid>` | `RESTRICT dom=<domid> result=ok` or `result=error errno=<E>` |
 | `open <domid> <first_gfn> <nr>` | `OPEN dom=<d> first_gfn=0x.. nr=<n> result=ok fd=<fd>` or `result=error errno=<E>` |
 | `memfd <name> <pages>` | `MEMFD name=<name> pages=<n> result=ok` or `result=error errno=<E>` |
-| `mmap <name> ro\|rw` | `MMAP name=<name> prot=ro\|rw result=ok` or error |
-| `pattern <name> <gen>` | `PATTERN name=<name> gen=<g> pages=<n> result=ok` (writes the pattern through the file, using the window page index of the slot that maps it, or the memfd page index if unmapped) |
-| `readback <name> <gen>` | `READBACK name=<name> gen=<g> pages=<n> bad=<count> first_bad=<page or -1>`; `pages` is the buffer's page count, and a page the file lost (truncation) reads as zeroes, so it counts as bad |
-| `slot-add <slot> <name> <gfn> <pages> ro\|rw` | `SLOT op=add slot=<s> gfn=0x.. nr=<n> prot=ro\|rw result=ok` or `result=error errno=<E>` |
-| `slot-add-raw <slot> <name> <byte_offset> <gfn> <pages> <flags>` | same `SLOT op=add` line; passes `userspace_addr = map base + byte_offset` and raw flags unchanged (misalignment and bad-flag tests) |
-| `slot-add-child <slot> <name> <gfn> <pages> rw` | forks; the child issues the ADD on the inherited lending fd: `SLOT op=add slot=<s> mm=child result=...` |
+| `mmap <name> ro\|rw` | `MMAP name=<name> prot=ro\|rw addr=0x.. len=<bytes> tag=<t> result=ok` or error (without the mapping) |
+| `pattern <name> [<gen>]` | `PATTERN name=<name> gen=<g> pages=<n> result=ok`, with the mapping's `addr`, `len` and `tag` before `result` when `<name>` is mapped (writes the pattern through the file, using the window page index of the slot that maps it, or the memfd page index if unmapped). Without `<gen>` (review 5 F1), the generation is the tag of `<name>`'s mapping, which it must have |
+| `readback <name> [<gen>]` | `READBACK name=<name> gen=<g> pages=<n> bad=<count> first_bad=<page or -1>`, then the mapping's `addr`, `len` and `tag` when `<name>` is mapped; `pages` is the buffer's page count, and a page the file lost (truncation) reads as zeroes, so it counts as bad. Without `<gen>` (review 5 F1), it checks the tag of `<name>`'s mapping, so a buffer mapped again reads as another generation |
+| `slot-add <slot> <name> <gfn> <pages> ro\|rw` | `SLOT op=add slot=<s> gfn=0x.. nr=<n> prot=ro\|rw addr=0x.. tag=<t> result=ok` or `result=error errno=<E>`: `addr` is the ADD's `userspace_addr`, the start of the lent range, and `tag` the tag of `<name>`'s mapping (review 5 F1) |
+| `slot-add-raw <slot> <name> <byte_offset> <gfn> <pages> <flags>` | same `SLOT op=add` line, with `flags=0x..` before `addr`; passes `userspace_addr = map base + byte_offset` and raw flags unchanged (misalignment and bad-flag tests) |
+| `slot-add-child <slot> <name> <gfn> <pages> rw` | forks; the child issues the ADD on the inherited lending fd: `SLOT op=add slot=<s> gfn=0x.. nr=<n> prot=rw mm=child addr=0x.. tag=<t> result=...` |
 | `slot-del <slot>` | `SLOT op=del slot=<s> result=ok` or error |
 | `residency <name>` | `RESIDENCY name=<name> pages=<n> resident=<count> map=0x<bitmap, bit i = page i>` |
 | `pageout <name>` | `PAGEOUT name=<name> result=ok` or error (`madvise(MADV_PAGEOUT)`) |
@@ -145,6 +153,9 @@ End of input or `stop` exits 0. `--help` prints usage and exits 0.
 | `bo <name> <bytes> vram\|gtt` | `BO name=<name> bytes=<n> domain=vram\|gtt handle=<h> result=ok` or error (amdgpu GEM create plus CPU mmap; the mapping is then usable by `slot-add`, `pattern`, `readback`) |
 | `gup-control <name>` | `GUP_CONTROL name=<name> pid=<probe pid> result=ok` (vmsplices one page of the mapping into a pipe: a deliberate GUP that proves the S06 tracer sees such calls; it needs page-backed memory such as a memfd, a BO's `VM_PFNMAP` mapping gives `EFAULT`) |
 | `gpu-use <bo name>` | `GPU_USE name=<name> handle=<h> result=ok` or `result=error errno=<E>`: one amdgpu submission (a PM4 NOP command buffer on the GFX ring) whose BO list names the BO, waited for; amdgpu validates the BO into its preferred domain |
+| `bo-i915 <name> <bytes>` | allgpu: `BO name=<name> bytes=<n> domain=system handle=<h> fd=<render fd> result=ok` or error (i915 `DRM_IOCTL_I915_GEM_CREATE`, a shmem object in system memory, plus `DRM_IOCTL_I915_GEM_MMAP_OFFSET` with `I915_MMAP_OFFSET_WB`; the mapping is then usable by `mmap`, `slot-add`, `pattern`, `readback`; `fd` is the render node fd that holds it) |
+| `hold-i915 <pages>` | allgpu (review 3 F1): `HOLD pages=<n> held=<k> result=ok` or `result=error errno=<E>` (then `held` counts the objects made before the error): `<pages>` i915 objects of one page each on the render fd, each mapped write-back, written once and unmapped, all kept until the probe exits. i915 makes its objects on its `huge=within_size` mount (Linux v7.3.7 `gem/i915_gem_shmem.c:672-676`), where only an object of one page gets an order-0 page with the mapping's `GFP_HIGHUSER \| __GFP_RECLAIMABLE` |
+| `gpu-batch` | allgpu: `GPU_BATCH handle=<h> result=ok` or `result=error errno=<E>`: on a render node fd of its own, a one-page i915 BO holding `MI_BATCH_BUFFER_END` and `MI_NOOP`, mapped write-back and written, then one `DRM_IOCTL_I915_GEM_EXECBUFFER2` on the render engine naming that BO alone (8 bytes, no relocations), waited for with `DRM_IOCTL_I915_GEM_WAIT` (5 s), closed; it writes nothing, and the lent BO's fd gets no context or page table of it |
 | `access <path>` | `ACCESS path=<path> mode=open\|connect result=ok` or `result=error errno=<E>` (a socket is connected to, anything else opened read-write) |
 | `munmap <name>` | `MUNMAP name=<name> result=ok` or error (unmaps the lent mapping; the slot stays) |
 | `close-lending` | `CLOSE_LENDING result=ok` or error (closes the lending fd from `open`) |
@@ -376,6 +387,41 @@ kill when its pid traced its window's `privcmd_lend_window ... open` (`lend_crea
 mm, and at the lending fd's last close (`lend_destroy`), both in the lender's task. Any other
 revoke outside a callback is an error. A Linux `window` belongs to the borrower its `privcmd_lend_window ... open` line names.
 
+### 3.5 i915 requests (allgpu, Intel runs)
+
+On an Intel host the GPU cases count the kernel's record of each submission instead of a line of the server's log:
+virglrenderer's i915 context logs nothing when i915 accepts a submission, and each guest context's render-node file,
+whose fdinfo counts its busy time, closes with the context (the r9 server opens `--gpu-device` but lets
+virglrenderer open a render node per context: `drm_renderer.c:176-178` and `drm_context.c:347` at 7b0f9d6a). The
+record is Linux's `i915_request_queue` event (v7.3.7 `drivers/gpu/drm/i915/i915_trace.h:266-291`, outside
+`CONFIG_DRM_I915_LOW_LEVEL_TRACEPOINTS`), which only execbuffer2's `eb_submit()` traces, in the submitting task, for each
+batch that passed validation and whose request took its fences (`gem/i915_gem_execbuffer.c:3450-3478`, `:2418-2437`).
+Neither a submission i915 refuses nor a request made outside execbuffer2 shows; `i915_request_add` traces both kinds
+(`i915_request.c:1854` for CONTEXT_SETPARAM's SSEU change and i915 perf, and `:3482` for an execbuffer2 whose fences
+failed at `:3313-3316`). A batch whose `eb_move_to_gpu()` or `eb_request_submit()` fails after the event
+(`:2423-2433`), or whose context closes meanwhile (`eb_request_add()`, `:3083-3090`), is still traced, and execbuffer2
+returns that error to the server.
+
+Collect (`collectors/gpu.I915Trace`) traces the event in its own tracefs instance `lend-qa-i915`, on `trace_clock`
+`mono` (CLOCK_MONOTONIC, the records' clock), with `options/record-tgid` on, and writes `lend-qa-i915 begin` to the
+instance's `trace_marker` before the run's steps and `lend-qa-i915 end` after them. It saves
+`<prefix>i915-trace.txt` (the instance's `trace`), `<prefix>i915-trace-clock.txt` (its `trace_clock`) and
+`<prefix>i915-trace-stats.txt` (its ring-buffer statistics, as in 3.2), then removes the instance. Each line names the
+submitting thread's process (`(<tgid>)`, or `(-------)` where tracefs could name none: `kernel/trace/trace_output.c:663-673`):
+
+```
+ qubes-virtgpu-h-5133    (   5121) [002] .....  2401.100000: i915_request_queue: dev=0, engine=0:0, ctx=13, seqno=3, flags=0x0
+         python3-3301    (   3301) [000] .....  2399.999000: tracing_mark_write: lend-qa-i915 begin
+```
+
+With it, gpu.server() records `<prefix>server-pid` (`systemctl show -p MainPID <the unit <prefix>server-unit names>`).
+A case counts a run's requests (`desktop.i915_requests`) only from a snapshot that kept every event (`ftrace.complete`),
+traced on `mono`, with one begin and one end mark around the run's window, and only those of the main process that
+`<prefix>server-pid` printed (`desktop.server_pid`: exit 0, `MainPID=<n>`, taken in the case's window for it).
+tracefs prints each time rounded to the microsecond (`ns2usecs()`, `kernel/trace/trace.c:370-375`), so the window's ends
+are rounded the same way before marks and requests are compared with them (`ftrace.as_printed`): an event less than
+500 ns outside an end may count as inside it.
+
 ### 3.4 Trace coverage (R6-R53, qa round 6)
 
 A phase is a Xen trace and the tracefs snapshot of the same phase: `<dir>/xen-trace.bin` with `<dir>/linux-trace.txt`,
@@ -401,6 +447,12 @@ no check of S07, S08 or S10 asks for an I run, and S12's attachlab items are ext
 
 Flags are exactly GOAL.md's. Observations are paths under `private/`. "Probe session" means a
 lend-probe session record; "guest X" a command record of `qvm-run -p -u root <vm> lend-guest X`.
+
+allgpu: a run whose `invocation.json` names vendor `intel` (an Intel host, its iGPU driven by i915) is judged with
+Intel's evidence where S01, S03, S04, S06 and S11 judge AMD's, in the rows marked Intel; every other check, and every
+check of S02, S05 and S07 to S12, is the same for both vendors. S06 on Intel lends an i915 BO and moves it by two
+shrinks and reclaims (PLAN A3; its section below). S09's read-only mapping is a memfd's
+(`memfd r 16`, `mmap r ro`), so S09 runs unchanged.
 
 ### S01 `--stock-then-candidate --bootnext-roundtrip` (Q)
 
@@ -485,8 +537,9 @@ check that needs it.
 | `xen-candidate` | candidate and return: `xl info` `xen_major.xen_minor` `4.19`, `xen_extra` starts with `.6`, `build_id` equals `expect.xen_build_id`; one of the installed `xen-hypervisor` instances is `expect.xen_hypervisor_nevra` |
 | `kernel-candidate` | candidate and return: `uname -r` equals `expect.kernel_release` and the version-release.arch of `expect.kernel_latest_nevra`, one of the installed `kernel-latest` instances; `lsinitrd` lists `lib/modules/<release>/` |
 | `privcmd-build-id` | candidate and return: the loaded module's build id (its `/sys/module` note) equals that of the module file `modinfo` named under `/lib/modules/<release>/` (or `/usr/lib/modules/<release>/`) for the running kernel, read by its suffix, and `expect.privcmd_build_id`; a cut-short note or module fails as unparseable |
-| `packages-signed` | candidate and return (round 6, R6-A3: each stage from its own records): `expect.packages` keeps `xen-hypervisor` and `kernel-latest`; each of those and every package it adds has an instance that a transaction installed (an `Install`, `Upgrade`, `Downgrade` or `Reinstall` row naming `<name>-<epoch>:<version>-<release>.<arch>`) which `dnf-history-list` names and which began (`Begin time`, whole seconds) after the stock stage's `boot-id` record and before the candidate stage's; each such instance is signed with key id `expect.signing_key_id` in `rpm-rsaheader` (S01c); the expected xen-hypervisor and kernel-latest are among them |
+| `packages-signed` | candidate and return (round 6, R6-A3: each stage from its own records): `expect.packages` keeps `xen-hypervisor` and `kernel-latest`; each of those and every package it adds has an instance that a transaction installed (an `Install`, `Upgrade`, `Downgrade` or `Reinstall` row naming `<name>-<epoch>:<version>-<release>.<arch>`) which `dnf-history-list` names and which began (`Begin time`, whole seconds) after the stock stage's `boot-id` record and before the candidate stage's; each such instance is signed with key id `expect.signing_key_id` in `rpm-rsaheader` (S01c); the expected xen-hypervisor and kernel-latest are among them. r10 (ORCH H7): a release upgraded in place and then rebooted is judged the same way, from the stages collected after that reboot (collect keeps the earlier ones as `<stage>.replaced-<n>`, which verify does not read): the new candidate stage's `boot-id` record comes after the upgrade's transaction began, so that transaction is in the window and every package it installed must be signed; an upgrade in the candidate's own boot, after its `boot-id` record, is not |
 | `amd-gpu-amdgpu` | candidate and return: `lspci -nnk` shows `[1002:13c0]` with `Kernel driver in use: amdgpu` |
+| `intel-gpu-i915` (Intel, in place of `amd-gpu-amdgpu`) | `expect.gpu_pci_id` is an Intel vendor:device ID (`8086:<4 hex>`; no criterion names the iGPU, so the context does), and in candidate and return `lspci -nnk` shows that device with `Kernel driver in use: i915` |
 | `debian-recovery` | recovery: `os-release` has `ID=debian` and `VERSION_ID="13"`; `hypervisor` shows no Xen (`/sys/hypervisor/type` absent or not `xen`, `/proc/xen` absent); no BootNext; BootCurrent is the first entry of BootOrder and a network entry (its device path ends in a MAC node and an IPv4, IPv6 or URI node: on this host every boot starts with PXE, and the provider's loader starts Debian); it differs from the candidate stage's |
 | `recovery-disks` | recovery: `/` and `/boot/efi` are md arrays; the three `expect.target_*_partuuid` differ and lie on one disk, the target, which holds all three; nothing on the target disk (the disk, any partition, any device below them) is an md member or array, so no md array of Debian's, / and /boot/efi included, has a member there; Debian uses no device-mapper device there (S01c: its initramfs may activate the target's volume group): each is listed by `dmsetup` with open count 0, no `findmnt` source is its path or `/dev/mapper/<name>`, and `/proc/swaps` lists neither, nor any `/dev/dm-<n>` (which lsblk's record cannot tell apart). The result names each such unused device. Round 6 (R6-A2): neither the disk nor any of its partitions is a `findmnt` source (a source's `[subvolume]` suffix dropped) or a `/proc/swaps` area |
 | `return-boot-current` | return: `efibootmgr` `BootCurrent` is set and equals the candidate stage's (the round trip came back through the candidate's own boot entry) |
@@ -500,6 +553,15 @@ Subjects, each in `private/<role>/`: `app` (explicit opt-in, own UUID), `control
 `clone` (clone of the app: a copied value), `disp-own` (fresh halted DispVM opted in by its own
 UUID before its first start), `revoked` (the app after `--unset` and restart), `unsupported`
 (the control qube with `virt_mode=hvm` and an own-UUID value).
+
+r10 (COMPAT H2): right before `setup/opt-in-app`, `preflight/gpu-blocked-<app>` (`qvm-features <app>
+gpu-blocked`). A GPU server unit's stop hook blocks its qube from the GPU after an abnormal end (a crash, a kill, a
+hang) until dom0 clears the feature, and the qube then starts without a GPU. Collect stops, before it changes
+anything, unless the query exits 1 with nothing printed (no such feature) or 0 with an empty value: `lend-qa S02:
+<qube> is blocked from the GPU (<value>); clear it with qvm-features <qube> gpu-blocked ''`. Any other answer stops it
+too, with what qvm-features printed (review 3 F3): no answer, another exit status, or anything on stderr, where
+qvm-features reports qubesd's errors (`qvm-features: error: ...`, exit 1). No check reads it; S03, S04 and S11 do the
+same.
 
 | Observation (per subject) | Content |
 |---|---|
@@ -608,6 +670,13 @@ presence alone is no failure. Published: `selection.json`, `xml-xenstore.txt`.
 
 ### S03 `--app gpu-a --pixels 256x128 --no-window-control` (Q)
 
+r10: `preflight/gpu-blocked-<app>` before the first `start`, as S02 (COMPAT H2). After the checks (COMPAT H6), when
+the native session's `server-log` has lines from its console's start on that contain `ioctl error:` and `r: -22`
+(virglrenderer's line for a query that the native context answered EINVAL, as an allow-list answers one it refuses),
+verify prints `INFO S03 native/server-log: <n> queries answered EINVAL ... while the console ran, information only`;
+no check reads them, so a refused query shows even when Mesa copes with it. A server log it cannot read gets `INFO S03
+native/server-log: the queries answered EINVAL were not counted (<why>), information only` instead (review 3).
+
 Sessions `native` (the `--app` qube), `no-window` (the context's `no_window_vm`, a lab fixture without
 host-visible memory) and `software` (the `--app` qube again, with the context's `software_console_cmd`:
 Mesa's software rasterizer on the same device and renderer instance), in this order, each in
@@ -659,6 +728,7 @@ them, and `verify_native.py` gets them alone; an earlier line is of an earlier r
 |---|---|
 | `native-verdict` | `verify_native.py console server-log AMD` exits 0 with `"verdict": "PASS"` |
 | `native-radeonsi` | the native `GL renderer:` line names `radeonsi` and no software rasterizer |
+| `native-iris` (Intel, in place of `native-radeonsi`) | render-check's native `GL renderer:` line and the GL readback probe's `renderer=` both start with `Mesa Intel` (iris names a device `Mesa <device name>`: Mesa 26.2.8 `src/gallium/drivers/iris/iris_screen.c`, `iris_get_name()`), the probe's `vendor=` is `Intel` (`iris_get_vendor()`), and neither names a software rasterizer |
 | `shader-rgba` | native `RGBA8: ff0000ff 00ff00ff` |
 | `readback-pixels` | the native `SMOKE readback_rgba_gz_b64=` bytes are 131072 long and equal lend-qa's own rendition of `pattern.h` (marker `0x123456`, alpha 0xff): 0 of 32768 pixels wrong |
 | `host-submissions` | the native server log, read from the instance whose `InvocationID` `server-unit` recorded, has at least 2 lines `amdgpu_ccmd_cs_submit:<n>: ... -> seqno={...} r=0` stamped at or after the native console's start (R6-A5); and that unit is the app's own (round 4): `server-unit` asked for, and showed as `Id`, the context's `server_unit` filled with `--app`'s name and the UUID and XID that native `server-uuid` (exit 0) and `server-xid` read for that qube |
@@ -667,9 +737,21 @@ them, and `verify_native.py` gets them alone; an earlier line is of an earlier r
 | `software-control-rejected` | the same for the `software` session, without the host-visible condition; and (R6-R45) render-check's `GL renderer:` line, between the console's `SMOKE_RESULT capset_probe=` and `SMOKE_RESULT native_render_check=` lines, names llvmpipe, and (R6-R80) the `server-log` of the session's own GPU server (the app's instance that `server_of` finds from the session's `server-uuid` and `server-xid`, as for `native`, whose `server-unit` shows a non-empty InvocationID), read from a `--since` at or before the console's CLOCK_REALTIME start so that it covers the whole run, shows no accepted amdgpu submission (`amdgpu_ccmd_cs_submit:<n>: ... -> seqno={...} r=0`); the control renders inside the guest with Mesa's llvmpipe, so the log need not show the renderer serving it; verify_native.py runs with that log too |
 | `no-added-privcmd-relaxation` | as S02, for the three sessions |
 
+Intel (allgpu): the console commands are the same with the script's argument `Intel` (`native-console.sh Intel`, for
+`verify_native.py`'s and the GL readback probe's vendor name), any other value failing as above. `native-verdict` runs
+`verify_native.py console server-log Intel` and passes when every check but `host_accepted_gpu_submissions` passes and
+the exit status is the verdict's (1 with that check failed, 0 without): that check counts amdgpu's log line, which i915
+never prints. `host-submissions` instead counts the native console's i915 requests (3.5): at least 2 of the main
+process of the app's own server unit (`native/server-pid`, taken after `start` and before the console), traced while
+the console ran, the unit judged as for AMD. `software-control-rejected` requires, in place of the log's amdgpu lines,
+no i915 request of the session's server and none of an unnamed process while the software console ran
+(`software/server-pid`, `software/i915-trace.txt`).
+
 Published: `verify-native.json`, `controls.json`.
 
 ### S04 `--app gpu-a --api vulkan-xcb --wsi sw --markers 2` (Q)
+
+r10: each stage first records `<stage prefix>preflight/gpu-blocked-<app>`, before `x/xset-before`, as S02 (COMPAT H2).
 
 | Observation | Content |
 |---|---|
@@ -743,6 +825,7 @@ captures only for when they were taken (`CaseData.clock`).
 | Check | PASS when |
 |---|---|
 | `client-native-radv` | `DRIVER id=3` (VK_DRIVER_ID_MESA_RADV) with a name that does not contain `llvmpipe`, `lavapipe` or `venus`, and `DEVICE vendorID=0x1002` with a name without `llvmpipe`/`lavapipe` |
+| `client-native-anv` (Intel, in place of `client-native-radv`) | `DRIVER id=6` (VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) and `DEVICE vendorID=0x8086`, neither name a software ICD's |
 | `wsi-sw` | the client's stderr names `MESA_VK_WSI_DEBUG=sw` |
 | `distinct-nonces` | the harness's nonces (the client's argv, which collect chose) have no two consecutive equal values (with GOAL's `--markers 2`, which `invocation` requires, the only repeat there is) |
 | `presented-in-order` | `PRESENTED nonce=N1`, `ACK`, `PRESENTED nonce=N2`, `ACK` in session order, nonces as in argv |
@@ -754,9 +837,14 @@ captures only for when they were taken (`CaseData.clock`).
 | `content-changed` | for each i after the first, the crop differs from capture `i-1`'s crop and from lend-qa's image of N<i-1>: a window still showing the previous marker is a stale frame even if it matches an expected image |
 | `border-calibration` | the calibration window passes `window-identity`, `client-area-geometry` and `desktop-pixels` (for its own nonce), its capture, tree and xprop ended before the run's `client` started (R6-A6), and its frame is usable (border calibration above): frame lines of one colour each, no shade on the line beyond the frame or on the client area's outermost line, a shade of the label on every frame side, and a frame on each of the left, right and bottom (R6-A6: `_NET_FRAME_EXTENTS` above 0 on each); the detail lists the frame extents and each side's shades from the client area outward |
 | `label-border` | a usable border calibration, and for each i every pixel of each calibrated frame line around the client area has that line's shade (round 4 required lines of the label colour itself; until round 3 the rule was a fixed 1-pixel ring just outside the client area) |
-| `new-submissions-per-marker` | the server log has at least one accepted submission (`r=0`) after the client started and before `capture-1`, and at least one between `capture-<i-1>` and `capture-<i>`; the server unit is the app's own, as S03's `host-submissions` (round 4) |
+| `new-submissions-per-marker` | the server log has at least one accepted submission (`r=0`) after the client started and before `capture-1`, and at least one between `capture-<i-1>` and `capture-<i>`; the server unit is the app's own, as S03's `host-submissions` (round 4). Intel: the same windows hold at least one i915 request (3.5) of the main process of the app's server unit (`server-pid`, taken after `label` and before the client started), from `i915-trace.txt` traced around the client's run |
 | `wrong-nonce-control` | each crop compared with the image of `N<i> ^ 0x5a5a5a5a` has more than 0 wrong pixels |
-| `software-icd-control` | `software/client` exits 3 and prints no `PRESENTED` line |
+| `software-icd-control` | `software/client` exits 3 and prints no `PRESENTED` line. Intel: `software/client` runs the client with `--driver anv` and its refusal names `VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA` |
+
+Intel (allgpu): the client runs in its ANV-only mode, `vk-nonce-present --driver anv N1 N2` (the calibration's and the
+run's alike; `expect-<i>` unchanged), which refuses every driver but ANV with `vk-nonce-present: no Vulkan device has
+driverID VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA ...` and exit 3. An argv without `--driver anv` right after the client's
+name leaves no nonces to read.
 
 Published: `desktop-<i>.png`, `window-tree.txt`, `present.json`.
 
@@ -782,7 +870,9 @@ anything, collect checks that `tools.lend_probe` is an executable file in dom0 (
 and, in S09 and S10, that each KUnit log it cites is there and not empty (`preflight/kunit-<source>`, `test -s`),
 stopping with "lend_probe <path> is not an executable file in dom0" or "KUnit log <path> is missing or empty". Then it
 makes every instance of the unit's template a no-op with a runtime drop-in, `/run/systemd/system/<template>.d/
-lend-qa-probe-only.conf` (`Type=simple`, `ExecStart=/usr/bin/sleep infinity`), before any borrower starts
+lend-qa-probe-only.conf` (`Type=simple`, `ExecStart=/usr/bin/sleep infinity`, and since r10 an empty
+`SystemCallFilter=`, COMPAT H3: the no-op stand-in runs without the frontend's system-call allow-list, which is
+not written for it; verify reads the drop-in's name, never its text), before any borrower starts
 (`probe-only/absent`, `probe-only/drop-in`, `probe-only/daemon-reload`). At the end, also after a stop, it shuts
 down every qube in `borrowers.json` (`probe-only/shutdown-<qube>`, `qvm-kill` if that fails) and then undoes the
 drop-in (`probe-only/undo-drop-in`, `probe-only/undo-daemon-reload`). The first command in each borrower is
@@ -910,6 +1000,66 @@ per BO `\t\t0x%08x: %12lld byte <placement>` and optional attributes; placement 
 `NONE`, `UNKNOWN`. The probe's BO is the line with the probe's pid (`GUP_CONTROL pid=`) and its
 handle.
 
+allgpu (PLAN A3), an Intel run: the same flags; an iGPU has no VRAM, and i915's execbuffer pins a BO's existing pages,
+so no GPU use moves a BO, and the two moves are each a shrink and a reclaim. Before collect changes anything it records
+`preflight/swaps` (`cat /proc/swaps`: an active swap area with room for the BO, since i915's shrinker releases a
+WILLNEED object's pages only when swap is available, Linux v7.3.7 `gem/i915_gem_shrinker.c:22-39,210`) and
+`preflight/cgroup-controllers` (`cat /sys/fs/cgroup/cgroup.controllers` lists `memory`), and stops without them. In
+`private/`: `probe`, the session of `systemd-run --scope --quiet --unit=lend-qa-lender.scope
+--property=MemoryAccounting=yes <lend-probe>` (the lender's unit; `bo-i915 b <bytes>` in place of `bo b <bytes> vram`,
+`gpu-batch` between the moves, no `gpu-use`); `lender-cgroup` (`systemctl show --property=ControlGroup --value
+lend-qa-lender.scope`, once the probe runs) and `lender-reclaim` (`test -w <that cgroup>/memory.reclaim`; collect stops
+before the probe lends anything without it); `debugfs-name`, `window-xid`, `window-xenstore` as above; for each move
+`S` of `shrink-1`, `shrink-2`: `drop-caches-S` (`sh -c 'echo "$1" > "$2"' sh 0x68 <debugfs dir>/i915_gem_drop_caches`:
+`DROP_IDLE|DROP_ACTIVE|DROP_SHRINK_ALL`, Linux v7.3.7 `i915_debugfs.c:562-571`, which waits for the GT to idle and
+shrinks bound and unbound objects under a runtime-PM wakeref, `:602-612`, `:649-650`), then the reclaim asks (review 2
+F1): `memory-stat-S-<n>` (`cat <the unit's cgroup>/memory.stat`) and, while it shows any of the unit's shmem pages in
+memory (`shmem` or `swapcached` above 0), `reclaim-S-<n>` (`sh -c 'echo "$1" > "$2"' sh '<anon + shmem + swapcached>
+swappiness=max' <cgroup>/memory.reclaim`: all of the unit's swap-backed memory, and only that, `mm/vmscan.c:2567,5003`;
+the shrinker never writes the BO's pages back, `gem/i915_gem_shmem.c:338-347`, so this pushes them to swap), for n = 1,
+2, ..., 10 ms apart, until the reads show `shmem 0` and either `swapcached 0` or the same `swapcached` as the 20 reads
+before, all with `shmem 0` (the unit's swap cache also holds the lender's own anonymous pages, a few of which no ask may
+free; a BO page left there keeps its frame, and `counted-moves` fails it), or 100 asks were made. One ask may
+answer EAGAIN (exit 1, `Resource temporarily unavailable`) and leave pages in the swap cache: `user_proactive_reclaim()`
+(`mm/vmscan.c:8011-8071`) never waits for a swap write in flight, and a later ask frees the page it wrote. Around the
+asks (review 2 F2) collect pins itself, and so every process it starts, to one CPU: `cpu-S` (`grep
+^Cpus_allowed_list: /proc/self/status`) shows the pin; `displace-S`, a second lend-probe outside the lender's unit, starts
+there before the first ask and, after the last, holds max(4 x the BO, 16 MiB) of each page type: that many i915 objects
+of one page each (`hold-i915 <pages>`) and a memfd of as many pages (`memfd m`, `mmap m rw`, `pattern m`, which writes
+its mapping's tag), until `guest-check-S` ended; collect stops if it refuses one of them. A freed page joins the per-CPU list of the CPU that frees
+it, by its pageblock's type, and an allocation takes the top of its own type's list first (`mm/page_alloc.c`
+`free_frozen_page_commit()`, `rmqueue_pcplist()`); the BO's refault allocates order-0 pages with i915's `GFP_HIGHUSER |
+__GFP_RECLAIMABLE` (`gem/i915_gem_shmem.c:566`). i915's objects live on its `huge=within_size` mount (`:672-676`), so a
+large object gets huge folios, from other lists, and only objects of one page take order-0 reclaimable pages (review 3
+F1). So the displacement takes the frames the reclaim freed, and the refault gets others. No check reads `cpu-S`, and only
+`bo-mapped-before-add` reads `displace-S` (round 6, below): they keep a correct BO from failing `counted-moves`, and a
+page the lend path kept a reference to stays in the swap cache, so its move fails whatever they hold. Then `fdinfo-after-S` (`cat /proc/<probe pid>/fdinfo/<the BO's fd>`, the `fd=` of the `BO` line) and
+`guest-check-S`;
+phase traces `setup/`, `shrink-1/` and `shrink-2/`, chained; `lend-path-trace.txt` as above. No `refs/`: on Intel
+every counted move puts every GFN of the BO on a new frame, and reclaim frees a page only when no reference but the page
+cache's is left, so a reference that the lend path kept would keep that page's frame and fail `counted-moves`.
+`gpu-batch` runs on a render fd of its own, so the BO's fd holds the BO alone (a context or page tables made on that
+fd would count in its fdinfo, `i915_drm_client.c:73-109`). fdinfo lines: Linux v7.3.7 `drm_file.c:845-863`
+(`drm-<stat>-<region>:\t<n>[ KiB| MiB]`), region `system0`.
+
+Round 6 (review 5 F1): an Intel run's probe sessions are exact (`lendqa/cases/s06.py` `LENDER_SESSION`,
+`DISPLACE_SESSION`). collect sends each command as `id=<n> <command>`, n counting from 1, and lend-probe puts that id
+after the KEY of the line it answers with (section 2.1). `probe` is, in turn: `restrict <dom>`, `open <dom> <first_gfn>
+<nr>`, `bo-i915 b <bytes>`, `mmap b rw`, `slot-add <slot> b <first_gfn> <pages> rw`, `pattern b`, `memfd g 1`, `mmap g
+rw`, `gup-control g`, `gpu-batch` and `readback b`, each answered by its one line of section 2.1 with `result=ok`;
+each `displace-S` is `hold-i915 <h>` (`HOLD pages=<h> held=<h>`), `memfd m <h>`, `mmap m rw` and `pattern m`. A
+session passes only when its events, in time order, are one `in` line and its one `out` answer per command and nothing
+else (no `err` line); each line is its form whole, tokens one ASCII space apart, every number in canonical decimal or
+`0x` and lower-case hex (`first_bad` also `-1`); a command's id is its place and its answer's id the command's; and a
+value that recurs has the same text wherever it does: the window's domain and first GFN, the slot's pages, and the BO's
+mapping, whose address and length (the BO's bytes) MMAP, SLOT op=add, PATTERN and READBACK show. The mapping's tag is 1,
+the probe's first mapping's (`g`'s is 2, the displacement's own is 1): `pattern b` writes it into the BO's pages as their
+generation, which the guest's checks and `readback b` read back, and a BO unmapped and mapped again would show another.
+A session that is not so fails every check that reads it with `unparseable observation`. Round 7 (review 6 F3): its
+events are each later than the one before (collect reads its clock once per line, after the line before), and the
+record is as collect writes it: every event within the command's run (`t0` to `t1`), its `.stdout` the `out` lines in
+turn and its `.stderr` empty; otherwise every check that reads it fails with `unbound observation`.
+
 | Check | PASS when |
 |---|---|
 | `debugfs-identity` | `expect.gpu_pci_slot` is a full PCI address (`DDDD:BB:DD.F`), and `debugfs-name` exited 0 with `dev=<that address>` among its words (sweep, qa round 4: an empty value matched any device) |
@@ -923,6 +1073,11 @@ handle.
 | `no-lend-path-pins` | no call in `lend-path-trace.txt` (all steps) has a stack frame of module `xen_privcmd` (`[xen_privcmd]`) or a symbol beginning with `lend_` (privcmd-lend.c's functions; a substring such as `privcmd_lend` is never the test) |
 | `no-lend-path-refs` | R6-B3, R6-R58 (qa round 6): each `refs/` run is collect's command on the frames the lend path resolved (`during`: each GFN's last rc-0 resolve on the BO's window and slot generation in the step's phase; `before`: those `refs/during-` of the step before read), in collect's order, found one BO mapping and read every BO page with the frame given, a `ram` frame with an entry followed by a `page_ref` of a struct page with a count, an `iomem` frame with no entry and no `page_ref`; its own events show its control page's count rise while the pipe held the page and fall back; a BO page counted while lent in one step has the same count once the next step's move revoked it and while lent again (a page TTM released counts 0 after the revoke); at least one page is counted lent and after its revoke; and the BO's line in every `gem-info` record shows no `pin count` and no DMA-BUF `exported as`/`imported from` |
 | `pin-tracer-control` | the `GUP_CONTROL` ran on a buffer created by `memfd` and mapped by `mmap` (never the BO), and the trace has at least one call from its pid (the tracer can see such calls); R6-B3 (qa round 6): `lend-path-trace-filter.txt` names a function for each of the tracer's patterns, and `lend-path-trace-clock.txt` selects `global`, `mono`, `mono_raw` or `boot` |
+| `shrink-ops-recorded` (Intel, in place of `evict-ops-recorded`) | each move's records are collect's commands in dom0, in its order after the probe's setup and `lender-cgroup` (an absolute cgroup path, read once the probe ran): `drop-caches-S` with `0x68` into the run's debugfs dir, exit 0; then each `memory-stat-S-<n>` (exit 0) that shows some of the unit's shmem pages in memory followed by `reclaim-S-<n>` with that memory.stat's anon + shmem + swapcached and `swappiness=max`, both in the unit's cgroup, exit 0 or EAGAIN (review 2 F1); then the last `memory-stat-S-<n>`, a memory.stat with `anon`, `shmem` and `swapcached`, which shows `shmem 0`, and `swapcached 0` or the same `swapcached` as the 20 reads before it, all with `shmem 0`, and after which no `memory-stat-S-<n+1>` is recorded (an ask record missing between two reads fails); then `guest-check-S`. The first `memory-stat-S-1` shows at least the BO's bytes of shmem (the BO's pages are the unit's). The session's `gpu-batch` (round 6: its one, exact session above) was sent after `guest-check-shrink-1` ended and its `GPU_BATCH` answered before `drop-caches-shrink-2` began. The probe session is lend-probe in the lender's unit, and its `BO` line is of the slot's pages (review 2 F3) |
+| `bo-pages-released` (Intel, in place of `bo-moved`) | each `fdinfo-after-S` ran with exit 0 between the move's last `memory-stat-S-<n>` and `guest-check-S`, and shows `drm-driver: i915`, `drm-total-system0` equal to the BO's bytes (the fd holds the BO alone) and `drm-resident-system0: 0` |
+| `bo-mapped-before-add` (Intel) | round 6 (review 5 F1): the probe session is exact (above), so the i915 BO was made, mapped and lent at the slot in turn, filled and read back through that one mapping, and no other command came (review 2 F3, review 3 F2, review 4 F1); and each `displace-S` is lend-probe alone in dom0 with exit 0, exact, so it lent nothing, and sent its first command after the move's last `memory-stat-S-<n>` ended and had its last answer before `guest-check-S` began. Round 7 (review 6 F3): the BO's mapping and `g`'s each begin at a page, not at 0, and `g`'s page lies outside the BO's `[addr, addr + bytes)`; the `OPEN` line's fd is not the `BO` line's; each move's own trace (the phases' traces chained in collect's order, as `revoke-refault` requires) has a callback on the BO's window and slot generation whose range is the slot's GFNs exactly (privcmd traces the part of an invalidated range that lies in the slot, patch 0102 `lend_invalidate()`: the BO's mapping, which the slot lends); and each `displace-S` held at least max(4 x the BO's bytes, 16 MiB) / 4096 pages (`HOLD held=`), mapped them whole (`MMAP len=` that many pages) at a page, not at 0, and ended after `guest-check-S` did |
+| `debugfs-identity`, `revoke-refault`, `data-correct` (Intel) | as above, with `i915` the name file's first word, the phases `shrink-1` and `shrink-2`, and the final `READBACK` sent after `guest-check-shrink-2` ended (`guest-check-setup` ended before `drop-caches-shrink-1`) |
+| `counted-moves` (Intel) | both moves count: the backing change of every GFN of the BO, the `revoke-refault` sequence and `guest-check-S` with `bad=0`. `gtt-same-pages-correct-bytes` and `no-lend-path-refs` are AMD's only |
 
 Published: `bo-move.json`.
 
@@ -1444,6 +1599,32 @@ Published: `teardown.json`.
 
 ### S11 `--apps gpu-a,gpu-b --kill-one --restart-qubesd --probe-sandbox` (Q)
 
+r10: `preflight/gpu-blocked-<app>` for both apps before `x/xset-q`, as S02 (COMPAT H2). At its end, whatever the run
+did, collect records `final-blocked` (`qvm-features <first app> gpu-blocked`) to confirm the killed renderer's qube
+stays unblocked (round 8, gpuhang r9 `BLAME-DESIGN.md` v3.1: `server-stopped` sets no `gpu-blocked` on an ordinary
+`SIGKILL` without a kernel GPU hang record, so collect runs no `unblock`). Per app,
+after `devices`, `<app>/frontend-deps` (`systemctl show -p <SHOW_BINDING's properties> <the app's frontend unit>
+<its XenStore filter unit> <its GPU server unit>`): every property of systemd 256's `org.freedesktop.systemd1.Unit` that
+names units (`Requires`, `Requisite`, `Wants`, `BindsTo`, `PartOf`, `Upholds` and their inverses `RequiredBy`,
+`RequisiteOf`, `WantedBy`, `BoundBy`, `UpheldBy`, `ConsistsOf`; `Conflicts`, `ConflictedBy`, `Before`, `After`,
+`OnSuccess`, `OnSuccessOf`, `OnFailure`, `OnFailureOf`, `Triggers`, `TriggeredBy`, `PropagatesReloadTo`,
+`ReloadPropagatedFrom`, `PropagatesStopTo`, `StopPropagatedFrom`, `JoinsNamespaceOf`, `SliceOf`), the mount paths
+(`RequiresMountsFor`, `WantsMountsFor`), and the settings that decide how those act or what a unit's end does
+(`StopWhenUnneeded`, `RefuseManualStart`, `RefuseManualStop`, `AllowIsolate`, `IgnoreOnIsolate`, `DefaultDependencies`,
+`SurviveFinalKillSignal`, `OnSuccessJobMode`, `OnFailureJobMode`, `CollectMode`, `FailureAction`, `SuccessAction`,
+`JobTimeoutAction`, `StartLimitAction`, `Following`, `Slice`, `Restart`, `RestartForceExitStatus`), one block per unit
+as systemctl prints them (sechost-sync2 round 4, review 4 F3, round 6). Round 7 (review 6 F1, F2): the record also
+shows the slices of the three units' templates (`system-xen\x2dvhost\x2dfrontend.slice`,
+`system-qubes\x2dvirtgpu\x2dxenstore.slice`, `system-qubes\x2dvirtgpu\x2dhost.slice`) and `qubes-virtgpu-observer.service`,
+the hang observer that the GPU server wants, in that order after the three services, and the properties `FragmentPath`
+(round 8, review 7 F1), `DropInPaths`, `RuntimeMaxUSec` and `WatchdogUSec` (a slice's block has no Service property:
+`Restart`, `RestartForceExitStatus`, `RuntimeMaxUSec`, `WatchdogUSec`). Then `<app>/frontend-mounts` (`systemctl show
+-p Id,LoadState,FragmentPath -- -.mount tmp.mount var.mount var-tmp.mount run.mount run-qubes\x2dvirtgpu.mount
+run-qubes\x2dvirtgpu-<xid>.mount run-qubes\x2dvirtgpu\x2druns.mount`): the mount units of those paths, one per prefix
+of each (round 7: and of the observer's `/run/qubes-virtgpu-runs`), which decide the dependencies systemd adds on them.
+A record with any of these (`preflight/gpu-blocked-<app>`, `<app>/frontend-deps`, `final-blocked`) gets the two r10
+checks below; r9's records have none.
+
 Per app `<app>/` in `private/`: `start`, `xid` (`xl domid <vm>`), `uuid`, `units` (the three
 services of the `xid`, as S02), `unit-<n>` (`systemctl show -p Id,MainPID,InvocationID,ControlGroup <unit n>`),
 `procs-<n>` (`cat /sys/fs/cgroup<ControlGroup>/cgroup.procs`: the unit's processes; verify requires its MainPID
@@ -1516,15 +1697,18 @@ with sockets under `/run/qubes-virtgpu/<xid>/` and `/run/qubes-virtgpu-xs/<xid>/
 | `sandbox-sockets-bound` | every named socket a service holds (listening, bound, or accepted, which carries its listener's path) is under its own socket tree: the renderer's `/run/qubes-virtgpu/<xid>/`, the filter's `/run/qubes-virtgpu-xs/<xid>/`; the frontend has none (round 4, review F4) |
 | `sandbox-sockets-pair` | every connected socket whose peer is unnamed has that peer held only by whom the rule allows, the holders (the pids of the peer row's owners) matched to the qube's units by their cgroups (`procs-<n>`, the unit's `state-<n>` showing the invocation, main process and cgroup `unit-<n>` showed), never by a process's name: a socketpair's other end by the service alone (round 4, review F4), a named socket's (accepted, or a bound end of a socketpair) by the qube's services (F3, qa round 5), the filter's by the qube's frontend alone (R6-R5), and a service may connect to a socket under another service's tree only as that service's peer (R6-R5: the frontend, for both trees). Besides, any number of sockets may connect the qube's renderer to its own frontend: every socket the renderer holds has its peer held by the frontend alone, and every socketpair end the frontend holds has its peer held by the renderer alone or the frontend alone, never by both (update r6 ruling 1; R6-B8), but for the backend-request channel below (A40). R6-B8: every socket a service holds is held by that service's processes alone, but for that channel's renderer end, pid 1 besides only where the service's own unit's `fdstore-<n>` lists it; a peer that pid 1 alone holds fails; and a peer bound under one of the qube's socket trees is held by that tree's service alone (the renderer's `/run/qubes-virtgpu/<xid>/`, the filter's `/run/qubes-virtgpu-xs/<xid>/`). pid 1 counts as a holder only of a socket that `fdstore-<n>` lists for a unit of the qube whose `store-<n>` declares a store (finding G of update r6), and of a peer only where that unit is one the peer's rule names, never another unit of the qube (R6-R15, qa round 6); when `ss` names no owner, the peer's inode among the allowed units' descriptors stands for it. A40 (R6-B8 amended), the backend-request channel: rust-vmm vhost's FrontendReqHandler creates a socketpair, sends one end to the renderer and keeps that end as tx_sock for its whole life, so that end may be held by the qube's renderer and its own frontend and by nobody else (pid 1 besides only where the renderer's `fdstore-<n>` lists it), when both ends are unnamed and the frontend alone holds the other end (pid 1 besides only where the frontend's `fdstore-<n>` lists it). The renderer's socketpairs with its frontend, and their role where `after-kill/server-log` names it, are in the detail only |
 | `render-node-amd` | `render-vendor` read `expect.render_node`'s `device/vendor`, exited 0 and printed `0x1002` (AMD) |
+| `render-node-intel` (Intel, in place of `render-node-amd`) | the same read printed `0x8086` (Intel) |
 | `renderer-device-policy` | R6-B9 and R6-R4, one render node: each app's `devices` exited 0 for its renderer unit and shows `DevicePolicy=closed` or `strict`, and each `DeviceAllow` entry grants `expect.render_node` (named, through a link that `dri-nodes` shows pointing to it, or by its major and minor; modes of `r`, `w`, `m`) or is one its unit documents, `RENDERER_DEVICES` in `lendqa/cases/s11.py`: `char-rtc r` (implied by `ProtectClock=yes`) and `/dev/xen/gntdev rw`, `/dev/xen/privcmd rw`, `/dev/xen/hypercall rw` (the unit's launcher opens them, its server cannot). No device class (`char-drm`, `char-*`) and no other path passes; `dri-nodes` exited 0 and lists the render node, which is `/dev/dri/renderD[0-9]+`, and a card node |
 | `sibling-properties` | `renderer-properties` exited 0 for the second app's renderer, `Id` and `ActiveState=active`, shows every sandbox property, and `sibling-probe`'s `--property` values equal its values per property (as sets: `DeviceAllow=` repeats) with no other property; R6-R24 (qa round 6): `sibling-probe` counts, here and in `sibling-denied` and `root-baseline-allowed`, only as collect's command line: `systemd-run --wait --pipe --quiet --collect --unit=lend-qa-sibling-<16 hex>.service`, then only `--property=` arguments, then `lend-probe`, so no other flag such as `--user` and no wrapper in front of `lend-probe` |
 | `sibling-denied` | `expect.json` lists sensitive paths, and every one is `result=error` in `sibling-probe` (round 4: an empty list fails here and in `root-baseline-allowed`), and so is every card and render node that `dri-nodes` lists but the render node (R6-B9) |
 | `root-baseline-allowed` | every sensitive path, and every such DRM node, is `result=ok` in `root-baseline` |
-| `other-keeps-rendering` | after the kill, the second app's client presented, its first `PRESENTED` after `kill` ended (fix 3 of update r6), the crop matches the image of the harness's nonce from that client's argv (0 wrong pixels), R6-B10: that `PRESENTED` line is of the client's own nonce, and `capture-1`, `tree-1` and `xprop-1` were taken after it and before the `ACK` that ended the frame, and its server log has a new accepted submission after `kill` and after the client started (R6-R8), `kill` having exited 0 as `systemctl kill --signal=SIGKILL` of the first app's renderer (round 4). R6-R8: the client's stdout is the out lines of its session, every line of which came while it ran (S04's binding), and `server-xid`, `server-uuid`, `server-unit` and `server-log` were read after the client ended |
+| `other-keeps-rendering` | after the kill, the second app's client presented, its first `PRESENTED` after `kill` ended (fix 3 of update r6), the crop matches the image of the harness's nonce from that client's argv (0 wrong pixels), R6-B10: that `PRESENTED` line is of the client's own nonce, and `capture-1`, `tree-1` and `xprop-1` were taken after it and before the `ACK` that ended the frame, and its server log has a new accepted submission after `kill` and after the client started (R6-R8), `kill` having exited 0 as `systemctl kill --signal=SIGKILL` of the first app's renderer (round 4). R6-R8: the client's stdout is the out lines of its session, every line of which came while it ran (S04's binding), and `server-xid`, `server-uuid`, `server-unit` and `server-log` were read after the client ended. Intel: the client runs with `--driver anv`, and the new submission is an i915 request (3.5) of the main process of the second app's server unit (`after-kill/server-pid`, read after the client ended), traced while the after-kill client ran (`after-kill/i915-trace.txt`) and after `kill` ended |
 | `stale-socket-rejected` | `stale-connect` asked only for the first app's `/run/qubes-virtgpu/<xid>/gpu.sock0`, the killed renderer's socket, and is `result=error` (round 4) |
 | `restart-qubesd-survives` | qubesd's InvocationID changed and the second renderer's did not; `second-before` and `second-after` exited 0, asked for the second app's renderer unit, and show it running (a MainPID other than 0 and an InvocationID) (round 4) |
 | `cross-qube-denied` | `RESTRICT dom=<first app's xid> result=ok`, then `OPEN dom=<second app's xid> result=error errno=EPERM` (round 4: both domids are checked) |
 | `clean-after-stop` | `final-units` (`systemctl list-units --all --plain --no-legend --full`) asked for all six services and `final-sockets` (`find ... -type s`) searched all four socket trees, both in dom0 and after both apps' `stop-<app>` ended with exit 0 (R6-B10); `final-units` exited 0, `final-sockets` exited 0 or 1, its only messages say a socket tree does not exist, and it found no socket (round 4). `final-units` lists no unit but stopped (`inactive`) ones and the renderer the test killed, which may be `failed`; `final-results` shows every other unit `inactive` with `Result=success`, the killed qube's frontend too (finding B). The killed renderer ended by the test's kill alone (update r6 ruling 2): `final-killed` shows `Result=signal`, `ExecMainCode=2` (killed), `ExecMainStatus=9`, the InvocationID that `kill-target` showed before the kill, its MainPID as `ExecMainPID`, and `inactive` or `failed`; `final-killed-procs` read the cgroup `kill-target` showed and found it gone or empty; `final-sockets` found its runtime directory gone. The detail names each unit left and how the units ended. R6-R8: both `stop-<app>` began after `cross-qube` ended, and `final-results`, `final-killed` and `final-killed-procs`, like `final-units` and `final-sockets`, were taken after both stops ended |
+| `killed-qube-not-blocked` (r10, round 8, gpuhang r9 `BLAME-DESIGN.md` v3.1; only on an r10 record) | killing the renderer without a kernel GPU hang record left its qube unblocked (only `qubes-virtgpu-observer.service` sets `gpu-blocked` on a hang record): `final-blocked` (`qvm-features <first app> gpu-blocked`) ran in dom0 after both `stop-<app>` ended with `stopped <= t0 <= t1` (review 4 F4), and confirmed the H2 unblocked contract: exit 1 or 0 with empty stdout and empty stderr; any non-empty stdout/stderr, wrong argv/where, bad ordering, or other exit code fails |
+| `frontend-binding` (r10, sechost-sync2 round 4; only on an r10 record) | the app's `xid` is a domain ID in canonical decimal (review 4 F3: systemd makes a template instance of any text), and each app's `frontend-deps` and `frontend-mounts` exited 0 in dom0 with nothing on stderr. `frontend-deps` is exactly systemctl's seven blocks, the app's frontend unit, then its XenStore filter, then its GPU server, then their templates' slices and the observer (`Id`; round 7), each with every requested property once, and each unit has exactly rc3's dependencies, mount paths and settings (round 6, review 5 F2; round 7, review 6 F1, F2: rc3's units as r10-assembly's signed package ships them, gpuhang's `def3c263`; lendqa/cases/s11.py `BINDING`, `SETTINGS`, `SETTINGS_OF`): the frontend bound to its filter alone, after both and stopping both, the filter and the server stopped by the frontend's stop, and what systemd 256 adds to a sandboxed service of a template (its slice, `sysinit.target`, `basic.target`, `shutdown.target`, `systemd-journald.socket`, `systemd-tmpfiles-setup.service`, the mount paths `/tmp` and `/var/tmp`, the server's `/run/qubes-virtgpu/<xid>`), plus, as `frontend-mounts` shows the mount units of those paths, `After=` each one loaded and `Requires=` (`Wants=`) each one loaded that has a unit file, for a path of `RequiresMountsFor=` (`WantsMountsFor=`). Round 7: the server also wants the observer and starts after it; the observer has what systemd adds to a sandboxed service in `system.slice` (its `RuntimeDirectory=qubes-virtgpu-runs` among them), `Restart=always`, and every GPU server instance that its slice holds wants it and starts after it; each slice requires and starts after `system.slice`, is ignored on isolate, and holds (`SliceOf=`, `RequiredBy=`, `Before=`) the loaded instances of its template, the app's own and others for a domain ID in canonical decimal, and nothing else; every service has `RuntimeMaxUSec=infinity` and `WatchdogUSec=0`; and each unit's `DropInPaths=` names only drop-ins that systemd applies to every unit of its type from `/usr/lib/systemd/system/<type>.d/` itself (Fedora 41's systemd 256.17 gives every service `service.d/10-timeout-abort.conf` and `50-keep-warm.conf`), none from `/etc` or `/run` and none of the unit, its template or a prefix of its name. Each list is words one space apart, bare or quoted as systemctl quotes them. Any unit, path or value missing or more fails, and the detail names each one Round 8 (review 7 F1): each service's `FragmentPath=` must equal `/usr/lib/systemd/system/<template_or_observer>` (each slice's `""`), and `DropInPaths=` entries must be unique and end with `.conf`. |
 
 Published: `isolation.json`, `units-and-fds.txt`.
 
@@ -1533,8 +1717,11 @@ Published: `isolation.json`, `units-and-fds.txt`.
 Stages `baseline` and `final` in `private/<stage>/`: `project-rev` (`git -C <the stage's project
 checkout> rev-parse HEAD`, recorded on the build host before the stage's items), `suite-inputs` (`git -C
 <the stage's project checkout> ls-tree -r <that revision> -- <the input roots>`, recorded on the build
-host after `project-rev`; the roots are `regress.input_roots()`: the items' inputs below, a pattern as
-its directory), `trees.json`
+host after `project-rev`; the roots are `regress.input_roots(<the run's S12 context>)`: the items' inputs below, a
+pattern as its directory; r10 (ORCH D3, COMPAT H5): the context's `frontend_inputs`, a list of input paths in the
+same syntax, replaces `frontend-cargo-test`'s and `frontend-lint`'s inputs where it is given, as a release whose
+frontend is built on another base keeps that series elsewhere; a context without it, as every r9 record's, uses
+the inputs below), `trees.json`
 (`{"project": "<git rev of the harnesses>", ...}`, written by collect; no check reads it since round 5)
 and one command record per item. Each item's command is its `regress.ITEMS` argv formatted with the
 stage's section of the run's context (`private/context.json` `stages.<stage>`: `project`, `work` and
@@ -1636,7 +1823,7 @@ the marker harnesses and `frontend-lint`.
 |---|---|
 | `items-complete` | every required item ran to its harness's verdict in both stages, its record bound to the stage (round 5, above) |
 | `suite-commands` | R6-A7: in both stages' contexts, each of the six context commands of the required items has its harness's shape (above) |
-| `identical-bases` | V6: both stages' `project-rev` records (bound as above) print a 40-digit lower-case hex git revision; each stage's `suite-inputs` record is the command above for that stage's checkout and revision, on the build host, exit 0; and under every input of every required item both listings name the same files with the same mode, type and object. A difference fails naming the item and the path, and so does an input that names no file in either stage. The revisions may differ, and so may every file that is no required item's input (round 4 compared the revisions) |
+| `identical-bases` | V6: both stages' `project-rev` records (bound as above) print a 40-digit lower-case hex git revision; each stage's `suite-inputs` record is the command above for that stage's checkout and revision, on the build host, exit 0; and under every input of every required item (r10: the frontend items' as the context's `frontend_inputs` names them, COMPAT H5) both listings name the same files with the same mode, type and object. A difference fails naming the item and the path, and so does an input that names no file in either stage. The revisions may differ, and so may every file that is no required item's input (round 4 compared the revisions) |
 | `required-green` | every required item passes in `final` |
 | `no-new-failures` | every required item that passed in `baseline` passes in `final`; every failure name (and lint finding, per tree, file and message: R6-R21) in `final` is in `baseline` at least as often, whether or not the item passed there (R6-A7); every historical strict failure that `pvh-config-verify` reports in `baseline` it reports in `final` too (both stages read identical inputs, so one that disappears was turned green: PLAN.md section 4); no required item skips more in `final`; and no count of a required item is lower in `final` than in `baseline` (R6-A7: a run cut short) |
 

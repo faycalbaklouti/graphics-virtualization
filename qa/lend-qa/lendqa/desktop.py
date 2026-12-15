@@ -6,13 +6,28 @@ import re
 import shlex
 from dataclasses import dataclass
 
-from . import images, x11, xwd
+from . import ftrace, images, x11, xwd
+from .common import trace_setting, trace_stats
 from .probelines import session_out
 from .raw import CaseData, Cmd, Event, Unbound, Unparseable
 from .verdict import Outcome
 
 CLIENT = "vk-nonce-present"
 SUBMIT = re.compile(r"amdgpu_ccmd_cs_submit:\d+: .* -> seqno=\{[^}]*\} r=0\s*$")
+#: allgpu: what an Intel run counts as an accepted submission, i915's counterpart of SUBMIT: a batch that the qube's own
+#: GPU server process submitted, as Linux's i915_request_queue event shows it (ftrace.I915_EVENT). execbuffer2 traces it
+#: in the submitting task, and only in eb_submit(), once the batch passed validation and its request took its fences
+#: (Linux v7.3.7 drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c:3450-3478, eb_submit() at :2418-2437), so neither a
+#: submission i915 refuses nor a request made outside execbuffer2 (i915_request_add's other callers) shows. A batch whose
+#: eb_move_to_gpu() or eb_request_submit() failed after it (:2423-2433), or whose context closed meanwhile (:3083-3090),
+#: still shows; execbuffer2 returns an error to the server for it. The kernel records it, not the server: virglrenderer's
+#: i915 context logs no line for an accepted submission, and the render-node file whose fdinfo counts a context's busy
+#: time closes with that context.
+I915_MARK = "lend-qa-i915"   # collect's trace_marker lines around an i915 trace (collectors/gpu.I915Trace)
+I915_CLOCK = "mono"   # an i915 trace's clock: CLOCK_MONOTONIC, collect's own (collect.now())
+AMDGPU_MARK = "lend-qa-amdgpu"
+AMDGPU_CLOCK = "mono"
+I915_DRIVER = "anv"   # vk-nonce-present's --driver in an Intel run: its mode that refuses every driver but ANV
 MONO_LINE = re.compile(r"^\[\s*(\d+)\.(\d+)\]\s+\S+\s+\S+?:\s(.*)$")
 #: a journal read's start time, CLOCK_REALTIME seconds and microseconds (S03, R6-A5)
 SINCE = re.compile(r"--since=@\d+\.\d{6}")
@@ -28,11 +43,15 @@ EXTENT_SIDES = ("left", "right", "top", "bottom")
 HUE_BOUND = 10
 
 
-def client_nonces(cmd: Cmd) -> list[int]:
+def client_nonces(cmd: Cmd, driver: str | None = None) -> list[int]:
     words = shlex.split(cmd.argv[-1])
     if CLIENT not in words:
         raise Unparseable(f"{cmd.obs}: argv does not run {CLIENT}")
     tail = words[words.index(CLIENT) + 1:]
+    if driver is not None:   # allgpu: the client in its --driver mode, as an Intel run starts it
+        if tail[:2] != ["--driver", driver]:
+            raise Unparseable(f"{cmd.obs}: {CLIENT} is not run with --driver {driver}")
+        tail = tail[2:]
     if not tail or not all(w.isdigit() for w in tail):
         raise Unparseable(f"{cmd.obs}: no decimal nonces after {CLIENT}")
     return [int(w) for w in tail]
@@ -89,6 +108,58 @@ def server_of(data: CaseData, prefix: str, app: str | None) -> Outcome:
         return False, f"no unit of {app} from the context's server_unit {template!r}: {exc}"
     shown = dict(line.split("=", 1) for line in unit.out.splitlines() if "=" in line).get("Id")
     return unit.argv[-1:] == [want] and shown == want, f"server unit {unit.argv[-1:]} (Id {shown}), {app}'s is {want}"
+
+
+def server_pid(data: CaseData, prefix: str, window: tuple[int, int]) -> int:
+    """allgpu: the main process of the unit <prefix>server-unit names (server_of judges whose unit that is):
+    <prefix>server-pid, `systemctl show -p MainPID <that unit>` in dom0, exit 0, taken within window, printing one
+    process ID. An Intel run counts the i915 requests of that process."""
+    unit = data.cmd(f"{prefix}server-unit").argv[-1:]
+    c, want = data.cmd(f"{prefix}server-pid"), ["systemctl", "show", "-p", "MainPID", *unit]
+    if c.argv != want or c.where != "dom0" or c.rc != 0:
+        raise Unbound(f"{prefix}server-pid: {c.argv} on {c.where} exit {c.rc}, not {want} in dom0 with exit 0")
+    pid = re.fullmatch(r"MainPID=([1-9]\d*)\n?", c.out)
+    if pid is None:
+        raise Unbound(f"{prefix}server-pid printed {c.out.strip()!r}, no main process")
+    if c.t0 < window[0] or c.t1 > window[1] or c.t1 < c.t0:
+        raise Unbound(f"{prefix}server-pid [{c.t0}, {c.t1}] was not taken within [{window[0]}, {window[1]}]")
+    return int(pid[1])
+
+
+def i915_requests(data: CaseData, prefix: str, window: tuple[int, int]) -> list[tuple[int, int | None, int]]:
+    """allgpu: the i915 requests traced within a run's window (dom0 CLOCK_MONOTONIC) as (ns, tgid, engine class), from
+    <prefix>i915-trace.txt (collectors/gpu.I915Trace): a tracefs snapshot that kept every event (ftrace.complete), traced
+    on CLOCK_MONOTONIC (<prefix>i915-trace-clock.txt) with each event's process, and whose one begin and one end mark
+    (I915_MARK) bracket the window. tracefs prints times rounded to the microsecond, so the window's ends are compared
+    rounded the same way (ftrace.as_printed): rounding keeps every order, and an event less than 500 ns outside an end
+    may count as inside it."""
+    rel = f"{prefix}i915-trace.txt"
+    clock = ftrace.selected_clock(data.text(trace_setting(rel, "clock")))
+    if clock != I915_CLOCK:
+        raise Unbound(f"{rel}: traced on clock {clock}, not {I915_CLOCK}, the clock of the records")
+    text = data.text(rel)
+    ftrace.complete(text, data.text(trace_stats(rel)), trace_stats(rel))
+    marks, requests = ftrace.i915_requests(text)
+    lo, hi = ftrace.as_printed(window[0]), ftrace.as_printed(window[1])
+    begin, end = ([ns for ns, mark in marks if mark == f"{I915_MARK} {kind}"] for kind in ("begin", "end"))
+    if len(begin) != 1 or len(end) != 1 or not begin[0] <= lo <= hi <= end[0]:
+        raise Unbound(f"{rel}: its marks (begin {begin}, end {end}) do not bracket the run [{window[0]}, {window[1]}]")
+    return [r for r in requests if lo <= r[0] <= hi]
+
+
+def amdgpu_submissions(data: CaseData, prefix: str, window: tuple[int, int]) -> list[tuple[int, int | None, int]]:
+    rel = f"{prefix}amdgpu-trace.txt"
+    clock = ftrace.selected_clock(data.text(trace_setting(rel, "clock")))
+    if clock != AMDGPU_CLOCK:
+        raise Unbound(f"{rel}: traced on clock {clock}, not {AMDGPU_CLOCK}, the clock of the records")
+    text = data.text(rel)
+    ftrace.complete(text, data.text(trace_stats(rel)), trace_stats(rel))
+    marks, subs = ftrace.amdgpu_submissions(text)
+    lo, hi = ftrace.as_printed(window[0]), ftrace.as_printed(window[1])
+    begin, end = ([ns for ns, mark in marks if mark == f"{AMDGPU_MARK} {kind}"] for kind in ("begin", "end"))
+    if len(begin) != 1 or len(end) != 1 or not begin[0] <= lo <= hi <= end[0]:
+        raise Unbound(f"{rel}: its marks (begin {begin}, end {end}) do not bracket the run [{window[0]}, {window[1]}]")
+    return [s for s in subs if lo <= s[0] <= hi]
 
 
 def server_record(data: CaseData, prefix: str, name: str, window: tuple[int, int], journal: str,

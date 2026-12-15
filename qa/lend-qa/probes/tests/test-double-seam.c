@@ -1,5 +1,6 @@
 /* TEST DOUBLE of lq_open_device, lq_ioctl and lq_mmap: records each ioctl's bytes; no device, hypervisor or hugetlb
  * page is touched. */
+#include <drm/i915_drm.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/ioctl.h>
@@ -93,6 +94,7 @@ int lq_ioctl(int fd, unsigned long request, void *arg)
 	if (lq_double.calls <= LQ_DOUBLE_HISTORY) {
 		lq_double.requests[lq_double.calls - 1] = request;
 		memcpy(lq_double.args[lq_double.calls - 1], lq_double.last_arg, sizeof lq_double.last_arg);
+		lq_double.fds[lq_double.calls - 1] = fd;
 	}
 	if (fd < 0) {
 		errno = EBADF;
@@ -118,6 +120,11 @@ int lq_ioctl(int fd, unsigned long request, void *arg)
 		*((struct privcmd_mmapbatch_v2 *)arg)->err = lq_double.frame_err;
 	if (request == IOCTL_PRIVCMD_HYPERCALL)
 		grant_op(arg);
+	if (request == DRM_IOCTL_I915_GEM_CREATE)
+		((struct drm_i915_gem_create *)arg)->handle = lq_double.calls;
+	if (request == DRM_IOCTL_I915_GEM_EXECBUFFER2)
+		memcpy(lq_double.exec_object, (void *)(uintptr_t)((struct drm_i915_gem_execbuffer2 *)arg)->buffers_ptr,
+		       sizeof(struct drm_i915_gem_exec_object2));
 	if (request == IOCTL_PRIVCMD_HYPERCALL && lq_double.next_result < lq_double.nr_results)
 		return lq_double.results[lq_double.next_result++];
 	return request == IOCTL_PRIVCMD_LEND_OPEN ? open("/dev/null", O_RDWR | O_CLOEXEC) : 0;

@@ -237,8 +237,8 @@ CONTINUED = {"present": "S08's present phase: collectors/isolation.py lends the 
 
 
 #: R6-R85 (qa round 6): the phases collect chains (RAW-FORMAT.md 3.1): S05's <part>/setup and <part>/operation, and
-#: S06's setup, each evict-<domain> and gpu-move
-CHAIN_START, CHAINED = "setup", re.compile(r"operation|evict-.+|gpu-move")
+#: S06's setup, each evict-<domain> and gpu-move; allgpu: on an Intel host, S06's setup and its moves (I915_MOVES)
+CHAIN_START, CHAINED = "setup", re.compile(r"operation|evict-.+|gpu-move|shrink-\d")
 #: R6-R93, R6-R96 (qa round 6): the phases whose collector never writes the other half: the half each may hold alone
 #: (its Xen trace or its Linux snapshot), whether its directory must hold that half, and the evidence. Every other phase
 #: holds both, as lab.Phase saves its Xen run and its tracefs snapshot, and trace-covers-operation fails a phase with one
@@ -352,6 +352,65 @@ def trace_setting(rel: str, name: str) -> str:
 #: S06's pin tracer (collectors.lab.PinTrace): the set_ftrace_filter patterns of the pin, GUP and attach entry points
 PIN_FUNCTIONS = ("pin_user_pages*", "get_user_pages*", "__get_user_pages", "dma_buf_attach",
                  "dma_buf_dynamic_attach", "dma_buf_pin", "memfd_pin_folios")
+
+#: allgpu (PLAN A3): S06 on an Intel host moves the lent i915 BO twice, each move a shrink and a reclaim in a phase of
+#: its own (collectors/memory.py s06_i915)
+I915_MOVES = ("shrink-1", "shrink-2")
+#: what each move writes to i915_gem_drop_caches: DROP_IDLE | DROP_ACTIVE | DROP_SHRINK_ALL (Linux v7.3.7
+#: drivers/gpu/drm/i915/i915_debugfs.c:562-571). The first two wait for the GT to idle (:602-612); the third shrinks
+#: bound and unbound objects under a runtime-PM wakeref (:649-650, gem/i915_gem_shrinker.c i915_gem_shrink_all())
+I915_DROP = "0x68"
+#: the transient scope lend-probe runs in on an Intel host, so that a reclaim of its cgroup reaches the lender's memory,
+#: the BO's shmem pages among it, and nothing else
+LENDER_UNIT = "lend-qa-lender.scope"
+LENDER_SCOPE = ["systemd-run", "--scope", "--quiet", f"--unit={LENDER_UNIT}", "--property=MemoryAccounting=yes"]
+CGROUP = "/sys/fs/cgroup"
+#: how collect writes one value into a kernel file: `sh -c WRITE sh <value> <path>`
+WRITE = 'echo "$1" > "$2"'
+#: allgpu (review 2 F1): how often S06 asks the lender unit's memory.reclaim in one move at most, how long it waits
+#: after each ask, and over how many memory.stat reads without shmem its swap-cached bytes must stay the same to count as
+#: settled (drained). A page that a reclaim wrote to swap is freed only by a later pass once its write completed, and
+#: memory.reclaim waits for no write (Linux v7.3.7 mm/vmscan.c user_proactive_reclaim()), so one ask may leave pages
+#: in the swap cache or answer EAGAIN
+RECLAIM_ATTEMPTS, RECLAIM_WAIT, RECLAIM_SETTLED = 100, 0.01, 20
+#: what a reclaim ask may fail with: EAGAIN (glibc's strerror), as the shell's echo reports a failed write
+EAGAIN = "Resource temporarily unavailable"
+#: allgpu (review 2 F2): the least that S06's displacement holds per page type while the guest faults the BO in again
+DISPLACE_MIN = 16 << 20
+
+
+def memory_stat(text: str) -> dict[str, int]:
+    """allgpu: cgroup v2 memory.stat, one `<key> <bytes>` per line"""
+    return {words[0]: int(words[1]) for words in map(str.split, text.splitlines())
+            if len(words) == 2 and words[1].isdigit()}
+
+
+#: allgpu (review 2 F1): the memory.stat keys of the lender unit's swap-backed memory, which S06's reclaim asks for
+RECLAIMED = ("anon", "shmem", "swapcached")
+
+
+def reclaim_request(stat: str) -> str | None:
+    """allgpu (PLAN A3): what S06 writes to the lender unit's memory.reclaim on an Intel host: all of its swap-backed
+    memory (memory.stat's anon + shmem + swapcached), with swappiness=max so that only that counts (Linux v7.3.7
+    mm/vmscan.c user_proactive_reclaim()); None without the three keys. Review 2 F1: swapcached too, since a shmem page
+    whose swap write is in flight has left shmem for the swap cache, and the lender's own anonymous pages that it read
+    back from swap stay there, so a request without them could be met by those pages alone"""
+    values = memory_stat(stat)
+    return f"{sum(values[key] for key in RECLAIMED)} swappiness=max" if set(RECLAIMED) <= values.keys() else None
+
+
+def drained(stats: list[str]) -> bool:
+    """allgpu (review 2 F1): a move's memory.stat reads of the lender unit, in order, show its shmem pages out of memory:
+    the last has no shmem, and either nothing in the swap cache or the same swap-cached bytes as the RECLAIM_SETTLED reads
+    before it, none of which had shmem. The unit's swap cache also holds the lender's own anonymous pages, a few of which
+    no ask may free (a model of r9's dom0 kernel kept 4 to 48 KiB there through 99 asks while every BO frame moved); a
+    BO page left there keeps its frame, which counted-moves fails"""
+    tail = [memory_stat(text) for text in stats[-RECLAIM_SETTLED - 1:]]
+    last = tail[-1] if tail else {}
+    if last.get("shmem") != 0:
+        return False
+    return last.get("swapcached") == 0 or len(tail) == RECLAIM_SETTLED + 1 and all(
+        read.get("shmem") == 0 and read.get("swapcached") == last.get("swapcached") for read in tail)
 
 #: R6-B3 (qa round 6): S06's page-reference instrument, two kprobe events on /proc/kpageflags' read path
 #: (collectors.lab.RefTrace). Reading a page frame's 8-byte entry runs kpageflags_read() (pos: the entry's offset, 8 x
@@ -541,7 +600,9 @@ HOLDER = re.compile(r"pid=\d+ unit=\S*")
 #: L1 (diag5): the runtime drop-in that makes every instance of a context's window_lender_unit a no-op while a probe
 #: session lends a borrower's window (collectors/lab.probe_only; live-diag5's 91-diag-noop.conf)
 PROBE_ONLY_DROPIN = "lend-qa-probe-only.conf"
-PROBE_ONLY_TEXT = "[Service]\nType=simple\nExecStart=\nExecStart=/usr/bin/sleep infinity\n"
+#: r10 (COMPAT H3): and with no system-call filter, which an empty SystemCallFilter= resets: the no-op stand-in is not
+#: the frontend, whose own allow-list is not written for it (verify reads the drop-in's name, never its text)
+PROBE_ONLY_TEXT = "[Service]\nType=simple\nExecStart=\nExecStart=/usr/bin/sleep infinity\nSystemCallFilter=\n"
 
 
 def probe_only_path(unit: str) -> tuple[str, str]:

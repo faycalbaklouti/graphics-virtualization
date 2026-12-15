@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import flags as goal
+from .verdict import INTEL_CASES, VENDORS
 
 DEFAULT_TIMEOUT = 1800
 
@@ -47,6 +48,9 @@ def merge(old: dict, new: dict, where: str) -> dict:
 
 
 class Collector:
+    #: allgpu: the host's GPU vendor, set from the context in __init__; AMD's for a collector made without one
+    vendor = VENDORS[0]
+
     def __init__(self, case: str, flag_values: dict):
         context_path = os.environ.get("LEND_QA_CONTEXT")
         if not context_path:
@@ -54,15 +58,28 @@ class Collector:
         self.context = json.loads(Path(context_path).read_text())
         self.case, self.flags = case, flag_values
         self.cfg = self.context.get(case, {})
+        # allgpu: the host's GPU vendor, the context's top-level `vendor` (amd without one), which picks what the GPU
+        # cases collect and, from invocation.json, what verify judges
+        self.vendor = self.context.get("vendor", VENDORS[0])
+        if self.vendor not in VENDORS:
+            raise SystemExit(f"lend-qa: the context's vendor {self.vendor!r} is not one of {', '.join(VENDORS)}")
+        if self.vendor == "intel" and case not in INTEL_CASES:
+            raise SystemExit(f"lend-qa {case}: no Intel predicates for this case; the context's vendor is intel")
         root = Path(os.environ.get("LEND_QA_EVIDENCE", "evidence"))
         run_id = os.environ.get("LEND_QA_RUN_ID") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.dir = root / run_id / case
         self.private = self.dir / "private"
         self.private.mkdir(parents=True, exist_ok=True)
         os.chmod(self.private, 0o700)
-        (self.dir / "invocation.json").write_text(json.dumps(
-            {"case": case, "argv": sys.argv, "run_id": run_id,
-             "flags": {goal.key(k): v for k, v in flag_values.items()}, "lend_qa": "lend-qa"}, indent=1) + "\n")
+        invocation = {"case": case, "argv": sys.argv, "run_id": run_id,
+                      "flags": {goal.key(k): v for k, v in flag_values.items()}, "lend_qa": "lend-qa"}
+        earlier = self.dir / "invocation.json"   # a stage of a case collected before (S01, S04) ran with the same vendor
+        recorded = json.loads(earlier.read_text()).get("vendor", VENDORS[0]) if earlier.is_file() else self.vendor
+        if recorded != self.vendor:
+            raise SystemExit(f"lend-qa: {earlier} records vendor {recorded!r}; this run's context says {self.vendor!r}")
+        if "vendor" in self.context:   # without the key, invocation.json is written as before it
+            invocation["vendor"] = self.vendor
+        (self.dir / "invocation.json").write_text(json.dumps(invocation, indent=1) + "\n")
         # the run's context, the case's section as read: verify finds the qubes and units it names here; both files are
         # merged before either is written, so a refused merge leaves both as they were
         expect = merged(self.dir / "expect.json", self.cfg.get("expect", {}))

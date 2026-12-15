@@ -25,6 +25,10 @@ XEN_NATIVE_RUN = "qa/xen-native/evidence/20261208T0855Z"
 #: the server's build stage
 FRONTEND_INPUTS = ("components/xen-routing/*.patch", "components/xen-events/*.patch", "components/virtgpu-host/Containerfile",
                    "components/virtgpu-host/*.patch")
+#: r10 (ORCH D3, COMPAT H5): the items whose inputs an S12 context may name itself, `frontend_inputs`: a release that
+#: builds the frontend on another base (r10: a port onto qubes-vhost-frontend 890f0694) keeps its series elsewhere in the
+#: project. A context without the key, as every r9 record's, has FRONTEND_INPUTS.
+FRONTEND_ITEMS = ("frontend-cargo-test", "frontend-lint")
 #: where the xen-pvh-layout scripts keep their lab: each stage mounts its own copy of the lab directory there
 PVH_LAB = "/srv/qubes-lab/runs/virtgpu.9xi0drYu/pvh-layout"
 #: frontend-lint's verdict lines: the exit status of each clippy and rustfmt run, echoed after it
@@ -281,10 +285,22 @@ def covers(spec: str, path: str) -> bool:
     return parent == folder and fnmatch.fnmatchcase(name, pattern)
 
 
-def input_roots() -> list[str]:
-    """The paths whose files identical-bases lists with `git ls-tree -r`: every item's inputs, a pattern as its
-    directory, and none below another"""
-    roots = {spec.rpartition("/")[0] + "/" if "*" in spec else spec for item in ITEMS for spec in item.inputs}
+def inputs(item: Item, context: dict) -> tuple[str, ...]:
+    """The project files an item reads or builds from (identical-bases): its own inputs, or for FRONTEND_ITEMS the S12
+    context's `frontend_inputs` where it has the key, a non-empty list of project paths in the inputs' syntax
+    (ValueError otherwise)"""
+    if item.name not in FRONTEND_ITEMS or "frontend_inputs" not in context:
+        return item.inputs
+    given = context["frontend_inputs"]
+    if not (isinstance(given, list) and given and all(isinstance(s, str) and s and not s.startswith("/") for s in given)):
+        raise ValueError(f"the S12 context's frontend_inputs {given!r} is no list of project paths")
+    return tuple(given)
+
+
+def input_roots(context: dict) -> list[str]:
+    """The paths whose files identical-bases lists with `git ls-tree -r`: every item's inputs (inputs(), with the S12
+    context's own frontend inputs), a pattern as its directory, and none below another"""
+    roots = {spec.rpartition("/")[0] + "/" if "*" in spec else spec for item in ITEMS for spec in inputs(item, context)}
     return sorted(r for r in roots if not any(r != o and o.endswith("/") and r.startswith(o) for o in roots))
 
 

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import re
 import time
 
 from ..collect import Collector, Session
+from ..common import (CGROUP, DISPLACE_MIN, I915_DROP, I915_MOVES, LENDER_SCOPE, LENDER_UNIT, RECLAIM_ATTEMPTS, RECLAIM_WAIT,
+                      RECLAIMED, WRITE, drained, reclaim_request)
 from .lab import (TRACEFS, Phase, PinTrace, RefTrace, borrower_facts, expected_window, guest, lend_memfd, lend_window,
-                  lender_probe, page_refs, privcmd_event_switches, resolved_frames)
+                  lender_probe, page_refs, privcmd_event_switches, probe, ran, resolved_frames)
 
 S05_PARTS = ("pageout", "move-pages", "truncate")
 #: R6-R70 (qa round 6): privcmd's per-fault tracepoints, off while S07's sweep part faults its whole slot in
@@ -93,8 +96,165 @@ def s06(col: Collector) -> None:
     col.run("debugfs-name", ["cat", f"{root}/name"])
     borrower_facts(col, vm)
     xid, first_gfn, nr = expected_window(col, "window", vm)
+    if col.vendor == "intel":   # allgpu (PLAN A3): no page-reference instrument, see RAW-FORMAT.md S06
+        with PinTrace(col, "lend-path-trace.txt"):
+            s06_i915(col, vm, xid, first_gfn, nr, slot, size, root)
+        return
     with PinTrace(col, "lend-path-trace.txt"), RefTrace(col, "refs/linux-trace.txt"):
         s06_lend_and_evict(col, vm, xid, first_gfn, nr, slot, size, root)
+
+
+def s06_preflight(col: Collector) -> None:
+    """allgpu (PLAN A3): what S06's moves need on an Intel host, checked before collect changes anything (lab.probe_lender's
+    `ready`): an active swap area in dom0 with room for the BO, since i915's shrinker releases a WILLNEED object's pages
+    only when swap is available (Linux v7.3.7 gem/i915_gem_shrinker.c:22-39, checked at :210) and the reclaim pushes them
+    there; and cgroup v2 with its memory controller, which the lender's unit needs for memory.reclaim. Nothing on an AMD
+    host."""
+    if col.vendor != "intel":
+        return
+    swaps = col.run("preflight/swaps", ["cat", "/proc/swaps"])
+    rows = [line.split() for line in (swaps.stdout.decode() if ran(swaps) else "").splitlines()[1:]]
+    free = sum(int(r[2]) - int(r[3]) for r in rows if len(r) == 5 and r[2].isdigit() and r[3].isdigit()) * 1024
+    if free < int(col.cfg["bo_bytes"]):
+        raise SystemExit(f"lend-qa S06: dom0 has no active swap area with room for the BO ({free} bytes free in /proc/swaps)")
+    controllers = col.run("preflight/cgroup-controllers", ["cat", f"{CGROUP}/cgroup.controllers"])
+    if "memory" not in (controllers.stdout.decode() if ran(controllers) else "").split():
+        raise SystemExit(f"lend-qa S06: {CGROUP} offers no cgroup v2 memory controller, which memory.reclaim needs")
+
+
+def lender_cgroup(col: Collector) -> str:
+    """allgpu (PLAN A3): the cgroup directory of the lender's unit (LENDER_UNIT), read once the probe runs in it; it must
+    have memory.reclaim (a memory controller), and collect stops before the probe lends anything otherwise"""
+    shown = col.run("lender-cgroup", ["systemctl", "show", "--property=ControlGroup", "--value", LENDER_UNIT])
+    path = shown.stdout.decode().strip() if ran(shown) else ""
+    cgroup = f"{CGROUP}{path}"
+    if not path.startswith("/") or not ran(col.run("lender-reclaim", ["test", "-w", f"{cgroup}/memory.reclaim"])):
+        raise SystemExit(f"lend-qa S06: the lender's unit {LENDER_UNIT} has no cgroup with memory.reclaim ({path!r})")
+    return cgroup
+
+
+def numbered(p: Session):
+    """round 6 (review 5 F1): p.command with each command sent as `id=<n> <command>`, n counting from 1, so that lend-probe
+    names in each line the command it answers (RAW-FORMAT.md 2.1)"""
+    ids = itertools.count(1)
+    return lambda line, key: p.command(f"id={next(ids)} {line}", key)
+
+
+def probe_field(line: str | None, key: str) -> str:
+    m = re.search(rf"\b{key}=(\S+)", line or "")
+    if m is None or " result=ok" not in line:
+        raise SystemExit(f"lend-qa S06: lend-probe printed {line!r}, not a successful line with {key}=")
+    return m.group(1)
+
+
+@contextlib.contextmanager
+def one_cpu(col: Collector, step: str):
+    """allgpu (review 2 F2): collect, and every process it starts inside, runs on one CPU of collect's affinity (the
+    lowest); cpu-<step>, a process started there, shows that it is pinned to it. A freed page joins the per-CPU free list
+    of the CPU that frees it, and an allocation takes the top of its own CPU's list first (Linux v7.3.7 mm/page_alloc.c
+    free_frozen_page_commit(), rmqueue_pcplist()), so the reclaim's frees and the displacement's allocations meet there."""
+    allowed = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {min(allowed)})
+    try:
+        col.run(f"cpu-{step}", ["grep", "^Cpus_allowed_list:", "/proc/self/status"])
+        yield
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
+def reclaim(col: Collector, step: str, cgroup: str) -> None:
+    """allgpu (review 2 F1): asks the lender unit's memory.reclaim for all of its swap-backed memory (reclaim-<step>-<n>,
+    the reclaim_request of memory-stat-<step>-<n>) until its memory.stat reads show its shmem pages gone (drained), at
+    most RECLAIM_ATTEMPTS times, RECLAIM_WAIT apart. An ask may answer EAGAIN while swap writes are in flight; a later
+    one frees the pages they wrote. A unit that never drains ends the loop after the last ask, and verify fails the
+    move."""
+    stats: list[str] = []
+    for n in range(1, RECLAIM_ATTEMPTS + 2):
+        stat = col.run(f"memory-stat-{step}-{n}", ["cat", f"{cgroup}/memory.stat"])
+        stats.append(stat.stdout.decode() if ran(stat) else "")
+        if drained(stats) or n > RECLAIM_ATTEMPTS:
+            return
+        request = reclaim_request(stats[-1])
+        if request is None:
+            raise SystemExit(f"lend-qa S06: {cgroup}/memory.stat names no {', '.join(RECLAIMED)} bytes")
+        col.run(f"reclaim-{step}-{n}", ["sh", "-c", WRITE, "sh", request, f"{cgroup}/memory.reclaim"])
+        time.sleep(RECLAIM_WAIT)
+
+
+def fill(held: Session, size: int) -> None:
+    """allgpu (review 2 F2, review 3 F1): the displacement probe holds max(4 x the BO's bytes, DISPLACE_MIN) of each
+    page type the BO's refault could take. The refault allocates order-0 pages with i915's mapping gfp, GFP_HIGHUSER |
+    __GFP_RECLAIMABLE (Linux v7.3.7 gem/i915_gem_shmem.c:566), from the per-CPU list of that type, and a freed page joins
+    the list of its pageblock's type, reclaimable or movable. i915 makes its objects on its huge=within_size mount
+    (:672-676), so only objects of one page get order-0 reclaimable pages (one of 16 MiB gets huge folios, from other
+    lists): `hold-i915` makes that many objects of one page each; a memfd of as many pages takes movable ones, filled
+    through its mapping. Each command carries its id (numbered). A command the probe refuses stops collect."""
+    pages = max(4 * size, DISPLACE_MIN) // 4096
+    command = numbered(held)
+    for line, key in ((f"hold-i915 {pages}", "HOLD"), (f"memfd m {pages}", "MEMFD"), ("mmap m rw", "MMAP"),
+                      ("pattern m", "PATTERN")):
+        answer = command(line, key)
+        if answer is None or " result=ok" not in answer:
+            raise SystemExit(f"lend-qa S06: the displacement probe answered `{line}` with {answer!r}")
+
+
+@contextlib.contextmanager
+def swapped_out(col: Collector, step: str, cgroup: str, size: int):
+    """allgpu (review 2 F1, F2): the move's reclaim (reclaim), then the steps inside while a second lend-probe,
+    displace-<step>, outside the lender's unit, holds the frames the reclaim freed (fill), so that the guest's refault gets
+    other frames: the page allocator hands a CPU's most recently freed page out first. The probe starts, and the reclaim
+    runs, on one CPU (one_cpu), whose lists then hold the BO's freed pages; the probe ends once the steps inside did."""
+    with one_cpu(col, step):
+        held = probe(col, f"displace-{step}")
+        try:
+            reclaim(col, step, cgroup)
+            fill(held, size)
+        except BaseException:
+            held.close()
+            raise
+    try:
+        yield
+    finally:
+        held.close()
+
+
+def s06_i915(col: Collector, vm: str, xid: int, first_gfn: int, nr: int, slot: int, size: int, root: str) -> None:
+    """allgpu (PLAN A3): S06 on an Intel host. lend-probe runs in the lender's unit (LENDER_SCOPE) and lends an i915 BO
+    (`bo-i915`). Each move (I915_MOVES) writes I915_DROP to i915_gem_drop_caches, which releases the BO's shmem pages and
+    revokes the CPU mapping the slot lends, then asks the unit's memory.reclaim for its swap-backed memory until its
+    shmem pages are gone (swapped_out, review 2 F1), which pushes them to swap, since the shrinker never writes them back
+    itself (Linux v7.3.7 gem/i915_gem_shmem.c:338-347). fdinfo-after-<move> reads the BO's render fd, which holds the BO
+    alone, before the guest's check faults the BO in again, on new frames while a displacement holds the freed ones
+    (review 2 F2). Between the moves the lender's GPU runs a batch that writes nothing, on a render fd of its own
+    (`gpu-batch`): an iGPU has no VRAM, and execbuffer pins a BO's existing pages, so no GPU use moves the BO. Round 6
+    (review 5 F1): each command carries its id (numbered); `pattern b` writes the tag of the BO's mapping, which its MMAP
+    line shows, into the BO's pages as their generation, which the guest's checks and `readback b` read back."""
+    pages = size // 4096
+    p = lender_probe(col, "probe", scope=LENDER_SCOPE)
+    command = numbered(p)
+    cgroup = lender_cgroup(col)
+    with Phase(col, "setup", last=False):
+        command(f"restrict {xid}", "RESTRICT")
+        command(f"open {xid} {first_gfn:#x} {nr}", "OPEN")
+        bo = command(f"bo-i915 b {size}", "BO")
+        tag = probe_field(command("mmap b rw", "MMAP"), "tag")
+        command(f"slot-add {slot} b {first_gfn:#x} {pages} rw", "SLOT")
+        command("pattern b", "PATTERN")
+        guest(col, "guest-check-setup", vm, f"check 0 {pages} {tag}")
+        command("memfd g 1", "MEMFD")
+        command("mmap g rw", "MMAP")
+        gup = command("gup-control g", "GUP_CONTROL")
+    fdinfo = f"/proc/{probe_field(gup, 'pid')}/fdinfo/{probe_field(bo, 'fd')}"
+    for step in I915_MOVES:
+        if step != I915_MOVES[0]:
+            command("gpu-batch", "GPU_BATCH")
+        with Phase(col, step, first=False, last=step == I915_MOVES[-1]):
+            col.run(f"drop-caches-{step}", ["sh", "-c", WRITE, "sh", I915_DROP, f"{root}/i915_gem_drop_caches"])
+            with swapped_out(col, step, cgroup, size):
+                col.run(f"fdinfo-after-{step}", ["cat", fdinfo])
+                guest(col, f"guest-check-{step}", vm, f"check 0 {pages} {tag}")
+    command("readback b", "READBACK")
+    p.close()
 
 
 def s06_lend_and_evict(col: Collector, vm: str, xid: int, first_gfn: int, nr: int, slot: int, size: int, root: str) -> None:

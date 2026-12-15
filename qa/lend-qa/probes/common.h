@@ -13,6 +13,8 @@ void lq_fill_page(uint64_t *words, unsigned gen, uint64_t page);
 bool lq_page_ok(const uint64_t *words, unsigned gen, uint64_t page);
 
 bool lq_parse_u64(const char *s, uint64_t max, uint64_t *out);
+/* allgpu (review 4 F1): canonical decimal only, no 0x and no leading zero, so that a slot has one spelling */
+bool lq_parse_dec(const char *s, uint64_t max, uint64_t *out);
 bool lq_parse_name(const char *s);
 const char *lq_errno_name(int err);
 

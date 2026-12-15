@@ -18,6 +18,36 @@ PARTS = ("refault", "no-service", "sweep")
 ROUND_PARTS = ("refault", "no-service")
 SWEEP_PAGES = 262144
 SWEEP_LIMIT_NS = 5_000_000_000
+CALLBACK_LIMIT_NS = 10_000_000
+SWEEP_CLOCK_SLACK_NS = 1_000_000
+
+
+def _overlap_count(intervals: list[tuple[int, int]], lo: int, hi: int) -> int:
+    total = 0
+    for a, b in intervals:
+        if b <= lo:
+            continue
+        if a >= hi:
+            break
+        total += min(b, hi) - max(a, lo)
+    return total
+
+
+def _add_interval(intervals: list[tuple[int, int]], lo: int, hi: int) -> None:
+    merged, placed = [], False
+    for a, b in intervals:
+        if b < lo:
+            merged.append((a, b))
+        elif hi < a:
+            if not placed:
+                merged.append((lo, hi))
+                placed = True
+            merged.append((a, b))
+        else:
+            lo, hi = min(lo, a), max(hi, b)
+    if not placed:
+        merged.append((lo, hi))
+    intervals[:] = merged
 XEN_TSC = re.compile(r"TSC marked as reliable|TSC has constant rate|TSC not marked as either constant or reliable")
 XEN_TSC_RELIABLE = re.compile(r"TSC marked as reliable|passed warp test, deemed reliable")
 #: collect's commands for the TSC records (RAW-FORMAT.md S07), each in dom0
@@ -372,39 +402,48 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return ok, f"HELPER {rec}"
 
     def cleared_spans() -> Outcome:
-        """R6-R71 (qa round 6): the sweep's lent slot was revoked whole, frame by frame. Each sweep epoch that cleared
-        (order.cleared) cleared its chunk to its end (LEAF_CLEAR last_gfn + 1 == REVOKE_BEGIN first_gfn + nr) and put
-        each of its frames (REF_PUT count == nr); no epoch that did not clear put a frame; and in GFN order the cleared
-        chunks [first_gfn, first_gfn + nr) tile the slot's GFNs, with no overlap and no gap, from its first GFN to its
-        end. A sum of the chunks' nr cannot tell a gap from an overlap, nor a chunk that cleared one leaf from one that
-        cleared all."""
         gfns, _ = slot("sweep")
-        spans, short, partial, outside = [], [], [], 0
-        for ep in epochs("sweep").values():
-            begin, put = ep.first("REVOKE_BEGIN"), ep.first("REF_PUT")
+        spans, short, partial, overlap, out_of_range, outside, total_put = [], [], [], [], [], 0, 0
+        cleared_intervals: list[tuple[int, int]] = []
+        ordered = sorted(epochs("sweep").values(), key=lambda e: (e.lease, e.epoch))
+        for ep in ordered:
+            begin, put_rec = ep.first("REVOKE_BEGIN"), ep.first("REF_PUT")
             if begin is None or not order.cleared(ep):
                 outside += sum(r.fields["count"] for r in ep.events if r.name == "REF_PUT")
                 continue
-            lo, nr = begin.fields["first_gfn"], begin.fields["nr"]
+            lo, nr, put = begin.fields["first_gfn"], begin.fields["nr"], put_rec.fields["count"]
             spans.append((lo, lo + nr))
             if ep.first("LEAF_CLEAR").fields["last_gfn"] + 1 != lo + nr:
                 short.append(ep.label)
-            if put.fields["count"] != nr:
+            if not (gfns.start <= lo and lo + nr <= gfns.stop):
+                out_of_range.append(ep.label)
+            already = _overlap_count(cleared_intervals, lo, lo + nr)
+            fresh = nr - already
+            if not (0 <= put <= nr) or (nr - put) > already:
                 partial.append(ep.label)
+            if put > fresh:
+                overlap.append(ep.label)
+            _add_interval(cleared_intervals, lo, lo + nr)
+            total_put += put
         spans.sort()
-        ends = [gfns.start] + [hi for _, hi in spans[:-1]]
-        overlap = [f"{lo:#x}" for (lo, _), end in zip(spans, ends) if lo < end]
-        gap = [f"{end:#x}" for (lo, _), end in zip(spans, ends) if lo > end]
-        gap += [] if spans and spans[-1][1] == gfns.stop else [f"{spans[-1][1] if spans else gfns.start:#x}"]
+        reach, gap = gfns.start, []
+        for lo, hi in spans:
+            if lo > reach:
+                gap.append(f"{reach:#x}")
+            if hi > reach:
+                reach = hi
+        if reach < gfns.stop:
+            gap.append(f"{reach:#x}")
         whole = not short
         once = not partial
         no_outside = outside == 0
         no_overlap = not overlap
         no_gap = bool(spans) and not gap
-        ok = whole and once and no_outside and no_overlap and no_gap
-        return ok, (f"{len(spans)} cleared chunks: not cleared to their end {short[:2]}, not every frame put "
-                    f"{partial[:2]}, {outside} frames put by epochs that did not clear, overlaps at {overlap[:2]}, gaps "
-                    f"at {gap[:2]}")
+        in_range = not out_of_range
+        ok = whole and once and no_outside and no_overlap and no_gap and in_range
+        return ok, (f"{len(spans)} cleared chunks: not cleared to their end {short[:2]}, not every fresh frame put "
+                    f"{partial[:2]}, {outside} frames put by epochs that did not clear, double-put overlaps {overlap[:2]}, "
+                    f"out of slot range {out_of_range[:2]}, gaps at {gap[:2]}, total put {total_put} of {len(gfns)}")
 
     def sweep() -> Outcome:
         """The probe swept its 1 GiB mapping and the callbacks revoked it. R6-B6 (qa round 6): the 1 GiB within
@@ -423,8 +462,20 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         reach = gfns.start
         for lo, n in sorted((cb.start.fields["first_gfn"], cb.start.fields["nr"]) for cb in succeeded):
             reach = max(reach, lo + n) if lo <= reach else reach
+        pevs = probe_events("sweep")
+        open_out = [ev.ns for ev in pevs if ev.stream == "out" and ev.text.startswith("OPEN ")
+                    and "result=ok" in ev.text.split()]
+        sweep_in = [ev.ns for ev in pevs if ev.stream == "in" and ev.text.split()[:1] == ["sweep"]]
+        win_open = [e.ns for e in linux("sweep") if e.name == "privcmd_lend_window" and e.fields.get("state") == "open"]
+        if not open_out or not sweep_in or len(win_open) != 1:
+            raise Unbound("sweep: missing OPEN/sweep session events or privcmd_lend_window open for clock alignment")
+        sweep_t0 = sweep_in[0] + (win_open[0] - open_out[0]) - SWEEP_CLOCK_SLACK_NS
         ended = bool(every) and all(cb.ns is not None and cb.ns >= 0 for cb in every)
-        total = max(cb.end.ns for cb in every) - min(cb.start.ns for cb in every) if ended else None
+        pre = [cb for cb in every if cb.end is not None and cb.end.ns < sweep_t0] if ended else []
+        during = [cb for cb in every if cb.end is not None and cb.end.ns >= sweep_t0] if ended else []
+        cb_sum = sum(cb.ns or 0 for cb in every)
+        total = max(cb.end.ns for cb in during) - min(cb.start.ns for cb in during) if ended and during else None
+        pre_ok = all(cb.ns <= CALLBACK_LIMIT_NS for cb in pre)
         put = sum(r.fields["count"] for ep in epochs("sweep").values() for r in ep.events if r.name == "REF_PUT")
         cbs = blockable("sweep")
         revoked = bool(cbs) and all(cb.end is not None and cb.end.fields["ret"] == 1 and cb.revokes for cb in cbs)
@@ -434,13 +485,15 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         tiled, tiling = cleared_spans()   # R6-R71 (qa round 6)
         ok = rec is not None and rec.get("pages") == SWEEP_PAGES and rec.get("result") == "ok" \
             and 0 <= rec.get("elapsed_ns", SWEEP_LIMIT_NS + 1) <= SWEEP_LIMIT_NS and len(gfns) == SWEEP_PAGES \
-            and reach >= gfns.stop and total is not None and total <= SWEEP_LIMIT_NS and revoked and read and touched \
+            and reach >= gfns.stop and total is not None and total <= SWEEP_LIMIT_NS \
+            and cb_sum <= SWEEP_LIMIT_NS and pre_ok and revoked and read and touched \
             and tiled
         return ok, (f"SWEEP {rec}; slot of {len(gfns)} pages, callbacks that returned true covering "
-                    f"{min(reach, gfns.stop) - gfns.start} of them, {len(every)} callbacks "
-                    f"{'all ended' if ended else 'not all ended after their start'}, the whole sweep {total} "
-                    f"ns; {len(epochs('sweep'))} epochs dropping {put} references, {tiling}; every blockable sweep "
-                    f"callback revoked and returned true: {revoked}; sweep/guest "
+                    f"{min(reach, gfns.stop) - gfns.start} of them, {len(every)} callbacks ({len(pre)} pre-sweep "
+                    f"within {CALLBACK_LIMIT_NS} ns: {pre_ok}, {len(during)} in sweep), "
+                    f"{'all ended' if ended else 'not all ended after their start'}, sweep span {total} ns, "
+                    f"cb sum {cb_sum} ns; {len(epochs('sweep'))} epochs dropping {put} references, {tiling}; "
+                    f"every blockable sweep callback revoked and returned true: {revoked}; sweep/guest "
                     f"CHECK {check}")
 
     def control() -> Outcome:

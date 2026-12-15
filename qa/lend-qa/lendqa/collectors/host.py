@@ -96,6 +96,28 @@ def stdout_text(proc) -> str:
     return proc.stdout.decode() if proc is not None else ""
 
 
+def gpu_unblocked(col: Collector, qubes, prefix: str = "") -> None:
+    """r10 (COMPAT H2): before a GPU case changes anything, no qube it gives the GPU is blocked from it. The GPU
+    server unit's stop hook sets a qube's gpu-blocked feature when the server ends abnormally (a crash, a kill, a hang),
+    and the qube then starts without a GPU until dom0 clears it. <prefix>preflight/gpu-blocked-<qube> (`qvm-features
+    <qube> gpu-blocked`) shows the qube unblocked in two answers only: exit 1 with nothing printed (no such feature) or
+    exit 0 with an empty value (cleared with gpu-blocked ''). A set value stops collect, and so does any other answer,
+    printed (review 3 F3): no answer (a timeout), another exit status, or anything on stderr, where qvm-features reports
+    qubesd's errors (`qvm-features: error: ...`, exit 1)."""
+    for vm in qubes:
+        shown = col.run(f"{prefix}preflight/gpu-blocked-{vm}", ["qvm-features", vm, "gpu-blocked"])
+        if shown is None:
+            raise SystemExit(f"lend-qa {col.case}: qvm-features {vm} gpu-blocked did not run to its end")
+        value, err = shown.stdout.decode(errors="replace").strip(), shown.stderr.decode(errors="replace").strip()
+        unset = shown.returncode == 1 and not value and not err
+        if not unset and (shown.returncode != 0 or err):
+            raise SystemExit(f"lend-qa {col.case}: qvm-features {vm} gpu-blocked failed (exit {shown.returncode}): "
+                             f"{err or value or 'nothing printed'}")
+        if value:
+            raise SystemExit(f"lend-qa {col.case}: {vm} is blocked from the GPU ({value}); clear it with qvm-features "
+                             f"{vm} gpu-blocked ''")
+
+
 def stock_control(col: Collector) -> None:
     """D10: the privcmd-related kernel options of a qube that runs Qubes' VM kernel, for comparison. R6-R23: the qube is
     shut down again whatever its reads do"""
@@ -163,6 +185,7 @@ def s02(col: Collector) -> None:
             r("shutdown")
 
     app, control = f["app"], f["control"]
+    gpu_unblocked(col, [app])
     uuid = lambda vm: stdout_text(col.run(f"setup/uuid-{vm}", ["qvm-prefs", vm, "uuid"])).strip().lower()
     col.run("setup/opt-in-app", ["qvm-features", app, "virtio-gpu", f"native:{uuid(app)}"])
     inventory("app", app)
@@ -190,13 +213,17 @@ def s02(col: Collector) -> None:
 
 
 def s12(col: Collector) -> None:
+    try:
+        roots = regress.input_roots(col.cfg)
+    except ValueError as exc:
+        raise SystemExit(f"lend-qa S12: {exc}") from exc
     for stage in ("baseline", "final"):
         cfg = col.cfg["stages"][stage]
         (col.private / stage).mkdir(parents=True, exist_ok=True)
         rev = col.run(f"{stage}/project-rev", ["git", "-C", cfg["project"], "rev-parse", "HEAD"],
                       where="build-host").stdout.decode().strip()
         (col.private / stage / "trees.json").write_text(json.dumps({"project": rev}) + "\n")
-        col.run(f"{stage}/suite-inputs", ["git", "-C", cfg["project"], "ls-tree", "-r", rev, "--", *regress.input_roots()],
+        col.run(f"{stage}/suite-inputs", ["git", "-C", cfg["project"], "ls-tree", "-r", rev, "--", *roots],
                 where="build-host")
         for item in regress.ITEMS:
             try:

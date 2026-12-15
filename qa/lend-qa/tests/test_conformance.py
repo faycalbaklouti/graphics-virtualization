@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -30,12 +31,18 @@ class RealXwdDump(unittest.TestCase):
             self.assertIsNotNone(shutil.which(p), f"{p} is required for this conformance test")
         source_bytes = gzip.decompress(FIXTURE_CAPTURE.read_bytes())
         source = xwd.parse(source_bytes)
-        env = {**os.environ, "DISPLAY": ":93"}
         with tempfile.TemporaryDirectory() as tmp:
             image_file = Path(tmp) / "source.xwd"
             image_file.write_bytes(source_bytes)
-            xvfb = subprocess.Popen(["Xvfb", ":93", "-screen", "0", f"{source.width}x{source.height}x24", "-nolisten", "tcp"],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # a display of its own: Xvfb takes the first free one and writes its number back once it listens
+            # (-displayfd), since several unit suites may run at once (check mutants)
+            read_fd, write_fd = os.pipe()
+            xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{source.width}x{source.height}x24",
+                                     "-nolisten", "tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(write_fd,))
+            os.close(write_fd)
+            display = os.read(read_fd, 64).decode().strip() if select.select([read_fd], [], [], 20)[0] else ""
+            os.close(read_fd)
+            env = {**os.environ, "DISPLAY": f":{display}"}
             viewer = None
             try:
                 deadline, captured = time.monotonic() + 20, None
@@ -47,11 +54,14 @@ class RealXwdDump(unittest.TestCase):
                         if captured.rgb == source.rgb:
                             break
             finally:
-                if viewer:
-                    viewer.terminate()
-                    viewer.wait()
-                xvfb.terminate()
-                xvfb.wait()
+                for proc in (viewer, xvfb):
+                    if proc:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait()
         self.assertIsNotNone(captured, "Xvfb never accepted xwd")
         wrong = sum(captured.rgb[i:i + 3] != source.rgb[i:i + 3] for i in range(0, len(source.rgb), 3))
         self.assertEqual(wrong, 0, f"{wrong} of {source.width * source.height} pixels differ after the X round trip")
@@ -102,6 +112,36 @@ class CollectReadBack(unittest.TestCase):
             self.assertEqual([(e.stream, e.text) for e in events if e.stream != "err"], [("in", "hi"), ("out", "got hi")])
             self.assertEqual(json.loads((data.root / "expect.json").read_text()), {"slot": 1})
             self.assertEqual(oct((data.root / "private").stat().st_mode & 0o777), "0o700")
+
+
+class SessionLines(unittest.TestCase):
+    """round 7 (review 6 F3): a session record's lines as collect writes them, one per event, each ended by "\n" alone"""
+
+    def read(self, text: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp) / "private"
+            private.mkdir()
+            (private / "s.session.tsv").write_bytes(text.encode())
+            (private / "s.cmd.json").write_text(json.dumps({"argv": ["lend-probe"], "where": "dom0", "rc": 0,
+                                                            "t0_mono_ns": 1, "t1_mono_ns": 9}))
+            (private / "s.stdout").write_text("")
+            (private / "s.stderr").write_text("")
+            return [(e.ns, e.stream, e.text) for e in CaseData(Path(tmp)).session("s")[1]]
+
+    def test_session_read_as_written(self):
+        self.assertEqual(self.read(""), [])
+        self.assertEqual(self.read("2\tin\tid=1 restrict 7\n3\tout\tA\tB\n4\terr\t\n"),
+                         [(2, "in", "id=1 restrict 7"), (3, "out", "A\tB"), (4, "err", "")])
+
+    def test_session_last_line_needs_its_newline(self):
+        with self.assertRaises(probelines.Unparseable):
+            self.read("2\tin\tid=1 restrict 7\n3\tout\tRESTRICT id=1 dom=7 result=ok")
+
+    def test_session_line_holds_no_other_line_break(self):
+        for brk in ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            for text in (f"2\tout\tA{brk}B\n", f"2\tout\tAB{brk}\n"):
+                with self.subTest(text=text), self.assertRaises(probelines.Unparseable):
+                    self.read(text)
 
 
 class ProbeLineGrammar(unittest.TestCase):

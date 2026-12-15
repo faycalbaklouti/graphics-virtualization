@@ -62,10 +62,16 @@ static int add(struct lq_probe *p, uint32_t id, struct lq_buf *b, uint64_t gfn, 
 	return err;
 }
 
+/* allgpu (review 5 F1): where the lent range begins and the tag of the mapping it lies in, as a SLOT add line shows them */
+static void print_lent(struct lq_probe *p, const struct lq_buf *b, uint64_t addr)
+{
+	fprintf(p->out, " addr=0x%" PRIx64 " tag=%u", addr, b->tag);
+}
+
 static int parse_slot(char **argv, uint64_t *id, struct lq_probe *p, struct lq_buf **b, uint64_t *gfn)
 {
 	*b = lq_buf_get(p, argv[2]);
-	return lq_parse_u64(argv[1], UINT32_MAX, id) && *b && (*b)->map && lq_parse_u64(argv[3], UINT64_MAX, gfn);
+	return lq_parse_dec(argv[1], UINT32_MAX, id) && *b && (*b)->map && lq_parse_u64(argv[3], UINT64_MAX, gfn);
 }
 
 int cmd_slot_add(struct lq_probe *p, int argc, char **argv)
@@ -75,9 +81,10 @@ int cmd_slot_add(struct lq_probe *p, int argc, char **argv)
 
 	if (argc != 6 || !parse_slot(argv, &id, p, &b, &gfn) || !lq_parse_u64(argv[4], LQ_MAX_PAGES, &pages) || pages == 0
 	    || (strcmp(argv[5], "ro") && strcmp(argv[5], "rw")))
-		return lq_usage(p, "slot-add SLOT NAME GFN PAGES ro|rw (NAME mapped)");
+		return lq_usage(p, "slot-add SLOT NAME GFN PAGES ro|rw (SLOT in decimal, NAME mapped)");
 	bool rw = strcmp(argv[5], "rw") == 0;
 	fprintf(p->out, "SLOT op=add slot=%" PRIu64 " gfn=0x%" PRIx64 " nr=%" PRIu64 " prot=%s", id, gfn, pages, argv[5]);
+	print_lent(p, b, (uintptr_t)b->map);
 	lq_result(p, add(p, (uint32_t)id, b, gfn, pages, (uintptr_t)b->map, rw ? PRIVCMD_LEND_F_WRITE : 0));
 	return 0;
 }
@@ -87,12 +94,13 @@ int cmd_slot_add_raw(struct lq_probe *p, int argc, char **argv)
 	uint64_t id, gfn, pages, offset, flags;
 	struct lq_buf *b;
 
-	if (argc != 7 || !lq_parse_u64(argv[1], UINT32_MAX, &id) || !(b = lq_buf_get(p, argv[2])) || !b->map
+	if (argc != 7 || !lq_parse_dec(argv[1], UINT32_MAX, &id) || !(b = lq_buf_get(p, argv[2])) || !b->map
 	    || !lq_parse_u64(argv[3], b->pages * LQ_PAGE, &offset) || !lq_parse_u64(argv[4], UINT64_MAX, &gfn)
 	    || !lq_parse_u64(argv[5], UINT64_MAX, &pages) || !lq_parse_u64(argv[6], UINT32_MAX, &flags))
-		return lq_usage(p, "slot-add-raw SLOT NAME BYTE_OFFSET GFN PAGES FLAGS (NAME mapped)");
+		return lq_usage(p, "slot-add-raw SLOT NAME BYTE_OFFSET GFN PAGES FLAGS (SLOT in decimal, NAME mapped)");
 	fprintf(p->out, "SLOT op=add slot=%" PRIu64 " gfn=0x%" PRIx64 " nr=%" PRIu64 " prot=%s flags=0x%" PRIx64, id, gfn,
 		pages, flags & PRIVCMD_LEND_F_WRITE ? "rw" : "ro", flags);
+	print_lent(p, b, (uintptr_t)b->map + offset);
 	lq_result(p, add(p, (uint32_t)id, b, gfn, pages, (uintptr_t)b->map + offset, (uint32_t)flags));
 	return 0;
 }
@@ -105,8 +113,9 @@ int cmd_slot_add_child(struct lq_probe *p, int argc, char **argv)
 
 	if (argc != 6 || !parse_slot(argv, &id, p, &b, &gfn) || !lq_parse_u64(argv[4], LQ_MAX_PAGES, &pages) || pages == 0
 	    || strcmp(argv[5], "rw"))
-		return lq_usage(p, "slot-add-child SLOT NAME GFN PAGES rw (NAME mapped)");
+		return lq_usage(p, "slot-add-child SLOT NAME GFN PAGES rw (SLOT in decimal, NAME mapped)");
 	fprintf(p->out, "SLOT op=add slot=%" PRIu64 " gfn=0x%" PRIx64 " nr=%" PRIu64 " prot=rw mm=child", id, gfn, pages);
+	print_lent(p, b, (uintptr_t)b->map);
 	fflush(p->out);
 	if (pipe(pipefd) < 0) {
 		lq_result(p, errno);
@@ -133,8 +142,8 @@ int cmd_slot_del(struct lq_probe *p, int argc, char **argv)
 {
 	uint64_t id;
 
-	if (argc != 2 || !lq_parse_u64(argv[1], UINT32_MAX, &id))
-		return lq_usage(p, "slot-del SLOT");
+	if (argc != 2 || !lq_parse_dec(argv[1], UINT32_MAX, &id))
+		return lq_usage(p, "slot-del SLOT (in decimal)");
 	struct privcmd_lend_slot arg = { .op = PRIVCMD_LEND_SLOT_DELETE, .slot = (uint32_t)id };
 	int err = call(p->lend_fd, IOCTL_PRIVCMD_LEND_SLOT, &arg);
 	for (int i = 0; !err && i < LQ_MAX_SLOTS; i++)

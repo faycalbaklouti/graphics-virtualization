@@ -99,6 +99,9 @@ STOCK_PACKAGES = ("kernel", "kernel-modules", "xen-hypervisor")
 CANDIDATE_PACKAGES = (*REQUIRED_PACKAGES, "kernel")
 QUBES_RELEASE = "4.3.2"
 GPU_PCI_ID = "1002:13c0"
+#: allgpu: an Intel host's GPU, expect.json's gpu_pci_id: no criterion names one, so the context does, and it must be an
+#: Intel device (PCI vendor 8086)
+INTEL_GPU = re.compile(r"8086:[0-9a-f]{4}")
 BUILD_ID = re.compile(r"(?:[0-9a-f]{2}){16,32}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 KERNEL_RELEASE = re.compile(r"\d+\.\d+\S*")
@@ -217,6 +220,11 @@ def mount_sources(text: str) -> dict[str, str]:
 
 
 def amdgpu_bound(lspci: str, pci_id: str) -> bool:
+    return driver_bound(lspci, pci_id, "amdgpu")
+
+
+def driver_bound(lspci: str, pci_id: str, driver: str) -> bool:
+    """`lspci -nnk` shows the device pci_id with `Kernel driver in use: <driver>`"""
     block, found = [], False
     for line in lspci.splitlines():
         if not line.startswith(("\t", " ")):
@@ -226,7 +234,7 @@ def amdgpu_bound(lspci: str, pci_id: str) -> bool:
             block = []
         elif found:
             block.append(line.strip())
-    return found and "Kernel driver in use: amdgpu" in block
+    return found and f"Kernel driver in use: {driver}" in block
 
 
 def open_counts(text: str) -> dict[str, str]:
@@ -712,6 +720,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return not bad, ("; ".join(bad) or f"target {holders[0]} intact and unused; / and /boot/efi on md arrays of other "
                          "disks") + named
 
+    def intel_gpu() -> Outcome:
+        """allgpu: intel-gpu-i915, an Intel run's amd-gpu-amdgpu: expect.json's gpu_pci_id is an Intel device, and lspci
+        shows it bound to i915 in the candidate and return stages"""
+        pci_id = expect["gpu_pci_id"]
+        if not isinstance(pci_id, str) or not INTEL_GPU.fullmatch(pci_id):
+            return False, f"expect.json gpu_pci_id {pci_id!r} is no Intel device (8086:<device>)"
+        return all_ok([(driver_bound(rec(s, "lspci").out, pci_id, "i915"), f"{s}: {pci_id} bound to i915") for s in QUBES])
+
     rep.check("stage-chain", chain)
     rep.check("boot-order-same", boot_order)
     rep.check("stock-open-unavailable", lambda: opened("stock", False))
@@ -726,8 +742,11 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("kernel-candidate", lambda: all_ok([kernel_candidate(s) for s in QUBES]))
     rep.check("privcmd-build-id", lambda: all_ok([privcmd(s) for s in QUBES]))
     rep.check("packages-signed", signed)
-    rep.check("amd-gpu-amdgpu", lambda: all_ok([(amdgpu_bound(rec(s, "lspci").out, GPU_PCI_ID),
-                                                  f"{s}: {GPU_PCI_ID} bound to amdgpu") for s in QUBES]))
+    if rep.vendor == "intel":
+        rep.check("intel-gpu-i915", intel_gpu)
+    else:
+        rep.check("amd-gpu-amdgpu", lambda: all_ok([(amdgpu_bound(rec(s, "lspci").out, GPU_PCI_ID),
+                                                      f"{s}: {GPU_PCI_ID} bound to amdgpu") for s in QUBES]))
     rep.check("debian-recovery", recovery)
     rep.check("recovery-disks", recovery_disks)
     rep.check("return-boot-current", boot_entry_restored)

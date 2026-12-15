@@ -47,6 +47,7 @@ from casedir import CaseDir, make_negative
 from d_common import MS, NONCE_S11, RENDER_NODE, S, UUID, fresh, services, socket_dirs, socket_path
 import d_formats as fmt
 import d_s04
+import m_tracefs
 
 FLAGS = {"apps": "gpu-a,gpu-b", "kill_one": True, "restart_qubesd": True, "probe_sandbox": True}
 ARGV = ["lend-qa", "S11", "collect", "--apps", "gpu-a,gpu-b", "--kill-one", "--restart-qubesd", "--probe-sandbox"]
@@ -410,7 +411,7 @@ def store_records(vm: str, kind: str, unit: str, fd_store: bool) -> tuple[str, t
             (0, json.dumps(listed, separators=(",", ":")) + "\n", ""))
 
 
-def app_records(cd: CaseDir, vm: str, t: int, dup_render: bool, fd_store: bool = False, pair: bool = False) -> None:
+def app_records(cd: CaseDir, vm: str, t: int, dup_render: bool, fd_store: bool = False, pair: bool = False, binding: bool = False, loaded: tuple = (), rc5_video: bool = False) -> None:
     p, xid = f"{vm}/", XID[vm]
     cd.cmd(p + "start", ["qvm-start", "--skip-if-running", vm], "dom0", 0, "", "", t - 9 * S, t - 2 * S)
     cd.cmd(p + "xid", ["xl", "domid", vm], "dom0", 0, f"{xid}\n", "", t - 1900 * MS, t - 1880 * MS)
@@ -447,6 +448,9 @@ def app_records(cd: CaseDir, vm: str, t: int, dup_render: bool, fd_store: bool =
                at + 100 * MS, at + 103 * MS)
     cd.cmd(p + "devices", ["systemctl", "show", "-p", "Id,DevicePolicy,DeviceAllow", units[0][0]], "dom0", 0,
            devices_show(xid), "", t + 800 * MS, t + 803 * MS)
+    if binding:
+        cd.cmd(p + "frontend-deps", binding_argv(xid), "dom0", 0, binding_show(xid, others=loaded, rc5_video=rc5_video), "", t + 810 * MS, t + 814 * MS)
+        cd.cmd(p + "frontend-mounts", mounts_argv(xid), "dom0", 0, mounts_show(xid), "", t + 816 * MS, t + 819 * MS)
 
 
 def cgroup(unit: str) -> str:
@@ -461,7 +465,10 @@ def build(fixtures: Path) -> Path:
     write(fixtures, "fd-store", dup_render=True, fd_store=True)
     r6_inet_positive(fixtures, basic)
     write(fixtures, "r6-synthetic-success", dup_render=True, fd_store=True, r6=True)
+    write(fixtures, "r10-observer-unblocked", dup_render=True, fd_store=True, r6=True, hook=True)
+    write(fixtures, "r10-rc5-amdgpu-trace", dup_render=True, fd_store=True, r6=True, hook=True, rc5_video=True, amdgpu_trace=True)
     negatives(fixtures)
+    r10b_negatives(fixtures)
     return basic
 
 
@@ -1059,7 +1066,7 @@ def negatives(fixtures: Path) -> None:
                   [unix_fe, fds_fe])
 
 
-def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r6: bool = False) -> Path:
+def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r6: bool = False, hook: bool = False, rc5_video: bool = False, amdgpu_trace: bool = False) -> Path:
     root = fresh(fixtures / "positive" / "S11" / name)
     cd = CaseDir(root, "S11", FLAGS, ARGV)
     sensitive = SENSITIVE[:-1] + ([] if r6 else SECOND_GPU) + SENSITIVE[-1:]
@@ -1071,8 +1078,12 @@ def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r
         (root / "POSITIVE.json").write_text(json.dumps({
             "not_applicable": [], "synthetic": "derived from update r6's S11 record (live-pre-r6, run r6): its stores, the "
             "renderer's socketpair with its frontend, and its final list-units with finding B fixed"}, indent=1) + "\n")
-    app_records(cd, "gpu-a", t, dup_render, fd_store, r6)
-    app_records(cd, "gpu-b", t + 1 * S, dup_render, fd_store, r6)
+    if hook:
+        for i, vm in enumerate(("gpu-a", "gpu-b")):
+            cd.cmd(f"preflight/gpu-blocked-{vm}", ["qvm-features", vm, "gpu-blocked"], "dom0", 1, "", "",
+                   t - (200 - 20 * i) * MS, t - (190 - 20 * i) * MS)
+    app_records(cd, "gpu-a", t, dup_render, fd_store, r6, binding=hook, rc5_video=rc5_video)
+    app_records(cd, "gpu-b", t + 1 * S, dup_render, fd_store, r6, binding=hook, loaded=(XID["gpu-a"],), rc5_video=rc5_video)
     cd.cmd("init-netns", ["readlink", "/proc/1/ns/net"], "dom0", 0, INIT_NETNS + "\n", "", t + 2 * S, t + 2 * S + 1 * MS)
     cd.cmd("unix-init", ["ss", "-x", "-a", "-n", "-p", "-H"], "dom0", 0,
            INIT_ROWS + unix_tables("gpu-a", fd_store)[1] + unix_tables("gpu-b", fd_store)[1], "", t + 2010 * MS,
@@ -1120,8 +1131,20 @@ def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r
     cd.cmd("after-kill/server-unit", ["systemctl", "show", "-p", "Id,InvocationID", second], "dom0", 0,
            fmt.systemctl_show({"Id": second, "InvocationID": d_s04.APPS["gpu-b"]["invocation"]}), "", ta + 1475 * MS,
            ta + 1495 * MS)
-    d_s04.server(cd, "after-kill/", "gpu-b", ta + 1500 * MS, [(ta + 300 * MS, 1, 7), (ta + 311 * MS, 1, 8)], 2,
-                 unit_record=False)
+    if amdgpu_trace:
+        bpid = PROCS["gpu-b"]["renderer"][1]
+        cd.cmd("after-kill/server-pid", ["systemctl", "show", "-p", "MainPID", second], "dom0", 0,
+               f"MainPID={bpid}\n", "", ta + 1496 * MS, ta + 1499 * MS)
+        cd.cmd("after-kill/server-log", ["journalctl", "-o", "short-monotonic",
+               f"_SYSTEMD_INVOCATION_ID={d_s04.APPS['gpu-b']['invocation']}"], "dom0", 0,
+               "-- No entries --\n", "", ta + 1500 * MS, ta + 1520 * MS)
+        amd_txt = _amdgpu_trace_text(_amdgpu_entries(ta, bpid))
+        cd.file("after-kill/amdgpu-trace.txt", amd_txt)
+        cd.file("after-kill/amdgpu-trace-stats.txt", m_tracefs.stats_text(amd_txt))
+        cd.file("after-kill/amdgpu-trace-clock.txt", m_tracefs.trace_clock_text("mono"))
+    else:
+        d_s04.server(cd, "after-kill/", "gpu-b", ta + 1500 * MS, [(ta + 300 * MS, 1, 7), (ta + 311 * MS, 1, 8)], 2,
+                     unit_record=False)
     cd.cmd("restart-qubesd", ["systemctl", "restart", "qubesd"], "dom0", 0, "", "", t + 20 * S, t + 22 * S)
     cd.cmd("qubesd-after", show + ["qubesd"], "dom0", 0,
            fmt.systemctl_show({"MainPID": 9120, "InvocationID": "e6b1f4a2c07d4935b8e2d1a0c9f37b58"}), "",
@@ -1154,4 +1177,188 @@ def write(fixtures: Path, name: str, dup_render: bool, fd_store: bool = False, r
     procs = f"/sys/fs/cgroup{cgroup(killed)}/cgroup.procs"
     cd.cmd("final-killed-procs", ["cat", procs], "dom0", 1, "", f"cat: '{procs}': No such file or directory\n",
            tf + 160 * MS, tf + 161 * MS)
+    if hook:
+        cd.cmd("final-blocked", ["qvm-features", "gpu-a", "gpu-blocked"], "dom0", 1, "", "", tf + 170 * MS, tf + 180 * MS)
     return root
+
+
+# === Round 10b S11 r10-observer-unblocked + r10-rc5-amdgpu-trace fixtures ===
+import sys
+_R10_LENDQA = Path(__file__).resolve().parents[2]
+if str(_R10_LENDQA) not in sys.path:
+    sys.path.insert(0, str(_R10_LENDQA))
+from lendqa.cases import s11 as _s11_mod  # noqa: E402
+
+SERVICE_DROPINS = "/usr/lib/systemd/system/service.d/10-timeout-abort.conf /usr/lib/systemd/system/service.d/50-keep-warm.conf"
+
+
+def _quote_word(w: str) -> str:
+    if _s11_mod.SHOWN_WORD.fullmatch(w):
+        return w
+    return '"' + w.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def mounts_argv(xid: int) -> list[str]:
+    return [*_s11_mod.SHOW_MOUNTS, *_s11_mod.mount_units(str(xid))]
+
+
+def mounts_show(xid: int) -> str:
+    names = _s11_mod.mount_units(str(xid))
+    blocks = []
+    for name in names:
+        if name == "-.mount":
+            blocks.append("Id=-.mount\nLoadState=loaded\nFragmentPath=/run/systemd/generator/-.mount")
+        elif name == "tmp.mount":
+            blocks.append("Id=tmp.mount\nLoadState=loaded\nFragmentPath=/usr/lib/systemd/system/tmp.mount")
+        else:
+            blocks.append(f"Id={name}\nLoadState=not-found\nFragmentPath=")
+    return "\n\n".join(blocks) + "\n"
+
+
+def binding_argv(xid: int) -> list[str]:
+    units = _s11_mod.binding_units(str(xid))
+    return [*_s11_mod.SHOW_BINDING, *(units[k] for k in _s11_mod.BINDING_ORDER)]
+
+
+def binding_show(xid: int, others: tuple = (), rc5_video: bool = False, video_installed: bool = True) -> str:
+    xs = str(xid)
+    units = _s11_mod.binding_units(xs)
+    facts = _s11_mod.mount_facts(mounts_show(xid), _s11_mod.mount_units(xs))
+    all_xids = (*others, xid)
+    members = {kind: {tmpl.format(xid=str(x)) for x in all_xids} for kind, tmpl in _s11_mod.SERVICES}
+    asked = tuple(_s11_mod.SHOW_BINDING[3].split(","))
+    blocks = []
+    for kind in _s11_mod.BINDING_ORDER:
+        unit = units[kind]
+        want = _s11_mod.expected_binding(
+            kind, units, xs, facts, members.get(kind.removesuffix("-slice"), members["renderer"]),
+            rc5_video=rc5_video)
+        if rc5_video and video_installed and kind == "filter":
+            want["Before"].add(_s11_mod.VIDEO_HOST.format(xid=xs))
+        props = asked if unit.endswith(".service") else tuple(pr for pr in asked if pr not in _s11_mod.SERVICE_SETTINGS)
+        vals = {"Id": unit, "FragmentPath": _s11_mod.unit_fragment(unit),
+                "DropInPaths": SERVICE_DROPINS if unit.endswith(".service") else ""}
+        vals.update(_s11_mod.settings(kind, unit))
+        for pr in (*_s11_mod.DEPENDENCIES, *_s11_mod.MOUNTS_FOR):
+            vals[pr] = " ".join(_quote_word(w) for w in sorted(want[pr]))
+        blocks.append("\n".join(f"{pr}={vals[pr]}" for pr in props))
+    return "\n\n".join(blocks) + "\n"
+
+
+def _amdgpu_trace_line(ns: int, task: tuple[str, int], tgid: int | None, cpu: int, text: str) -> str:
+    usecs = (ns + 500) // 1000
+    return (f"{task[0]:>16}-{task[1]:<7d} {'(-------)' if tgid is None else f'({tgid:7d})'} [{cpu:03d}] ..... "
+            f"{usecs // 1_000_000:5d}.{usecs % 1_000_000:06d}: {text}\n")
+
+
+def _amdgpu_trace_text(entries: list[tuple]) -> str:
+    entries = sorted(entries, key=lambda e: e[0])
+    prec = " " * 12
+    head = ["# tracer: nop", "#", f"# entries-in-buffer/entries-written: {len(entries)}/{len(entries)}   #P:8", "#",
+            f"#                            {prec}  _-----=> irqs-off/BH-disabled",
+            f"#                            {prec} / _----=> need-resched",
+            f"#                            {prec}| / _---=> hardirq/softirq",
+            f"#                            {prec}|| / _--=> preempt-depth",
+            f"#                            {prec}||| / _-=> migrate-disable",
+            f"#                            {prec}|||| /     delay",
+            "#           TASK-PID       TGID    CPU#  |||||  TIMESTAMP  FUNCTION",
+            "#              | |           |       |   |||||     |         |"]
+    return "\n".join(head) + "\n" + "".join(_amdgpu_trace_line(*e) for e in entries)
+
+
+def _amdgpu_entries(ta: int, pid: int, *, begin_off: int = -1 * MS, sub_offs: tuple[int, ...] = (300 * MS, 311 * MS),
+                    sub_tgid: int | None = None) -> list[tuple]:
+    tgid = pid if sub_tgid is None else sub_tgid
+    col_task = ("python3", 3301)
+    srv_task = ("qubes-virtgpu-h", pid)
+    entries = [(ta + begin_off, col_task, col_task[1], 0, "tracing_mark_write: lend-qa-amdgpu begin")]
+    for i, off in enumerate(sub_offs, 1):
+        entries.append((ta + off, srv_task, tgid, 2 + i % 2,
+                        f"amdgpu_cs_ioctl: timeline=gfx_0.0.0, fence=12:{i}, ring_name=gfx_0.0.0, num_ibs=1"))
+    entries.append((ta + 1060 * MS, col_task, col_task[1], 0, "tracing_mark_write: lend-qa-amdgpu end"))
+    return entries
+
+
+def _mutate_block_prop(rel: str, unit_id: str, prop: str, fn):
+    def mut(d: Path) -> None:
+        path = d / rel
+        blocks = path.read_text().removesuffix("\n").split("\n\n")
+        out = []
+        hit = 0
+        for b in blocks:
+            lines = b.split("\n")
+            if f"Id={unit_id}" in lines:
+                hit += 1
+                new_lines = []
+                for ln in lines:
+                    if ln.startswith(prop + "="):
+                        val = ln.split("=", 1)[1]
+                        new_lines.append(f"{prop}={fn(val)}")
+                    else:
+                        new_lines.append(ln)
+                out.append("\n".join(new_lines))
+            else:
+                out.append(b)
+        assert hit == 1, f"{rel}: Id={unit_id} hit {hit}"
+        path.write_text("\n\n".join(out) + "\n")
+    return mut
+
+
+def _add_word(word: str):
+    return lambda val: f"{val} {word}".strip()
+
+
+def r10b_negatives(fixtures: Path) -> None:
+    xa = XID["gpu-a"]
+    deps = "private/gpu-a/frontend-deps.stdout"
+    front = f"xen-vhost-frontend@{xa}.service"
+    filt = f"qubes-virtgpu-xenstore@{xa}.service"
+    vid = f"qubes-video-host@{xa}.service"
+    for defect, desc, mut in (
+        ("r10-rc5-video-after-only", "gpu-a frontend has qubes-video-host@12.service in After= without PropagatesStopTo=",
+         _mutate_block_prop(deps, front, "After", _add_word(vid))),
+        ("r10-rc5-video-stop-only", "gpu-a frontend has qubes-video-host@12.service in PropagatesStopTo= without After=",
+         _mutate_block_prop(deps, front, "PropagatesStopTo", _add_word(vid))),
+        ("r10-rc5-extra-unit-both", "gpu-a frontend has unrelated qubes-extra@12.service in both After= and PropagatesStopTo=",
+         lambda d: (_mutate_block_prop(deps, front, "After", _add_word("qubes-extra@12.service"))(d),
+                    _mutate_block_prop(deps, front, "PropagatesStopTo", _add_word("qubes-extra@12.service"))(d))),
+        ("r10-rc3-filter-before-video", "gpu-a filter has Before=qubes-video-host@12.service under rc3 without frontend video edge",
+         _mutate_block_prop(deps, filt, "Before", _add_word(vid))),
+        ("r10-rc5-requires-video", "gpu-a frontend adds Requires=qubes-video-host@12.service under r10-rc5",
+         _mutate_block_prop(deps, front, "Requires", _add_word(vid))),
+    ):
+        twin = "r10-rc5-amdgpu-trace" if defect == "r10-rc5-requires-video" else "r10-observer-unblocked"
+        make_negative(fixtures, "S11", twin, defect, desc, ["frontend-binding"], mut, [deps])
+
+    ta_rc5 = 3000 * S + 12 * S
+    bpid = PROCS["gpu-b"]["renderer"][1]
+    def write_amd_trace(entries, clock=None, overrun=None):
+        def mut(d: Path) -> None:
+            if clock is not None:
+                (d / "private/after-kill/amdgpu-trace-clock.txt").write_text(m_tracefs.trace_clock_text(clock))
+                return
+            txt_t = _amdgpu_trace_text(entries)
+            if overrun is not None:
+                (d / "private/after-kill/amdgpu-trace-stats.txt").write_text(m_tracefs.stats_text(txt_t, overrun=overrun))
+                return
+            (d / "private/after-kill/amdgpu-trace.txt").write_text(txt_t)
+            (d / "private/after-kill/amdgpu-trace-stats.txt").write_text(m_tracefs.stats_text(txt_t))
+        return mut
+    trace_and_stats = ["private/after-kill/amdgpu-trace.txt", "private/after-kill/amdgpu-trace-stats.txt"]
+    for defect, desc, mut, fls in (
+        ("amdgpu-trace-wrong-tgid", "after-kill/amdgpu-trace.txt: amdgpu_cs_ioctl events belong to another tgid, not gpu-b server",
+         write_amd_trace(_amdgpu_entries(ta_rc5, bpid, sub_tgid=9999)), None),
+        ("amdgpu-trace-before-kill", "after-kill/amdgpu-trace.txt: amdgpu_cs_ioctl events occurred inside client window but before kill ended",
+         lambda d: (_moved("kill.cmd.json", 2090 * MS)(d),
+                    write_amd_trace(_amdgpu_entries(ta_rc5, bpid, sub_offs=(300 * MS,)))(d)),
+         ["private/kill.cmd.json", *trace_and_stats]),
+        ("amdgpu-trace-overrun", "after-kill/amdgpu-trace-stats.txt: tracefs ring buffer overwrote events (overrun > 0)",
+         write_amd_trace(_amdgpu_entries(ta_rc5, bpid), overrun={2: 17}), None),
+        ("amdgpu-trace-local-clock", "after-kill/amdgpu-trace-clock.txt: traced on local instead of mono",
+         write_amd_trace(_amdgpu_entries(ta_rc5, bpid), clock="local"), None),
+        ("amdgpu-trace-begins-late", "after-kill/amdgpu-trace.txt: begin mark is after client started (unbracketed)",
+         write_amd_trace(_amdgpu_entries(ta_rc5, bpid, begin_off=50 * MS)), trace_and_stats),
+        ("amdgpu-trace-zero-submits", "after-kill/amdgpu-trace.txt: bracketed trace with 0 amdgpu_cs_ioctl submissions",
+         write_amd_trace(_amdgpu_entries(ta_rc5, bpid, sub_offs=())), trace_and_stats),
+    ):
+        make_negative(fixtures, "S11", "r10-rc5-amdgpu-trace", defect, desc, ["other-keeps-rendering"], mut, fls)

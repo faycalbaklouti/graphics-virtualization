@@ -22,6 +22,16 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     required = [item for item in regress.ITEMS if item.blocking]
 
     @data.memo
+    def item_inputs(item: regress.Item) -> tuple[str, ...]:
+        """r10 (COMPAT H5): the item's inputs as the run's context gives them (regress.inputs: the frontend items' may be
+        the context's own)"""
+        context = data.json("context.json")
+        try:
+            return regress.inputs(item, context if isinstance(context, dict) else {})
+        except ValueError as exc:
+            raise Unparseable(f"context.json: {exc}") from exc
+
+    @data.memo
     def config(stage: str) -> dict:
         """The stage's section of the run's context (context.json `stages`): its project checkout and the values collect
         formats the items' commands with"""
@@ -96,8 +106,12 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         """The stage's suite-inputs record (D2, V6): `git -C <the stage's project checkout> ls-tree -r <its project-rev>
         -- <regress.input_roots()>` on the build host, exit 0, as {path: "<mode> <type> <object>"} of the files it lists"""
         ls = data.cmd(f"{stage}/suite-inputs")
-        want = ["git", "-C", config(stage)["project"], "ls-tree", "-r", revision(stage).out.strip(), "--",
-                *regress.input_roots()]
+        context = data.json("context.json")
+        try:
+            roots = regress.input_roots(context if isinstance(context, dict) else {})
+        except ValueError as exc:
+            raise Unparseable(f"context.json: {exc}") from exc
+        want = ["git", "-C", config(stage)["project"], "ls-tree", "-r", revision(stage).out.strip(), "--", *roots]
         if ls.argv != want or ls.where != WHERE or ls.rc != 0:
             raise Unbound(f"{stage}/suite-inputs: {ls.argv[:6]} on {ls.where} exit {ls.rc}, not {want[:6]} and the input "
                           f"roots on {WHERE} with exit 0")
@@ -112,7 +126,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         base, final = (listing(stage) for stage in STAGES)
         differ, files = [], set()
         for item in required:
-            for spec in item.inputs:
+            for spec in item_inputs(item):
                 paths = sorted({p for p in (*base, *final) if regress.covers(spec, p)})
                 if not paths:
                     differ.append(f"{item.name}: {spec} names no file in either stage")

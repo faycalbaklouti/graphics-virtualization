@@ -15,6 +15,7 @@ struct lq_buf {
 	uint64_t pages;
 	uint64_t map_offset;
 	void *map;
+	unsigned tag;		/* allgpu (review 5 F1): while mapped, the mapping's generation tag */
 	bool is_bo;
 	uint32_t handle;
 };
@@ -27,7 +28,11 @@ struct lq_slot {
 };
 
 struct lq_probe {
-	FILE *out;
+	FILE *out;		/* the results; while lq_probe_run runs, a filter that adds the command's id to them */
+	FILE *raw;		/* the stream lq_probe_init was given */
+	uint32_t id;		/* allgpu (review 5 F1): the running command's id, 0 for none */
+	bool keyed;		/* the filter: the current result line's KEY is written */
+	unsigned maps;		/* allgpu (review 5 F1): the mappings made, the last one's tag */
 	FILE *in;		/* the command stream; `rounds ... await` reads its replies from it */
 	const char *privcmd_path;
 	const char *render_path;
@@ -82,11 +87,20 @@ int cmd_gup_control(struct lq_probe *p, int argc, char **argv);
 int cmd_gpu_use(struct lq_probe *p, int argc, char **argv);
 int cmd_access(struct lq_probe *p, int argc, char **argv);
 int cmd_exec(struct lq_probe *p, int argc, char **argv);
+int cmd_bo_i915(struct lq_probe *p, int argc, char **argv);
+int cmd_gpu_batch(struct lq_probe *p, int argc, char **argv);
+int cmd_hold_i915(struct lq_probe *p, int argc, char **argv);
 
 /* Writes generation gen into every page of b (through its file, or its mapping for a BO). */
 int lq_pattern_write(struct lq_probe *p, struct lq_buf *b, unsigned gen);
 
+/* allgpu (review 5 F1): b's mapping as a result line shows it: ` addr=0x<address> len=<bytes> tag=<tag>` */
+void lq_print_mapping(struct lq_probe *p, const struct lq_buf *b);
+
 /* Fills dwords (>= 2) with one PM4 type-3 NOP packet. */
 void lq_gfx_nop_ib(uint32_t *ib, unsigned dwords);
+
+/* Fills an i915 batch that writes nothing: MI_BATCH_BUFFER_END, then MI_NOOP to end on a qword. */
+void lq_i915_batch(uint32_t batch[2]);
 
 #endif

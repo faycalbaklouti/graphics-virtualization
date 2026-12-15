@@ -101,5 +101,69 @@ mutate hcall-ram-4k-hugetlb guest_hcall.c 'int huge = order ? MAP_HUGETLB | MAP_
 mutate hcall-ram-2m-setup-mmap guest_hcall.c 'setup_failed(h, order ? "hugepage" : "mmap", errno);' \
     'setup_failed(h, "mmap", errno);' hcall-ram-2m-no-hugepage
 mutate check-bad-word-of-word-0 lend-guest.c 'first_bad_word = word;' 'first_bad_word = page[0];' check-first-bad-word
+mutate i915-bo-size probe_i915.c "struct drm_i915_gem_create create = { .size = bytes };" \
+    "struct drm_i915_gem_create create = { .size = bytes / 2 };" bo-i915-create-wb
+mutate i915-mmap-wc probe_i915.c ".flags = I915_MMAP_OFFSET_WB };" ".flags = I915_MMAP_OFFSET_WC };" bo-i915-create-wb
+mutate i915-batch-end probe_i915.c "#define LQ_MI_BATCH_BUFFER_END (0x0au << 23)" "#define LQ_MI_BATCH_BUFFER_END (0x0bu << 23)" i915-batch
+mutate gpu-batch-on-bo-fd probe_i915.c "int fd = lq_open_device(p->render_path, O_RDWR);" "int fd = p->render_fd;" \
+    gpu-batch-own-fd
+mutate gpu-batch-unwaited probe_i915.c "return lq_ioctl(fd, DRM_IOCTL_I915_GEM_WAIT, &wait) < 0 ? errno : 0;" \
+    "return (void)wait, 0;" gpu-batch-sequence
+mutate gpu-batch-unclosed probe_i915.c "if (handle) {" "if (0) {" gpu-batch-sequence
+# review 3 F1: one object of all the pages, which i915's huge=within_size mount backs with huge folios
+mutate hold-one-object probe_i915.c "i915_bo(p->render_fd, LQ_PAGE, &handle, &offset)" \
+    "i915_bo(p->render_fd, pages * LQ_PAGE, &handle, &offset)" hold-i915-one-page-objects
+mutate hold-untouched probe_i915.c "*(volatile uint32_t *)cpu = (uint32_t)held;" "(void)cpu;" hold-i915-touches-each
+# review 4 F2: the review's two hold-i915 mutants
+mutate r4rev-hold-ignore-err probe_i915.c "while (!err && held < pages)" "while (held < pages)" hold-i915-open-failure
+mutate r4rev-hold-map-private probe_i915.c "PROT_READ | PROT_WRITE, MAP_SHARED" "PROT_READ | PROT_WRITE, MAP_PRIVATE" \
+    hold-i915-touches-each
+# review 4 F1: a slot has one spelling, canonical decimal, at each command that names one
+mutate slot-add-any-spelling probe_lend.c "return lq_parse_dec(argv[1], UINT32_MAX, id) && *b" \
+    "return lq_parse_u64(argv[1], UINT32_MAX, id) && *b" slot-add-hex
+mutate slot-add-raw-any-spelling probe_lend.c "argc != 7 || !lq_parse_dec(argv[1]" "argc != 7 || !lq_parse_u64(argv[1]" \
+    slot-add-raw-hex
+mutate slot-del-any-spelling probe_lend.c "argc != 2 || !lq_parse_dec(argv[1]" "argc != 2 || !lq_parse_u64(argv[1]" \
+    slot-del-leading-zero
+mutate dec-leading-zero common.c "return (s[0] != '0' || !s[1]) && " "return " slot-add-leading-zero
+mutate dec-zero-refused common.c "(s[0] != '0' || !s[1])" "s[0] != '0'" slot-zero-decimal
+# review 5 F3: the review's surviving mutant, a slot of 64 bits that the ADD's 32-bit slot cuts
+mutate r5rev-c-parse-slot-u64-max probe_lend.c "return lq_parse_dec(argv[1], UINT32_MAX, id) && *b" \
+    "return lq_parse_dec(argv[1], UINT64_MAX, id) && *b" slot-add-slot-over-u32
+# review 5 F1: each result names its command by id, and each mapping has its address, length and tag
+mutate id-not-echoed lend-probe.c 'fprintf(p->raw, " id=%" PRIu32, p->id);' '(void)0;' id-echoed
+mutate id-before-key lend-probe.c "if (!p->keyed && (buf[i] == ' ' || buf[i] == '\\n')) {" "if (!p->keyed) {" id-echoed
+mutate id-kept lend-probe.c $'\t\tp->id = 0;' $'\t\t(void)0;' id-not-on-a-later-usage
+mutate id-any-spelling lend-probe.c "if (!lq_parse_dec(argv[0] + 3, UINT32_MAX, &id)" \
+    "if (!lq_parse_u64(argv[0] + 3, UINT32_MAX, &id)" id-leading-zero
+mutate id-zero-taken lend-probe.c "|| id == 0 ||" "||" id-zero
+mutate id-without-command lend-probe.c "|| *argc == 1)" ")" id-alone
+# review 6 F4: the review's two C mutants, the other slots above UINT32_MAX, and the id of a too-long line
+mutate r6rev-c-id-over-u32 lend-probe.c "if (!lq_parse_dec(argv[0] + 3, UINT32_MAX, &id)" \
+    "if (!lq_parse_dec(argv[0] + 3, UINT64_MAX, &id)" id-over-u32
+mutate r6rev-c-slot-del-u64-max probe_lend.c "argc != 2 || !lq_parse_dec(argv[1], UINT32_MAX, &id)" \
+    "argc != 2 || !lq_parse_dec(argv[1], UINT64_MAX, &id)" slot-del-slot-over-u32
+mutate r7-c-slot-add-raw-u64-max probe_lend.c "argc != 7 || !lq_parse_dec(argv[1], UINT32_MAX, &id)" \
+    "argc != 7 || !lq_parse_dec(argv[1], UINT64_MAX, &id)" slot-add-raw-slot-over-u32
+mutate r7-c-too-many-drops-id lend-probe.c 'rc = lq_usage(p, "too many arguments");' \
+    'p->id = 0, rc = lq_usage(p, "too many arguments");' id-on-too-many-usage
+mutate r7-c-too-many-unchecked lend-probe.c "if (more) {" "if (more && argc < 0) {" id-on-too-many-usage
+mutate r7-c-words-seven lend-probe.c "if (argc == 8) {" "if (argc == 7) {" id-eight-words
+mutate tag-constant probe_mem.c "b->tag = err ? 0 : ++p->maps;" "b->tag = err ? 0 : 1;" mmap-new-tag
+mutate tags-unbounded probe_mem.c "|| p->maps == LQ_MAX_GEN)" ")" mmap-tags-run-out
+mutate mmap-unshown probe_mem.c $'if (!err)\n\t\tlq_print_mapping(p, b);' $'if (0)\n\t\tlq_print_mapping(p, b);' mmap-mapping
+mutate generation-not-tag probe_mem.c "*gen = b->tag;" "*gen = 1;" readback-after-remap
+mutate generation-unmapped probe_mem.c "return argc == 2 ? b->map != NULL :" "return argc == 2 ? true :" pattern-needs-mapping
+mutate pattern-unshown probe_mem.c $'if (b->map)\n\t\tlq_print_mapping(p, b);\n\tlq_result' \
+    $'if (0)\n\t\tlq_print_mapping(p, b);\n\tlq_result' pattern-readback-tag
+mutate readback-unshown probe_mem.c $'if (b->map)\n\t\tlq_print_mapping(p, b);\n\tfputc' \
+    $'if (0)\n\t\tlq_print_mapping(p, b);\n\tfputc' pattern-readback-tag
+mutate slot-add-lent-elsewhere probe_lend.c $'print_lent(p, b, (uintptr_t)b->map);\n\tlq_result(p, add(' \
+    $'print_lent(p, b, (uintptr_t)b->map + LQ_PAGE);\n\tlq_result(p, add(' slot-add-lent
+mutate slot-add-raw-lent-base probe_lend.c "print_lent(p, b, (uintptr_t)b->map + offset);" \
+    "print_lent(p, b, (uintptr_t)b->map);" slot-add-raw-lent
+mutate slot-add-child-unshown probe_lend.c $'print_lent(p, b, (uintptr_t)b->map);\n\tfflush(p->out);' \
+    'fflush(p->out);' slot-add-child-lent
+mutate lent-tag probe_lend.c '" tag=%u", addr, b->tag);' '" tag=%u", addr, b->tag + 1);' slot-add-lent
 echo "$([ $bad -eq 0 ] && echo PROBE MUTANTS PASS || echo PROBE MUTANTS FAIL)"
 exit $bad

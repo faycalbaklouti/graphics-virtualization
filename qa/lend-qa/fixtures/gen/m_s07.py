@@ -201,7 +201,7 @@ def _rounds_part(cd: CaseDir, part: str, *, seed: int, mono0: int, owner_pid: in
 SWEEP_TOUCH = SWEEP_PAGES
 
 
-def _sweep(cd: CaseDir, touch: int = SWEEP_TOUCH, slot_pages: int = SWEEP_PAGES) -> dict:
+def _sweep(cd: CaseDir, touch: int = SWEEP_TOUCH, slot_pages: int = SWEEP_PAGES, kcompactd_pages: int = 0) -> dict:
     rng = random.Random(0x7077)
     clk = sim.Clocks(-1_870_412, 11_482_337_190)
     frames = sim.Frames(rng, (0x210000, 0xE40000))
@@ -249,6 +249,14 @@ def _sweep(cd: CaseDir, touch: int = SWEEP_TOUCH, slot_pages: int = SWEEP_PAGES)
     cd.cmd("sweep/touch-events-on", ["grep", "-H", ".", *(f"/sys/kernel/tracing/events/xen_privcmd/{e}/enable"
                                                            for e in switches)], "dom0", 0, events(False), "",
            tg + 36 * MS, tg + 37 * MS)
+    if kcompactd_pages:
+        tk = g0 + 300 * MS
+        kbase = 0x3b9ab
+        for ki in range(kcompactd_pages):
+            off = kbase + ki
+            tk = lend.callback(tk + 5 * US, ("kcompactd0", 76), 1, 2, slot, start=va + off * PAGE,
+                               end=va + (off + 1) * PAGE, event=tf.MMU_NOTIFY_CLEAR)
+        tg = max(tg, g0 + 6_500 * MS)
     t0 = probe.send(tg + 40 * MS, "sweep m")
     t = lend.callback(t0 + 38 * US, task, PROBE_CPU, PROBE_PCPU, slot, start=va, end=va + SWEEP_PAGES * PAGE,
                       event=tf.MMU_NOTIFY_CLEAR)
@@ -924,3 +932,86 @@ def generate(fixtures: Path) -> None:
                   f"callbacks over the whole hot range, while the probe reports {ROUNDS} rounds",
                   ["round-revokes", "callbacks-complete"],
                   lambda d: [(d / p).write_bytes(data) for p, data in short_traces.items()])
+    with tempfile.TemporaryDirectory(prefix="lend-qa-s07-kcompact-") as tmp:
+        kcd = CaseDir(Path(tmp), CASE, FLAGS, ARGV)
+        ksweep = _sweep(kcd, kcompactd_pages=8)
+        kfiles = {f"sweep/{p.name}": p.read_bytes() for p in (Path(tmp) / "private/sweep").iterdir() if p.is_file()}
+    variant("kcompactd-pre-sweep", kfiles)
+    k_lt, k_x = ksweep["lt"], ksweep["x"]
+    k_starts = [e for e in k_lt.entries if e.tags.get("step") == "start"]
+    k_ends = {e.tags["cb"]: e for e in k_lt.entries if e.tags.get("step") == "end"}
+    k_pre_start = k_starts[0]
+    k_pre_end = k_ends[k_pre_start.tags["cb"]]
+    k_sweep_start = k_starts[-1]
+    k_sweep_end = k_ends[k_sweep_start.tags["cb"]]
+    k_partial_put = next(r for r in k_x.recs if r.tags.get("step") == "refput" and r.words[-1] == 248)
+    make_negative(fixtures, CASE, "kcompactd-pre-sweep", "sweep-kcompactd-extra-deficit",
+                  "sweep: chunk with 8 pre-sweep kcompactd0 pages puts 247 instead of 248 (1 leaked page)",
+                  ["sweep-bound"],
+                  lambda d: (d / sweep_xen).write_bytes(sim.gz(k_x.encode(
+                      [dataclasses.replace(r, words=[*r.words[:-1], 247]) if r is k_partial_put else r for r in k_x.recs]))))
+    pre_shift = k_pre_start.ns + 15_000_000 - k_pre_end.ns
+    make_negative(fixtures, CASE, "kcompactd-pre-sweep", "sweep-presweep-slow",
+                  "sweep: pre-sweep kcompactd0 callback lasts 15 ms, over CALLBACK_LIMIT_NS (10 ms)",
+                  ["sweep-bound"],
+                  lambda d: (d / sweep_linux).write_bytes(sim.gz(k_lt.render(
+                      [dataclasses.replace(e, ns=e.ns + pre_shift) if e.ns >= k_pre_end.ns else e for e in k_lt.entries]))))
+    slow_shift = k_sweep_start.ns + 5_100_000_000 - k_sweep_end.ns
+    make_negative(fixtures, CASE, "kcompactd-pre-sweep", "sweep-slow-callback",
+                  "sweep: main sweep callback lasts 5.1 s, over SWEEP_LIMIT_NS (5 s)",
+                  ["sweep-bound"],
+                  lambda d: (d / sweep_linux).write_bytes(sim.gz(k_lt.render(
+                      [dataclasses.replace(e, ns=e.ns + slow_shift) if e.ns >= k_sweep_end.ns else e for e in k_lt.entries]))))
+    with tempfile.TemporaryDirectory(prefix="lend-qa-s07-ksum-") as tmp:
+        sc = CaseDir(Path(tmp), CASE, FLAGS, ARGV)
+        ksum = _sweep(sc, kcompactd_pages=560)
+        s_lt = ksum["lt"]
+        s_starts = [e for e in s_lt.entries if e.tags.get("step") == "start"][:-1]
+        s_ends = {e.tags["cb"]: e for e in s_lt.entries if e.tags.get("step") == "end"}
+        stretched, acc = [], 0
+        cb_start_ns = {e.tags["cb"]: e.ns for e in s_starts}
+        end_ids = {id(s_ends[e.tags["cb"]]): e.tags["cb"] for e in s_starts}
+        for e in s_lt.entries:
+            if id(e) in end_ids:
+                cb_id = end_ids[id(e)]
+                want_end = cb_start_ns[cb_id] + acc + 9_200_000
+                cur_end = e.ns + acc
+                if want_end > cur_end:
+                    acc += want_end - cur_end
+            stretched.append(dataclasses.replace(e, ns=e.ns + acc))
+        (Path(tmp) / sweep_linux).write_bytes(sim.gz(s_lt.render(stretched)))
+        (Path(tmp) / sweep_stats).write_text(tf.stats_text(s_lt.render(stretched)))
+        ksum_files = {f"private/sweep/{p.name}": p.read_bytes() for p in (Path(tmp) / "private/sweep").iterdir() if p.is_file()}
+    make_negative(fixtures, CASE, "basic", "sweep-presweep-sum-over-limit",
+                  "sweep: 560 pre-sweep kcompactd0 callbacks each 9.2 ms (<= 10 ms) sum to 5.15 s (> 5 s)",
+                  ["sweep-bound"],
+                  lambda d: [(d / rel).write_bytes(raw) for rel, raw in ksum_files.items()],
+                  files=sorted(rel for rel, raw in ksum_files.items() if not (root / rel).is_file() or (root / rel).read_bytes() != raw))
+    k_chunk5_leaf = next(r for r in sweep_x.recs if r.tags.get("epoch") == chunk_epochs[5] and r.tags.get("step") == "leaf")
+    k_chunk5_begin = begin_of[chunk_epochs[5]]
+    c5_lo = k_chunk5_begin.words[3] | (k_chunk5_begin.words[4] << 32)
+    c5_short_last = c5_lo + 254
+    make_negative(fixtures, CASE, "basic", "sweep-leaf-one-short",
+                  "sweep: one chunk LEAF_CLEAR stops 1 page short of chunk end",
+                  ["sweep-bound"],
+                  lambda d: (d / sweep_xen).write_bytes(sim.gz(sweep_x.encode(
+                      [dataclasses.replace(r, words=[*r.words[:3], c5_short_last & 0xFFFFFFFF, c5_short_last >> 32])
+                       if r is k_chunk5_leaf else r for r in sweep_x.recs]))))
+    k_chunk6_begin = begin_of[chunk_epochs[6]]
+    k_chunk6_leaf = leaf_of[chunk_epochs[6]]
+    k_chunk6_put = next(r for r in sweep_x.recs if r.tags.get("epoch") == chunk_epochs[6] and r.tags.get("step") == "refput")
+    c6_lo = k_chunk6_begin.words[3] | (k_chunk6_begin.words[4] << 32)
+    c6_end = c6_lo + 254
+    c6_rv = next(e for e in sweep_lt.entries if e.tags.get("epoch") == chunk_epochs[6])
+    make_negative(fixtures, CASE, "basic", "sweep-one-gfn-gap",
+                  "sweep: one chunk covers 255 pages instead of 256, leaving a 1-GFN gap in the slot",
+                  ["sweep-bound"],
+                  lambda d: ((d / sweep_xen).write_bytes(sim.gz(sweep_x.encode([
+                      dataclasses.replace(r, words=[*r.words[:5], 255]) if r is k_chunk6_begin
+                      else dataclasses.replace(r, words=[*r.words[:3], c6_end & 0xFFFFFFFF, c6_end >> 32]) if r is k_chunk6_leaf
+                      else dataclasses.replace(r, words=[*r.words[:-1], 255]) if r is k_chunk6_put
+                      else r for r in sweep_x.recs]))),
+                      (d / sweep_linux).write_bytes(sim.gz(sweep_lt.render([
+                          dataclasses.replace(e, text=e.text.replace(" nr=256 ", " nr=255 ")) if e is c6_rv else e
+                          for e in sweep_lt.entries])))),
+                  files=[sweep_xen, sweep_linux, sweep_stats])

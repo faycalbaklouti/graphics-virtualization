@@ -4,8 +4,9 @@ Three small C programs that `lend-qa collect` drives. The commands and output li
 `../RAW-FORMAT.md` sections 2.1 and 2.2; S10's section there describes the third.
 
 - `lend-probe` runs in dom0 on the lender side. It reads one command per line on stdin: restrict
-  a privcmd fd, open a lending window, add and delete slots, make memfds and amdgpu buffer
+  a privcmd fd, open a lending window, add and delete slots, make memfds and amdgpu or i915 buffer
   objects, write and read back the test pattern, page out and move pages, run invalidation rounds,
+  submit GPU work (an amdgpu NOP on a BO, or an i915 batch that writes nothing on a fd of its own),
   and make the S09 error calls. It prints one result line per command.
 - `lend-guest` runs as root inside the borrower qube and is linked statically. It finds the
   lending window in the E820 table and in XenStore (they must agree), maps it through `/dev/mem`,

@@ -138,12 +138,13 @@ def probe_only(col: Collector, prefix: str = "", qubes: tuple[str, ...] | None =
         col.run(f"{prefix}probe-only/undo-daemon-reload", ["systemctl", "daemon-reload"])
 
 
-def probe_lender(collect_case, kunit_logs: bool = False, lender: bool = False):
+def probe_lender(collect_case, kunit_logs: bool = False, lender: bool = False, ready=None):
     """L1, T1-T4 (diag5): a probe-lender case (S05-S10) checks what it needs before it changes anything (preflight),
     then runs with its window lender unit a no-op until its borrowers have stopped (probe_only), tracing with a ring
     buffer sized for it (traced). A34: when a lender case (S10) runs its lender-death race, collect records lender_state
     again once the borrowers stopped, also after a stop. R6-R63 (qa round 6): however the case ends, Xen tracing is off
-    after it (xen_tracing_guard)."""
+    after it (xen_tracing_guard). allgpu: `ready`, the case's own checks of what it needs, runs right after preflight
+    (S06 on an Intel host: memory.s06_preflight)."""
     collect_case = traced(collect_case)
 
     @functools.wraps(collect_case)
@@ -151,6 +152,8 @@ def probe_lender(collect_case, kunit_logs: bool = False, lender: bool = False):
         dies = lender and "lender-death" in col.flags.get("race", "").split(",")
         with xen_tracing_guard(col):   # R6-R63 (qa round 6)
             preflight(col, kunit_logs, dies)
+            if ready:
+                ready(col)
             try:
                 with probe_only(col):
                     collect_case(col)
@@ -620,14 +623,15 @@ def expected_window(col: Collector, obs: str, vm: str, find=None) -> tuple[int, 
     return found
 
 
-def lender_probe(col: Collector, obs: str, user: str | None = None) -> Session:
-    """A probe-lender case's lend-probe session (S05-S10), started once no other process holds a lend session"""
+def lender_probe(col: Collector, obs: str, user: str | None = None, scope: list[str] | tuple = ()) -> Session:
+    """A probe-lender case's lend-probe session (S05-S10), started once no other process holds a lend session; allgpu:
+    `scope`, a command that starts it in a unit of its own (S06 on an Intel host: common.LENDER_SCOPE)"""
     window_free(col, obs)
-    return probe(col, obs, user)
+    return probe(col, obs, user, scope)
 
 
-def probe(col: Collector, obs: str, user: str | None = None) -> Session:
-    argv = [col.tool("lend_probe")]
+def probe(col: Collector, obs: str, user: str | None = None, scope: list[str] | tuple = ()) -> Session:
+    argv = [*scope, col.tool("lend_probe")]
     return col.session(obs, (["runuser", "-u", user, "--"] + argv) if user else argv)
 
 

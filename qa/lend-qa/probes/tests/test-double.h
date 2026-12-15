@@ -34,6 +34,10 @@ struct lq_double {
 	uint32_t cpuid_base, cpuid_flags, cpuid_domid;	/* lq_cpuid: Xen's leaves at cpuid_base, if set */
 	int mmap_flags;		/* lq_mmap: the flags of the last call */
 	int mmap_errno;		/* the next lq_mmap fails with this errno, then it is cleared */
+	/* allgpu: the fd of calls 1..LQ_DOUBLE_HISTORY; DRM_IOCTL_I915_GEM_CREATE answers the call's number as the handle;
+	 * DRM_IOCTL_I915_GEM_EXECBUFFER2 keeps the first exec object it names, as issued */
+	int fds[LQ_DOUBLE_HISTORY];
+	uint8_t exec_object[64];
 };
 
 extern struct lq_double lq_double;

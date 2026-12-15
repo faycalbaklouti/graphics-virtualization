@@ -43,6 +43,7 @@ STDIO = (1, 2)
 SOCKET_CHECKS = ("sandbox-sockets", "sandbox-sockets-stdout-fds", "sandbox-sockets-stdio", "sandbox-sockets-journal-native",
                  "sandbox-sockets-dom0", "sandbox-sockets-inet", "sandbox-sockets-bound", "sandbox-sockets-pair")
 AMD_VENDOR = "0x1002"   # PCI vendor ID of the one render node (GOAL.md S11)
+INTEL_VENDOR = "0x8086"   # allgpu: an Intel host's render node
 #: the unit properties that decide what a process may open or reach, as `systemctl show` names them.
 #: sibling-probe must run with exactly the running renderer's values. RuntimeDirectory= is not among them:
 #: a sibling with it would remove the renderer's socket directory when it stops.
@@ -96,6 +97,104 @@ SHOW_STATE = ("systemctl", "show", "-p",
 #: `systemctl show` prints ExecMainCode as a number: CLD_KILLED, 2, for a main process that a signal killed (systemd 255
 #: on the build host, a transient unit whose main process got SIGKILL)
 CLD_KILLED = "2"
+#: round 6 (review 5 F2): every property of systemd 256's org.freedesktop.systemd1.Unit that names units (`busctl
+#: introspect`: each `as` property of unit names), whichever unit set it, in either direction
+DEPENDENCIES = ("Requires", "Requisite", "Wants", "BindsTo", "PartOf", "Upholds", "RequiredBy", "RequisiteOf", "WantedBy",
+                "BoundBy", "UpheldBy", "ConsistsOf", "Conflicts", "ConflictedBy", "Before", "After", "OnSuccess",
+                "OnSuccessOf", "OnFailure", "OnFailureOf", "Triggers", "TriggeredBy", "PropagatesReloadTo",
+                "ReloadPropagatedFrom", "PropagatesStopTo", "StopPropagatedFrom", "JoinsNamespaceOf", "SliceOf")
+#: round 6: the two that name paths, and the dependency on each path's mount units that systemd adds for them besides
+#: After=
+MOUNTS_FOR = {"RequiresMountsFor": "Requires", "WantsMountsFor": "Wants"}
+#: round 6: the Unit properties that decide how those act or what a unit's end does to other units, its slice, and the
+#: service properties that restart it as Upholds= does (review 5 F2, adv09), each with its value in all three of rc3's
+#: units; round 7 (review 6 F2): and the two that end a running service, RuntimeMaxSec= and WatchdogSec=
+SETTINGS = {"StopWhenUnneeded": "no", "RefuseManualStart": "no", "RefuseManualStop": "no", "AllowIsolate": "no",
+            "IgnoreOnIsolate": "no", "DefaultDependencies": "yes", "SurviveFinalKillSignal": "no",
+            "OnSuccessJobMode": "fail", "OnFailureJobMode": "replace", "CollectMode": "inactive", "FailureAction": "none",
+            "SuccessAction": "none", "JobTimeoutAction": "none", "StartLimitAction": "none", "Following": "",
+            "Slice": "{slice}", "Restart": "no", "RestartForceExitStatus": "", "RuntimeMaxUSec": "infinity",
+            "WatchdogUSec": "0"}
+#: round 7 (review 6 F2): those of org.freedesktop.systemd1.Service, which systemctl shows of a service alone
+SERVICE_SETTINGS = ("Restart", "RestartForceExitStatus", "RuntimeMaxUSec", "WatchdogUSec")
+#: round 7 (review 6 F1, F2): where the observer and the slices differ from SETTINGS: the observer restarts however often
+#: it fails (rc3's unit 2fd705cf), and systemd ignores a slice on isolate (slice_init())
+SETTINGS_OF = {"observer": {"Restart": "always"}, "slice": {"IgnoreOnIsolate": "yes"}}
+#: round 7 (review 6 F2): the drop-ins a unit of rc3's set may have: those that systemd applies to every unit of its type
+#: (systemd.unit(5): service.d/, slice.d/) from the distribution's unit directory, as Fedora 41's systemd 256.17 gives
+#: every service service.d/10-timeout-abort.conf and 50-keep-warm.conf (logs/r7-sd-final.txt). A drop-in from /etc or
+#: /run, or one for the unit, its template or a prefix of its name, changes rc3's units
+VENDOR_DROPINS = "/usr/lib/systemd/system/{type}.d/"
+#: round 8 (review 7 F1): the distribution unit directory each service unit's FragmentPath= must come from (full unit
+#: shadows in /etc or /run fail frontend-binding); implicit template slices have FragmentPath=""
+VENDOR_UNITS = "/usr/lib/systemd/system/"
+#: r10 (sechost-sync2 round 4, unit 663037ba): what S11 reads of each qube's frontend unit before the kill; review 4 F3:
+#: and of its XenStore filter; round 6 (review 5 F2): and of its GPU server, every property of the three, in one call;
+#: round 7 (review 6 F2): and their drop-ins; round 8 (review 7 F1): and FragmentPath
+SHOW_BINDING = ("systemctl", "show", "-p", ",".join(("Id", *DEPENDENCIES, *MOUNTS_FOR, "FragmentPath", "DropInPaths", *SETTINGS)))
+#: round 7 (review 6 F1, F2): frontend-deps shows, in this order, the qube's three services, the slices of their
+#: templates, and the hang observer that its GPU server wants, rc3's fourth unit (gpuhang's units def3c263)
+BINDING_ORDER = ("frontend", "filter", "renderer", "frontend-slice", "filter-slice", "renderer-slice", "observer")
+OBSERVER = "qubes-virtgpu-observer.service"
+VIDEO_HOST = "qubes-video-host@{xid}.service"
+#: round 6: the mount units of each path of those units' mount properties, one per prefix of the path, "/" first, as
+#: systemd 256 names them (unit_name_from_path(); unit_add_mount_dependencies() takes every prefix); round 7: the
+#: observer's RuntimeDirectory=qubes-virtgpu-runs too
+MOUNT_UNITS = {"/tmp": ("-.mount", "tmp.mount"), "/var/tmp": ("-.mount", "var.mount", "var-tmp.mount"),
+               "/run/qubes-virtgpu/{xid}": ("-.mount", "run.mount", "run-qubes\\x2dvirtgpu.mount",
+                                            "run-qubes\\x2dvirtgpu-{xid}.mount"),
+               "/run/qubes-virtgpu-runs": ("-.mount", "run.mount", "run-qubes\\x2dvirtgpu\\x2druns.mount")}
+#: round 6: whether each of those mount units is loaded and has a unit file, which decides the dependencies systemd 256
+#: gives a unit on it: After= when it is loaded, and Requires= (Wants=) for a path of RequiresMountsFor=
+#: (WantsMountsFor=) when it has a unit file too (unit_add_mount_dependencies()). `--`: "-.mount" begins with a dash
+SHOW_MOUNTS = ("systemctl", "show", "-p", "Id,LoadState,FragmentPath", "--")
+#: round 6 (review 5 F2): each of a qube's GPU units as systemd 256 shows it while all three run (rc3's units, unit
+#: 663037ba, run unchanged in systemd 256.17: logs/r6-sd-variants.txt): the dependencies of their [Unit] sections (the
+#: frontend's BindsTo=, After= and PropagatesStopTo=, the server's After=) and their inverses on the other two, and what
+#: systemd adds to a service of a template with DefaultDependencies=yes, StandardOutput=journal and PrivateTmp=yes
+#: (systemd.unit(5), systemd.exec(5)): its slice, sysinit.target, basic.target, shutdown.target,
+#: systemd-journald.socket, systemd-tmpfiles-setup.service and the mount paths /tmp and /var/tmp, and for the server's
+#: RuntimeDirectory=qubes-virtgpu/%i its directory. Every other property of DEPENDENCIES and MOUNTS_FOR is empty;
+#: MOUNT_UNITS' units come on top, as frontend-mounts shows them. Round 7 (review 6 F1, F2): rc3's GPU server wants the
+#: hang observer and starts after it (unit 23bae6e2); the observer has what systemd adds to a sandboxed service in
+#: system.slice, its RuntimeDirectory=qubes-virtgpu-runs among them, and the GPU servers that want it; the slice of a
+#: template requires and starts after system.slice and holds the template's instances. {members}: those instances, of
+#: the server's template for the observer (instances)
+BINDING = {
+    "frontend": {"Requires": ("sysinit.target", "{slice}"), "BindsTo": ("{filter}",), "Conflicts": ("shutdown.target",),
+                 "Before": ("shutdown.target",),
+                 "After": ("{filter}", "{renderer}", "sysinit.target", "basic.target", "{slice}", "systemd-journald.socket",
+                           "systemd-tmpfiles-setup.service"),
+                 "PropagatesStopTo": ("{filter}", "{renderer}"), "WantsMountsFor": ("/tmp", "/var/tmp")},
+    "filter": {"Requires": ("sysinit.target", "{slice}"), "BoundBy": ("{frontend}",), "Conflicts": ("shutdown.target",),
+               "Before": ("shutdown.target", "{renderer}", "{frontend}"),
+               "After": ("sysinit.target", "basic.target", "{slice}", "systemd-journald.socket",
+                         "systemd-tmpfiles-setup.service"),
+               "StopPropagatedFrom": ("{frontend}",), "WantsMountsFor": ("/tmp", "/var/tmp")},
+    "renderer": {"Requires": ("sysinit.target", "{slice}"), "Wants": ("{observer}",), "Conflicts": ("shutdown.target",),
+                 "Before": ("shutdown.target", "{frontend}"),
+                 "After": ("{filter}", "{observer}", "sysinit.target", "basic.target", "{slice}", "systemd-journald.socket",
+                           "systemd-tmpfiles-setup.service"),
+                 "StopPropagatedFrom": ("{frontend}",), "RequiresMountsFor": ("/run/qubes-virtgpu/{xid}",),
+                 "WantsMountsFor": ("/tmp", "/var/tmp")},
+    "observer": {"Requires": ("sysinit.target", "{slice}"), "WantedBy": ("{members}",), "Conflicts": ("shutdown.target",),
+                 "Before": ("shutdown.target", "{members}"),
+                 "After": ("sysinit.target", "basic.target", "{slice}", "systemd-journald.socket",
+                           "systemd-tmpfiles-setup.service"),
+                 "RequiresMountsFor": ("/run/qubes-virtgpu-runs",), "WantsMountsFor": ("/tmp", "/var/tmp")},
+    "slice": {"Requires": ("{slice}",), "RequiredBy": ("{members}",), "Conflicts": ("shutdown.target",),
+              "Before": ("shutdown.target", "{members}"), "After": ("{slice}",), "SliceOf": ("{members}",)},
+}
+#: round 6: one word of a list property as systemctl prints it (shell_maybe_quote()): bare, or in double quotes, with \
+#: " ` $ escaped, when it has a character that a shell reads (a template's slice: its dashes escaped as \x2d)
+SHOWN_WORD = re.compile(r'[A-Za-z0-9:_.@/+%,=-]+|"(?:[^"\\`$]|\\[\\"`$])*"')
+SHOWN_LIST = re.compile(rf"(?:{SHOWN_WORD.pattern})(?: (?:{SHOWN_WORD.pattern}))*")
+#: review 4 F3: a running qube's domain ID as `xl domid` prints it, which names its unit instances
+XID = re.compile(r"[1-9][0-9]*")
+#: r10: the records that only a collector of the r10 window writes (COMPAT H2, sechost-sync2 round 4, round 8 gpuhang r9
+#: observer-only blocking). A record with any of them is judged by killed-qube-not-blocked and frontend-binding; r9's
+#: records have none
+R10_RECORDS = ("preflight/gpu-blocked-{app}", "{app}/frontend-deps", "final-blocked")
 #: who may hold the unnamed peer of a service's socket: alternatives, each the qube's units whose processes (by the
 #: units' cgroups) together may hold it (update r6 ruling 1). A named socket's peer: the qube's services (F3, qa round 5),
 #: the renderer's the qube's frontend alone, and the filter's the frontend alone too (R6-R5: the launcher hands the
@@ -133,6 +232,159 @@ ABLATION_EXEMPT = {("sandbox-sockets-pair", "after-kill/server-log", "*"): CHANN
 
 def status(text: str) -> dict[str, str]:
     return {k: v.strip() for k, v in (l.split(":", 1) for l in text.splitlines() if ":" in l)}
+
+
+def unit_slice(unit: str) -> str:
+    """round 6: the slice systemd puts an instance of a template in: system-<template, its dashes escaped>.slice; round
+    7: system.slice for a unit of no template, the observer and those slices themselves"""
+    if "@" not in unit:
+        return "system.slice"
+    return "system-" + unit.split("@")[0].replace("-", "\\x2d") + ".slice"
+
+
+def unit_fragment(unit: str) -> str:
+    """round 8 (review 7 F1): expected FragmentPath= of `unit`: /usr/lib/systemd/system/<template_or_unit> for a
+    service, and "" for an implicit template slice"""
+    if not unit.endswith(".service"):
+        return ""
+    name = unit.split("@")[0] + "@.service" if "@" in unit else unit
+    return VENDOR_UNITS + name
+
+
+def binding_units(xid: str) -> dict[str, str]:
+    """round 7 (review 6 F1, F2): the units that frontend-deps shows of the qube of domain `xid`, by BINDING_ORDER's kind"""
+    services = {kind: template.format(xid=xid) for kind, template in SERVICES}
+    return {**services, **{f"{kind}-slice": unit_slice(unit) for kind, unit in services.items()}, "observer": OBSERVER}
+
+
+def mount_units(xid: str) -> list[str]:
+    """round 6: the mount units that frontend-mounts shows for a qube: each of MOUNT_UNITS' once, in order"""
+    return list(dict.fromkeys(name.format(xid=xid) for names in MOUNT_UNITS.values() for name in names))
+
+
+def show_blocks(text: str, units: list[str], asked: tuple[str, ...]) -> list[dict[str, str]]:
+    """round 6 (review 5 F2): `systemctl show -p <asked> <units>`'s output read exactly: one block per unit, in that
+    order and with blank lines between, each with every property once as `<name>=<value>` and nothing else (round 7:
+    of a unit that is no service, none of SERVICE_SETTINGS, which it does not have); Unparseable otherwise"""
+    blocks = text.removesuffix("\n").split("\n\n") if text.endswith("\n") else []
+    if len(blocks) != len(units):
+        raise Unparseable(f"{len(blocks)} blocks, not systemctl's {len(units)} of {' '.join(units)}")
+    out = []
+    for unit, block in zip(units, blocks):
+        lines = block.split("\n")
+        shown = dict(line.split("=", 1) for line in lines if "=" in line)
+        props = asked if unit.endswith(".service") else tuple(p for p in asked if p not in SERVICE_SETTINGS)
+        if len(shown) != len(lines) or sorted(shown) != sorted(props) or shown["Id"] != unit:
+            raise Unparseable(f"the block of {unit} is not systemctl's {len(props)} properties of it, each once: "
+                              f"{block[:120]!r}")
+        out.append(shown)
+    return out
+
+
+def show_words(value: str) -> list[str] | None:
+    """round 6 (review 5 F2): the words of a list property as systemctl prints it, unquoted; None unless the value is
+    that exactly: words one space apart, each bare or quoted as systemctl quotes it, so that each list has one spelling"""
+    if value and not SHOWN_LIST.fullmatch(value):
+        return None
+    words = []
+    for word in SHOWN_WORD.findall(value):
+        if word.startswith('"'):
+            word = re.sub(r"\\(.)", r"\1", word[1:-1])
+            if SHOWN_WORD.fullmatch(word):
+                return None
+        words.append(word)
+    return words
+
+
+def mount_facts(text: str, names: list[str]) -> dict[str, tuple[bool, bool]]:
+    """round 6: frontend-mounts read exactly (show_blocks): for each mount unit, whether systemd loaded it and whether it
+    has a unit file (LoadState=loaded, FragmentPath= not empty)"""
+    return {b["Id"]: (b["LoadState"] == "loaded", b["FragmentPath"] != "")
+            for b in show_blocks(text, names, ("Id", "LoadState", "FragmentPath"))}
+
+
+def instances(value: str, unit: str) -> set[str]:
+    """round 7 (review 6 F2): the instances of `unit`'s template that its slice holds, as the slice's SliceOf= shows
+    them: systemd puts each loaded instance of a template in the template's slice, another qube's too (S11 reads gpu-a's
+    units before gpu-b starts, and dom0 may run other qubes with a GPU), so they are BINDING's {members} when each is an
+    instance for a domain ID (XID) and `unit` one of them; {unit} otherwise, so that the difference names the others"""
+    words, instance = show_words(value) or [], re.compile(re.escape(unit.split("@")[0]) + "@(?:" + XID.pattern + r")\.service")
+    if unit in words and all(instance.fullmatch(w) for w in words):
+        return set(words)
+    return {unit}
+
+
+def binding_rule(kind: str) -> str:
+    """round 7: the key of BINDING and SETTINGS_OF that a kind of BINDING_ORDER takes: "slice" for each slice"""
+    return "slice" if kind.endswith("-slice") else kind
+
+
+def expected_binding(kind: str, units: dict[str, str], xid: str, facts: dict[str, tuple[bool, bool]],
+                     members: set[str], rc5_video: bool = False) -> dict[str, set[str]]:
+    """round 6 (review 5 F2): every unit (path) that unit `kind` of a qube's units names in each property of
+    DEPENDENCIES (MOUNTS_FOR) with rc3's units in systemd 256: BINDING's, and the mount units of its mount paths as
+    systemd adds them on this host (facts): After= each one loaded, and Requires= (Wants=) each one loaded that has a
+    unit file, for a path of RequiresMountsFor= (WantsMountsFor=); round 7: {members} the units `members` holds"""
+    names, rule = {**units, "slice": unit_slice(units[kind]), "xid": xid}, BINDING[binding_rule(kind)]
+    want = {prop: {u for name in rule.get(prop, ()) for u in (members if name == "{members}" else {name.format(**names)})}
+            for prop in (*DEPENDENCIES, *MOUNTS_FOR)}
+    if rc5_video and kind == "frontend":
+        video_unit = VIDEO_HOST.format(xid=xid)
+        want["After"].add(video_unit)
+        want["PropagatesStopTo"].add(video_unit)
+    for paths, dependency in MOUNTS_FOR.items():
+        for path in rule.get(paths, ()):
+            for mount in (name.format(xid=xid) for name in MOUNT_UNITS[path]):
+                loaded, unit_file = facts[mount]
+                if loaded:
+                    want["After"].add(mount)
+                if loaded and unit_file:
+                    want[dependency].add(mount)
+    return want
+
+
+def settings(kind: str, unit: str) -> dict[str, str]:
+    """round 7: SETTINGS as `unit`, of BINDING_ORDER's `kind`, has them in rc3's set: with SETTINGS_OF's values, its own
+    slice for Slice=, and none of SERVICE_SETTINGS for a unit that is no service"""
+    own = {**SETTINGS, **SETTINGS_OF.get(binding_rule(kind), {})}
+    return {prop: value.format(slice=unit_slice(unit)) for prop, value in own.items()
+            if unit.endswith(".service") or prop not in SERVICE_SETTINGS}
+
+
+def binding_differences(kind: str, units: dict[str, str], xid: str, block: dict[str, str],
+                        facts: dict[str, tuple[bool, bool]], members: dict[str, set[str]],
+                        rc5_video: bool = False) -> list[str]:
+    """round 6 (review 5 F2): how unit `kind`'s block of frontend-deps differs from rc3's units (expected_binding,
+    settings): each unit or path missing from or extra in each list property, and each setting of another value; round 7
+    (review 6 F2): and each drop-in but those of every unit of its type (VENDOR_DROPINS). `members`: the instances that
+    each service's template slice holds (instances), by the service's kind, the server's for the observer"""
+    unit, out = units[kind], []
+    want = expected_binding(kind, units, xid, facts, members.get(kind.removesuffix("-slice"), members["renderer"]),
+                            rc5_video=rc5_video)
+    optional = {VIDEO_HOST.format(xid=xid)} if rc5_video and kind == "filter" else set()
+    for prop in (*DEPENDENCIES, *MOUNTS_FOR):
+        words = show_words(block[prop])
+        if words is None or len(set(words)) != len(words):
+            out.append(f"{unit} {prop}={block[prop][:120]!r} is no list as systemctl prints one")
+            continue
+        extra_allow = optional if prop == "Before" else set()
+        missing, extra = want[prop] - set(words), set(words) - want[prop] - extra_allow
+        if missing:
+            out.append(f"{unit} {prop}= lacks {' '.join(sorted(missing))}")
+        if extra:
+            out.append(f"{unit} {prop}= has {' '.join(sorted(extra))}, which rc3's units do not")
+    for prop, value in settings(kind, unit).items():
+        if block[prop] != value:
+            out.append(f"{unit} {prop}={block[prop][:60]}, not {value}")
+    fragment = unit_fragment(unit)
+    if block["FragmentPath"] != fragment:
+        out.append(f"{unit} FragmentPath={block['FragmentPath'][:200]!r}, not {fragment!r}")
+    vendor = VENDOR_DROPINS.format(type=unit.rsplit(".", 1)[1])
+    dropins = show_words(block["DropInPaths"])
+    if (dropins is None or len(set(dropins)) != len(dropins) or any(
+            not path.startswith(vendor) or "/" in path[len(vendor):] or not path.endswith(".conf") for path in dropins)):
+        out.append(f"{unit} DropInPaths={block['DropInPaths'][:200]!r}, not drop-ins of {vendor} alone")
+    return out
 
 
 def fd_links(text: str) -> list[tuple[int, str]]:
@@ -393,6 +645,7 @@ def run_properties(argv: list[str]) -> list[str] | None:
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     apps = csv(flags, "apps")
+    intel = rep.vendor == "intel"
 
     def bound(obs: str, argv, where: str = "dom0") -> Cmd:
         """A record bound to its command (D2, qa round 5): S11's argv for it (a list, or a test of the argv), taken on
@@ -404,7 +657,10 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return c
 
     def xid(app: str) -> str:
-        return bound(f"{app}/xid", ["xl", "domid", app]).out.strip()
+        value = bound(f"{app}/xid", ["xl", "domid", app]).out.strip()
+        if not XID.fullmatch(value):
+            raise Unbound(f"{app}/xid printed {value!r}, not a running qube's domain ID")
+        return value
 
     def renderer(app: str) -> str:
         return dict(SERVICES)["renderer"].format(xid=xid(app))
@@ -575,11 +831,13 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         named = [d for good, d in results if good and "; socketpairs with its frontend: " in d]
         return ok, "; ".join([detail, *named])
 
-    def amd() -> Outcome:
+    def node_vendor() -> Outcome:
+        """render-node-amd: the render node's PCI vendor is AMD's; allgpu: render-node-intel, Intel's on an Intel host"""
         vendor, node = data.cmd("render-vendor"), expect["render_node"].rsplit("/", 1)[-1]
         asked = vendor.argv == ["cat", f"/sys/class/drm/{node}/device/vendor"]
-        return (vendor.rc == 0 and asked and vendor.out.strip() == AMD_VENDOR,
-                f"`{' '.join(vendor.argv)}` exit {vendor.rc}: {vendor.out.strip()!r}, expected {AMD_VENDOR} for {node}")
+        want = INTEL_VENDOR if intel else AMD_VENDOR
+        return (vendor.rc == 0 and asked and vendor.out.strip() == want,
+                f"`{' '.join(vendor.argv)}` exit {vendor.rc}: {vendor.out.strip()!r}, expected {want} for {node}")
 
     def sibling_properties() -> Outcome:
         unit = renderer(apps[-1])
@@ -675,7 +933,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             raise Unbound(f"{prefix}client: `{' '.join(cmd.argv[:3])}` on {cmd.where} exit {cmd.rc}, not the client run "
                           f"in {second} with exit 0")
         desktop.client_output(prefix, cmd, events)   # R6-R8: bound to its session as S04's client is (R6-A6)
-        nonce, seq = desktop.client_nonces(cmd)[0], desktop.presents_and_acks(events)
+        nonce, seq = desktop.client_nonces(cmd, desktop.I915_DRIVER if intel else None)[0], desktop.presents_and_acks(events)
         shown = next((ns for kind, ns, n in seq if kind == "PRESENTED" and n == nonce), None)
         ack = next((ns for kind, ns, _ in seq if kind == "ACK" and shown is not None and ns > shown), None)
         if shown is None or ack is None:
@@ -697,16 +955,34 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         alive = (UUID.fullmatch(uuid) is not None and unit.get("Id") != target,
                  f"the server unit {unit.get('Id')} of {second} (UUID {uuid!r}) is not the killed {target}")
         scope = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID')}"
-        log = bound(f"{prefix}server-log", ["journalctl", "-o", "short-monotonic", scope])
+        with data.unjudged("whether AMD S11 uses kernel amdgpu_cs_ioctl tracing instead of RUST_LOG server-log"):
+            amd_trace = not intel and any(
+                data.exists(f"{prefix}{name}") for name in (
+                    "amdgpu-trace.txt", "amdgpu-trace-clock.txt", "amdgpu-trace-stats.txt",
+                    "server-pid.cmd.json", "server-pid.stdout"))
+        kernel_trace = intel or amd_trace
+        log = None if kernel_trace else bound(f"{prefix}server-log", ["journalctl", "-o", "short-monotonic", scope])
         # R6-R8: the second qube's server records, its journal too, were read after its client ended, and the
         # submissions counted came after the kill and after the client started
-        early = [name for name in ("server-xid", "server-uuid", "server-unit", "server-log")
+        early = [name for name in ("server-xid", "server-uuid", "server-unit", *(() if kernel_trace else ("server-log",)))
                  if data.clock(f"{prefix}{name}")[0] < cmd.t1]
         if early:
             raise Unbound(f"{prefix}: {', '.join(early)} read before the client ended at {cmd.t1}")
-        later = [t for t in desktop.accepted_submissions(log.out) if t >= max(killed.t1, cmd.t0)]
+        if intel:
+            pid = desktop.server_pid(data, prefix, (cmd.t1, 2 ** 63))
+            later = [ns for ns, tgid, _ in desktop.i915_requests(data, prefix, (cmd.t0, cmd.t1))
+                     if tgid == pid and ns >= max(killed.t1, cmd.t0)]
+        elif amd_trace:
+            pid = desktop.server_pid(data, prefix, (cmd.t1, 2 ** 63))
+            later = [ns for ns, tgid, _ in desktop.amdgpu_submissions(data, prefix, (cmd.t0, cmd.t1))
+                     if tgid == pid and ns >= max(killed.t1, cmd.t0)]
+        else:
+            later = [t for t in desktop.accepted_submissions(log.out) if t >= max(killed.t1, cmd.t0)]
+        kind_label = ("i915 requests of its server" if intel
+                      else "amdgpu_cs_ioctl submissions of its server" if amd_trace
+                      else "accepted submissions")
         return all_ok([server, alive, frame.identity, frame.pixels,
-                       (bool(later), f"{len(later)} accepted submissions after the kill")])
+                       (bool(later), f"{len(later)} {kind_label} after the kill")])
 
     def running(obs: str, unit: str) -> tuple[Cmd, dict[str, str]]:
         """A `systemctl show -p InvocationID,MainPID` record of the unit, bound (exit 0), that shows it running: a
@@ -837,7 +1113,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("sandbox-fds", lambda: per_service(fds))
     for check in SOCKET_CHECKS:
         rep.check(check, pairs if check == "sandbox-sockets-pair" else lambda check=check: per_service(socket_check(check)))
-    rep.check("render-node-amd", amd)
+    rep.check("render-node-intel" if intel else "render-node-amd", node_vendor)
     rep.check("renderer-device-policy", device_policy)
     rep.check("sibling-properties", sibling_properties)
     rep.check("sibling-denied", lambda: access("sibling-probe", "error"))
@@ -846,5 +1122,73 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("stale-socket-rejected", stale)
     rep.check("restart-qubesd-survives", restart)
     rep.check("cross-qube-denied", cross)
+    def quiet(obs: str, argv: list[str], rcs: tuple[int, ...] = (0,)) -> tuple[Cmd, str]:
+        """r10 (review 3 F3, round 8): an r10 record of S11's command in dom0 that exited in `rcs` and printed nothing on
+        stderr, and "" for it; otherwise the problem, with what the command printed there (qvm-features reports qubesd's
+        errors on stderr, with exit 1)"""
+        c = data.cmd(obs)
+        if c.argv == argv and c.where == "dom0" and c.rc in rcs and not c.err.strip():
+            return c, ""
+        return c, f"{obs}: `{' '.join(c.argv)}` on {c.where} exit {c.rc}, stderr {c.err.strip()[:200]!r}"
+
+    def killed_not_blocked() -> Outcome:
+        """r10 (round 8, gpuhang r9 BLAME-DESIGN.md v3.1): killing the renderer without a kernel GPU hang record leaves
+        its qube unblocked — only qubes-virtgpu-observer.service sets gpu-blocked on a real hang record. final-blocked
+        (`qvm-features <first app> gpu-blocked`), read in dom0 once both qubes' stops ended with each clock in order
+        (review 4 F4), must confirm the qube remains unblocked under H2's contract: exit 1 or 0 with empty stdout and
+        empty stderr; any non-empty stdout or stderr, wrong argv/where, bad ordering, or other exit status fails."""
+        stopped = max(bound(f"stop-{app}", ["qvm-shutdown", "--wait", app]).t1 for app in apps)
+        value, unread = quiet("final-blocked", ["qvm-features", apps[0], "gpu-blocked"], (0, 1))
+        if unread:
+            return False, unread
+        ordered = stopped <= value.t0 <= value.t1
+        return not value.out.strip() and ordered, (
+            f"final-blocked {value.out.strip()!r}, expected empty (unblocked: exit 1 or 0 with empty stdout and stderr); "
+            f"read after both stops, from its start to its end: {ordered}")
+
+    def frontend_binding() -> Outcome:
+        """r10 (sechost-sync2 round 4, unit 663037ba): the frontend unit bound to its filter alone, started after it and
+        the GPU server and stopping both; review 4 F3 and round 6 (review 5 F2): exactly so. Each qube's frontend unit, its
+        XenStore filter and its GPU server, as <app>/frontend-deps (`systemctl show -p <SHOW_BINDING's properties> <the
+        frontend> <the filter> <the server>`) showed them, quiet, have exactly rc3's dependencies, mount paths and
+        settings (binding_differences), with the dependencies on their mount paths' mount units that systemd adds as
+        <app>/frontend-mounts (SHOW_MOUNTS) shows those units, quiet: nothing missing and nothing more, so that no unit but
+        its filter stops, restarts or starts the frontend, directly or through the filter, and nothing restarts a server
+        that ended. Round 7 (review 6 F1, F2): and so do the slices of their templates, which hold them and the other
+        qubes' instances (instances), and the hang observer that the server wants, with no drop-in but those of every
+        unit of their type, so that no unit stops a slice or ends the frontend on a timer. The detail names every
+        difference"""
+        rows = []
+        for app in apps:
+            x = xid(app)
+            units = binding_units(x)
+            rec, problem = quiet(f"{app}/frontend-deps", [*SHOW_BINDING, *(units[kind] for kind in BINDING_ORDER)])
+            mounts, unread = quiet(f"{app}/frontend-mounts", [*SHOW_MOUNTS, *mount_units(x)])
+            if problem or unread:
+                rows.append((False, "; ".join(p for p in (problem, unread) if p)))
+                continue
+            facts = mount_facts(mounts.out, mount_units(x))
+            blocks = show_blocks(rec.out, [units[kind] for kind in BINDING_ORDER], tuple(SHOW_BINDING[3].split(",")))
+            shown = dict(zip(BINDING_ORDER, blocks))
+            members = {kind: instances(shown[f"{kind}-slice"]["SliceOf"], units[kind]) for kind, _ in SERVICES}
+            video_unit = VIDEO_HOST.format(xid=x)
+            fe_after = set(show_words(shown["frontend"]["After"]) or ())
+            fe_stop = set(show_words(shown["frontend"]["PropagatesStopTo"]) or ())
+            rc5_video = video_unit in fe_after and video_unit in fe_stop
+            problems = [p for kind, block in zip(BINDING_ORDER, blocks) for p in binding_differences(
+                kind, units, x, block, facts, members, rc5_video=rc5_video)]
+            rows.append((not problems, f"{app}: " + ("; ".join(problems) or (
+                f"{units['frontend']}, {units['filter']} and {units['renderer']}, their slices and {OBSERVER} have exactly "
+                f"{'r10-rc5' if rc5_video else 'rc3'}'s dependencies, mount paths and settings, and only drop-ins of every unit of their type"))))
+        return bool(rows) and all(ok for ok, _ in rows), "; ".join(detail for _, detail in rows)
+
     rep.check("clean-after-stop", clean)
+    # r10: only a record collected for the r10 window has any of R10_RECORDS; the r9 records have none, and one record
+    # removed from an r10 one still leaves the others
+    with data.unjudged("which checks apply: killed-qube-not-blocked and frontend-binding judge a record that has any of "
+                       "R10_RECORDS"):
+        r10 = any(data.exists(f"{rel.format(app=app)}.cmd.json") for rel in R10_RECORDS for app in apps)
+    if r10:
+        rep.check("killed-qube-not-blocked", killed_not_blocked)
+        rep.check("frontend-binding", frontend_binding)
     rep.publish("isolation.json", json.dumps({c["id"]: {"ok": c["ok"], "detail": c["detail"]} for c in rep.checks}, indent=1) + "\n")

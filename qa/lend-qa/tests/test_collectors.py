@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lendqa.cases import s01, s03, s11  # noqa: E402
 from lendqa.collect import Collector  # noqa: E402
-from lendqa import collectors  # noqa: E402
+from lendqa import collectors, common  # noqa: E402
 from lendqa.collectors import COLLECTORS, gpu, host, isolation, lab, memory  # noqa: E402
-from lendqa.common import HOLDERS  # noqa: E402
+from lendqa.common import HOLDERS, LENDER_SCOPE, WRITE  # noqa: E402
 
 WINDOW_LENDER_UNIT = "xen-vhost-frontend@{xid}.service"
 
@@ -473,7 +473,7 @@ class ProbeLenderTests(unittest.TestCase):
         stopped = [i for i, a in enumerate(col.argvs) if a[0] == "qvm-shutdown"]
         undone = col.argvs.index(["rm", "-f", DROP_IN])
         self.assertEqual(col.stdins["probe-only/drop-in"],
-                         b"[Service]\nType=simple\nExecStart=\nExecStart=/usr/bin/sleep infinity\n")
+                         b"[Service]\nType=simple\nExecStart=\nExecStart=/usr/bin/sleep infinity\nSystemCallFilter=\n")
         self.assertLess(drop_in, first_qube)
         self.assertEqual(sorted(col.argvs[i][-1] for i in stopped), sorted([S09_CFG["borrower"], *S09_CFG["throwaway"].values()]))
         self.assertLess(max(stopped), undone)
@@ -1769,6 +1769,325 @@ class S06RefsTests(unittest.TestCase):
                           ("before", "gtt", resolved["evict-vram"]), ("during", "gtt", resolved["evict-gtt"]),
                           ("during", "gpu", resolved["gpu-move"])])
 
+
+SWAPS = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/dm-1  partition\t8388604\t\t0\t\t-2\n"
+UNIT_CGROUP = "/system.slice/lend-qa-lender.scope"
+#: the lender unit's memory.stat before each reclaim ask of a move and after the last (review 2 F1): the BO's and the GUP
+#: control's pages in shmem; three pages in the swap cache after the first ask; none left after the second
+UNIT_STATS = ("anon 1105920\nfile 0\nshmem 266240\nswapcached 0\n", "anon 8192\nfile 0\nshmem 0\nswapcached 12288\n",
+              "anon 12288\nfile 0\nshmem 0\nswapcached 0\n")
+EAGAIN_ERR = "sh: line 1: echo: write error: Resource temporarily unavailable\n"
+
+
+class S06IntelDouble(LenderDouble):
+    """TEST DOUBLE of an Intel host's dom0 for S06 (allgpu, PLAN A3): /proc/swaps lists `swaps`, the root cgroup offers
+    `controllers`, the lender's unit has a cgroup whose memory.reclaim is writable when `reclaim`, and its memory.stat
+    prints UNIT_STATS in turn, the n-th for memory-stat-<move>-<n> (the last for every later n), or the first for every n
+    unless `drains`. Each move's first reclaim ask answers EAGAIN. `cpus` keeps the CPU affinity collect had for each
+    command it ran"""
+
+    def __init__(self, root: Path, swaps: str = SWAPS, controllers: str = "cpuset cpu io memory pids\n", reclaim=True,
+                 drains=True, stats=UNIT_STATS):
+        super().__init__(root, "S06", {"borrower": "lend-borrower-a", "bo_bytes": 8192,
+                                       "expect": {"slot": 1, "gpu_pci_slot": "0000:00:02.0"},
+                                       "window_lender_unit": WINDOW_LENDER_UNIT})
+        self.vendor, self.swaps, self.controllers, self.reclaim = "intel", swaps, controllers, reclaim
+        self.drains, self.stats, self.cpus = drains, stats, {}
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        self.cpus[obs] = os.sched_getaffinity(0)
+        canned = {"/proc/swaps": self.swaps, "/sys/fs/cgroup/cgroup.controllers": self.controllers}
+        rc, err = 0, ""
+        if argv[:2] == ["systemctl", "show"]:
+            out = f"{UNIT_CGROUP}\n"
+        elif argv[:2] == ["test", "-w"]:
+            rc, out = (0 if self.reclaim else 1), ""
+        elif argv == ["cat", f"/sys/fs/cgroup{UNIT_CGROUP}/memory.stat"]:
+            n = int(obs.rsplit("-", 1)[1])
+            out = self.stats[min(n, len(self.stats)) - 1 if self.drains else 0]
+        elif argv[-1] == f"/sys/fs/cgroup{UNIT_CGROUP}/memory.reclaim" and obs.endswith("-1"):
+            rc, out, err = 1, "", EAGAIN_ERR
+        elif argv[0] == "cat" and argv[-1] in canned:
+            out = canned[argv[-1]]
+        else:
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        self.argvs.append(list(argv))
+        self._record(obs, list(argv), where, rc, out.encode(), err.encode(), (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, rc, out.encode(), err.encode())
+
+
+@mock.patch.object(lab, "ftrace_start", never_trace)
+@mock.patch.object(lab, "trace_preflight", no_trace_preflight)
+@mock.patch.object(lab, "tracing", lambda col: contextlib.nullcontext())
+class S06IntelTests(unittest.TestCase):
+    """allgpu (PLAN A3): S06 on an Intel host: what collect checks before it changes anything, the lender's unit, and
+    the two shrink-and-reclaim moves around the lender's GPU batch"""
+
+    def setUp(self):
+        # review 2 F2: collect pins this process while it reclaims; whatever a test leaves pinned, the next starts free
+        self.affinity = os.sched_getaffinity(0)
+        self.addCleanup(os.sched_setaffinity, 0, self.affinity)
+
+    def moves(self, col):
+        """memory.s06_i915 on col, with its probe, phases and guest checks as TEST DOUBLES; self.order keeps every step,
+        returns the probe's scopes and the phases' names and chain flags"""
+        order, scopes, phases = [], [], []
+        self.order = order
+
+        class ProbeDouble:   # TEST DOUBLE of lend-probe's session
+            proc = mock.Mock(pid=2841)
+
+            def command(self, line, result_key, timeout=600):
+                order.append(line)
+                # round 6: the BO's mapping has tag 3 here, so a guest check of the tag shows apart from one of 1
+                return {"BO": "BO name=b bytes=8192 domain=system handle=1 fd=5 result=ok",
+                        "MMAP": "MMAP id=4 name=b prot=rw addr=0x7f3c00000000 len=8192 tag=3 result=ok",
+                        "GUP_CONTROL": "GUP_CONTROL name=g pid=2841 result=ok"}.get(result_key, f"{result_key} result=ok")
+
+            def close(self, timeout=600):
+                return 0
+
+        class Phases(NoTrace):   # TEST DOUBLE of lab.Phase: its name and chain flags, and when it ends
+            def __init__(self, col, phase, mask=None, inner=None, first=True, last=True):
+                self.phase = phase
+                phases.append((phase, first, last))
+
+            def __exit__(self, *exc):
+                order.append(f"end:{self.phase}")
+                return False
+
+        def lender_probe(col, obs, user=None, scope=()):
+            scopes.append(list(scope))
+            return ProbeDouble()
+
+        refused = self.refused_hold
+
+        class HeldDouble:   # TEST DOUBLE of the displacement's lend-probe session (review 2 F2)
+            def __init__(self, obs):
+                self.obs = obs
+
+            def command(self, line, result_key, timeout=600):
+                order.append(f"{self.obs}: {line}")
+                if refused and line.split()[1] == "hold-i915":
+                    return f"HOLD pages={line.split()[2]} held=12 result=error errno=ENOMEM"
+                return f"{result_key} result=ok"
+
+            def close(self, timeout=600):
+                order.append(f"close:{self.obs}")
+                return 0
+
+        def displacement(col, obs, user=None, scope=()):
+            order.append(f"start:{obs}")
+            self.started[obs] = os.sched_getaffinity(0)
+            return HeldDouble(obs)
+
+        def guest(col, obs, vm, args):
+            order.append(obs)
+            self.guest_args[obs] = args
+            if obs == self.failing_check:
+                raise SystemExit(f"lend-qa S06: {obs} failed")
+
+        self.started, self.guest_args = {}, {}
+        run = col.run
+        col.run = lambda obs, argv, *args, **kwargs: (order.append(obs), run(obs, argv, *args, **kwargs))[1]
+        with mock.patch.object(memory, "Phase", Phases), mock.patch.object(memory, "lender_probe", lender_probe), \
+                mock.patch.object(memory, "probe", displacement), mock.patch.object(memory, "guest", guest), \
+                mock.patch.object(memory, "RECLAIM_WAIT", 0):
+            memory.s06_i915(col, "lend-borrower-a", XID, 0x140000, 256, 1, 8192, "/sys/kernel/debug/dri/0")
+        return scopes, phases
+
+    failing_check = None
+    refused_hold = False
+
+    def test_s06_intel_moves_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            col = S06IntelDouble(Path(tmp))
+            scopes, phases = self.moves(col)
+            argvs = {obs: json.loads((col.private / f"{obs}.cmd.json").read_text())["argv"] for obs in self.order
+                     if (col.private / f"{obs}.cmd.json").is_file()}
+        self.assertEqual(scopes, [LENDER_SCOPE])
+        self.assertEqual(phases, [("setup", True, False), ("shrink-1", False, False), ("shrink-2", False, True)])
+        moves = ("lender-", "drop-caches-", "memory-stat-", "reclaim-", "fdinfo-after-", "guest-check-", "end:", "cpu-",
+                 "start:", "close:", "displace-")
+
+        def move(step):
+            held = f"displace-{step}"
+            return [f"drop-caches-{step}", f"cpu-{step}", f"start:{held}", f"memory-stat-{step}-1", f"reclaim-{step}-1",
+                    f"memory-stat-{step}-2", f"reclaim-{step}-2", f"memory-stat-{step}-3",
+                    # review 3 F1: 4096 i915 objects of one page each, then a memfd of as many pages
+                    # round 6 (review 5 F1): each command with its id; the memfd filled with its mapping's tag
+                    *(f"{held}: {line}" for line in ("id=1 hold-i915 4096", "id=2 memfd m 4096", "id=3 mmap m rw",
+                                                     "id=4 pattern m")),
+                    f"fdinfo-after-{step}", f"guest-check-{step}", f"close:{held}", f"end:{step}"]
+        self.assertEqual([o for o in self.order if o.startswith(moves) or o in ("id=10 gpu-batch", "id=11 readback b")],
+                         ["lender-cgroup", "lender-reclaim", "guest-check-setup", "end:setup", *move("shrink-1"),
+                          "id=10 gpu-batch", *move("shrink-2"), "id=11 readback b"])
+        # round 6 (review 5 F1): the lender's commands, each with its id, the BO filled and read back with its mapping's
+        # tag, which every guest check reads
+        self.assertEqual([o for o in self.order if o.startswith("id=")],
+                         [f"id=1 restrict {XID}", f"id=2 open {XID} 0x140000 256", "id=3 bo-i915 b 8192", "id=4 mmap b rw",
+                          "id=5 slot-add 1 b 0x140000 2 rw", "id=6 pattern b", "id=7 memfd g 1", "id=8 mmap g rw",
+                          "id=9 gup-control g", "id=10 gpu-batch", "id=11 readback b"])
+        self.assertEqual(self.guest_args, {obs: "check 0 2 3" for obs in ("guest-check-setup", "guest-check-shrink-1",
+                                                                           "guest-check-shrink-2")})
+        cgroup = f"/sys/fs/cgroup{UNIT_CGROUP}"
+        self.assertEqual(argvs["drop-caches-shrink-1"],
+                         ["sh", "-c", WRITE, "sh", "0x68", "/sys/kernel/debug/dri/0/i915_gem_drop_caches"])
+        self.assertEqual(argvs["memory-stat-shrink-2-1"], ["cat", f"{cgroup}/memory.stat"])
+        # review 2 F1: each ask is the unit's anon + shmem + swapcached of the memory.stat right before it
+        self.assertEqual(argvs["reclaim-shrink-2-1"], ["sh", "-c", WRITE, "sh", "1372160 swappiness=max",
+                                                       f"{cgroup}/memory.reclaim"])
+        self.assertEqual(argvs["reclaim-shrink-2-2"], ["sh", "-c", WRITE, "sh", "20480 swappiness=max",
+                                                       f"{cgroup}/memory.reclaim"])
+        self.assertEqual(argvs["fdinfo-after-shrink-1"], ["cat", "/proc/2841/fdinfo/5"])
+
+    def test_s06_intel_reclaims_and_displaces_on_one_cpu(self):
+        # review 2 F2: the asks and the displacement probe's start run on one CPU of collect's affinity, and collect gets
+        # its affinity back once the probe started
+        allowed = self.affinity
+        self.assertGreater(len(allowed), 1, "a pin to one CPU shows only where the process may run on two")
+        with tempfile.TemporaryDirectory() as tmp:
+            col = S06IntelDouble(Path(tmp))
+            self.moves(col)
+        one = {min(allowed)}
+        for step in ("shrink-1", "shrink-2"):
+            self.assertEqual(self.started[f"displace-{step}"], one)
+            for obs in (f"cpu-{step}", f"memory-stat-{step}-1", f"reclaim-{step}-1", f"reclaim-{step}-2",
+                        f"memory-stat-{step}-3"):
+                self.assertEqual(col.cpus[obs], one, obs)
+            self.assertEqual(col.cpus[f"fdinfo-after-{step}"], allowed)
+            self.assertEqual(col.cpus[f"drop-caches-{step}"], allowed)
+        self.assertEqual(os.sched_getaffinity(0), allowed)
+
+    def test_s06_intel_reclaim_gives_up_after_its_asks(self):
+        # review 2 F1: a unit that never drains gets RECLAIM_ATTEMPTS asks and a last memory.stat, and collect goes on,
+        # for verify to fail the move
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(memory, "RECLAIM_ATTEMPTS", 3):
+            col = S06IntelDouble(Path(tmp), drains=False)
+            self.moves(col)
+        asks = [o for o in self.order if o.startswith("reclaim-shrink-1-")]
+        stats = [o for o in self.order if o.startswith("memory-stat-shrink-1-")]
+        self.assertEqual(asks, ["reclaim-shrink-1-1", "reclaim-shrink-1-2", "reclaim-shrink-1-3"])
+        self.assertEqual(stats, [f"memory-stat-shrink-1-{n}" for n in (1, 2, 3, 4)])
+        self.assertIn("guest-check-shrink-2", self.order)
+
+    def test_s06_drained_reads(self):
+        # review 2 F1: a move's reads drain with no shmem left and the swap cache empty, or settled over RECLAIM_SETTLED
+        # reads before the last, none of which had shmem
+        shmem, empty = "anon 0\nshmem 4096\nswapcached 0\n", "anon 0\nshmem 0\nswapcached 0\n"
+        left, both = "anon 0\nshmem 0\nswapcached 4096\n", "anon 0\nshmem 4096\nswapcached 4096\n"
+        with mock.patch.object(common, "RECLAIM_SETTLED", 3):
+            self.assertTrue(common.drained([shmem, empty]))
+            self.assertFalse(common.drained([empty, shmem]))
+            self.assertTrue(common.drained([shmem, left, left, left, left]))
+            self.assertFalse(common.drained([left, left, left]))
+            self.assertFalse(common.drained([left, left, both, left, left]))
+
+    def test_s06_intel_reclaim_stops_once_the_swap_cache_settled(self):
+        # review 2 F1: no shmem left, and the same swap-cached bytes over RECLAIM_SETTLED asks: no ask can free those
+        settled = "anon 8192\nfile 0\nshmem 0\nswapcached 12288\n"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "RECLAIM_SETTLED", 3):
+            self.moves(S06IntelDouble(Path(tmp), stats=(UNIT_STATS[0], settled)))
+        self.assertEqual([o for o in self.order if o.startswith(("memory-stat-shrink-1-", "reclaim-shrink-1-"))],
+                         [f"{what}-shrink-1-{n}" for n in (1, 2, 3, 4) for what in ("memory-stat", "reclaim")]
+                         + ["memory-stat-shrink-1-5"])
+
+    def test_s06_intel_displacement_ends_when_a_step_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
+            self.failing_check = "guest-check-shrink-1"
+            self.moves(S06IntelDouble(Path(tmp)))
+        failed = self.order.index("guest-check-shrink-1")
+        self.assertEqual(self.order[failed + 1:], ["close:displace-shrink-1", "end:shrink-1"])
+
+    def test_s06_intel_displacement_ends_when_the_reclaim_stops(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            self.moves(S06IntelDouble(Path(tmp), stats=("anon 1105920\nfile 0\nshmem 266240\n",)))
+        self.assertIn("swapcached", str(stop.exception))
+        self.assertEqual(self.order[-3:], ["memory-stat-shrink-1-1", "close:displace-shrink-1", "end:shrink-1"])
+
+    def test_s06_intel_stops_when_the_displacement_is_refused(self):
+        # review 3 F1: a displacement that holds less than it should stops collect, and its probe ends with the move
+        self.refused_hold = True
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            self.moves(S06IntelDouble(Path(tmp)))
+        self.assertEqual(str(stop.exception), "lend-qa S06: the displacement probe answered `hold-i915 4096` with "
+                                              "'HOLD pages=4096 held=12 result=error errno=ENOMEM'")
+        self.assertEqual(self.order[-3:], ["displace-shrink-1: id=1 hold-i915 4096", "close:displace-shrink-1",
+                                           "end:shrink-1"])
+
+    def test_s06_intel_fill_holds_four_times_a_large_bo(self):
+        # review 4 F2: a BO larger than a quarter of DISPLACE_MIN gets a displacement of four times its pages
+        sent = []
+
+        class Held:   # TEST DOUBLE of the displacement's lend-probe session
+            def command(self, line, result_key, timeout=600):
+                sent.append(line)
+                return f"{result_key} result=ok"
+
+        memory.fill(Held(), 8 << 20)
+        self.assertEqual(sent, ["id=1 hold-i915 8192", "id=2 memfd m 8192", "id=3 mmap m rw", "id=4 pattern m"])
+
+    def test_s06_intel_fill_stops_when_the_probe_gives_no_answer(self):
+        # review 4 F2: a displacement probe that ended or timed out before it answered stops collect as a refusal does
+        class Gone:   # TEST DOUBLE: the displacement's lend-probe session answers nothing
+            def command(self, line, result_key, timeout=600):
+                return None
+
+        with self.assertRaises(SystemExit) as stop:
+            memory.fill(Gone(), 8192)
+        self.assertEqual(str(stop.exception), "lend-qa S06: the displacement probe answered `hold-i915 4096` with None")
+
+    def test_s06_intel_stops_before_lending_without_the_units_memory_reclaim(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            self.moves(S06IntelDouble(Path(tmp), reclaim=False))
+        self.assertIn("memory.reclaim", str(stop.exception))
+        self.assertEqual(self.order, ["lender-cgroup", "lender-reclaim"])
+
+    def test_s06_intel_preflight_needs_swap_with_room_for_the_bo(self):
+        for swaps in (SWAPS.splitlines(keepends=True)[0], SWAPS.replace("\t0\t", "\t8388600\t")):
+            with self.subTest(swaps=swaps), tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+                col = S06IntelDouble(Path(tmp), swaps=swaps)
+                memory.s06_preflight(col)
+            self.assertIn("no active swap area", str(stop.exception))
+            self.assertEqual(col.argvs, [["cat", "/proc/swaps"]])
+
+    def test_s06_intel_preflight_needs_the_memory_controller(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            memory.s06_preflight(S06IntelDouble(Path(tmp), controllers="cpuset cpu io pids\n"))
+        self.assertIn("memory controller", str(stop.exception))
+
+    def test_s06_preflight_checks_nothing_on_amd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            col = S06IntelDouble(Path(tmp), swaps="")
+            col.vendor = "amd"
+            memory.s06_preflight(col)
+        self.assertEqual(col.argvs, [])
+
+    def test_s06_intel_collect_stops_without_swap_before_probe_only(self):
+        # lab.probe_lender runs the case's `ready` check after preflight, before probe_only's drop-in
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stop:
+            col = S06IntelDouble(Path(tmp), swaps=SWAPS.splitlines(keepends=True)[0])
+            COLLECTORS["S06"](col)
+        self.assertIn("no active swap area", str(stop.exception))
+        self.assertEqual(col.argvs, [["test", "-x", TOOLS["lend_probe"]], ["cat", "/proc/swaps"]])
+
+    def test_s06_dispatches_on_the_vendor(self):
+        called = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(memory, "s06_i915", lambda *args: called.append("i915")), \
+                mock.patch.object(memory, "s06_lend_and_evict", lambda *args: called.append("amdgpu")), \
+                mock.patch.object(memory, "PinTrace", lambda col, rel: contextlib.nullcontext()), \
+                mock.patch.object(memory, "RefTrace", lambda col, rel: called.append("refs") or contextlib.nullcontext()), \
+                mock.patch.object(memory, "debugfs_dir", lambda col: "/sys/kernel/debug/dri/0"), \
+                mock.patch.object(memory, "borrower_facts", lambda col, vm: None), \
+                mock.patch.object(memory, "expected_window", lambda col, obs, vm: (XID, 0x140000, 256)):
+            col = S06IntelDouble(Path(tmp))
+            memory.s06(col)
+            col.vendor = "amd"
+            memory.s06(col)
+        self.assertEqual(called, ["i915", "refs", "amdgpu"])
+
+
 S08_CFG = {"borrower": "lend-borrower-a", "slot": 1, "ram_gfn": "0x1000", "assignable_bdf": "0000:03:00.0",
            "assigned_borrower": "lend-borrower-b", "window_lender_unit": "xen-vhost-frontend@{xid}.service"}
 PEER_DOM = 30
@@ -2038,9 +2357,9 @@ class CalibrationTests(unittest.TestCase):
             col.flags = {"app": "gpu-a", "markers": 2}
             gpu.s04(col)
             recorded = sorted(str(p.relative_to(col.private)).removesuffix(".cmd.json") for p in col.private.rglob("*.cmd.json"))
-            self.assertEqual(recorded, ["calibration/capture-1", "calibration/start", "calibration/tree-1",
-                                        "calibration/x/restore", "calibration/x/screen-awake", "calibration/x/xset-after",
-                                        "calibration/x/xset-before", "calibration/xprop-1"])
+            self.assertEqual(recorded, ["calibration/capture-1", "calibration/preflight/gpu-blocked-gpu-a", "calibration/start",
+                                        "calibration/tree-1", "calibration/x/restore", "calibration/x/screen-awake",
+                                        "calibration/x/xset-after", "calibration/x/xset-before", "calibration/xprop-1"])
             self.assertEqual(col.sessions, {"calibration/client": ["ACK"]})
 
 
@@ -2091,7 +2410,7 @@ class ScreenTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as stop:
                 self.collect(col, lambda tool: None if tool == "xprop" else f"/usr/bin/{tool}")
             self.assertEqual(str(stop.exception), "lend-qa S04: dom0 has no xprop")
-            self.assertEqual(col.argvs, [])
+            self.assertEqual(col.argvs, [["qvm-features", "gpu-a", "gpu-blocked"]])
 
     def test_s04_stops_without_display(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2100,15 +2419,17 @@ class ScreenTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as stop:
                 self.collect(col)
             self.assertEqual(str(stop.exception), "lend-qa S04: no X display at :0")
-            self.assertEqual(col.argvs, [["xset", "q"]])
+            self.assertEqual(col.argvs, [["qvm-features", "gpu-a", "gpu-blocked"], ["xset", "q"]])
 
     def test_s04_keeps_the_screen_awake(self):
         with tempfile.TemporaryDirectory() as tmp:
             col = DesktopDouble(Path(tmp))
             self.collect(col)
-            self.assertEqual(col.argvs[:2], [["xset", "q"], ["xset", "s", "off", "-dpms"]])
+            self.assertEqual(col.argvs[:3], [["qvm-features", "gpu-a", "gpu-blocked"], ["xset", "q"],
+                                             ["xset", "s", "off", "-dpms"]])
             self.assertEqual(col.argvs[-2:], [["xset", "s", "600", "600", "+dpms"], ["xset", "q"]])
-            self.assertEqual(set(col.displays), {":0"})
+            # every command from the X preflight on runs on the desktop's display; the GPU block query before it needs none
+            self.assertEqual(set(col.displays[1:]), {":0"})
 
     def test_s04_restores_the_screen_after_a_failure(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gpu, "present", side_effect=RuntimeError("client")):
@@ -2261,7 +2582,7 @@ class RefusedControlDouble(Dom0Double):
     opted = ""
 
     def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
-        if argv[0] != "qvm-features":
+        if argv[:1] != ["qvm-features"] or argv[2:] != ["virtio-gpu"]:
             return super().run(obs, argv, where, stdin, cwd, timeout)
         rc, out = (0, self.opted.encode()) if self.opted else (1, b"")
         self.argvs.append(list(argv))
@@ -2318,7 +2639,8 @@ class RefusedControlTests(unittest.TestCase):
     def test_s03_without_the_declaration_asks_no_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.collect(tmp, {key: value for key, value in S03_CFG.items() if key != "no_window_refusal"})
-        self.assertFalse(any(argv[0] in (S03_LAUNCHER, "qvm-features") for argv in self.argvs))
+        self.assertFalse(any(argv[0] == S03_LAUNCHER or argv[:1] == ["qvm-features"] and argv[2:] == ["virtio-gpu"]
+                             for argv in self.argvs))
         self.console("gpu-nowindow", "sh native.sh AMD")
 
     def test_s03_console_echoes_a_fresh_nonce_and_the_log_is_read_from_before_it(self):
@@ -2349,7 +2671,8 @@ class S11CollectorTests(unittest.TestCase):
     and the first renderer killed before the second qube's client runs (fix 3)"""
 
     def collect(self, which=x_tools_present, display=True) -> S11Double:
-        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ), mock.patch("shutil.which", which):
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ), mock.patch("shutil.which", which), \
+                mock.patch.object(gpu, "amdgpu_trace", lambda col, prefix: contextlib.nullcontext()):
             os.environ.pop("DISPLAY", None)
             os.environ.pop("XAUTHORITY", None)
             col = S11Double(Path(t) / "case", s11_cfg())
@@ -2361,11 +2684,11 @@ class S11CollectorTests(unittest.TestCase):
 
     def test_s11_stops_without_x_tools(self):
         col = self.collect(lambda tool: None if tool == "xwd" else f"/usr/bin/{tool}")
-        self.assertEqual((col.stopped, col.argvs), ("lend-qa S11: dom0 has no xwd", []))
+        self.assertEqual((col.stopped, col.argvs), ("lend-qa S11: dom0 has no xwd", S11_PREFLIGHT))
 
     def test_s11_stops_without_display(self):
         col = self.collect(display=False)
-        self.assertEqual((col.stopped, col.argvs), ("lend-qa S11: no X display at :0", [["xset", "q"]]))
+        self.assertEqual((col.stopped, col.argvs), ("lend-qa S11: no X display at :0", S11_PREFLIGHT + [["xset", "q"]]))
 
     def test_s11_records_each_units_descriptor_store(self):
         col = self.collect()
@@ -2376,13 +2699,144 @@ class S11CollectorTests(unittest.TestCase):
 
     def test_s11_keeps_the_screen_awake_to_its_end(self):
         col = self.collect()
-        self.assertEqual(col.argvs[:3], [["xset", "q"], ["xset", "q"], ["xset", "s", "off", "-dpms"]])
+        self.assertEqual(col.argvs[:5], S11_PREFLIGHT + [["xset", "q"], ["xset", "q"], ["xset", "s", "off", "-dpms"]])
         self.assertEqual(col.argvs[-2:], [["xset", "s", "600", "600", "+dpms"], ["xset", "q"]])
+
+    def test_s11_records_each_frontends_binding(self):
+        # r10 (sechost-sync2 round 4): before the kill, which units each qube's frontend unit is bound to, after and stops;
+        # review 4 F3: in the same call, its XenStore filter's; round 6 (review 5 F2): and its GPU server's, then the mount
+        # units of their mount paths; round 7 (review 6 F1, F2): with the slices of their templates and the hang observer
+        col = self.collect()
+        self.assertIn("FragmentPath", s11.SHOW_BINDING[3].split(","))
+        for app in ("gpu-a", "gpu-b"):
+            self.assertEqual(col.ran.get(f"{app}/frontend-deps"), [
+                *s11.SHOW_BINDING, f"xen-vhost-frontend@{XID}.service", f"qubes-virtgpu-xenstore@{XID}.service",
+                f"qubes-virtgpu-host@{XID}.service", "system-xen\\x2dvhost\\x2dfrontend.slice",
+                "system-qubes\\x2dvirtgpu\\x2dxenstore.slice", "system-qubes\\x2dvirtgpu\\x2dhost.slice",
+                "qubes-virtgpu-observer.service"])
+            self.assertEqual(col.ran.get(f"{app}/frontend-mounts"), [
+                "systemctl", "show", "-p", "Id,LoadState,FragmentPath", "--", "-.mount", "tmp.mount", "var.mount",
+                "var-tmp.mount", "run.mount", "run-qubes\\x2dvirtgpu.mount", f"run-qubes\\x2dvirtgpu-{XID}.mount",
+                "run-qubes\\x2dvirtgpu\\x2druns.mount"])
+            self.assertLess(col.order.index(f"{app}/frontend-deps"), col.order.index("kill"))
+            self.assertLess(col.order.index(f"{app}/frontend-mounts"), col.order.index("kill"))
 
     def test_s11_kills_the_first_renderer_before_the_survivor_client(self):
         col = self.collect()
         self.assertEqual(col.ran.get("kill"), ["systemctl", "kill", "--signal=SIGKILL", f"qubes-virtgpu-host@{XID}.service"])
         self.assertLess(col.order.index("kill"), col.order.index("after-kill/client"))
+
+
+#: r10 (COMPAT H2): S11's first commands, before it changes anything: is either qube blocked from the GPU?
+S11_PREFLIGHT = [["qvm-features", "gpu-a", "gpu-blocked"], ["qvm-features", "gpu-b", "gpu-blocked"]]
+BLOCKED_VALUE = "2026-12-14T00:21:07Z server-crash SIGKILL"
+
+
+class BlockedAnswers:
+    """TEST DOUBLE mixin: qvm-features answers `qvm-features <qube> gpu-blocked` with `answers[qube]`, (exit status,
+    output) or (exit status, output, stderr), or None, which Collector.run returns for a command that timed out; a qube
+    not in `answers` has the feature unset (exit 1, nothing printed)"""
+    answers: dict = {}
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        if argv[:1] != ["qvm-features"] or argv[2:] != ["gpu-blocked"]:
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        answer = self.answers.get(argv[1], (1, ""))
+        self.argvs.append(list(argv))
+        if answer is None:
+            return None
+        rc, out, err = (*answer, "")[:3]
+        self._record(obs, list(argv), where, rc, out.encode(), err.encode(), (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, rc, out.encode(), err.encode())
+
+
+class BlockedDouble(BlockedAnswers, DesktopDouble):
+    """TEST DOUBLE: DesktopDouble's dom0 desktop with BlockedAnswers"""
+
+
+class BlockedS11Double(BlockedAnswers, S11Double):
+    """TEST DOUBLE: S11Double's dom0 with BlockedAnswers"""
+
+
+class GpuBlockedTests(unittest.TestCase):
+    """r10 (COMPAT H1, H2): a GPU case stops before it changes anything when a qube it gives the GPU is blocked from it,
+    and S11 reads the block its kill set on the first qube and clears it, whatever its run did"""
+
+    def collect(self, case: str, answers: dict, stage: str = "") -> BlockedDouble:
+        """case's collector on a BlockedDouble whose qubes answer as `answers` says; self.stopped: why it stopped"""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LEND_QA_STAGE": stage}), \
+                mock.patch("shutil.which", x_tools_present), \
+                mock.patch.object(gpu, "amdgpu_trace", lambda col, prefix: contextlib.nullcontext()):
+            os.environ.pop("DISPLAY", None)
+            os.environ.pop("XAUTHORITY", None)
+            cfg = {"S02": {"dvm_template": "default-dvm", "disp_copy_name": "disp-copy", "clone_name": "gpu-clone",
+                           "disp_own_name": "disp-own", "stock_vm": "stock-a"},
+                   "S03": S03_CFG, "S04": {"server_unit": "qubes-virtgpu-host@{xid}.service",
+                                            "lavapipe_icd": "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"},
+                   "S11": s11_cfg()}[case]
+            col = (BlockedS11Double if case == "S11" else BlockedDouble)(Path(tmp), cfg)
+            col.case, col.answers = case, answers
+            col.flags = {"S02": {"app": "gpu-a", "control": "gpu-off"}, "S03": {"app": "gpu-a"},
+                         "S04": {"app": "gpu-a", "markers": 2}, "S11": {"apps": "gpu-a,gpu-b"}}[case]
+            self.stopped = None
+            try:
+                {"S02": host.s02, "S03": gpu.s03, "S04": gpu.s04, "S11": gpu.s11}[case](col)
+            except (SystemExit, OSError) as exc:   # past the preflight, the doubles end each run somewhere
+                self.stopped = str(exc)
+        return col
+
+    def test_a_blocked_qube_stops_each_gpu_case_before_any_change(self):
+        for case, stage, before in (("S02", "", [list(host.DEFAULT_KERNEL_QUERY)]), ("S03", "", []), ("S04", "", []),
+                                    ("S04", "calibration", []), ("S11", "", [])):
+            with self.subTest(case=case, stage=stage):
+                col = self.collect(case, {"gpu-a": (0, BLOCKED_VALUE + "\n")}, stage)
+                self.assertEqual(self.stopped, f"lend-qa {case}: gpu-a is blocked from the GPU ({BLOCKED_VALUE}); clear "
+                                               "it with qvm-features gpu-a gpu-blocked ''")
+                self.assertEqual(col.argvs, before + [["qvm-features", "gpu-a", "gpu-blocked"]])
+        col = self.collect("S11", {"gpu-b": (0, BLOCKED_VALUE + "\n")})
+        self.assertEqual(col.argvs, S11_PREFLIGHT)
+        self.assertIn("gpu-b is blocked from the GPU", self.stopped)
+
+    def test_an_unblocked_qube_goes_on(self):
+        # exit 1 with nothing printed (no such feature) or exit 0 with an empty value (cleared with gpu-blocked '')
+        for answer in ((1, ""), (0, "\n")):
+            for case, stage in (("S02", ""), ("S03", ""), ("S04", ""), ("S04", "calibration"), ("S11", "")):
+                with self.subTest(answer=answer, case=case, stage=stage):
+                    col = self.collect(case, {"gpu-a": answer, "gpu-b": answer}, stage)
+                    self.assertNotIn("blocked", self.stopped or "")
+                    asked = [i for i, argv in enumerate(col.argvs) if argv[:1] == ["qvm-features"] and argv[2:] == ["gpu-blocked"]]
+                    self.assertGreater(len(col.argvs), asked[-1] + 1)
+
+    def test_a_failed_query_stops_the_case(self):
+        # review 3 F3: qvm-features reports qubesd's errors on stderr with exit 1, the exit of an unset feature too;
+        # every answer but the two unblocked ones stops the case before any change, with what qvm-features printed
+        for answer, why in (((2, ""), "failed (exit 2): nothing printed"),
+                            ((1, "", "qvm-features: error: no such domain: 'gpu-a'\n"),
+                             "failed (exit 1): qvm-features: error: no such domain: 'gpu-a'"),
+                            ((1, "", "qvm-features: error: Failed to connect to qubesd service: [Errno 2]\n"),
+                             "failed (exit 1): qvm-features: error: Failed to connect to qubesd service: [Errno 2]"),
+                            ((1, "unexpected\n"), "failed (exit 1): unexpected"),
+                            ((0, "", "qvm-features: error: Got empty response from qubesd\n"),
+                             "failed (exit 0): qvm-features: error: Got empty response from qubesd"),
+                            (None, "did not run to its end")):
+            with self.subTest(answer=answer):
+                col = self.collect("S03", {"gpu-a": answer})
+                self.assertEqual(self.stopped, f"lend-qa S03: qvm-features gpu-a gpu-blocked {why}")
+                self.assertEqual(col.argvs, [["qvm-features", "gpu-a", "gpu-blocked"]])
+
+    def test_s11_reads_final_blocked_without_unblock_after_a_failed_run(self):
+        with mock.patch.object(gpu, "s11_run", side_effect=RuntimeError("stopped before the qubes' stops")):
+            with self.assertRaises(RuntimeError):
+                with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ), \
+                        mock.patch("shutil.which", x_tools_present):
+                    os.environ.pop("DISPLAY", None)
+                    os.environ.pop("XAUTHORITY", None)
+                    col = BlockedS11Double(Path(tmp), s11_cfg())
+                    col.case, col.flags = "S11", {"apps": "gpu-a,gpu-b"}
+                    gpu.s11(col)
+        self.assertEqual(col.argvs[-3:], [["qvm-features", "gpu-a", "gpu-blocked"],
+                                          ["xset", "s", "600", "600", "+dpms"], ["xset", "q"]])
+        self.assertNotIn(["qvm-features", "--unset", "gpu-a", "gpu-blocked"], col.argvs)
 
 
 S11_CGROUP = "/system.slice/system-qubes\\x2dvirtgpu\\x2dhost.slice/qubes-virtgpu-host@12.service"
@@ -2409,10 +2863,19 @@ class S11EndTests(unittest.TestCase):
     renderer the test kills, read right before the kill and again once both qubes stopped"""
 
     def test_s11_records_unit_states_and_the_killed_renderers_end(self):
-        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ), mock.patch("shutil.which", x_tools_present):
+        traced = []
+        @contextlib.contextmanager
+        def rec_trace(col, prefix):
+            traced.append((col.vendor, prefix))
+            yield
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ), mock.patch("shutil.which", x_tools_present), \
+                mock.patch.object(gpu, "amdgpu_trace", rec_trace):
             col = S11EndDouble(Path(t) / "case", s11_cfg())
             col.flags = {"apps": "gpu-a,gpu-b"}
             gpu.s11(col)
+        self.assertEqual(traced, [("amd", "after-kill/")])
+        self.assertIn(("after-kill/server-pid", ["systemctl", "show", "-p", "MainPID", f"qubes-virtgpu-host@{XID}.service"]),
+                      [(obs, argv) for obs, argv in col.ran.items()])
         killed = f"qubes-virtgpu-host@{XID}.service"
         for unit in (f"qubes-virtgpu-xenstore@{XID}.service", killed, f"xen-vhost-frontend@{XID}.service"):
             self.assertIn([*s11.SHOW_STATE, unit], col.argvs)

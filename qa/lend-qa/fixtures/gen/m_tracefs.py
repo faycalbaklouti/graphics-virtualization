@@ -41,7 +41,7 @@ def _ts(us: int) -> str:
 
 
 #: an event line of a tracefs `trace` read: `<comm>-<pid> [<cpu>] <flags> <seconds>.<microseconds>: `
-EVENT = re.compile(r"-\d+\s+\[(\d+)\]\s+\S+\s+(\d+)\.(\d{6}): ")
+EVENT = re.compile(r"-\d+\s+(?:\([^)]+\)\s+)?\[(\d+)\]\s+\S+\s+(\d+)\.(\d{6}): ")
 #: its header line, whose numbers are the events the ring buffer holds and those written
 ENTRIES = re.compile(r"^(# entries-in-buffer/entries-written: )\d+/\d+(\s+#P:\d+)$", re.M)
 

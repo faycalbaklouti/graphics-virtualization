@@ -28,13 +28,21 @@ MMU_NOTIFY_UNMAP, MMU_NOTIFY_RELEASE = 0, 5   # include/linux/mmu_notifier.h, en
 SALTED_FIELDS = frozenset({"gfn", "first_gfn", "frame"})
 CROSS_CPU_CLOCKS = frozenset({"global", "mono", "mono_raw", "boot"})
 
-LINE = re.compile(r"^\s*(?P<task>.*?)-(?P<pid>\d+)\s+(?:\(\s*[\d-]+\)\s+)?\[(?P<cpu>\d+)\]\s+"
+LINE = re.compile(r"^\s*(?P<task>.*?)-(?P<pid>\d+)\s+(?:\(\s*(?P<tgid>[\d-]+)\)\s+)?\[(?P<cpu>\d+)\]\s+"
                   r"(?:(?P<flags>\S+)\s+)?(?P<sec>\d+)\.(?P<frac>\d+):\s+(?P<rest>.*)$")
 EVENT = re.compile(r"^(?P<name>\w+):\s*(?P<body>.*)$")
 SYMBOL_SUFFIX = r"(?:\+0x[0-9a-f]+/0x[0-9a-f]+)?(?: \[\w+\])?"   # the sym-offset option's offset and module
 CALL = re.compile(rf"^(?P<func>[\w.$]+){SYMBOL_SUFFIX}\s+<-(?P<caller>[\w.$]+){SYMBOL_SUFFIX}$")
 PAIR = re.compile(r"(\w+)=(\S+)")
 LOST = re.compile(r"^CPU:\d+ \[LOST \d+ EVENTS\]")
+#: allgpu: i915's event for each batch that execbuffer2 submits, and its body as tracefs prints it (Linux v7.3.7
+#: drivers/gpu/drm/i915/i915_trace.h:266-291; traced only in eb_submit(), gem/i915_gem_execbuffer.c:2418-2437), and a
+#: trace_marker line
+I915_EVENT = "i915_request_queue"
+I915_REQUEST = re.compile(r"dev=\d+, engine=(\d+):\d+, ctx=\d+, seqno=\d+, flags=0x[0-9a-f]+")
+AMDGPU_EVENT = "amdgpu_cs_ioctl"
+AMDGPU_SUBMISSION = re.compile(r"timeline=[^,]+, fence=\d+:\d+, ring_name=[^,]+, num_ibs=(\d+)")
+MARK = re.compile(r"tracing_mark_write: (.*)")
 
 
 def _value(text: str) -> int | str:
@@ -99,6 +107,42 @@ def events(text: str) -> list[TraceEvent]:
             raise Unparseable(f"trace line {n}: {em['name']} lacks {','.join(missing)}")
         out.append(TraceEvent(n, m["task"].strip(), int(m["pid"]), int(m["cpu"]), ns, em["name"], fields))
     return out
+
+
+def as_printed(ns: int) -> int:
+    """allgpu: a time in ns as tracefs prints an event's on a clock that counts ns: rounded to the nearest microsecond
+    (Linux v7.3.7 kernel/trace/trace_output.c:647-651, ns2usecs() at kernel/trace/trace.c:370-375), back in ns"""
+    return (ns + 500) // 1000 * 1000
+
+
+def i915_requests(text: str) -> tuple[list[tuple[int, str]], list[tuple[int, int | None, int]]]:
+    """allgpu: a tracefs snapshot's trace_marker lines as (ns, text), and its I915_EVENT events as (ns, tgid, engine
+    class); the tgid is None where tracefs' record-tgid option could name no process (`(-------)`)"""
+    marks, requests = [], []
+    for n, m, ns in _lines(text):
+        if mark := MARK.fullmatch(m["rest"]):
+            marks.append((ns, mark[1].strip()))
+        elif m["rest"].startswith(f"{I915_EVENT}:"):
+            body = I915_REQUEST.fullmatch(m["rest"].removeprefix(f"{I915_EVENT}:").strip())
+            if body is None:
+                raise Unparseable(f"trace line {n}: {I915_EVENT} without i915's fields: {m['rest']!r}")
+            tgid = m["tgid"]
+            requests.append((ns, int(tgid) if tgid and tgid.isdigit() else None, int(body[1])))
+    return marks, requests
+
+
+def amdgpu_submissions(text: str) -> tuple[list[tuple[int, str]], list[tuple[int, int | None, int]]]:
+    marks, subs = [], []
+    for n, m, ns in _lines(text):
+        if mark := MARK.fullmatch(m["rest"]):
+            marks.append((ns, mark[1].strip()))
+        elif m["rest"].startswith(f"{AMDGPU_EVENT}:"):
+            body = AMDGPU_SUBMISSION.fullmatch(m["rest"].removeprefix(f"{AMDGPU_EVENT}:").strip())
+            if body is None:
+                raise Unparseable(f"trace line {n}: {AMDGPU_EVENT} without amdgpu fields: {m['rest']!r}")
+            tgid = m["tgid"]
+            subs.append((ns, int(tgid) if tgid and tgid.isdigit() else None, int(body[1])))
+    return marks, subs
 
 
 def probe_events(text: str, names: frozenset[str]) -> list[TraceEvent]:

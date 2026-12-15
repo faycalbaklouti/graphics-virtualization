@@ -1,6 +1,6 @@
 # lend-qa: the acceptance harness for memory lending (S01-S12)
 
-`lend-qa` judges the twelve acceptance cases of memory lending, S01 to S12, from raw observations. This directory is the harness lane's repository at commit `ff1dd577d5a87ed15ff868c152f1d573994a841c` ("test: run review 5r's two mutants through their unit tests, and retire r6-r47-gone, equivalent since R6-R81", committed 2026-12-12), published as code. A PASS of its own checks (`./check`) shows only that each verifier accepts its positive fixtures and rejects each negative one: it is never evidence about Xen, Qubes or a GPU. Acceptance evidence is a run of `./lend-qa <CASE> collect` and `verify` on the target, published under `evidence/<RUN_ID>/` when it exists.
+`lend-qa` judges the twelve acceptance cases of memory lending, S01 to S12, from raw observations. This directory updates the published `ff1dd577d5a8` harness to accepted Round 10b (`e62405dfa4cf34672c40e0d5612f36eace260cc9`, tree `9490a24d7864405ebcaaad459a46cd71bc929b1e`, built on top of Round 8 `4c5905a8` and accepted by independent review with four non-blocking Low test-coverage notes; see [`evidence/reviews-r10/`](../../evidence/reviews-r10/README.md)). A PASS of its own checks (`./check`) shows only that each verifier accepts its positive fixtures and rejects each negative one: it is never evidence about Xen, Qubes or a GPU. Acceptance evidence is a run of `./lend-qa <CASE> collect` and `verify` on the target, published under `evidence/<RUN_ID>/` when it exists.
 
 ## What it checks
 
@@ -309,11 +309,24 @@ Each fix below was checked again outside the harness lane, at the commit named. 
 - Fault/completion pairing (rulings R6-R100 to R6-R102). Xen's `LEND_FAULT_DONE` carries only the request number and the reply, and each window numbers its own requests. So every check that pairs a fault with its completion (S10's no-paused-vCPU, faults-completed, crash binding, under-load and post-death reads, and the shared fail-closed check of S05 truncate and S09's failure phases) now first requires the trace to pair uniquely: one lease, no repeated request number, and no completion without its fault. Otherwise it fails by name as unverifiable. Every published live trace those checks read pairs uniquely (all counts 0). One limit remains, stated in RAW-FORMAT.md: "in flight at the trigger" compares a completion's trace position with the trigger record. A skewed clock can only make that check fail, and a scan of 1585 trace parts found no fault/completion inversions.
 - ROUNDS, the replay of earlier rounds' before/after claims: round 5 is now replayed on its own final tree (`e760e57a`), as rounds 1 to 4 already were. Round 6 has no rounds table; its fixes are proven by their negatives and mutants. The replay passes, and a control with one deliberately renamed expected failure fails by name.
 
+## Round 8 and Round 10b updates (r10)
+
+Round 8 (`4c5905a8`, independent review: PASS) added Intel `i915` vendor support (`vendor: "intel"`, `probes/probe_i915.c`, `i915_request_queue` tracefs submission counting, `S06` i915 shrink-and-reclaim displacement via `i915_gem_drop_caches` and cgroup v2 `memory.reclaim`, `S11` strict systemd unit-binding checks, and `S12` configurable `frontend_inputs`).
+
+Round 10b (`e62405dfa4cf`, tree `9490a24d7864`, independent review: PASS-WITH-FINDINGS, 0 High/Medium, 4 Low test-coverage gaps verified enforced at runtime) applies three bare-metal AMD and Intel fixes on top of `4c5905a8`:
+
+- `S07` `sweep-bound`: handles pre-sweep `kcompactd0` compaction with exact chronological reference accounting (`SWEEP_LIMIT_NS=5s`, `CALLBACK_LIMIT_NS=10ms`, `OPEN result=ok`, cumulative callback sum `<= 5s`). Re-judging the archived bare-metal AMD `r10-rc3` `S07` records (8 and 140 pre-sweep `kcompactd0` evictions, 262,144/262,144 refs dropped, sweep spans 38.057 ms and 40.638 ms) turns both from FAIL to `VERDICT S07 PASS` (24/24), while 7/7 adversarial mutations on the real `S07` trace are refused.
+- `S11` AMD zero-drop-in tracing: counts AMD GPU submissions via `amdgpu:amdgpu_cs_ioctl` tracefs (`mono` clock, `record-tgid`) with a fail-closed 5-file trigger instead of a `/run` `RUST_LOG` drop-in, resolving the Round 8 contradiction between `frontend-binding` and `other-keeps-rendering`.
+- `S11` `r10-rc5` video-host binding: accepts `qubes-video-host@%i.service` in `xen-vhost-frontend@.service`'s `After=` and `PropagatesStopTo=` (and optional `Before=` on `qubes-virtgpu-xenstore@.service`) without weakening unit-binding checks. Re-judging the archived bare-metal Intel Gen9.5 `r10-rc5` `S11` record turns it from 27/28 FAIL to `VERDICT S11 PASS` (28/28), while 29 adversarial unit/drop-in mutations are refused.
+
+Independent verification of Round 10b passed 865/865 verifier fixtures (`S01`-`S12`, including the Round 10b positives and negatives), 3/3 ablations, 22/22 runnable new and re-anchored mutants, 406/408 unit tests (the two misses are an absent `xwud` binary and the Round 6 `S03/intel-synthetic` fixture), and all five archived bare-metal records. The Round 6 synthetic Intel fixture generators (`d_intel.py`, `m_s06_intel.py`) were on the secondary cloud build hosts lost on 2026-12-15 ([artifact provenance](../../docs/r10-artifact-provenance.md)); `fixtures/gen/{d_s11.py,m_s07.py,m_tracefs.py}` carry the Round 10b additions while `fixtures/gen/gzipped.py` keeps the published host-alias redaction.
+
 ## Source pins
 
 | | |
 |---|---|
 | lend-qa | `ff1dd577d5a87ed15ff868c152f1d573994a841c`, branch `lending` of the harness lane's repository, not pushed (read 2026-12-11) |
+| lend-qa (Round 10b) | `e62405dfa4cf34672c40e0d5612f36eace260cc9` (tree `9490a24d7864405ebcaaad459a46cd71bc929b1e`), on Round 8 `4c5905a8cf61b1c5ab45b481e231622f056ee042`, `lend-qa-r10b.tar` sha256 `a9e97c1e9608d539c217c7b39521eff1dc10b842106609c840bf483bad48ab92` (2026-12-15) |
 | Freeze table | the harness lane's handoff, location block, read 2026-12-11 |
 
 ---
@@ -387,6 +400,51 @@ records, all 8 xl dmesg files that the absence checks read still start with Xen'
 ("Built-in command line:" first, one "Xen version" line), so their rings had not wrapped. That is
 an observation of those records, not a check, and it does not cover an import, since none of those
 records is one.
+
+## Interfaces of other lanes
+
+- Xen trace events (`lendqa/xentrace.py`, `LEND_EVENTS`) follow the xen lane's branch `lending`
+  (commit b8c34285628a); Linux tracepoints (`lendqa/ftrace.py`, `LINUX_EVENTS`) and the probes'
+  lending UAPI (`probes/uapi/xen-privcmd-lend.h`) follow the privcmd lane's (commit 6ced75c76b17).
+  None is allocated upstream. `./check contract --xen-tree ... --privcmd-tree ...` compares event
+  ids, payload words, tracepoint fields and the UAPI, and fails on anything missing, different or
+  extra; it needs both trees, and only `--spec-only` compares against the specification alone.
+- Xen removed `xentrace_format` and its `formats` file before 4.19.0; lend-qa decodes xentrace's
+  binary records itself.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `lend-qa`, `lendqa/` | the CLI; `cases/` verifiers, `collectors/` collectors |
+| `probes/` | `lend-probe` (lender, dom0) and `lend-guest` (borrower, static) in C, with unit tests |
+| `fixtures/` | positive and negative golden data and their independent generator |
+| `check`, `tests/` | oracle proofs, conformance tests, mutation table, test images |
+
+## Vendors (allgpu)
+
+The context file's top-level `vendor` is `amd` (the default, and every record before the key) or `intel`, for an
+Intel host whose iGPU i915 drives (`docs/context.example.json`). Collect copies it into `invocation.json`, and verify
+picks the vendor's predicates from there: S01 checks the context's Intel iGPU bound to i915 (`intel-gpu-i915`), S03
+iris's GL vendor and renderer (`native-iris`), S04 ANV on an Intel device (`client-native-anv`) with the client in its
+`--driver anv` mode, S06 an i915 BO moved by two shrinks and reclaims (`shrink-ops-recorded`, `bo-pages-released`),
+and S11 an Intel render node (`render-node-intel`). Every other check, and every check of S02, S05 and S07 to S12, is
+the same for both vendors; an AMD run's output is unchanged.
+
+An Intel run counts accepted submissions from the kernel, not from the server's log: virglrenderer's i915 context logs
+no line for a submission i915 accepted. S03, S04 and S11 count Linux's `i915_request_queue` events of the qube's own
+server process, traced in collect's tracefs instance around the client's run (RAW-FORMAT.md 3.5).
+
+S06 on an Intel host (PLAN A3): an iGPU has no VRAM, and i915's execbuffer pins a BO's existing pages, so no GPU use
+moves a BO. lend-probe lends an i915 BO (`bo-i915`) from a transient scope, `lend-qa-lender.scope`, and each of two
+moves writes `DROP_IDLE|DROP_ACTIVE|DROP_SHRINK_ALL` to `i915_gem_drop_caches`, then asks that scope's cgroup v2
+`memory.reclaim` for all its anonymous and shmem memory, which pushes the BO's pages to swap; the borrower then
+faults them in on new frames. Between the moves the lender's GPU runs a batch that writes nothing (`gpu-batch`, on a
+render fd of its own). Collect checks first that dom0 has active swap with room for the BO and cgroup v2's memory
+controller, and that the scope has `memory.reclaim` before the probe lends anything.
+
+The Intel fixtures (`intel-synthetic` and the `*-intel-*` negatives, `fixtures/gen/d_intel.py` and, for S06,
+`fixtures/gen/m_s06_intel.py`) are synthetic: no Intel GPU produced them.
 
 ## Interfaces of other lanes
 

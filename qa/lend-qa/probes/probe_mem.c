@@ -40,17 +40,28 @@ int cmd_memfd(struct lq_probe *p, int argc, char **argv)
 	return 0;
 }
 
+void lq_print_mapping(struct lq_probe *p, const struct lq_buf *b)
+{
+	fprintf(p->out, " addr=0x%" PRIxPTR " len=%" PRIu64 " tag=%u", (uintptr_t)b->map, b->pages * LQ_PAGE, b->tag);
+}
+
+/* allgpu (review 5 F1): each mapping gets the next generation tag, so that a buffer unmapped and mapped again, even at
+ * the same address, has another; a tag is a pattern generation too (`pattern NAME`), so there are at most LQ_MAX_GEN */
 int cmd_mmap(struct lq_probe *p, int argc, char **argv)
 {
 	struct lq_buf *b;
 
-	if (argc != 3 || !(b = lq_buf_get(p, argv[1])) || b->map || (strcmp(argv[2], "ro") && strcmp(argv[2], "rw")))
-		return lq_usage(p, "mmap NAME ro|rw (NAME not mapped yet)");
+	if (argc != 3 || !(b = lq_buf_get(p, argv[1])) || b->map || (strcmp(argv[2], "ro") && strcmp(argv[2], "rw"))
+	    || p->maps == LQ_MAX_GEN)
+		return lq_usage(p, "mmap NAME ro|rw (NAME not mapped yet, at most 65535 mappings)");
 	int prot = strcmp(argv[2], "rw") == 0 ? PROT_READ | PROT_WRITE : PROT_READ;
 	void *map = mmap(NULL, b->pages * LQ_PAGE, prot, MAP_SHARED, b->fd, (off_t)b->map_offset);
 	int err = map == MAP_FAILED ? errno : 0;
 	b->map = err ? NULL : map;
+	b->tag = err ? 0 : ++p->maps;
 	fprintf(p->out, "MMAP name=%s prot=%s", b->name, argv[2]);
+	if (!err)
+		lq_print_mapping(p, b);
 	lq_result(p, err);
 	return 0;
 }
@@ -69,15 +80,25 @@ int lq_pattern_write(struct lq_probe *p, struct lq_buf *b, unsigned gen)
 	return 0;
 }
 
+/* allgpu (review 5 F1): GEN as given, or without one the tag of NAME's mapping, which it must have */
+static bool generation(int argc, char **argv, const struct lq_buf *b, uint64_t *gen)
+{
+	if (argc == 2 && b->map)
+		*gen = b->tag;
+	return argc == 2 ? b->map != NULL : argc == 3 && lq_parse_u64(argv[2], LQ_MAX_GEN, gen);
+}
+
 int cmd_pattern(struct lq_probe *p, int argc, char **argv)
 {
 	uint64_t gen;
 	struct lq_buf *b;
 
-	if (argc != 3 || !(b = lq_buf_get(p, argv[1])) || !lq_parse_u64(argv[2], LQ_MAX_GEN, &gen) || (b->is_bo && !b->map))
-		return lq_usage(p, "pattern NAME GEN (a BO must be mapped)");
+	if (argc < 2 || !(b = lq_buf_get(p, argv[1])) || !generation(argc, argv, b, &gen) || (b->is_bo && !b->map))
+		return lq_usage(p, "pattern NAME [GEN] (a BO must be mapped; no GEN: the mapping's tag)");
 	int err = lq_pattern_write(p, b, (unsigned)gen);
 	fprintf(p->out, "PATTERN name=%s gen=%" PRIu64 " pages=%" PRIu64, b->name, gen, b->pages);
+	if (b->map)
+		lq_print_mapping(p, b);
 	lq_result(p, err);
 	return 0;
 }
@@ -88,8 +109,8 @@ int cmd_readback(struct lq_probe *p, int argc, char **argv)
 	int64_t first_bad = -1;
 	struct lq_buf *b;
 
-	if (argc != 3 || !(b = lq_buf_get(p, argv[1])) || !lq_parse_u64(argv[2], LQ_MAX_GEN, &gen) || (b->is_bo && !b->map))
-		return lq_usage(p, "readback NAME GEN (a BO must be mapped)");
+	if (argc < 2 || !(b = lq_buf_get(p, argv[1])) || !generation(argc, argv, b, &gen) || (b->is_bo && !b->map))
+		return lq_usage(p, "readback NAME [GEN] (a BO must be mapped; no GEN: the mapping's tag)");
 	pages = b->pages;	/* a page the file lost reads as zeroes, so it counts as bad */
 	uint64_t base = lq_buf_window_page(p, b);
 	for (uint64_t i = 0; i < pages; i++) {
@@ -100,8 +121,11 @@ int cmd_readback(struct lq_probe *p, int argc, char **argv)
 		if (!lq_page_ok(page, (unsigned)gen, base + i) && bad++ == 0)
 			first_bad = (int64_t)(base + i);
 	}
-	fprintf(p->out, "READBACK name=%s gen=%" PRIu64 " pages=%" PRIu64 " bad=%" PRIu64 " first_bad=%" PRId64 "\n", b->name,
-		gen, pages, bad, first_bad);
+	fprintf(p->out, "READBACK name=%s gen=%" PRIu64 " pages=%" PRIu64 " bad=%" PRIu64 " first_bad=%" PRId64, b->name, gen,
+		pages, bad, first_bad);
+	if (b->map)
+		lq_print_mapping(p, b);
+	fputc('\n', p->out);
 	return 0;
 }
 

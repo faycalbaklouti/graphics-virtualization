@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,9 @@ class Event:
 
 #: the files of one command or session record (RAW-FORMAT.md 1.1, 1.2) and the part of the record each holds
 RECORD_PARTS = ((".cmd.json", "cmd"), (".session.tsv", "session"), (".stdout", "stdout"), (".stderr", "stderr"))
+#: round 7 (review 6 F3): what str.splitlines() takes for the end of a line besides "\n": no line of a session record
+#: holds one, so that each event is one line of the file as collect wrote it
+LINE_BREAKS = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 
 
 def observation(rel: str) -> tuple[str, str]:
@@ -194,11 +198,17 @@ class CaseData:
             raise Unparseable(f"{obs}.cmd.json: {exc!r}") from exc
 
     def session(self, obs: str) -> tuple[Cmd, list[Event]]:
-        events = []
-        for n, line in enumerate(self.text(obs + ".session.tsv").splitlines(), 1):
+        """round 7 (review 6 F3): a session record's events as collect writes them (RAW-FORMAT.md 1.2): one line each,
+        ended by "\n", the last one too, and holding no other line break (LINE_BREAKS)"""
+        text, events = self.text(obs + ".session.tsv"), []
+        if text and not text.endswith("\n"):
+            raise Unparseable(f"{obs}.session.tsv: its last line has no newline")
+        for n, line in enumerate(text[:-1].split("\n") if text else [], 1):
             parts = line.split("\t", 2)
-            if len(parts) != 3 or parts[1] not in ("out", "err", "in") or not parts[0].isdigit():
+            if len(parts) != 3 or parts[1] not in ("out", "err", "in") or not re.fullmatch(r"0|[1-9][0-9]*", parts[0]):
                 raise Unparseable(f"{obs}.session.tsv line {n}: {line!r}")
+            if found := LINE_BREAKS.search(parts[2]):
+                raise Unparseable(f"{obs}.session.tsv line {n} holds U+{ord(found[0]):04X}, a line break besides its newline")
             events.append(Event(int(parts[0]), parts[1], parts[2]))
         return self.cmd(obs), events
 

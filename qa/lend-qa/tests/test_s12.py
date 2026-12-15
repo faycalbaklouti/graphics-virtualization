@@ -67,6 +67,21 @@ class IdenticalBases(unittest.TestCase):
     def test_every_required_item_names_its_inputs(self):
         self.assertEqual([item.name for item in regress.ITEMS if item.blocking and not item.inputs], [])
 
+    def test_a_context_may_name_the_frontend_items_inputs(self):
+        # r10 (COMPAT H5): the frontend port's series lives elsewhere; a context without the key is r9's
+        port = ["components/transport-lending/qubes-sync/", "components/virtgpu-host/*.patch"]
+        for item in regress.ITEMS:
+            want = tuple(port) if item.name in ("frontend-cargo-test", "frontend-lint") else item.inputs
+            self.assertEqual(regress.inputs(item, {"frontend_inputs": port}), want, item.name)
+            self.assertEqual(regress.inputs(item, {}), item.inputs, item.name)
+        self.assertIn("components/transport-lending/qubes-sync/", regress.input_roots({"frontend_inputs": port}))
+        self.assertNotIn("components/xen-events/", regress.input_roots({"frontend_inputs": port}))
+        self.assertIn("components/xen-events/", regress.input_roots({}))
+        cargo = next(item for item in regress.ITEMS if item.name == "frontend-cargo-test")
+        for given in ([], "components/transport-lending/qubes-sync/", ["/srv/project/components"], [""]):
+            with self.subTest(given=given), self.assertRaises(ValueError):
+                regress.inputs(cargo, {"frontend_inputs": given})
+
 
 class RunTestsOutput(unittest.TestCase):
     def test_run_tests_failures_are_named(self):
@@ -116,10 +131,33 @@ class SuiteInputs(unittest.TestCase):
             for stage in s12.STAGES:
                 record = json.loads((col.private / stage / "suite-inputs.cmd.json").read_text())
                 listed = (col.private / stage / "suite-inputs.stdout").read_text().splitlines()
-                self.assertEqual(record["argv"], ["git", "-C", str(repo), "ls-tree", "-r", rev, "--", *regress.input_roots()])
+                self.assertEqual(record["argv"], ["git", "-C", str(repo), "ls-tree", "-r", rev, "--", *regress.input_roots({})])
                 self.assertEqual((record["where"], record["rc"]), ("build-host", 0))
                 self.assertEqual([line.split("\t")[1] for line in listed],
                                  ["components/xen-events/0001-a.patch", "components/xen-events/README.md", "qa/render/Makefile"])
+
+    def test_collect_lists_the_contexts_own_frontend_inputs(self):
+        # r10 (COMPAT H5): a context that names the frontend items' inputs gets them listed, r9's series no longer
+        with tempfile.TemporaryDirectory(prefix="lend-qa-s12-") as tmp:
+            repo = Path(tmp) / "project"
+            for rel in ("components/transport-lending/qubes-sync/frontend/0001-a.patch", "components/xen-events/0001-a.patch",
+                        "qa/render/Makefile"):
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(rel + "\n")
+            git = ["git", "-C", str(repo), "-c", "user.name=lend-qa", "-c", "user.email=lend-qa@invalid", "-c",
+                   "commit.gpgsign=false"]
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "inputs"], check=True)
+            cfg = {"frontend_inputs": ["components/transport-lending/qubes-sync/"],
+                   "stages": {stage: {"project": str(repo), "work": tmp} for stage in s12.STAGES}}
+            col = GitDouble(Path(tmp) / "case", cfg)
+            host.s12(col)
+            listed = (col.private / "final/suite-inputs.stdout").read_text().splitlines()
+            self.assertEqual([line.split("\t")[1] for line in listed],
+                             ["components/transport-lending/qubes-sync/frontend/0001-a.patch", "qa/render/Makefile"])
+            with self.assertRaises(SystemExit):
+                host.s12(GitDouble(Path(tmp) / "bad", {**cfg, "frontend_inputs": "components/"}))
 
 
 

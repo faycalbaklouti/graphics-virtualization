@@ -12,11 +12,16 @@ from ..raw import CaseData, Cmd, Event, Missing, Unbound, Unparseable
 from ..verdict import Outcome, Report, all_ok
 
 VK_DRIVER_ID_MESA_RADV = 3
+#: allgpu: ANV's VkDriverId and Intel's PCI vendor ID, which an Intel run's client reports
+VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA = 6
+INTEL_VENDOR_ID = 0x8086
 SOFTWARE_ICD = ("llvmpipe", "lavapipe", "venus")
 #: the dom0 commands of a marker's records (collectors/gpu.py capture); xprop's last word is the window it asks about
 FRAME_COMMANDS = {"capture": ["xwd", "-root", "-silent"], "tree": ["xwininfo", "-root", "-tree"], "xprop": ["xprop", "-id"]}
 #: vk-nonce-present's refusal of every driver but RADV (qa/kvm/remote/guest), which the software ICD control must print
 REFUSAL = re.compile(r"^vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV\b")
+#: allgpu: the same refusal in the client's ANV-only mode (--driver anv), which an Intel run's software control prints
+INTEL_REFUSAL = re.compile(r"^vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA\b")
 END_OF_TIME = 2 ** 63
 
 
@@ -28,6 +33,8 @@ class Taken(NamedTuple):
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     app, markers = flags["app"], int(flags["markers"])
+    intel = rep.vendor == "intel"
+    client_driver = desktop.I915_DRIVER if intel else None
 
     def client_session(prefix: str) -> tuple[Cmd, list[Event]]:
         """A client session (the run's `client`, or `calibration/client`) bound to it (D2): `qvm-run -p <app>
@@ -45,7 +52,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return cmd, events
 
     session = data.memo(lambda: client_session(""))
-    nonces = data.memo(lambda: desktop.client_nonces(session()[0]))
+    nonces = data.memo(lambda: desktop.client_nonces(session()[0], client_driver))
 
     @data.memo
     def label() -> str:
@@ -62,7 +69,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     def on_screen(prefix: str, i: int) -> tuple[int, int]:
         """When marker i was on screen: from its PRESENTED line to the ACK after it (the session's dom0 clock)"""
         cmd, events = client_session(prefix)
-        wanted = desktop.client_nonces(cmd)
+        wanted = desktop.client_nonces(cmd, client_driver)
         nonce = wanted[i - 1] if i <= len(wanted) else None
         seq = desktop.presents_and_acks(events)
         shown = next((ns for kind, ns, n in seq if kind == "PRESENTED" and n == nonce), None)
@@ -119,11 +126,13 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         icd = data.json("context.json").get("lavapipe_icd")
         words = shlex.split(cmd.argv[-1]) if len(cmd.argv) == 4 and cmd.argv[:3] == ["qvm-run", "-p", app] else []
         if not {f"VK_DRIVER_FILES={icd}", "MESA_VK_WSI_DEBUG=sw"} <= set(words) or words[-1:] != [str(nonces()[0])] \
+                or intel and words[-3:-1] != ["--driver", client_driver] \
                 or not isinstance(icd, str) or cmd.where != f"vm:{app}":
             raise Unbound(f"software/client: {cmd.argv} on {cmd.where}, not the client with the lavapipe ICD {icd!r} and "
                           f"nonce {nonces()[0]} in {app}")
-        if not any(e.stream == "err" and REFUSAL.search(e.text) for e in events):
-            raise Unbound("software/client printed no refusal of every driver but RADV")
+        refusal = INTEL_REFUSAL if intel else REFUSAL
+        if not any(e.stream == "err" and refusal.search(e.text) for e in events):
+            raise Unbound(f"software/client printed no refusal of every driver but {'ANV' if intel else 'RADV'}")
         return cmd, events
 
     def label_rgb() -> tuple[int, int, int] | None:
@@ -137,7 +146,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         host, since the stage is an earlier collect run, possibly in an earlier boot."""
         cmd, events = client_session("calibration/")
         frame_records("calibration/", 1)
-        cal = desktop.frame(data, "calibration/", 1, app, label(), desktop.window_id(events), desktop.client_nonces(cmd)[0])
+        cal = desktop.frame(data, "calibration/", 1, app, label(), desktop.window_id(events),
+                            desktop.client_nonces(cmd, client_driver)[0])
         problems = [detail for ok, detail in (cal.identity, cal.geometry, cal.pixels) if not ok]
         ended = max(data.json(f"calibration/{name}-1.cmd.json")["t1_real_ns"] for name in FRAME_COMMANDS)
         started = session()[0].t0_real
@@ -172,11 +182,13 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return all_ok(results)
 
     def native() -> Outcome:
+        """client-native-radv: the client reports RADV on an AMD device; allgpu: client-native-anv on an Intel host, ANV on
+        an Intel device. Neither name may be a software ICD's."""
         driver = next(iter(session_out(session()[1], "DRIVER")), {})
         device = next(iter(session_out(session()[1], "DEVICE")), {})
         names = f"{driver.get('name', '')} {device.get('name', '')}".lower()
-        ok = driver.get("id") == VK_DRIVER_ID_MESA_RADV and device.get("vendorID") == 0x1002 \
-            and not any(s in names for s in SOFTWARE_ICD)
+        want = (VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, INTEL_VENDOR_ID) if intel else (VK_DRIVER_ID_MESA_RADV, 0x1002)
+        ok = (driver.get("id"), device.get("vendorID")) == want and not any(s in names for s in SOFTWARE_ICD)
         return ok, f"DRIVER id={driver.get('id')} name={driver.get('name')!r}, DEVICE vendorID={device.get('vendorID')!r} name={device.get('name')!r}"
 
     def order() -> Outcome:
@@ -201,13 +213,28 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         unit = dict(l.split("=", 1) for l in server("server-unit").out.splitlines() if "=" in l)
         log = server("server-log")
         scoped = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID', '?')}" in log.argv
-        times = desktop.accepted_submissions(log.out)
-        taken = {i: Taken(*data.clock(f"capture-{i}")[:2]) for i in range(1, markers + 1)}
-        bounds = [session()[0].t0] + [taken[i].t1 for i in range(1, markers)]
-        counts = [sum(1 for t in times if lo <= t < taken[i].t0) for i, lo in enumerate(bounds, 1)]
+        counts = per_capture(desktop.accepted_submissions(log.out))
         app_server = desktop.server_of(data, "", app)
         return (scoped and all(c >= 1 for c in counts) and app_server[0],
                 f"accepted submissions before each capture: {counts}; scoped {scoped}; {app_server[1]}")
+
+    def per_capture(times: list[int]) -> list[int]:
+        """How many of the times (dom0 CLOCK_MONOTONIC) came before each capture, from the client's start or the end of
+        the capture before it"""
+        taken = {i: Taken(*data.clock(f"capture-{i}")[:2]) for i in range(1, markers + 1)}
+        bounds = [session()[0].t0] + [taken[i].t1 for i in range(1, markers)]
+        return [sum(1 for t in times if lo <= t < taken[i].t0) for i, lo in enumerate(bounds, 1)]
+
+    def i915_submissions() -> Outcome:
+        """allgpu: new-submissions-per-marker on an Intel host: before each capture, at least one i915 request of the app's
+        own server process (desktop.server_pid, read before the client started; desktop.i915_requests over its run)"""
+        server("server-xid"), server("server-uuid"), server("server-unit")
+        client = session()[0]
+        pid = desktop.server_pid(data, "", (data.clock("label")[1], client.t0))
+        counts = per_capture([ns for ns, tgid, _ in desktop.i915_requests(data, "", (client.t0, client.t1)) if tgid == pid])
+        app_server = desktop.server_of(data, "", app)
+        return (all(c >= 1 for c in counts) and app_server[0],
+                f"i915 requests of the app's server (pid {pid}) before each capture: {counts}; {app_server[1]}")
 
     def crosscheck() -> Outcome:
         results = []
@@ -237,7 +264,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return sw_cmd.rc == 3 and not presented, f"software ICD client exit {sw_cmd.rc}, {len(presented)} PRESENTED lines"
 
     per_frame = lambda attr: lambda: all_ok([getattr(frame(i), attr) for i in range(1, markers + 1)])
-    rep.check("client-native-radv", native)
+    rep.check("client-native-anv" if intel else "client-native-radv", native)
     rep.check("wsi-sw", lambda: (re.search(r"MESA_VK_WSI_DEBUG=sw\b", session()[0].err) is not None, "client stderr names MESA_VK_WSI_DEBUG=sw"))
     rep.check("distinct-nonces", distinct)
     rep.check("presented-in-order", order)
@@ -249,7 +276,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("content-changed", changed)
     rep.check("border-calibration", lambda: (calibrated()[0] is not None, calibrated()[1]))
     rep.check("label-border", border)
-    rep.check("new-submissions-per-marker", submissions)
+    rep.check("new-submissions-per-marker", i915_submissions if intel else submissions)
     rep.check("wrong-nonce-control", per_frame("wrong_nonce"))
     rep.check("software-icd-control", software)
     with data.unjudged("desktop-<i>.png and window-tree.txt show the captures the checks judged"):

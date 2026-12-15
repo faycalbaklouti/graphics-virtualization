@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from ..common import BoundRecords, no_added_privcmd_relaxation, stock_record, xenstore
-from ..desktop import SUBMIT, server_of, server_record
+from ..desktop import SUBMIT, i915_requests, server_of, server_pid, server_record
 from ..images import kvm_pattern_rgba
 from ..raw import CaseData, Cmd, Missing, Unbound, Unparseable
 from ..verdict import Outcome, Report
@@ -51,6 +51,16 @@ NATIVE_CONSOLE = "sh /usr/local/lib/lend-qa/native-console.sh AMD"
 SOFTWARE_CONSOLE = f"LIBGL_ALWAYS_SOFTWARE=1 GBM_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe {NATIVE_CONSOLE}"
 EXPECTED_CONTEXT = {"native_console_cmd": NATIVE_CONSOLE, "software_console_cmd": SOFTWARE_CONSOLE,
                     "server_unit": dict(SERVICES)["renderer"]}
+#: allgpu: an Intel run's context: the same commands with the script's vendor argument Intel, the name that
+#: verify_native.py looks for in GL_VENDOR and the renderer, and the guest's GL readback probe in the renderer
+INTEL_CONTEXT = {key: value.replace(" AMD", " Intel") if key.endswith("_console_cmd") else value
+                 for key, value in EXPECTED_CONTEXT.items()}
+#: allgpu: Mesa's iris names a device `Mesa <device name>`, and Intel's device names start with Intel (Mesa 26.2.8
+#: src/gallium/drivers/iris/iris_screen.c, iris_get_name(); iris_get_vendor() returns "Intel")
+IRIS_RENDERER = "Mesa Intel"
+#: allgpu: the verify_native.py check that counts amdgpu's submission line in the server log; i915 prints none, so an
+#: Intel run's host-submissions counts i915's requests (desktop.i915_requests) in its place
+NATIVE_SUBMISSIONS = "host_accepted_gpu_submissions"
 #: R6-A5: collect runs each session's console as `echo LEND_QA_RUN=<nonce>; <command>` (console_line) with a fresh
 #: nonce, so its first line names the run that printed it
 RUN_MARK = "LEND_QA_RUN"
@@ -66,7 +76,17 @@ ISO_LINE = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)\.(\d{6})([+-]
 #: run, is a correct reading of no submission. Removing the record or failing it still fails the check.
 SOFTWARE_LOG_EMPTY = ("the software control renders inside the guest with llvmpipe, so its own server's journal, read and "
                       "covering the run, may be empty: 0 submissions")
-ABLATION_EXEMPT = {("software-control-rejected", "software/server-log", "empty"): SOFTWARE_LOG_EMPTY}
+I915_CLOCK_COPY = ("each i915 trace's clock file is collect's instance's trace_clock, set to mono for every trace: another "
+                   "session's copy holds the same bytes")
+ABLATION_EXEMPT = {("software-control-rejected", "software/server-log", "empty"): SOFTWARE_LOG_EMPTY,
+                   **{(check, "*/i915-trace-clock.txt", "other"): I915_CLOCK_COPY
+                      for check in ("host-submissions", "software-control-rejected")}}
+
+
+#: r10 (COMPAT H6): the server's line for a query that the native context answered EINVAL, as an allow-list answers one
+#: it refuses (secnative 0009-0010; virglrenderer amdgpu_ccmd_query_info(): `ioctl error: fd: <fd> request.query: 0x<q>
+#: r: -22|-22 <strerror>`)
+REFUSED_QUERY = re.compile(r"ioctl error: .*\br: -22\b")
 
 
 def console_line(run: str, command: str) -> str:
@@ -101,14 +121,14 @@ def project_root() -> Path:
     return Path(env) if env else Path(__file__).resolve().parents[4]
 
 
-def verify_native(console: bytes, server: bytes) -> tuple[int | None, dict | None, str]:
+def verify_native(console: bytes, server: bytes, vendor: str = "AMD") -> tuple[int | None, dict | None, str]:
     script = project_root() / "qa/kvm/remote/verify_native.py"
     if not script.is_file():
         return None, None, f"{script} not found (set LEND_QA_PROJECT to the project checkout)"
     with tempfile.TemporaryDirectory(prefix="lend-qa-s03-") as tmp:
         (Path(tmp) / "console.log").write_bytes(console)
         (Path(tmp) / "server.log").write_bytes(server)
-        run = subprocess.run([sys.executable, str(script), f"{tmp}/console.log", f"{tmp}/server.log", "AMD"],
+        run = subprocess.run([sys.executable, str(script), f"{tmp}/console.log", f"{tmp}/server.log", vendor],
                              capture_output=True, text=True, timeout=300)
     try:
         report = json.loads(run.stdout)
@@ -128,12 +148,15 @@ def readback(console: str) -> bytes | None:
 
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
+    intel = rep.vendor == "intel"
+    expected_context = INTEL_CONTEXT if intel else EXPECTED_CONTEXT
+
     def context(key: str) -> str:
         value = data.json("context.json").get(key)
         if not isinstance(value, str) or not value:
             raise Unparseable(f"context.json names no {key}")
-        if key in EXPECTED_CONTEXT and value != EXPECTED_CONTEXT[key]:
-            raise Unparseable(f"context.json {key} is {value!r}, not S03's {EXPECTED_CONTEXT[key]!r} (R6-A5, R6-R6, R6-R34)")
+        if key in expected_context and value != expected_context[key]:
+            raise Unparseable(f"context.json {key} is {value!r}, not S03's {expected_context[key]!r} (R6-A5, R6-R6, R6-R34)")
         return value
 
     def qube(session: str) -> str:
@@ -187,7 +210,10 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         if name in EXIT_ZERO and c.rc != 0:
             raise Unbound(f"{session}/{name}: {c.argv} exit {c.rc}")
         if name == "console":   # R6-A5: printed by this run, whose nonce the command echoed first
-            nonce, first = CONSOLE_RUN.fullmatch(c.argv[-1]).group(1), c.out.split("\n", 1)[0]
+            run = CONSOLE_RUN.fullmatch(c.argv[-1])
+            if run is None:   # review 4 F4: a command that echoes no nonce, as command() builds one for it
+                raise Unbound(f"{session}/console: its command echoes no {RUN_MARK} nonce of 16 hex digits")
+            nonce, first = run.group(1), c.out.split("\n", 1)[0]
             if first != f"{RUN_MARK}={nonce}":
                 raise Unbound(f"{session}/console: its first line {first[:60]!r} is not its command's {RUN_MARK}={nonce}")
             if c.t0_real is None:
@@ -207,9 +233,10 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     def run(session: str):
         """verify_native.py on the session's console, with its own server log from the console's start on (R6-R45 (qa
         round 6): the software control's too); the no-window control's is judged with an empty one, since its server unit
-        never ran"""
-        server = "".join(line + "\n" for line in in_run(session)).encode() if session != "no-window" else b""
-        return verify_native(bound(session, "console").stdout, server)
+        never ran, and so is (allgpu) every session on an Intel host: verify_native.py reads the log only to count
+        amdgpu's submission line"""
+        server = "".join(line + "\n" for line in in_run(session)).encode() if session != "no-window" and not intel else b""
+        return verify_native(bound(session, "console").stdout, server, "Intel" if intel else "AMD")
 
     def in_run(session: str) -> list[str]:
         """R6-A5: the lines of the session's server log stamped after its console started (CLOCK_REALTIME): a line
@@ -227,12 +254,45 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         rc, report, err = run("native")
         failed = [k for k, v in (report or {}).get("checks", {}).items() if not v]
         ok = rc == 0 and report is not None and report.get("verdict") == "PASS"
+        if intel:   # allgpu: every check but the amdgpu log count, which host-submissions replaces with i915's requests
+            ok = report is not None and bool(report.get("checks")) and set(failed) <= {NATIVE_SUBMISSIONS} \
+                and rc == (1 if failed else 0)
+            err = f"(Intel: {NATIVE_SUBMISSIONS} reads amdgpu's log line, host-submissions i915's requests) {err}"
         return ok, f"verify_native.py exit {rc}, verdict {(report or {}).get('verdict')}, failed checks {failed} {err}"
 
     def radeonsi() -> Outcome:
         m = re.search(r"^GL renderer: (.*)$", bound("native", "console").out, re.M)
         name = m.group(1) if m else ""
         return "radeonsi" in name and not any(s in name.lower() for s in SOFTWARE), f"GL renderer {name!r}"
+
+    def iris() -> Outcome:
+        """allgpu: native-iris, an Intel run's native-radeonsi: render-check's GL renderer and the GL readback probe's start
+        with IRIS_RENDERER, the probe's GL vendor is Intel, and neither names a software renderer"""
+        console = bound("native", "console").out
+        m = re.search(r"^GL renderer: (.*)$", console, re.M)
+        probe = re.search(r"^GLPROBE egl \S+ vendor='([^']*)' renderer='([^']*)' version=", console, re.M)
+        name, (vendor, probe_name) = m.group(1) if m else "", probe.groups() if probe else ("", "")
+        hardware = all(n.startswith(IRIS_RENDERER) and not any(s in n.lower() for s in SOFTWARE) for n in (name, probe_name))
+        return hardware and vendor == "Intel", f"GL renderer {name!r}; GL readback probe: vendor {vendor!r}, renderer {probe_name!r}"
+
+    def i915_session(session: str) -> tuple[list, list, int]:
+        """allgpu: the i915 requests traced while the session's console ran (desktop.i915_requests): those of its server's
+        main process (desktop.server_pid, read before the console), those of no process tracefs could name, and the pid"""
+        console = bound(session, "console")
+        pid = server_pid(data, f"{session}/", (window(session)[0], console.t0))
+        requests = i915_requests(data, f"{session}/", (console.t0, console.t1))
+        return [r for r in requests if r[1] == pid], [r for r in requests if r[1] is None], pid
+
+    def i915_submissions() -> Outcome:
+        """allgpu: host-submissions on an Intel host: at least two i915 requests of the app's own server process while the
+        native console ran (its unit is the app's: server_of)"""
+        bound("native", "server-xid"), bound("native", "server-uuid"), bound("native", "server-unit")
+        context("server_unit")
+        own, unnamed, pid = i915_session("native")
+        app_server = server_of(data, "native/", flags.get("app"))
+        return (len(own) >= 2 and app_server[0],
+                f"{len(own)} i915 requests of the app's server (pid {pid}) while the console ran, {len(unnamed)} of no named "
+                f"process; {app_server[1]}")
 
     def pixels() -> Outcome:
         got, want = readback(bound("native", "console").out), kvm_pattern_rgba(0x123456)
@@ -314,7 +374,9 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         server-xid, as the native session's is, and whose journal the log is (bound: the InvocationID that the session's
         server-unit showed, read after its console ended); that InvocationID is not empty, so the unit ran (review 5b). The whole run: the log was read from a start time at or before
         the console's CLOCK_REALTIME start. The control renders inside the guest with Mesa's llvmpipe (R6-R34's
-        environment), so the GPU server need not serve it, and nothing in the log has to show the renderer serving it."""
+        environment), so the GPU server need not serve it, and nothing in the log has to show the renderer serving it.
+        allgpu: on an Intel host, the session's i915 trace in place of the log: no request of that server, or of a process
+        tracefs could not name, while the console ran."""
         block = re.search(r"^SMOKE_RESULT capset_probe=.*?\n(.*?)^SMOKE_RESULT native_render_check=", console, re.M | re.S)
         renderer = re.search(r"^GL renderer: (.*)$", block.group(1), re.M) if block else None
         named = renderer is not None and "llvmpipe" in renderer.group(1).lower()
@@ -323,14 +385,20 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         own = server_of(data, "software/", qube("software"))
         unit = dict(l.split("=", 1) for l in bound("software", "server-unit").out.splitlines() if "=" in l)
         ran = bool(unit.get("InvocationID"))   # review 5b F1: an InvocationID, so the unit ran and its journal is its own
-        start = since_ns(bound("software", "server-log").argv[3])
-        covers = start <= bound("software", "console").t0_real
-        accepted = sum(1 for line in in_run("software") if SUBMIT.search(line))
+        if intel:   # allgpu: i915 logs no submission: the requests of the session's server, and of no named process, count,
+            # from a trace whose marks bracket the console (desktop.i915_requests); the server log is not read
+            mine, unnamed, _ = i915_session("software")
+            accepted = len(mine) + len(unnamed)
+            covers, log = True, f"{accepted} i915 requests of its server while the console ran"
+        else:
+            start = since_ns(bound("software", "server-log").argv[3])
+            covers = start <= bound("software", "console").t0_real
+            accepted = sum(1 for line in in_run("software") if SUBMIT.search(line))
+            log = (f"its server log read from {start} ns, {'at or before' if covers else 'after'} the console's start, "
+                   f"with {accepted} accepted amdgpu submissions")
         software = named and own[0] and ran and covers and accepted == 0
         return software, (f", render-check's renderer {renderer.group(1) if renderer else None!r}, {own[1]}, InvocationID "
-                          f"{unit.get('InvocationID')!r}, its server log "
-                          f"read from {start} ns, {'at or before' if covers else 'after'} the console's start, with "
-                          f"{accepted} accepted amdgpu submissions")
+                          f"{unit.get('InvocationID')!r}, {log}")
 
     def no_passthrough() -> Outcome:
         """`xl pci-list` of the app's own domain exited 0 and listed no device"""
@@ -341,15 +409,30 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return listed and mine and not rows, f"{' '.join(rec.argv)} exit {rec.rc}, devices: {rows}"
 
     rep.check("native-verdict", native_verdict)
-    rep.check("native-radeonsi", radeonsi)
+    if intel:
+        rep.check("native-iris", iris)
+    else:
+        rep.check("native-radeonsi", radeonsi)
     rep.check("shader-rgba", lambda: (re.search(r"^RGBA8: ff0000ff 00ff00ff$", bound("native", "console").out, re.M) is not None,
                                       "native RGBA8 line is ff0000ff 00ff00ff"))
     rep.check("readback-pixels", pixels)
-    rep.check("host-submissions", submissions)
+    rep.check("host-submissions", i915_submissions if intel else submissions)
     rep.check("no-passthrough", no_passthrough)
     rep.check("no-window-control-rejected", lambda: rejected("no-window"))
     rep.check("software-control-rejected", lambda: rejected("software"))
     rep.check("no-added-privcmd-relaxation", lambda: no_added_privcmd_relaxation(BoundRecords(record), list(SESSIONS)))
+    # r10 (COMPAT H6): a query that the allow-list refused shows even when Mesa copes with it
+    with data.unjudged("information: the queries the native session's server answered EINVAL; no verdict reads them"):
+        try:
+            refused = sum(1 for line in in_run("native") if REFUSED_QUERY.search(line))
+        except (Missing, Unparseable, Unbound) as exc:   # review 3: printed, never read as none refused
+            refused, unread = None, f"no {exc.rel}" if isinstance(exc, Missing) else str(exc)
+    if refused is None:
+        rep.notes.append(("INFO", f"native/server-log: the queries answered EINVAL were not counted ({unread}), "
+                                  "information only"))
+    elif refused:
+        rep.notes.append(("INFO", f"native/server-log: {refused} queries answered EINVAL (`ioctl error: ... r: -22`) "
+                                  "while the console ran, information only"))
     with data.unjudged("verify-native.json and controls.json publish verify_native.py's runs, which the checks judge"):
         rep.publish("verify-native.json", json.dumps(published("native")[1], indent=1) + "\n")
         rep.publish("controls.json", json.dumps({s: {"exit": published(s)[0], "verdict": (published(s)[1] or {}).get("verdict"),

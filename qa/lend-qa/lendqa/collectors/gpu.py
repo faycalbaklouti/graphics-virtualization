@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -9,13 +10,15 @@ import shutil
 from .. import x11
 from ..cases.s02 import SERVICES, SOCKET_DIRS
 from ..cases.s03 import BACKEND_LISTING, JOURNAL, LAUNCHER, REFUSAL, console_line
-from ..cases.s11 import (DRI_LIST, FDSTORE, REQUIRED_PATHS, SANDBOX_PROPERTIES, SHOW_DEVICES, SHOW_RESULT, SHOW_STATE,
-                         SHOW_STORE, SHOW_UNIT, SS_INET, SS_UNIX, dri_nodes, other_dri)
+from ..cases.s11 import (BINDING_ORDER, DRI_LIST, FDSTORE, REQUIRED_PATHS, SANDBOX_PROPERTIES, SHOW_BINDING, SHOW_DEVICES,
+                         SHOW_MOUNTS, SHOW_RESULT, SHOW_STATE, SHOW_STORE, SHOW_UNIT, SS_INET, SS_UNIX, binding_units,
+                         dri_nodes, mount_units, other_dri)
 from ..collect import Collector, now
-from ..common import PRIVCMD_PARAMS_CMD
-from ..desktop import CLIENT
-from .host import stock_control
-from .lab import expected_window, probe
+from ..common import PRIVCMD_PARAMS_CMD, trace_setting, trace_stats
+from ..desktop import AMDGPU_CLOCK, AMDGPU_MARK, CLIENT, I915_CLOCK, I915_DRIVER, I915_MARK
+from ..ftrace import AMDGPU_EVENT, I915_EVENT
+from .host import gpu_unblocked, stock_control
+from .lab import TRACE_BUFFER_KB, TRACEFS, expected_window, probe, save_stats
 
 INVOCATION = re.compile(r"^InvocationID=(\S+)$", re.M)
 #: S04 and S11 in dom0 (live-diag4, update r6): the X tools collect runs, and the display and X authority of Qubes
@@ -25,6 +28,97 @@ X_DISPLAY = {"DISPLAY": ":0", "XAUTHORITY": "/run/lightdm/user/xauthority"}
 SCREEN_SAVER = re.compile(r"^\s*timeout:\s*(\d+)\s+cycle:\s*(\d+)", re.M)
 #: R6-R7: how long S11 waits for its sibling probe (live-pre-r6's ran 0.07 s) before it stops the probe's unit
 SIBLING_PROBE_SECONDS = 120
+
+
+class I915Trace:
+    """allgpu: an Intel run's i915 requests while the steps inside run (desktop.i915_requests): Linux's
+    i915_request_queue (ftrace.I915_EVENT) in collect's own tracefs instance, on CLOCK_MONOTONIC (desktop.I915_CLOCK)
+    with each event's process (record-tgid), between a begin and an end mark (desktop.I915_MARK); saved as
+    <prefix>i915-trace.txt with its clock and its ring-buffer statistics (T2), then the instance is removed"""
+
+    def __init__(self, col: Collector, prefix: str):
+        self.col, self.rel = col, f"{prefix}i915-trace.txt"
+        self.inst = TRACEFS / "instances" / "lend-qa-i915"
+        self.event = self.inst / "events" / "i915" / I915_EVENT / "enable"
+
+    def __enter__(self) -> "I915Trace":
+        if not (TRACEFS / "events" / "i915" / I915_EVENT).is_dir():
+            raise SystemExit(f"lend-qa {self.col.case}: dom0's kernel has no {I915_EVENT} event in {TRACEFS}")
+        try:
+            self.inst.mkdir(exist_ok=True)
+            (self.inst / "trace_clock").write_text(f"{I915_CLOCK}\n")
+            (self.inst / "trace").write_text("\n")
+            (self.inst / "options" / "record-tgid").write_text("1\n")
+            (self.inst / "buffer_size_kb").write_text(f"{TRACE_BUFFER_KB}\n")
+            self.event.write_text("1\n")
+            (self.inst / "tracing_on").write_text("1\n")
+            (self.inst / "trace_marker").write_text(f"{I915_MARK} begin\n")
+        except BaseException:    # a start that fails part-way leaves no instance (tracefs turns its event off with it)
+            if self.inst.exists():
+                self.inst.rmdir()
+            raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        (self.inst / "trace_marker").write_text(f"{I915_MARK} end\n")
+        (self.inst / "tracing_on").write_text("0\n")
+        target = self.col.private / self.rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.inst / "trace", target)
+        shutil.copyfile(self.inst / "trace_clock", self.col.private / trace_setting(self.rel, "clock"))
+        save_stats(self.inst, self.col.private / trace_stats(self.rel))
+        self.event.write_text("0\n")
+        self.inst.rmdir()
+
+
+class AmdgpuTrace:
+    def __init__(self, col: Collector, prefix: str):
+        self.col, self.rel = col, f"{prefix}amdgpu-trace.txt"
+        self.inst = TRACEFS / "instances" / "lend-qa-amdgpu"
+        self.event = self.inst / "events" / "amdgpu" / AMDGPU_EVENT / "enable"
+
+    def __enter__(self) -> "AmdgpuTrace":
+        if not (TRACEFS / "events" / "amdgpu" / AMDGPU_EVENT).is_dir():
+            raise SystemExit(f"lend-qa {self.col.case}: dom0's kernel has no {AMDGPU_EVENT} event in {TRACEFS}")
+        try:
+            self.inst.mkdir(exist_ok=True)
+            (self.inst / "trace_clock").write_text(f"{AMDGPU_CLOCK}\n")
+            (self.inst / "trace").write_text("\n")
+            (self.inst / "options" / "record-tgid").write_text("1\n")
+            (self.inst / "buffer_size_kb").write_text(f"{TRACE_BUFFER_KB}\n")
+            self.event.write_text("1\n")
+            (self.inst / "tracing_on").write_text("1\n")
+            (self.inst / "trace_marker").write_text(f"{AMDGPU_MARK} begin\n")
+        except BaseException:
+            if self.inst.exists():
+                self.inst.rmdir()
+            raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        (self.inst / "trace_marker").write_text(f"{AMDGPU_MARK} end\n")
+        (self.inst / "tracing_on").write_text("0\n")
+        target = self.col.private / self.rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.inst / "trace", target)
+        shutil.copyfile(self.inst / "trace_clock", self.col.private / trace_setting(self.rel, "clock"))
+        save_stats(self.inst, self.col.private / trace_stats(self.rel))
+        self.event.write_text("0\n")
+        self.inst.rmdir()
+
+
+def i915_trace(col: Collector, prefix: str):
+    """allgpu: I915Trace on an Intel host; on AMD's, which counts the server's own submission lines, nothing"""
+    return I915Trace(col, prefix) if col.vendor == "intel" else contextlib.nullcontext()
+
+
+def amdgpu_trace(col: Collector, prefix: str):
+    return AmdgpuTrace(col, prefix) if col.vendor == "amd" else contextlib.nullcontext()
+
+
+def client_command(col: Collector) -> str:
+    """The client as a run starts it; allgpu: on an Intel host in its mode that refuses every driver but ANV"""
+    return col.tool("client") + (f" --driver {I915_DRIVER}" if col.vendor == "intel" else "")
 
 
 def uuid(col: Collector, obs: str, vm: str) -> str:
@@ -37,9 +131,11 @@ def instance(col: Collector, prefix: str, vm: str) -> dict[str, str]:
     return {"name": vm, "uuid": uuid(col, f"{prefix}uuid", vm), "xid": xid}
 
 
-def server(col: Collector, prefix: str, vm: str) -> str:
+def server(col: Collector, prefix: str, vm: str, record_pid: bool = False) -> str:
     unit = col.cfg["server_unit"].format(**instance(col, f"{prefix}server-", vm))
     shown = col.run(f"{prefix}server-unit", ["systemctl", "show", "-p", "Id,InvocationID", unit]).stdout.decode()
+    if col.vendor == "intel" or record_pid:
+        col.run(f"{prefix}server-pid", ["systemctl", "show", "-p", "MainPID", unit])
     m = INVOCATION.search(shown)
     return f"_SYSTEMD_INVOCATION_ID={m.group(1) if m else 'unknown'}"
 
@@ -52,7 +148,7 @@ def capture(col: Collector, prefix: str, i: int, app: str) -> None:
 
 
 def present(col: Collector, prefix: str, app: str, nonces: list[int], before_capture=None) -> None:
-    s = col.session(f"{prefix}client", ["qvm-run", "-p", app, f"MESA_VK_WSI_DEBUG=sw {col.tool('client')} "
+    s = col.session(f"{prefix}client", ["qvm-run", "-p", app, f"MESA_VK_WSI_DEBUG=sw {client_command(col)} "
                                         + " ".join(map(str, nonces))], where=f"vm:{app}")
     for i, nonce in enumerate(nonces, 1):
         if s.expect(rf"^PRESENTED nonce={nonce}$", timeout=180) is None:
@@ -71,6 +167,7 @@ def s03(col: Collector) -> None:
     refusal = cfg.get("no_window_refusal")
     if refusal not in (None, REFUSAL):
         raise SystemExit(f"lend-qa S03: the context's no_window_refusal {refusal!r} is not {REFUSAL!r}")
+    gpu_unblocked(col, [app])
     for name, (vm, command) in sessions.items():
         col.run(f"{name}/start", ["qvm-start", "--skip-if-running", vm])
         refused = name == "no-window" and refusal is not None
@@ -86,7 +183,8 @@ def s03(col: Collector) -> None:
         # R6-A5: the console prints its run's nonce first, and the server log is read from a CLOCK_REALTIME taken right
         # before the console, each line with its timestamp
         since = now()[1] // 1000
-        col.vm(f"{name}/console", vm, console_line(secrets.token_hex(8), command), user="root")
+        with i915_trace(col, f"{name}/") if name != "no-window" else contextlib.nullcontext():
+            col.vm(f"{name}/console", vm, console_line(secrets.token_hex(8), command), user="root")
         col.run(f"{name}/server-log", ["journalctl", "-o", JOURNAL, f"--since=@{since // 1_000_000}.{since % 1_000_000:06d}",
                                        scope])
         col.run(f"{name}/pci-list", ["xl", "pci-list", vm])
@@ -128,6 +226,7 @@ def s04(col: Collector) -> None:
     if stage not in ("", "calibration"):
         raise SystemExit("lend-qa S04: set LEND_QA_STAGE to calibration for the border calibration, or unset it for the run")
     prefix = "calibration/" if stage == "calibration" else ""
+    gpu_unblocked(col, [col.flags["app"]], prefix)
     restore = screen_awake(col, prefix)
     try:
         s04_stage(col, stage)
@@ -152,21 +251,27 @@ def s04_stage(col: Collector, stage: str) -> None:
     scope = server(col, "", app)
     for i, nonce in enumerate(nonces, 1):
         col.vm(f"expect-{i}", app, f"{col.tool('client')} --expect {nonce}")
-    present(col, "", app, nonces)
+    with i915_trace(col, ""):
+        present(col, "", app, nonces)
     col.run("server-log", ["journalctl", "-o", "short-monotonic", scope])
     s = col.session("software/client", ["qvm-run", "-p", app, f"VK_DRIVER_FILES={col.cfg['lavapipe_icd']} "
-                                        f"MESA_VK_WSI_DEBUG=sw {col.tool('client')} {nonces[0]}"], where=f"vm:{app}")
+                                        f"MESA_VK_WSI_DEBUG=sw {client_command(col)} {nonces[0]}"], where=f"vm:{app}")
     if s.expect(r"^PRESENTED", timeout=60):
         s.send("ACK")
     s.close(timeout=60)
 
 
 def s11(col: Collector) -> None:
+    apps = col.flags["apps"].split(",")
+    gpu_unblocked(col, apps)
     x_display(col, "S11", "x/xset-q")   # its after-kill capture runs on dom0's desktop (update r6's r5 had no DISPLAY)
     restore = screen_awake(col, "")   # R6-B10: and no screen saver or DPMS blanks that capture
     try:
         s11_run(col)
     finally:   # the undo of screen_awake(), whatever the run did
+        # r10 (round 8, gpuhang r9 BLAME-DESIGN.md v3.1): confirm the killed renderer's qube stays unblocked (only the
+        # observer sets gpu-blocked on a real kernel hang record), with no fake unblock command
+        col.run("final-blocked", ["qvm-features", apps[0], "gpu-blocked"])
         col.run("x/restore", restore)
         col.run("x/xset-after", ["xset", "q"])
 
@@ -203,6 +308,12 @@ def s11_run(col: Collector) -> None:
             col.run(f"{app}/state-{n}", [*SHOW_STATE, line.split()[0]])
         # R6-B9: what the qube's renderer unit lets it open
         col.run(f"{app}/devices", [*SHOW_DEVICES, renderer(app)])
+        # r10 (sechost-sync2 round 4): which of the qube's units its frontend unit is bound to, after and stops; review 4
+        # F3: and which units stop the frontend or its XenStore filter; round 6 (review 5 F2): every dependency, mount
+        # path and setting of the qube's three units, and the mount units of those paths; round 7 (review 6 F1, F2): and
+        # of their slices and the hang observer
+        col.run(f"{app}/frontend-deps", [*SHOW_BINDING, *(binding_units(ids[app]["xid"])[kind] for kind in BINDING_ORDER)])
+        col.run(f"{app}/frontend-mounts", [*SHOW_MOUNTS, *mount_units(ids[app]["xid"])])
     col.run("init-netns", ["readlink", "/proc/1/ns/net"])
     col.run("unix-init", list(SS_UNIX))
     col.run("inet-init", list(SS_INET))
@@ -237,9 +348,11 @@ def s11_run(col: Collector) -> None:
     # update r6 ruling 2: the renderer to be killed, read right before the kill (its invocation, main process, cgroup)
     killed = col.run("kill-target", [*SHOW_UNIT, renderer(first_app)]).stdout.decode()
     col.run("kill", ["systemctl", "kill", "--signal=SIGKILL", renderer(first_app)])
-    present(col, "after-kill/", second, [secrets.randbits(32)])
+    with (i915_trace(col, "after-kill/") if col.vendor == "intel" else amdgpu_trace(col, "after-kill/")):
+        present(col, "after-kill/", second, [secrets.randbits(32)])
     col.run("after-kill/label", ["qvm-prefs", second, "label"])
-    col.run("after-kill/server-log", ["journalctl", "-o", "short-monotonic", server(col, "after-kill/", second)])
+    col.run("after-kill/server-log", ["journalctl", "-o", "short-monotonic",
+                                      server(col, "after-kill/", second, record_pid=(col.vendor == "amd"))])
     col.run("stale-connect", [col.tool("lend_probe")], stdin=f"access {old_socket}\n".encode())
     col.run("qubesd-before", ["systemctl", "show", "-p", "InvocationID,MainPID", "qubesd"])
     col.run("restart-qubesd", ["systemctl", "restart", "qubesd"])

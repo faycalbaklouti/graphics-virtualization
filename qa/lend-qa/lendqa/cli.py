@@ -8,7 +8,7 @@ from pathlib import Path
 from . import flags
 from .cases import VERIFIERS
 from .raw import CaseData, Expect, Missing, Unparseable
-from .verdict import Report
+from .verdict import INTEL_CASES, VENDORS, Outcome, Report
 
 ENVIRONMENT = """environment:
   LEND_QA_CONTEXT    JSON file with this host's expected values and paths (see RAW-FORMAT.md)
@@ -38,6 +38,20 @@ def case_parser(case: str) -> argparse.ArgumentParser:
     return p
 
 
+def invocation_check(case: str, invocation: dict) -> Outcome:
+    """The run's flags are GOAL's scenario (flags.invocation_outcome); allgpu: and its vendor is one the verifiers know,
+    with predicates for the case (INTEL_CASES)"""
+    if invocation.get("case") != case:
+        return False, f"invocation.json is for case {invocation.get('case')!r}"
+    ok, detail = flags.invocation_outcome(case, invocation.get("flags", {}))
+    vendor = invocation.get("vendor", VENDORS[0])
+    if vendor not in VENDORS:
+        return False, f"{detail}; invocation.json names vendor {vendor!r}, not one of {', '.join(VENDORS)}"
+    if vendor == "intel" and case not in INTEL_CASES:
+        return False, f"{detail}; invocation.json names vendor intel, and {case} has no Intel predicates"
+    return ok, detail if vendor == VENDORS[0] else f"{detail}; vendor {vendor}"
+
+
 def judge(rep: Report) -> Report:
     """Run every check of a case over its directory into rep (verify writes the result; ablate.py reads it in place,
     and on an exception finds the check that raised in rep.running)"""
@@ -49,8 +63,8 @@ def judge(rep: Report) -> Report:
     except (Missing, Unparseable) as exc:
         rep.check("observations", lambda: (False, f"missing or unparseable {exc}"))
     run_flags = invocation.get("flags", {})
-    rep.check("invocation", lambda: flags.invocation_outcome(case, run_flags) if invocation.get("case") == case
-              else (False, f"invocation.json is for case {invocation.get('case')!r}"))
+    rep.vendor = invocation.get("vendor", VENDORS[0])
+    rep.check("invocation", lambda: invocation_check(case, invocation))
     try:
         VERIFIERS[case](data, rep, flags.normalized(run_flags) or flags.scenario(case), expect)
     except (Missing, Unparseable) as exc:
