@@ -30,7 +30,7 @@ Scenarios:
 3. Unhandled `SIGTERM`/`SIGINT`/`SIGHUP` and pre-trap lock window (`install-rc.sh:22-37`, `rc-common.sh:65-72`): `take_lock` creates `/root/e2e/LOCK` (`mkdir "$LOCK"`) before `trap finish EXIT` is registered at `install-rc.sh:37`, and neither `install-rc.sh` nor `revert-r9.sh` traps `INT`, `TERM`, or `HUP`. In Fedora 41's Bash 5.2, an unhandled fatal signal (`SIGTERM`, `SIGINT`, `SIGHUP`, such as an SSH disconnect or command timeout) terminates the shell without running the `EXIT` trap. If killed before `changed=1`, `/root/e2e/LOCK` is leaked with no `ABORT` record; if killed after `dnf upgrade` (`changed=1`) before `reload_units` and `verify_installed` complete, automatic rollback never runs and dom0 is left with `r10-rc2` installed on disk while systemd still holds `r9`'s unit state.
 4. Subpackage additions or removals ignored on revert (`rc-common.sh:57-62, 160-165, 180-195`): `record before` writes the pre-install package list (`sha256header=` lines) to `/var/lib/allgpu-pkg/state-before.txt`, and `revert_to_r9` strips those lines (`grep -v -e '^#' -e 'sha256header='`) and loops only over currently installed packages (`$(installed_names)`). If `qubes-virtgpu-dom0-debuginfo` or `-debugsource` was installed before `install-rc.sh` and removed during testing, `revert-r9.sh` skips reinstalling it, prints `PASS`, and releases `/root/e2e/LOCK`. Conversely, if `-debuginfo` was absent before `install-rc.sh` and installed from `/var/lib/allgpu-pkg/repo-r10-rc2` during crash debugging, `revert-r9.sh` downgrades it to `r9` instead of erasing it, leaving an extra package installed on the shared dom0 host. (Note: we also tested a simulated interrupted `rpm` transaction with both `r9` and `r10-rc2` in rpmdb; `dnf5 downgrade` exited `0` as a no-op, and `verify_installed` caught the duplicate EVR and kept `/root/e2e/LOCK` held.)
 
-Evidence (`<build-host>:<build-workspace>` and `run_aws4_check2b.sh` in `localhost/allgpu-pkg-dom0test:r9`):
+Evidence (`<build-host>:<build-workspace>` and `run_buildhost_check2b.sh` in `localhost/allgpu-pkg-dom0test:r9`):
 ```text
 === CASE 1: set -e disabled inside elif (revert_to_r9 ...) in install-rc.sh finish() ===
 SIMULATED daemon-reload failure
@@ -86,7 +86,7 @@ Scenarios:
 4. `scripts/15-dom0-test.sh:183` prints `SUMMARY $pass PASS, $fail FAIL` and exits `0` even when `$fail > 0`.
 5. `scripts/36-source-diff.sh` runs under `set -uo pipefail` (no `-e`), sets `bad=1` on sha256 mismatch without returning non-zero, and exits `0` even when patch sums, applied trees, or changed-file lists fail.
 
-Evidence (`<archive-host>:<build-workspace>`, `<build-host>` `dom0-edge-cases.log`, and `run_aws4_check2b.sh`):
+Evidence (`<archive-host>:<build-workspace>`, `<build-host>` `dom0-edge-cases.log`, and `run_buildhost_check2b.sh`):
 ```text
 c8 exit status of 'bash install-rc.sh wrong-cand 2>&1 | tee ...': 0 (log: ... FAIL: this bundle holds r10-rc2, not wrong-cand)
 
@@ -137,7 +137,7 @@ Locations:
 Scenario:
 `check_repo()` verifies `repomd.xml.asc` in a temporary GPG homedir containing only `$2` (`RPM-GPG-KEY-virtgpu-lab`), then runs `rpmkeys -K "$f"` without `--dbpath`. Unlike `scripts/46-verify-in-container.sh:4-13`, `rpmkeys -K` without `--dbpath` accepts an RPM signed by any key imported in dom0's `/var/lib/rpm`. `install-rc.sh:67` checks `Key ID bfe778d7f4520614$` only after `dnf upgrade` has already installed the RPM and executed its `%pre` and `%post` scriptlets as root (`revert-r9.sh` relies on `check_r9_files`'s pinned `R9_SHA256`). Because `repomd.xml.asc` is checked against `$KEY_FPR` before `dnf` and pins `primary.xml`'s package sha256s, this is a defense-in-depth gap rather than an unassisted bypass.
 
-Evidence (`<build-host>` `run_aws4_check2b.sh` Case 4):
+Evidence (`<build-host>` `run_buildhost_check2b.sh` Case 4):
 ```text
 other_fpr=E412FA220C406B9F6872791E7F76365C8D1344AF
 system rpmdb rpmkeys -K: /w/other.rpm: digests signatures OK
@@ -191,17 +191,17 @@ Every focus item and claim (C1 to C7) in `REVIEW-REQUEST.md` and every task-prom
      - In `debuginfo`, `22` of `22` entries (`0` differing bytes) match `r9`.
      - In `debugsource`, `1,309` of `1,310` entries are byte-identical to `r9`; `diff -u` on `rust-vmm-xen/xen-store/src/xs.rs` confirmed the difference is confined to `#[cfg(test)]` byte-escape spelling (`\04` vs `\x004`, `\01` vs `\x001`) and a 3-line `rustfmt` reflow.
 
-3. Task-prompt check 2 and Claim C2 (`debugsource` and `%prep` diffs for withdrawn `r10-rc1` and active `r10-rc2`; `check1.log` and `run_aws4_check1b.sh`):
+3. Task-prompt check 2 and Claim C2 (`debugsource` and `%prep` diffs for withdrawn `r10-rc1` and active `r10-rc2`; `check1.log` and `run_buildhost_check1b.sh`):
    - `server-vendor.tar.gz` (`e2a501ff53216c20...`) and `frontend-vendor.tar.gz` (`b9b68f81f04dfdb5...`) are byte-identical across `r9-rebuild`, `r10-rc1`, and `r10-rc2` (`0` crate changes).
    - Withdrawn `r10-rc1` (4 `sechost` round-1 patches): applying the 4 patches with `patch -p1 --fuzz=0` onto `r9-rebuild`'s `%prep` tree yields a tree 100% identical to `builds/r10-rc1/bp/tree` (`9` changed files == the `9` files named by the 4 patches). Normalized `debugsource` diff (`reb2` vs `rc1`, `1,306` entries each, `0` added/removed) shows exactly the `6` non-test Rust source files touched by the 3 Rust patches (`units/xen-vhost-frontend@.service` and 2 test files are not DWARF compilation units).
    - Active `r10-rc2` (21 patches: `10` from `sechost` round 2, `11` from `secnative` revised): applying the 21 patches with `patch -p1 --fuzz=0` onto `r9-rebuild`'s `%prep` tree yields a tree 100% identical to `builds/r10-rc2/bp/tree` (`34` changed files == the `34` files named by the 21 patches). Normalized `debugsource` diff (`1,306` entries in `reb2` vs `1,299` in `rc2`) shows `0` unexpected additions, `7` removed entries (`rutabaga_gfx/src/cross_domain` and its 6 `.rs` files, confirming DWARF absence of `cross_domain` in the product binary), and `19` changed C/Rust source files, every one accounted for by the 21 patches.
 
-4. Claim C3 and server patch `0055` merge decision (`run_aws4_check1b.sh` and `<build-host>` check):
+4. Claim C3 and server patch `0055` merge decision (`run_buildhost_check1b.sh` and `<build-host>` check):
    - Verified `<build-host>:<build-workspace>` (`a7326a01...`, 10 patches) and `<build-host>:<build-workspace>` (`18ff8ac03eb4089607a034cc219780f011d5ec13c3b0502a17fc19ff0ff93634`, matching the 10 unchanged `virglrenderer` and `rutabaga_gfx` patches in `r10-rc2.manifest`).
    - Line-by-line hunk-normalized diff between `secnative`'s `qubes-virtgpu-host/0001-Make-cross-domain-support-a-default-on-build-feature.patch` (`767963f6...`, 22 `+#[cfg(feature = "cross-domain")]` lines) and `inputs/pkg-rebased-r2/server/0001-Make-cross-domain-support-a-default-on-build-feature.patch` (`4dddcd30...`, 26 `+#[cfg(feature = "cross-domain")]` lines) confirmed the rebase adds only the 4 `#[cfg(feature = "cross-domain")]` attributes on `sechost`'s `with_grant_device_double` helper and 3 new grant-device startup tests in `vhost-device-gpu/tests/startup.rs`.
    - `builds/r10-rc2/logs/rpmbuild.log` confirmed `%check` passed both server runs (`23+1+2 = 26` passed under `--no-default-features --features native-contexts,xen`, including `a_native_only_build_refuses_the_cross_domain_capset`; `72+2+1+6+13+9+14 = 117` passed under `--features xen`, including all 5 grant-device startup tests), `122` `frontend` tests, and `462` `units` `pytest` tests.
 
-5. Claim C4 (`r10-rc2` product build checks; `run_aws4_check2b.sh`):
+5. Claim C4 (`r10-rc2` product build checks; `run_buildhost_check2b.sh`):
    - Re-ran the 15 product checks redirected to `<build-workspace>`: `r10-rc2` passed `15` of `15` (`0` `boundary-*.so` files, native-only server cargo features, no `rutabaga_gfx` `cross_domain` feature, no `ci-virgl` feature, `0` `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`/cross-domain strings in `qubes-virtgpu-host`, `0` `vrend_`/`vn_`/`venus`/`virgl_video` symbols in `libvirglrenderer.so.1.11.0`, `-Ddrm-media-engines=false` policy active, `--help` offers only `drm`, `--capset cross-domain` and `--capset virgl` exit `2`, non-GPU and missing-GPU `--capset drm` starts exit `1`), while the `r9` negative control failed `9` of `15`.
 
 6. Claim C5 (version ordering and package metadata; `check1.log` and `compare-r9-vs-rc2.txt`):

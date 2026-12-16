@@ -10,7 +10,7 @@ Gen9.5 hardware boundary: Gen12+ Intel servers remain blocked because the reacha
 
 | Case / Check | Result | Details | Record |
 |---|---|---|---|
-| `S01` | FAIL (18/20, harness check) | Stage chain, BootOrder, OPEN, signed `r10-rc5`, `i915`, and Debian 13 recovery pass; `physical-qubes` and `same-machine` fail only because ASRock Rack `E3C246D4U2-2T` reports blank `sys_vendor` | [`S01/S01.json`](S01/S01.json) |
+| `S01` | FAIL (17/19, harness check) | Stage chain, BootOrder, OPEN, signed `r10-rc5`, `i915`, and Debian 13 recovery pass; `physical-qubes` and `same-machine` fail only because ASRock Rack `E3C246D4U2-2T` reports blank `sys_vendor` | [`S01/S01.json`](S01/S01.json) |
 | `S02` | PASS | Per-qube opt-in, `gpu-off`, disposable own/copy, clone, revoke, and unsupported HVM controls | [`S02/S02.json`](S02/S02.json) |
 | `S03` (C1 `iris`) | PASS | `native-iris`, 0 of 32,768 pixels wrong, `i915_request_queue` submissions, no-window and software controls rejected | [`S03/S03.json`](S03/S03.json) |
 | `S04` (C1 `ANV`) | PASS | `client-native-anv`, both nonce frames 0 of 32,768 wrong in dom0 root-window crop, Qubes border, i915 submits, controls rejected | [`S04/S04.json`](S04/S04.json) |
@@ -29,7 +29,7 @@ Gen9.5 hardware boundary: Gen12+ Intel servers remain blocked because the reacha
 [`replay/REPLAY.md`](replay/REPLAY.md) records a full step-by-step replay on the same bare-metal Intel host against the initial draft release tarball (`3c525393...`) and guide (`3027d150...`):
 
 - Part B (removal to stock Qubes R4.3.2): passed as written (`rpm -qa | grep virtgpulab` returned 0 lines, dom0 returned to stock `6.18.51-1.qubes.fc41` and Xen `4.19.5`).
-- Part C (fresh install from stock, omitting AMD-only video packages): OpenGL (`iris`), Wayland (`gui-wayland`), and negative controls passed. The replay caught one release-blocking tarball bug (an older RADV-only `test-tools/vk-nonce-present` binary `b1cf3c8e...`) and three guide gaps (`--driver anv` invocation, `libva-utils` for `vainfo`, empty target field in `qvm-copy-to-vm` dialog, and separating AMD-only video packages from the base install block). With the multi-vendor `vk-nonce-present` (`394954dd...`) and Fedora-signed `libva-utils`, both X11 and `--wayland` ANV nonce checks and `vainfo` (exit 3) passed.
+- Part C (fresh install from stock, omitting AMD-only video packages): OpenGL (`iris`), Wayland (`gui-wayland`), and negative controls passed. The replay caught one release-blocking tarball bug (an older RADV-only `test-tools/vk-nonce-present` binary `b1cf3c8e...`) and four guide gaps (`--driver anv` invocation, `libva-utils` for `vainfo`, empty target field in `qvm-copy-to-vm` dialog, and separating AMD-only video packages from the base install block). With the multi-vendor `vk-nonce-present` (`394954dd...`) and Fedora-signed `libva-utils`, both X11 and `--wayland` ANV nonce checks and `vainfo` (exit 3) passed.
 - Following this replay, the release tarball was rebuilt to SHA-256 `9113b6a46dc71e6bedd60a7d3e3aef3473132d36fe6a9ae96e7ae0453af47920` with the multi-vendor `vk-nonce-present` and updated `HOWTO-TEST.md` (`54166e9e...`).
 
 ### Full-screen dom0 captures from the Intel replay
