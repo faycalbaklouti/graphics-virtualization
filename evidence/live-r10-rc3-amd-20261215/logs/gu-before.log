@@ -1,0 +1,31 @@
+[10:36:02] LIVE phase=before run=live-before-1 qube=gu-live-r9 dom0 7.3.7-1.qubes.virtgpulab3.fc41.x86_64 xen 4.19.6
+[10:36:02] qube xid=3 kernel=7.4.0-rc4-next-20261127-virtgpu-guest
+QUBE kernel 7.4.0-rc4-next-20261127-virtgpu-guest virtio_gpu 9e9d2811eae78e70
+QUBE uuid probe module loaded
+QUBE TRACE on: 7 kprobes
+QUBE MESA render-check=/tmp/gu-live/render-check count=1 end=[]
+[10:36:03] GPU server pid=8020 exe=0a9c435be3ea0f26; frontend active
+[10:36:03] server frozen (SIGSTOP)
+QUBE armed map pid=1196 PROBE map pid=1196: armed: mmap of handle 1 at offset 0x101d0f000
+QUBE armed uuid pid=1201 PROBE uuid pid=1201: RESULT UUID query failed errno=19 (No such device)
+QUBE armed fence pid=1206 PROBE fence pid=1206: armed: waiting for the out-fence fd 5
+QUBE armed poll pid=1212 PROBE poll pid=1212: armed: polling the DRM file for the event of an execbuffer on ring 0
+QUBE armed shmem pid=1217 PROBE shmem pid=1217: armed: 3D resources 1 (mapped) and 2 (exported as fd 5), guest blob 3; waiting for go
+[10:36:04] server killed (SIGKILL)
+QUBE sent go
+QUBE STATE map pid=1196 state=D wchan=virtio_gpu_vram_mmap result=[]
+QUBE STATE uuid pid=1201 state=gone result=[UUID query failed errno=19 (No such device)]
+QUBE STATE fence pid=1206 state=S wchan=poll_schedule_timeout.constprop.0 result=[]
+QUBE STATE poll pid=1212 state=S wchan=poll_schedule_timeout.constprop.0 result=[]
+QUBE STATE shmem pid=1217 state=gone result=[released after the removal: gem_close errno=19,19,19 munmap=0 dma-buf close=0 DRM file close=0]
+QUBE MESA count=2 end=[]
+QUBE D-TASKS: 1110:render-check 1196:gu-probe
+QUBE DEVICES card0=no renderD128=no
+QUBE DMESG warnings=0 virtio_gpu_warnings=0 non_transport_warnings=0 bug=0 grant_alerts=0
+QUBE TRACE overrun=0 kprobes=7
+QUBE TRACE grant_ops=2760 grant_device_releases=2 ops_after_release=0
+[10:36:39] frontend active Result=success ExecMainStatus=0 
+[10:36:39] CHECK qube-answers PASS 35 s after the kill
+[10:36:39] CHECK device-removed PASS 
+[10:36:39] OBSERVED map=D uuid=gone fence=S QUBE D-TASKS: 1110:render-check 1196:gu-probe
+[10:36:39] VERDICT phase=before run=live-before-1 result=PASS fails=0

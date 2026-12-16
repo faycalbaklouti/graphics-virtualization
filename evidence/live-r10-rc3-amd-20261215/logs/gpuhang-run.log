@@ -1,0 +1,88 @@
+boot_id: 9816f4e1-58bb-4b48-adb1-cbf01897cc66
+2026-12-15T13:14:54Z
+package: qubes-core-dom0-4.3.53-1.virtgpulab3~r10rc3.fc41.noarch
+package: qubes-virtgpu-dom0-0^20261214.1300-1.r10rc3.virtgpulab1.fc41.x86_64
+package: xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64
+dom0 kernel: 7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+== preconditions
+hang-guilty: virtio-gpu=native:836e5dff-330d-4156-8ff9-de590ec93a3c uuid=836e5dff-330d-4156-8ff9-de590ec93a3c gpu-blocked=''
+CHECK hang-guilty-has-gpu PASS
+hang-guilty: renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+hang-guilty: check: PASS
+hang-innocent: virtio-gpu=native:b4338afe-0565-4d9b-a0af-0d25848631c1 uuid=b4338afe-0565-4d9b-a0af-0d25848631c1 gpu-blocked=''
+CHECK hang-innocent-has-gpu PASS
+hang-innocent: renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+hang-innocent: check: PASS
+CHECK observer-active PASS
+xids: hang-guilty=53 hang-innocent=54
+== hang in hang-guilty while hang-innocent draws
+CHECK innocent-draws PASS
+guilty probe exit 0
+renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+dispatching a compute shader that never ends
+glFinish returned after 2.0 s, glGetError 0x0
+CHECK guilty-blocked PASS
+hang-guilty gpu-blocked='2026-12-15T13:15:15Z gpu-hang'
+CHECK blocked-value PASS
+Dec 15 13:15:15 dom0 qubes-virtgpu-launch[4288]: qubes-virtgpu-launch: amdgpu devcd1: process 81712 at 8188.384: the kernel blames run 06f871f72af244abb91371785ff51886 of the qube 836e5dff-330d-4156-8ff9-de590ec93a3c, whose server was killed; blocking the qube from the GPU
+CHECK guilty-blamed-by-the-kernel PASS
+CHECK guilty-dump-freed PASS
+Dec 15 13:15:15 dom0 systemd[1]: qubes-virtgpu-host@53.service: Main process exited, code=killed, status=9/KILL
+Dec 15 13:15:15 dom0 qubes-virtgpu-launch[82017]: qubes-virtgpu-launch: qubes-virtgpu-host@53.service ended (server-crash SIGKILL: GPU jobs still ran at its end, or it was killed): the observer blocked the qube 836e5dff-330d-4156-8ff9-de590ec93a3c: amdgpu devcd1: process 81712 at 8188.384
+CHECK guilty-server-killed PASS
+CHECK guilty-server-stopped PASS
+CHECK guilty-filter-stays PASS
+hang-guilty after the block: frontend active, render nodes 0
+renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+work done: frames=217508 wrong=0
+CHECK innocent-frames-right PASS
+CHECK innocent-not-blocked PASS
+CHECK innocent-units-active PASS
+CHECK innocent-no-watchdog-end PASS
+CHECK guilty-qube-runs PASS
+Request refused
+CHECK guilty-cannot-unblock-itself PASS
+== hang-guilty starts again while blocked
+CHECK guilty-units-stopped-with-the-qube PASS
+CHECK blocked-start-no-device PASS
+CHECK blocked-start-no-units PASS
+CHECK blocked-start-logged PASS
+== dom0 allows the GPU again
+CHECK unblocked-has-gpu PASS
+CHECK unblocked-units-active PASS
+CHECK unblocked-renders PASS
+== hang-guilty hangs the GPU again and is killed before the kernel's record
+CHECK killed-dispatched PASS
+CHECK killed-blocked PASS
+CHECK killed-blamed-by-the-kernel PASS
+CHECK killed-units-stopped PASS
+== hang-guilty's GPU server crashes without a hang: nobody is blocked
+CHECK crash-has-gpu PASS
+CHECK crash-server-ended PASS
+CHECK crash-not-blocked PASS
+Dec 15 13:17:19 dom0 systemd[1]: qubes-virtgpu-host@57.service: Main process exited, code=dumped, status=6/ABRT
+Dec 15 13:17:19 dom0 qubes-virtgpu-launch[82784]: qubes-virtgpu-launch: qubes-virtgpu-host@57.service ended (server-crash SIGABRT): the kernel blamed none of its GPU work
+CHECK crash-logged-unblamed PASS
+== hang-guilty's start fails, as the observer is masked: nobody is blocked
+Created symlink '/run/systemd/system/qubes-virtgpu-observer.service' → '/dev/null'.
+qvm-start exit 1
+Error: Failed to start qubes-virtgpu-host@58.service: Job for qubes-virtgpu-host@58.service failed because the control process exited with error code.
+See "systemctl status qubes-virtgpu-host@58.service" and "journalctl -xeu qubes-virtgpu-host@58.service" for details.
+CHECK failed-start-refused PASS
+CHECK failed-start-not-blocked PASS
+Removed '/run/systemd/system/qubes-virtgpu-observer.service'.
+CHECK observer-active-again PASS
+== real RADV in hang-innocent: 4 processes of 12 long jobs; the server keeps at most 16 in flight
+      4 exit status 0
+      4 vk-flood: 12 of 12 jobs right, device lost: no
+      4 vk-flood: after the flood a new job ran
+server: 0 waits at the cap, 0 contexts or jobs refused, 12 native contexts created, 4023 INFO or DEBUG lines
+server: at most 3 jobs in flight; 55 submissions, 50 held by the kernel until a fence signaled, 8 of them with 0 of their own in flight, 2 of them with 1 of their own in flight, 40 of them with 2 of their own in flight; 0 waited at the cap; 55 jobs ended, 0 fence signals of no submission here
+CHECK cap-radv PASS
+CHECK cap-every-job-right PASS
+CHECK cap-bounded PASS
+CHECK cap-innocent-not-blocked PASS
+== hang-innocent shuts down: neither qube is left running
+CHECK innocent-stopped PASS
+failed checks: 0
+output: /root/gpu-hang-live/20261215T131454Z-r9

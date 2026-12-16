@@ -1,0 +1,2817 @@
+{
+ "case": "S02",
+ "verdict": "PASS",
+ "failed": [],
+ "not_applicable": [],
+ "checks": [
+  {
+   "id": "invocation",
+   "ok": true,
+   "detail": "flags equal the GOAL scenario",
+   "reads": {}
+  },
+  {
+   "id": "app-identity",
+   "ok": true,
+   "detail": "app: gpu-a, XID 2",
+   "reads": {
+    "app/cmdline": [
+     "cmd"
+    ],
+    "app/dmesg": [
+     "cmd"
+    ],
+    "app/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/feature": [
+     "cmd"
+    ],
+    "app/features": [
+     "cmd"
+    ],
+    "app/inventory": [
+     "cmd"
+    ],
+    "app/klass": [
+     "cmd"
+    ],
+    "app/privcmd-params": [
+     "cmd"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/sockets": [
+     "cmd"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/template": [
+     "cmd"
+    ],
+    "app/unit-0": [
+     "cmd"
+    ],
+    "app/unit-1": [
+     "cmd"
+    ],
+    "app/unit-2": [
+     "cmd"
+    ],
+    "app/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/virt-mode": [
+     "cmd"
+    ],
+    "app/xenstore-be": [
+     "cmd"
+    ],
+    "app/xenstore-fe": [
+     "cmd"
+    ],
+    "app/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-feature",
+   "ok": true,
+   "detail": "app: virtio-gpu='native:5ac8dfa4-ca6b-4c30-99bd-cc0e222af789' (exit 0), own uuid 5ac8dfa4-ca6b-4c30-99bd-cc0e222af789",
+   "reads": {
+    "app/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-guest-device",
+   "ok": true,
+   "detail": "app: inventory rc 0, devices 1, bound True",
+   "reads": {
+    "app/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/inventory.stdin.sha256": [
+     "file"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-xenbus-connected",
+   "ok": true,
+   "detail": "app: backend dir /local/domain/0/backend/virtio/2/0, backend state 4, frontend states ['4']",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xenstore-fe": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-host-visible-region",
+   "ok": true,
+   "detail": "app: shm_size 0x40000000, +host_visible True, guest region matches XenStore True",
+   "reads": {
+    "../expect.json#shm_size": [
+     "key"
+    ],
+    "app/dmesg": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/features": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-video-xml",
+   "ok": true,
+   "detail": "app: virtio video with blob='on'",
+   "reads": {
+    "app/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-units-automatic",
+   "ok": true,
+   "detail": "app: units ['qubes-virtgpu-host@2.service', 'qubes-virtgpu-xenstore@2.service', 'xen-vhost-frontend@2.service'], expected ['qubes-virtgpu-xenstore@2.service', 'qubes-virtgpu-host@2.service', 'xen-vhost-frontend@2.service']; missing, inactive or started before qvm-start: []",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/unit-0": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "app/unit-1": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "app/unit-2": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "app/unit-3": [
+     "exists"
+    ],
+    "app/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "app-sockets",
+   "ok": true,
+   "detail": "app: sockets ['/run/qubes-virtgpu/2/gpu.sock0', '/run/qubes-virtgpu-xs/2/sock'] under ['/run/qubes-virtgpu/2', '/run/qubes-virtgpu-xs/2'], expected /run/qubes-virtgpu/2/gpu.sock0 among them",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-identity",
+   "ok": true,
+   "detail": "disp-own: gpu-disp-own, XID 6",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "disp-own/cmdline": [
+     "cmd"
+    ],
+    "disp-own/dmesg": [
+     "cmd"
+    ],
+    "disp-own/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/feature": [
+     "cmd"
+    ],
+    "disp-own/features": [
+     "cmd"
+    ],
+    "disp-own/inventory": [
+     "cmd"
+    ],
+    "disp-own/klass": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/privcmd-params": [
+     "cmd"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/sockets": [
+     "cmd"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/template": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/unit-0": [
+     "cmd"
+    ],
+    "disp-own/unit-1": [
+     "cmd"
+    ],
+    "disp-own/unit-2": [
+     "cmd"
+    ],
+    "disp-own/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/virt-mode": [
+     "cmd"
+    ],
+    "disp-own/xenstore-be": [
+     "cmd"
+    ],
+    "disp-own/xenstore-fe": [
+     "cmd"
+    ],
+    "disp-own/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-feature",
+   "ok": true,
+   "detail": "disp-own: virtio-gpu='native:21b66695-3744-4d46-baa9-5181281d7575' (exit 0), own uuid 21b66695-3744-4d46-baa9-5181281d7575",
+   "reads": {
+    "disp-own/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-guest-device",
+   "ok": true,
+   "detail": "disp-own: inventory rc 0, devices 1, bound True",
+   "reads": {
+    "disp-own/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/inventory.stdin.sha256": [
+     "file"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-xenbus-connected",
+   "ok": true,
+   "detail": "disp-own: backend dir /local/domain/0/backend/virtio/6/0, backend state 4, frontend states ['4']",
+   "reads": {
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xenstore-fe": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-host-visible-region",
+   "ok": true,
+   "detail": "disp-own: shm_size 0x40000000, +host_visible True, guest region matches XenStore True",
+   "reads": {
+    "../expect.json#shm_size": [
+     "key"
+    ],
+    "disp-own/dmesg": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/features": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-video-xml",
+   "ok": true,
+   "detail": "disp-own: virtio video with blob='on'",
+   "reads": {
+    "disp-own/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-units-automatic",
+   "ok": true,
+   "detail": "disp-own: units ['qubes-virtgpu-host@6.service', 'qubes-virtgpu-xenstore@6.service', 'xen-vhost-frontend@6.service'], expected ['qubes-virtgpu-xenstore@6.service', 'qubes-virtgpu-host@6.service', 'xen-vhost-frontend@6.service']; missing, inactive or started before qvm-start: []",
+   "reads": {
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/unit-0": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/unit-1": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/unit-2": [
+     "cmd",
+     "exists",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/unit-3": [
+     "exists"
+    ],
+    "disp-own/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-own-sockets",
+   "ok": true,
+   "detail": "disp-own: sockets ['/run/qubes-virtgpu/6/gpu.sock0', '/run/qubes-virtgpu-xs/6/sock'] under ['/run/qubes-virtgpu/6', '/run/qubes-virtgpu-xs/6'], expected /run/qubes-virtgpu/6/gpu.sock0 among them",
+   "reads": {
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-identity",
+   "ok": true,
+   "detail": "control: gpu-off, XID 3",
+   "reads": {
+    "control/cmdline": [
+     "cmd"
+    ],
+    "control/dmesg": [
+     "cmd"
+    ],
+    "control/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/feature": [
+     "cmd"
+    ],
+    "control/features": [
+     "cmd"
+    ],
+    "control/inventory": [
+     "cmd"
+    ],
+    "control/klass": [
+     "cmd"
+    ],
+    "control/privcmd-params": [
+     "cmd"
+    ],
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/sockets": [
+     "cmd"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/template": [
+     "cmd"
+    ],
+    "control/units": [
+     "cmd"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/virt-mode": [
+     "cmd"
+    ],
+    "control/xenstore-be": [
+     "cmd"
+    ],
+    "control/xenstore-fe": [
+     "cmd"
+    ],
+    "control/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-feature",
+   "ok": true,
+   "detail": "control: virtio-gpu='' (exit 1), own uuid 17db64a8-3bc4-4636-a3ff-82523e8f00cd",
+   "reads": {
+    "control/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-no-device",
+   "ok": true,
+   "detail": "control: virtio GPU devices 0",
+   "reads": {
+    "control/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/inventory.stdin.sha256": [
+     "file"
+    ],
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-no-video-xml",
+   "ok": true,
+   "detail": "control: no virtio video model",
+   "reads": {
+    "control/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-no-window-keys",
+   "ok": true,
+   "detail": "control: /local/domain/0/backend/virtio/3 exit 1, 0 backend virtio keys, window keys []",
+   "reads": {
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-no-units",
+   "ok": true,
+   "detail": "control: 0 units of ['qubes-virtgpu-xenstore@3.service', 'qubes-virtgpu-host@3.service', 'xen-vhost-frontend@3.service'], exit 0; all queried: True",
+   "reads": {
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "control-no-sockets",
+   "ok": true,
+   "detail": "control: 0 sockets of ['/run/qubes-virtgpu/3', '/run/qubes-virtgpu-xs/3'], exit 1; all queried: True",
+   "reads": {
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-identity",
+   "ok": true,
+   "detail": "disp-copy: gpu-disp-copy, XID 4",
+   "reads": {
+    "context.json": [
+     "file"
+    ],
+    "disp-copy/cmdline": [
+     "cmd"
+    ],
+    "disp-copy/dmesg": [
+     "cmd"
+    ],
+    "disp-copy/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/feature": [
+     "cmd"
+    ],
+    "disp-copy/features": [
+     "cmd"
+    ],
+    "disp-copy/inventory": [
+     "cmd"
+    ],
+    "disp-copy/klass": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/privcmd-params": [
+     "cmd"
+    ],
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/sockets": [
+     "cmd"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/template": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/template-feature": [
+     "cmd"
+    ],
+    "disp-copy/template-uuid": [
+     "cmd"
+    ],
+    "disp-copy/units": [
+     "cmd"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/virt-mode": [
+     "cmd"
+    ],
+    "disp-copy/xenstore-be": [
+     "cmd"
+    ],
+    "disp-copy/xenstore-fe": [
+     "cmd"
+    ],
+    "disp-copy/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-feature",
+   "ok": true,
+   "detail": "disp-copy: virtio-gpu='native:d8f7650a-7cb4-4cd6-8b2a-0767b4ea20c4' (exit 0), own uuid bb809543-5688-43c1-b85f-abfccb402ea6",
+   "reads": {
+    "disp-copy/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/template": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/template-feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/template-uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-no-device",
+   "ok": true,
+   "detail": "disp-copy: virtio GPU devices 0",
+   "reads": {
+    "disp-copy/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/inventory.stdin.sha256": [
+     "file"
+    ],
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-no-video-xml",
+   "ok": true,
+   "detail": "disp-copy: no virtio video model",
+   "reads": {
+    "disp-copy/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-no-window-keys",
+   "ok": true,
+   "detail": "disp-copy: /local/domain/0/backend/virtio/4 exit 1, 0 backend virtio keys, window keys []",
+   "reads": {
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-no-units",
+   "ok": true,
+   "detail": "disp-copy: 0 units of ['qubes-virtgpu-xenstore@4.service', 'qubes-virtgpu-host@4.service', 'xen-vhost-frontend@4.service'], exit 0; all queried: True",
+   "reads": {
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "disp-copy-no-sockets",
+   "ok": true,
+   "detail": "disp-copy: 0 sockets of ['/run/qubes-virtgpu/4', '/run/qubes-virtgpu-xs/4'], exit 1; all queried: True",
+   "reads": {
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "clone-identity",
+   "ok": true,
+   "detail": "clone: gpu-a-clone, XID 5",
+   "reads": {
+    "clone/cmdline": [
+     "cmd"
+    ],
+    "clone/dmesg": [
+     "cmd"
+    ],
+    "clone/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/feature": [
+     "cmd"
+    ],
+    "clone/features": [
+     "cmd"
+    ],
+    "clone/inventory": [
+     "cmd"
+    ],
+    "clone/klass": [
+     "cmd"
+    ],
+    "clone/privcmd-params": [
+     "cmd"
+    ],
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/sockets": [
+     "cmd"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/template": [
+     "cmd"
+    ],
+    "clone/units": [
+     "cmd"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/virt-mode": [
+     "cmd"
+    ],
+    "clone/xenstore-be": [
+     "cmd"
+    ],
+    "clone/xenstore-fe": [
+     "cmd"
+    ],
+    "clone/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "context.json": [
+     "file"
+    ]
+   }
+  },
+  {
+   "id": "clone-feature",
+   "ok": true,
+   "detail": "clone: virtio-gpu='native:5ac8dfa4-ca6b-4c30-99bd-cc0e222af789' (exit 0), own uuid 1e27964e-6e90-4bd3-b3b9-24794775eeb2",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "clone-no-device",
+   "ok": true,
+   "detail": "clone: virtio GPU devices 0",
+   "reads": {
+    "clone/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/inventory.stdin.sha256": [
+     "file"
+    ],
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "clone-no-video-xml",
+   "ok": true,
+   "detail": "clone: no virtio video model",
+   "reads": {
+    "clone/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "clone-no-window-keys",
+   "ok": true,
+   "detail": "clone: /local/domain/0/backend/virtio/5 exit 1, 0 backend virtio keys, window keys []",
+   "reads": {
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "clone-no-units",
+   "ok": true,
+   "detail": "clone: 0 units of ['qubes-virtgpu-xenstore@5.service', 'qubes-virtgpu-host@5.service', 'xen-vhost-frontend@5.service'], exit 0; all queried: True",
+   "reads": {
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "clone-no-sockets",
+   "ok": true,
+   "detail": "clone: 0 sockets of ['/run/qubes-virtgpu/5', '/run/qubes-virtgpu-xs/5'], exit 1; all queried: True",
+   "reads": {
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-identity",
+   "ok": true,
+   "detail": "revoked: gpu-a, XID 7",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/cmdline": [
+     "cmd"
+    ],
+    "revoked/dmesg": [
+     "cmd"
+    ],
+    "revoked/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/feature": [
+     "cmd"
+    ],
+    "revoked/features": [
+     "cmd"
+    ],
+    "revoked/inventory": [
+     "cmd"
+    ],
+    "revoked/klass": [
+     "cmd"
+    ],
+    "revoked/privcmd-params": [
+     "cmd"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/sockets": [
+     "cmd"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/template": [
+     "cmd"
+    ],
+    "revoked/units": [
+     "cmd"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/virt-mode": [
+     "cmd"
+    ],
+    "revoked/xenstore-be": [
+     "cmd"
+    ],
+    "revoked/xenstore-fe": [
+     "cmd"
+    ],
+    "revoked/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-feature",
+   "ok": true,
+   "detail": "revoked: virtio-gpu='' (exit 1), own uuid 5ac8dfa4-ca6b-4c30-99bd-cc0e222af789",
+   "reads": {
+    "revoked/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-no-device",
+   "ok": true,
+   "detail": "revoked: virtio GPU devices 0",
+   "reads": {
+    "revoked/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/inventory.stdin.sha256": [
+     "file"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-no-video-xml",
+   "ok": true,
+   "detail": "revoked: no virtio video model",
+   "reads": {
+    "revoked/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-no-window-keys",
+   "ok": true,
+   "detail": "revoked: /local/domain/0/backend/virtio/7 exit 1, 0 backend virtio keys, window keys []",
+   "reads": {
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-no-units",
+   "ok": true,
+   "detail": "revoked: 0 units of ['qubes-virtgpu-xenstore@7.service', 'qubes-virtgpu-host@7.service', 'xen-vhost-frontend@7.service'], exit 0; all queried: True",
+   "reads": {
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-no-sockets",
+   "ok": true,
+   "detail": "revoked: 0 sockets of ['/run/qubes-virtgpu/7', '/run/qubes-virtgpu-xs/7'], exit 1; all queried: True",
+   "reads": {
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-identity",
+   "ok": true,
+   "detail": "unsupported: gpu-off, XID 8",
+   "reads": {
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/cmdline": [
+     "cmd"
+    ],
+    "unsupported/dmesg": [
+     "cmd"
+    ],
+    "unsupported/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/feature": [
+     "cmd"
+    ],
+    "unsupported/features": [
+     "cmd"
+    ],
+    "unsupported/inventory": [
+     "cmd"
+    ],
+    "unsupported/klass": [
+     "cmd"
+    ],
+    "unsupported/privcmd-params": [
+     "cmd"
+    ],
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/sockets": [
+     "cmd"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/template": [
+     "cmd"
+    ],
+    "unsupported/units": [
+     "cmd"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/virt-mode": [
+     "cmd"
+    ],
+    "unsupported/xenstore-be": [
+     "cmd"
+    ],
+    "unsupported/xenstore-fe": [
+     "cmd"
+    ],
+    "unsupported/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-feature",
+   "ok": true,
+   "detail": "unsupported: virtio-gpu='native:17db64a8-3bc4-4636-a3ff-82523e8f00cd' (exit 0), own uuid 17db64a8-3bc4-4636-a3ff-82523e8f00cd",
+   "reads": {
+    "unsupported/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/virt-mode": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-no-device",
+   "ok": true,
+   "detail": "unsupported: virtio GPU devices 0",
+   "reads": {
+    "unsupported/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/inventory.stdin.sha256": [
+     "file"
+    ],
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-no-video-xml",
+   "ok": true,
+   "detail": "unsupported: no virtio video model",
+   "reads": {
+    "unsupported/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-no-window-keys",
+   "ok": true,
+   "detail": "unsupported: /local/domain/0/backend/virtio/8 exit 1, 0 backend virtio keys, window keys []",
+   "reads": {
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/xenstore-be": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-no-units",
+   "ok": true,
+   "detail": "unsupported: 0 units of ['qubes-virtgpu-xenstore@8.service', 'qubes-virtgpu-host@8.service', 'xen-vhost-frontend@8.service'], exit 0; all queried: True",
+   "reads": {
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/units": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-no-sockets",
+   "ok": true,
+   "detail": "unsupported: 0 sockets of ['/run/qubes-virtgpu/8', '/run/qubes-virtgpu-xs/8'], exit 1; all queried: True",
+   "reads": {
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/sockets": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "distinct-qubes",
+   "ok": true,
+   "detail": "app gpu-a, control gpu-off, disp-copy gpu-disp-copy, clone gpu-a-clone, disp-own gpu-disp-own",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-had-gpu",
+   "ok": true,
+   "detail": "revoked qube is the app's: True; the app's opt-in and device recorded before the unset: True, both shown: True",
+   "reads": {
+    "app/feature": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/inventory": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/inventory.stdin.sha256": [
+     "file"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "setup/unset-app": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "revoked-restarted",
+   "ok": true,
+   "detail": "gpu-a: unset, shut down and started again as a new domain",
+   "reads": {
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "setup/unset-app": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "unsupported-hvm-started",
+   "ok": true,
+   "detail": "control shut down before the unsupported start: True; XID 3 -> 8; domain OS type 'hvm'",
+   "reads": {
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/dumpxml": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/xid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "no-added-privcmd-relaxation",
+   "ok": true,
+   "detail": "7 qubes equal the stock control (6.18.51-1.fc41): options {'xen_privcmd.unrestricted': ['']}, parameters {'dm_op_buf_max_size': '4096', 'dm_op_max_nr_bufs': '16'}",
+   "reads": {
+    "app/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "app/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "clone/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "context.json": [
+     "file"
+    ],
+    "control/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "control/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-copy/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "disp-own/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "revoked/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/default-kernel": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/kernel": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "stock/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/cmdline": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/privcmd-params": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/shutdown": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/start": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "unsupported/uuid": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  },
+  {
+   "id": "default-kernel-unchanged",
+   "ok": true,
+   "detail": "default-kernel '6.18.51-1.fc41' (exit 0) -> '6.18.51-1.fc41' (exit 0); collect's command: True; first and last change collect's, exit 0: True; read before the first and after the last: True",
+   "reads": {
+    "default-kernel-after": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "default-kernel-before": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "setup/opt-in-app": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ],
+    "setup/restore-control-mode": [
+     "cmd",
+     "stderr",
+     "stdout"
+    ]
+   }
+  }
+ ],
+ "inputs": {
+  "expect.json": "3c248cba02cab3c9f708fb87ed270dabf135fc68448aa6aed107c20b6768f590",
+  "invocation.json": "5a4742e5d3e96fef59dc23b05f5924517fee8ef0eea2673b2e6a557d9d723dc4",
+  "private/app/cmdline.cmd.json": "3bea00d4921884513f7548d521e4e8cb5cbb0216c5082eb1dce57012e9d71e3a",
+  "private/app/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/cmdline.stdout": "5d01fc47a6f208af402043cda7e08ef3e0891248b1dceaaae9a5b2a0a8728ba7",
+  "private/app/dmesg.cmd.json": "35c2e6ec37a3f6a27bd14e989c3c19b10ef8f8a51209cb123b95a8cc73ea38af",
+  "private/app/dmesg.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/dmesg.stdout": "002b9f1f031a0379c1602c65bb6bb9f0c07eeaa8aca46ea6225b5d6ba189f555",
+  "private/app/dumpxml.cmd.json": "6b34bb10a23d8d8f227f0ce868c03fb050c1b886e44cd772066a3090db1ade12",
+  "private/app/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/dumpxml.stdout": "6b8defb231a708500035a1041da88034ff44340c69f9243f9bf1aad3e56796f9",
+  "private/app/feature.cmd.json": "8ac519b56abf0448a8308ed7e9a8e707a29902312964879d80541e379f4eda7f",
+  "private/app/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/feature.stdout": "23dff7f8f491be3d9a3a2bfacfc74ec4efa529e53b44db1f0bff0aaae746a8b0",
+  "private/app/features.cmd.json": "ebb55c080b4b9fffd7cc675ff3ee41320e1980165b96f91cec87b6d66b89dd10",
+  "private/app/features.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/features.stdout": "37cd02ba193a9dbe1958b80e897d8db94c89b6bd27da6096b65f5df9f5e96c3c",
+  "private/app/inventory.cmd.json": "cefc6512224c76408b50796a8d1b58974c9a91eba856d606d3c958af7cf517ae",
+  "private/app/inventory.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/app/inventory.stdout": "a9445ed798c238dbf135a66413db7c96d6d997638bf227615d7c37c12ff38aff",
+  "private/app/klass.cmd.json": "3e3488f088525bcd660b82b2d363e205281e15340d5b4ddfa6e5ea552c760c51",
+  "private/app/privcmd-params.cmd.json": "60a853ee43ed4513f630fdc3375ede9afc45ad784fe75e4cd64b6c77e10eadca",
+  "private/app/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/app/shutdown.cmd.json": "04be08175e73ecf64b2b149f5614ae134684fd5c6b5aa8e4f9111c81b7c4d5da",
+  "private/app/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/sockets.cmd.json": "059572d5b6bf75b91907f3a71d12be865618e649a6d1f5bdc6473139279f3b95",
+  "private/app/sockets.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/sockets.stdout": "0337fbdc43b72ab3f3fb57495c7de796f43341fa15c6e0e7a1daa851cc779cac",
+  "private/app/start.cmd.json": "7233d0151675039673a3c3890447e20a51a4a98bb479c4a89883a9e5764f0907",
+  "private/app/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/template.cmd.json": "769620d30ee8e5583a6f2d9d15751f070f888c7e121932859d7b785ed61d57ea",
+  "private/app/unit-0.cmd.json": "2d9351731e873dcb8ad55e6494dc55444da28564afd5397739f2bda3115d61fe",
+  "private/app/unit-0.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/unit-0.stdout": "56fa6abdb7137438a566ab386d8676d3c6f72d9afdde0751d605d5304c0ab1eb",
+  "private/app/unit-1.cmd.json": "67c05d5ff58cd59f36a0fd5797680743f893ed1a07e504af4141dcfe65ff0cc4",
+  "private/app/unit-1.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/unit-1.stdout": "e482ca73f44239583bd5746b171c9e8edb336d6ac5016474e5e41e0a127e8af7",
+  "private/app/unit-2.cmd.json": "ca546573037eddf6caabe9e401b302ba9716ee069df9f7130042267c005a54e6",
+  "private/app/unit-2.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/unit-2.stdout": "42a4c26e7f6cee2686eb69fd137666d8788e8cf6c80bf6e44ee4c3a09fe8f105",
+  "private/app/units.cmd.json": "e2b5c5cfda982a72dbe3be7dafae4924767620476595d07587a06bd689951596",
+  "private/app/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/units.stdout": "3da54958299d0f8728a002184b395ad4fb10619f3efee55c926d20ce1a935eca",
+  "private/app/uuid.cmd.json": "e8627d07bc834a55e343f26f38616a03dda20d3c4dd79a3abe46b338fdd0e9b9",
+  "private/app/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/uuid.stdout": "ca68329e62c86799ac522bfc44146c5677ce4375afa755a894f57cfa1e05f0a6",
+  "private/app/virt-mode.cmd.json": "59fc2b818db68aaa0609f3a16f7764660679cce0e4f771ca866475c1ab292f42",
+  "private/app/xenstore-be.cmd.json": "77cf929c5b8c3e74336b4a21e10b47866de929565e12f17b6121f0744920659b",
+  "private/app/xenstore-be.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/xenstore-be.stdout": "02921d0c4672a46ffffd1931bd36bfca660d9ca11c8149c1ef52a0781c1af85d",
+  "private/app/xenstore-fe.cmd.json": "22c235d6c84c67bac49763a317ff3323370bdfd28dfbcfc02fb21d54de78159f",
+  "private/app/xenstore-fe.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/xenstore-fe.stdout": "27d92a9ec00a7c4d9d6b6948fc2a90f065a586c1281d6f5b21815bbea9548a63",
+  "private/app/xid.cmd.json": "4d6a988922e888cd98da0dbad174651bd094bd2c027206c6c8741c82546acc86",
+  "private/app/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/app/xid.stdout": "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3",
+  "private/clone/cmdline.cmd.json": "6e646d229ba74cb7159bf238d0fed146290edeeb8da8566433a6d096686910b7",
+  "private/clone/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/cmdline.stdout": "54adf00f829c12e96a00c13bb9e08d51232a01f4e895c36f9dee53bef50fdf28",
+  "private/clone/dmesg.cmd.json": "a9483a0ad5eea57dbd182e4eedd317de2e8bd641fca240a8821633ab857a79f0",
+  "private/clone/dumpxml.cmd.json": "8cefab5064c5e56328c0c3c333f84fb6a58ec7d417cc33248da9af03170f862b",
+  "private/clone/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/dumpxml.stdout": "466e51d0e2bea7f2fec038ac0e5928a2766c88f9cc08214e78c035e5e6a300c6",
+  "private/clone/feature.cmd.json": "e9a3bcd77f8b66f5dc64029afed594ee218d6b97f2ae8e916629c46985d72a45",
+  "private/clone/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/feature.stdout": "23dff7f8f491be3d9a3a2bfacfc74ec4efa529e53b44db1f0bff0aaae746a8b0",
+  "private/clone/features.cmd.json": "8f852596825946daa568b269ded4bb54fcdc7e05f16909709ff11105763feed3",
+  "private/clone/inventory.cmd.json": "f592159bb2d22fa5c081ccf67e77ee447bf91babd5f04c8b4fc49df80f9fa9ad",
+  "private/clone/inventory.stderr": "9d1904f207921910e6977c8f0188bb4fe4df93543e71c1c43adea487e0b55f7c",
+  "private/clone/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/clone/inventory.stdout": "9f16b94fec2e789b57b6bbba1841e3ba98fe07f4e06b722b8d0b4c852664547c",
+  "private/clone/klass.cmd.json": "c9aeb3191d76dfe55b45cb7172d51ebe93c82b74ffafe2167a2899a5cf5c9759",
+  "private/clone/privcmd-params.cmd.json": "b3b4a7422b9ebb5acf753133f1a3789a1f6a86b2f1f964fdd9844c13a4c85f4d",
+  "private/clone/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/clone/shutdown.cmd.json": "1c578cf54772ff41cd1ca3e08c570f40cf94019564fa111fcf5acb16d800c507",
+  "private/clone/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/sockets.cmd.json": "43a6f0dc0db7e83bf45e1f0969de7680bed95f48b24c9a019a2cee76f4239a19",
+  "private/clone/sockets.stderr": "646a415e488f957618b1497ec99b1b5c333c2dfc72dab79d1809a2fcf2562fae",
+  "private/clone/sockets.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/start.cmd.json": "8c4271c0e9d62132c676be2981807a37862162d7d2fa0f81199a16f92fabd517",
+  "private/clone/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/template.cmd.json": "08229df630d97200623476cae982e0453687c19ca7c55ee1072223ee221650a2",
+  "private/clone/units.cmd.json": "1a613719136785182ca465a565638848b36a5cd52dea194e1b176dda2b559f9d",
+  "private/clone/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/units.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/uuid.cmd.json": "9142b0fea134242e29cfe2a56d21494d644c1f6e0149ebe459a554855cae5421",
+  "private/clone/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/uuid.stdout": "514cd727df301f90257e49e06fd557e1d8e144ca2230ec0db382e953fb7e1b64",
+  "private/clone/virt-mode.cmd.json": "6ef908464f343e7fb7c124c1165ddcc89c4df64951519897cedbbe97de10ae78",
+  "private/clone/xenstore-be.cmd.json": "3eefd3ac5b8848d188fcac47853e2426fb0a07ba7e905ed428cee1fd5e6724eb",
+  "private/clone/xenstore-be.stderr": "3868fee3dfc5fb5d6808cb27716ea00d07330a2f2eefd27d553b08cc0e401a99",
+  "private/clone/xenstore-be.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/xenstore-fe.cmd.json": "7741c0d47e295df476627eb47e230244744a9d66b75ae204ff689e1118545b22",
+  "private/clone/xid.cmd.json": "cac5ea9307323af25aae2a6f865421ae61eb9d0b5101056ec66b7d943af7c968",
+  "private/clone/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/clone/xid.stdout": "f0b5c2c2211c8d67ed15e75e656c7862d086e9245420892a7de62cd9ec582a06",
+  "private/context.json": "211287c63d13ccb5e4ffc173f5520580087836e16d8708ef0f108be5e0e20bbf",
+  "private/control/cmdline.cmd.json": "ffaf26570fde10a7a16f1ae85465dae0b53129262a8c7bd2b68d29e2d5c6d3f7",
+  "private/control/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/cmdline.stdout": "b72a1cbcc81f73450f457c53b5ed0004bbe6d66e6a8e51be8b46c09baad4b350",
+  "private/control/dmesg.cmd.json": "f627a5f4623ceabc14661cb143cf80dd36c17a0328806dce801dc0f0745ff3fc",
+  "private/control/dumpxml.cmd.json": "abeae5239f7422f8e3d4b11c85bb2e5719de08feb87eabc28f4f577932699383",
+  "private/control/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/dumpxml.stdout": "957269cc00c3d58be3a6701424c1e9e5d7d6aee7350c489513bb2cceea2e6bfd",
+  "private/control/feature.cmd.json": "718b56775a4bd51bce25e5d5305ec492b302605603441173a6bc13845d9e66ef",
+  "private/control/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/feature.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/features.cmd.json": "c1894286e9d31181834935f6420632a05acde1bdaa08767247ba1761f5384dd8",
+  "private/control/inventory.cmd.json": "c227cdbe3636408753099d948614668dd1751bc6dcbf67df0e902db8babff214",
+  "private/control/inventory.stderr": "9d1904f207921910e6977c8f0188bb4fe4df93543e71c1c43adea487e0b55f7c",
+  "private/control/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/control/inventory.stdout": "9f16b94fec2e789b57b6bbba1841e3ba98fe07f4e06b722b8d0b4c852664547c",
+  "private/control/klass.cmd.json": "05268c553f784450cb872b98c8066db8409ce864b3a44427a650883da8429e4f",
+  "private/control/privcmd-params.cmd.json": "1bd960c5b036774be2d3ea0b90692e60ec93d643e810482c118196d9bc160869",
+  "private/control/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/control/shutdown.cmd.json": "63db08832301410f5b5c769063aa6a2f6e5042b986a50b25695feb0a03d372fa",
+  "private/control/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/sockets.cmd.json": "5023690ef48949be479751f33f2e6d865d11485a47d8c61bfcc49b7524ce5454",
+  "private/control/sockets.stderr": "0ae0e8d878c6653cfb832053a36244ce84a87558d9981f0e06bd3ef100e5ddef",
+  "private/control/sockets.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/start.cmd.json": "209ed20d73bd626688924f4830b0fa772f360a33f088f7fb37467135469cfecc",
+  "private/control/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/template.cmd.json": "906b4c434aba96af00c764b0b8fc613601bd0247984a8ddafeaebd9120431944",
+  "private/control/units.cmd.json": "48bf8966901e362552c37dabe739a7a33b108450d33ef7909e487c6d817ad520",
+  "private/control/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/units.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/uuid.cmd.json": "b71a81c795048898a630eb96a5528fdfb6bbc4aaf5fbe3d44ef71927324be128",
+  "private/control/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/uuid.stdout": "8889f883da4799ad40ce9dd02520c0951d84764ed588de8f358b178b1d40828f",
+  "private/control/virt-mode.cmd.json": "8e276e0d6035cad7eb958903dd3eb329a4cfdd72da934d9b6185b77cbf2c884f",
+  "private/control/xenstore-be.cmd.json": "18211e2d1822e152f8b009401428818ca67b4503c957093048d934724504c2bc",
+  "private/control/xenstore-be.stderr": "3b721c0bacc4befdb167bb7872169914c673338476a354f27ac57214b7a2dcae",
+  "private/control/xenstore-be.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/xenstore-fe.cmd.json": "f869a394c7a870fe385c9333e688f650a8bd9f3dc33ac1a8a698539be6099639",
+  "private/control/xid.cmd.json": "8ddfd9d77490e6e41e9c31eeaa10cd228381bf54f8fc4fad0cacb05e9d421fe4",
+  "private/control/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/control/xid.stdout": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+  "private/default-kernel-after.cmd.json": "7a489d9247b319a5768a1f72edecb6f0a217a13e7c8638e4ab406019cbd3a315",
+  "private/default-kernel-after.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/default-kernel-after.stdout": "a27a126b3e0b3d172898eea43cdcfb19dd0c2d1937be6763624136d6827fff75",
+  "private/default-kernel-before.cmd.json": "447edef47db95ab21f48756748e6b900d91fbe154cec8df846671ab80a48d04d",
+  "private/default-kernel-before.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/default-kernel-before.stdout": "a27a126b3e0b3d172898eea43cdcfb19dd0c2d1937be6763624136d6827fff75",
+  "private/disp-copy/cmdline.cmd.json": "def1b3187fabd6376a5c8409f144bd349ed0ff2c2456d62e2105440410beeaf6",
+  "private/disp-copy/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/cmdline.stdout": "12675339449090a976940273bc9fa8e60bd67c9006cc4b34cbaa8fb3159522c6",
+  "private/disp-copy/dmesg.cmd.json": "08c60ce1dfca8343f827614688e911f76dd06f4fa4a11751c1d7951d52634ad9",
+  "private/disp-copy/dumpxml.cmd.json": "580ad80e8cd8aa6ec6a34f7b1ef248d763ddabcf6f643be7b8411d47c38b74d0",
+  "private/disp-copy/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/dumpxml.stdout": "ac1203d4556530a5b1ade3f60edd26948f03e3b5f4c0abcd0fe8b765e58fd1f6",
+  "private/disp-copy/feature.cmd.json": "1a4f77267812c36a30b1e13d13da63a7f03c3984ad8a9a872331b562a2b50200",
+  "private/disp-copy/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/feature.stdout": "fe1c1cddbd56dfd25cfd22f25511d1e95b94952a306a44139e3face8ee9cff90",
+  "private/disp-copy/features.cmd.json": "a125d31637bf07c9024a8ef9422b9e8231d9ef00f89edfd9a1daef0bda056b00",
+  "private/disp-copy/inventory.cmd.json": "e718cfbd07f4941ed81aa1e27f341ab4d3b4247c0e19c15368f35ae6d73099fb",
+  "private/disp-copy/inventory.stderr": "9d1904f207921910e6977c8f0188bb4fe4df93543e71c1c43adea487e0b55f7c",
+  "private/disp-copy/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/disp-copy/inventory.stdout": "9f16b94fec2e789b57b6bbba1841e3ba98fe07f4e06b722b8d0b4c852664547c",
+  "private/disp-copy/klass.cmd.json": "68c35e19530e5f664b54e9d5d2cdf71a210b4c2115d5f76ffa75e9a2d55dedbf",
+  "private/disp-copy/klass.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/klass.stdout": "d9b56d92db696dc1a64d3c7ca0b2e49f06b0f79ef68721cd4a5c6aac85929c1b",
+  "private/disp-copy/privcmd-params.cmd.json": "8b8848afb3da14b89343ab72cf38973acc29ae6d1c1257bb73989d2d3114c685",
+  "private/disp-copy/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/disp-copy/shutdown.cmd.json": "63d095c0084d224af0f1cb4735684c3a374f12e4f16ce246bf74842ab57f503a",
+  "private/disp-copy/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/sockets.cmd.json": "bb199f7d90cb87925794130fe765525aa0450e2380b33414ec099b6cfadebcae",
+  "private/disp-copy/sockets.stderr": "33c007c107d707d35b70e3bfd56a8d9bf6cf8974fb5ca0357dd1b636bd9ae0da",
+  "private/disp-copy/sockets.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/start.cmd.json": "29a105e594ea8366ff18d04a19c4d77f5fa5bb4d16e7c5d010889b9c5fc670d8",
+  "private/disp-copy/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/template-feature.cmd.json": "99f397456b0cee029043e9620f171f263e7f3f52dae8a77de04ee1433eb0e66f",
+  "private/disp-copy/template-feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/template-feature.stdout": "fe1c1cddbd56dfd25cfd22f25511d1e95b94952a306a44139e3face8ee9cff90",
+  "private/disp-copy/template-uuid.cmd.json": "2bbf7ea0f96b10517fbdccfd58fcf6da98852ac7792630c1e6a6c4ca1e337b02",
+  "private/disp-copy/template-uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/template-uuid.stdout": "e7d071626c85f10111c90204d3465fe0a89df05e8b10e50eba907fbb0f2d295e",
+  "private/disp-copy/template.cmd.json": "70cfc35a7dd0f304b7aef2fd166806ce5f6ffd9c15095ff429118b0747ab70dc",
+  "private/disp-copy/template.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/template.stdout": "c9b5494e781ce55d07e7a92cbd477631c3273138fe2f3fd9bdc8fc9b41f00f3b",
+  "private/disp-copy/units.cmd.json": "ad0445fc5a854ec218ae8d69c3b82e45cefa0fd90c90525918704dcaf4580587",
+  "private/disp-copy/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/units.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/uuid.cmd.json": "2f22fc103128a7075cb44aca231a2ace769379285465b04fb525006ecbf9c198",
+  "private/disp-copy/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/uuid.stdout": "5c891abd0d81277eac82577aa5e2b82641c59a999070973183da4c6ed011d6b3",
+  "private/disp-copy/virt-mode.cmd.json": "3927d91fb238e134eeabc376bbccb1e30126640b3aa0f51f82221b80378448c7",
+  "private/disp-copy/xenstore-be.cmd.json": "4d6817d824be26c78bf73f692f4d1e1da1b1e9b6628aab2fd02a7fb38fafb8f0",
+  "private/disp-copy/xenstore-be.stderr": "e76c92911fc7caaddfdba53e272aec2dee9074c980e63df7ec1f68bfeba46ce2",
+  "private/disp-copy/xenstore-be.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/xenstore-fe.cmd.json": "0135a4909c49303371bc71b3b6cf3a0d94304ed31bdc8546333cf144d0fc528b",
+  "private/disp-copy/xid.cmd.json": "ab9a30ebc768217584edb76243a78f1585d46c499db06248c7f6c44d748f949f",
+  "private/disp-copy/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-copy/xid.stdout": "7de1555df0c2700329e815b93b32c571c3ea54dc967b89e81ab73b9972b72d1d",
+  "private/disp-own/cmdline.cmd.json": "ccc559d83b96941be21082abb1f888aafd98612f0c97d135643527b416641ca2",
+  "private/disp-own/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/cmdline.stdout": "fc290ba21b5448b9e18f1885764a1251ce0969e4211b4acb854f94f4a2c6936b",
+  "private/disp-own/dmesg.cmd.json": "a80477ab101ca09ab0169761e4f892f3034b0d0b32f2628c6161f44bf1f260cd",
+  "private/disp-own/dmesg.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/dmesg.stdout": "2dda17e67b33e8bbd4606a421953f348f38d0e924d23e0d6b4025d60fa8be597",
+  "private/disp-own/dumpxml.cmd.json": "c82e4713101dc237c550fff72324e6d3468c7acded889db033ad373ff09ad3e6",
+  "private/disp-own/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/dumpxml.stdout": "fb2f9abdb39c897b3383d09f86237a7e7cc8873e0dc2443530f89154baf84990",
+  "private/disp-own/feature.cmd.json": "139563eb90d9d35abdc571d145968c08361246afca2ca4a8e1ea9eacc6ffc945",
+  "private/disp-own/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/feature.stdout": "2aa4adffc01bc5f536f97d7fdc0b0a7a7b7980f9beaaf2f322a0004e3f5c7873",
+  "private/disp-own/features.cmd.json": "b085df31db6f71344dab771bb4b1abc6521f20d0203f39c67e6d446b8e65cd1f",
+  "private/disp-own/features.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/features.stdout": "37cd02ba193a9dbe1958b80e897d8db94c89b6bd27da6096b65f5df9f5e96c3c",
+  "private/disp-own/inventory.cmd.json": "a125a03bb050333b4551c599a9b5f0782f4af88eb9343f7bdb17acdd2d68fd7f",
+  "private/disp-own/inventory.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/disp-own/inventory.stdout": "a9445ed798c238dbf135a66413db7c96d6d997638bf227615d7c37c12ff38aff",
+  "private/disp-own/klass.cmd.json": "14a49d0cc0cea93c79603e5aa844043ce1883773ea5a24ed34eba026f8fb67dd",
+  "private/disp-own/klass.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/klass.stdout": "d9b56d92db696dc1a64d3c7ca0b2e49f06b0f79ef68721cd4a5c6aac85929c1b",
+  "private/disp-own/privcmd-params.cmd.json": "f653cf4a9321b90e49d60832c5a79afe03cc60cfeddf0d5515b8c11d6fc5ff0d",
+  "private/disp-own/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/disp-own/shutdown.cmd.json": "d9eb934477fe9e2e4c73d8cc090519b5d9c757fe68cd6697e50822d0f83b0315",
+  "private/disp-own/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/sockets.cmd.json": "90bb34bc369d2e2c6e0786e633e97333333044cdc9a2d05101862d9fa4d79ba1",
+  "private/disp-own/sockets.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/sockets.stdout": "b371d726b30219f0b10e052fc6075c7daeb3d92b9a0c36f5e817e497d7982d02",
+  "private/disp-own/start.cmd.json": "9149e6d0e5f7fab3dd381f1853c0d9c9d45aa9e38b954b35b97ef9c128ac21db",
+  "private/disp-own/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/template.cmd.json": "1e71667814b1bc896a2071097fc2b1c75b3fc20b97d3ddaa50ccefac025cb3f3",
+  "private/disp-own/template.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/template.stdout": "c9b5494e781ce55d07e7a92cbd477631c3273138fe2f3fd9bdc8fc9b41f00f3b",
+  "private/disp-own/unit-0.cmd.json": "4444a6a08cc5effbd210614a90b30604697a48e9ba56663e0a9aef71b79c4f60",
+  "private/disp-own/unit-0.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/unit-0.stdout": "90ba4227baa1f3be9eb0fa42b226af897a8e1ce0543be49ecc15e72eec829e58",
+  "private/disp-own/unit-1.cmd.json": "6248e3aa8e860474a651616f968270d8b9f9df547869e9cbe385684076988681",
+  "private/disp-own/unit-1.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/unit-1.stdout": "175e1cba040f61905fcfe964117ca20ec584f75a2c0a29ed126f91ea11656480",
+  "private/disp-own/unit-2.cmd.json": "bd25231f1e730f7025446a8cf811dfc507f87d86e5b7ee9a1504a4fffcccab8b",
+  "private/disp-own/unit-2.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/unit-2.stdout": "ae78d6529aaa00bec1b84e28c0fdc5da772f9095ef8862e4f4fb8de55d61b30c",
+  "private/disp-own/units.cmd.json": "69876208bdccef1c2028dd48b0986db6063770b371e9811d0717c30aa1dcef9f",
+  "private/disp-own/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/units.stdout": "8ba5ec1bc46c4ec32756b51f5d881d13e35b495fea21ce11280eb6584601091a",
+  "private/disp-own/uuid.cmd.json": "b96150a53c4751c02539903d8c7a88cf02e03b20c7a80ab857cdd5c0e32a6c37",
+  "private/disp-own/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/uuid.stdout": "610f64c22daf78e92a19f7f620844f550c0b25bb6f08229ec85758b0006ba27a",
+  "private/disp-own/virt-mode.cmd.json": "b09683336578c96ba7f44365e2fdd586257c4277f2c0db50025a7f07a4553eb7",
+  "private/disp-own/xenstore-be.cmd.json": "370ae5d4b610c7b1bdea8baa5a6e8f67ca9d01dd741b606006a6439f29b7d5be",
+  "private/disp-own/xenstore-be.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/xenstore-be.stdout": "af3005fe0f56af8f3ccedd74c0d1efca9bb40a905a65ec483cc587c1bef3cf7f",
+  "private/disp-own/xenstore-fe.cmd.json": "c9c847660b84860317057aa2c9dca60ee3143d05df6bbda0aa512e059eb7a937",
+  "private/disp-own/xenstore-fe.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/xenstore-fe.stdout": "e6cc21fa9fd16ee43bbddd63b4c7f9e4a3101de1aeb87e74cb911d738612c6c1",
+  "private/disp-own/xid.cmd.json": "f3d7c05f531da52013971dc796ccf5d45f707318d3bb35bc5a830ea3608e79f5",
+  "private/disp-own/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/disp-own/xid.stdout": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7",
+  "private/revoked/cmdline.cmd.json": "bf75ee4b0175bde1612f026345ceeabe172b3cae969dedaf87c14630d61828c4",
+  "private/revoked/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/cmdline.stdout": "5d01fc47a6f208af402043cda7e08ef3e0891248b1dceaaae9a5b2a0a8728ba7",
+  "private/revoked/dmesg.cmd.json": "85fea2f726cea13ad922f56a4de6583270a4c985ac7d569e3c09b9c98ca55333",
+  "private/revoked/dumpxml.cmd.json": "a6bf8b4a7520ef2022ce265ee9602cd93349b1e2f7fe4f5b2248df55202048de",
+  "private/revoked/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/dumpxml.stdout": "c60a5be6b483172f6adfda4c59bce97fa1aa91e0080252aad1442b8a1fc617bf",
+  "private/revoked/feature.cmd.json": "00638808b6509f3038934ab36d61043865e230ff063325d73fc2db992bb46e95",
+  "private/revoked/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/feature.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/features.cmd.json": "7bb828a47b2439ba3ffe05ac09351f8c1fdbf7d94f17b123bbc0103199c75a20",
+  "private/revoked/inventory.cmd.json": "239041068058538c7bdf39cb2ed64a715191359853a0ce34dc373e1d5f9020a0",
+  "private/revoked/inventory.stderr": "9d1904f207921910e6977c8f0188bb4fe4df93543e71c1c43adea487e0b55f7c",
+  "private/revoked/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/revoked/inventory.stdout": "9f16b94fec2e789b57b6bbba1841e3ba98fe07f4e06b722b8d0b4c852664547c",
+  "private/revoked/klass.cmd.json": "c190a4c645e9e915255f5e34fb7aa8fc5f42bc1b2e0d68605a062ff3b1bc3be8",
+  "private/revoked/privcmd-params.cmd.json": "0a2170b7f76eb67bbfe59940176162abe94dd5785026c02c57565a9430eeab83",
+  "private/revoked/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/revoked/shutdown.cmd.json": "6b90ff98cac7874a758aa40e348a784e0c67e08ddc63d8cfc03fca8096fb3768",
+  "private/revoked/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/sockets.cmd.json": "bfb285d199b617a8cdb9193ca2c1d51e5ae421214e6b3529c3cd29c73cee08f6",
+  "private/revoked/sockets.stderr": "bf9c2703863c76f3f3f9be99537c4ee87260aab7ee31ebf5a3f0b5466f313348",
+  "private/revoked/sockets.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/start.cmd.json": "2a74d8c81a5eb9c4ba1f8f793b3a0e60cee116030ba838015e472415cf8af015",
+  "private/revoked/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/template.cmd.json": "def88cb8c57fd0739d0f16b39eb3fd086d63f5d6e6e73f22f7b9c88a21746b85",
+  "private/revoked/units.cmd.json": "b476be5dc60f0d4b7e30c7cf557e835d65834c07aa5093e1ed7a46572c0e3786",
+  "private/revoked/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/units.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/uuid.cmd.json": "befd376b372368221860da9770aaf79413c21c643c675fc037a94e5af27ff0f0",
+  "private/revoked/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/uuid.stdout": "ca68329e62c86799ac522bfc44146c5677ce4375afa755a894f57cfa1e05f0a6",
+  "private/revoked/virt-mode.cmd.json": "60ef5417120d42f9f369b7d1d1341f6822a4eaf3df62546cbc6b37007444cd40",
+  "private/revoked/xenstore-be.cmd.json": "609ff1eeadbfa002e1016cd5d0e7df2d1a8801815db378a345693fc3d73d3a31",
+  "private/revoked/xenstore-be.stderr": "474501a6ea7979d944d2a36f2a15ad22b9adf867b095f77467667513f7d262cf",
+  "private/revoked/xenstore-be.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/xenstore-fe.cmd.json": "a943e1b790a8affd159935111f2f8cecf9f3f58746f81ba52d0c8eeb49d316e9",
+  "private/revoked/xid.cmd.json": "128e83d74ca3dc655170c31321c20f01ca405de7b86e074846ec823ee5565d71",
+  "private/revoked/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/revoked/xid.stdout": "10159baf262b43a92d95db59dae1f72c645127301661e0a3ce4e38b295a97c58",
+  "private/setup/opt-in-app.cmd.json": "e472db2157cd70001d7023a7f83618880c9e55755efa31786be0bfd998a9f683",
+  "private/setup/opt-in-app.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/setup/opt-in-app.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/setup/restore-control-mode.cmd.json": "f2c9d881faf00b50b087da7fa3b810d15a2a7740bc08aa3cdce42101a1dc6b10",
+  "private/setup/restore-control-mode.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/setup/restore-control-mode.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/setup/unset-app.cmd.json": "42a49390ebeecfc8955a265dd958e082010c6fcdb6d3f8a4d7d85e475259612a",
+  "private/setup/unset-app.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/setup/unset-app.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/cmdline.cmd.json": "09a7062db5f530fc84bc59ea410fbdbc2446962fdb48e048919ca5b8729f4fcf",
+  "private/stock/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/cmdline.stdout": "97f7da5f1e1e3a4226710464ef11061d67d5eabb046b251502e781ce4150611e",
+  "private/stock/default-kernel.cmd.json": "f356477ccd93cb991a28dd45f6282cd8e6b39df36870dec9474bcd994cd0d4d5",
+  "private/stock/default-kernel.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/default-kernel.stdout": "a27a126b3e0b3d172898eea43cdcfb19dd0c2d1937be6763624136d6827fff75",
+  "private/stock/kernel.cmd.json": "d60114d2d1917c420dce6940f46986f8de56869b7ca387b625465f0e8c124c6f",
+  "private/stock/kernel.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/kernel.stdout": "a27a126b3e0b3d172898eea43cdcfb19dd0c2d1937be6763624136d6827fff75",
+  "private/stock/privcmd-params.cmd.json": "78e1482140ecf65c1c1358fb0449be95b3d48394c94c159c96204a4f4b0826dd",
+  "private/stock/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/stock/shutdown.cmd.json": "2c2c1aaef62b6ee42afb67de3a57a8627267109d04753e32a81aaba15b60cfb8",
+  "private/stock/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/start.cmd.json": "c9a15894b2d6670b0312eab5b353c1aa18d01ff714a500356447b7afe9eca3e2",
+  "private/stock/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/stock/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/cmdline.cmd.json": "0b7586b7a0196d942fb1af414f42f5868aa57c40291e7dc1d64692f112592688",
+  "private/unsupported/cmdline.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/cmdline.stdout": "b72a1cbcc81f73450f457c53b5ed0004bbe6d66e6a8e51be8b46c09baad4b350",
+  "private/unsupported/dmesg.cmd.json": "bd0dfbde834ac81badf448ca74363514e7de1762edf4e277a24eb9f5368a08b6",
+  "private/unsupported/dumpxml.cmd.json": "1297dcacef303bfabe1eabde8924a6e03fcd34f7be8199ff93ab6ab80a4dacb1",
+  "private/unsupported/dumpxml.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/dumpxml.stdout": "e93ccaca874886e2f930d521347b0f582b7b366af00fa263f16e4ba36174f666",
+  "private/unsupported/feature.cmd.json": "0aa76c592f59b443ce0d298d0d9250a6d9bbeebbbe6e0e0742b5c37dc7a93676",
+  "private/unsupported/feature.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/feature.stdout": "851948b2cdbca9a6480595db32f79fcdc932f7d5119da9a7eb6657e841e26255",
+  "private/unsupported/features.cmd.json": "ac2451a26a47b4cc1db3a1d93e8cedba2d8af084e2cb27a924558c527d831784",
+  "private/unsupported/inventory.cmd.json": "550eed4be837a401471bb16988b1ce30d767c643fdf3df5b46e7a6e64518e648",
+  "private/unsupported/inventory.stderr": "9d1904f207921910e6977c8f0188bb4fe4df93543e71c1c43adea487e0b55f7c",
+  "private/unsupported/inventory.stdin.sha256": "15539ee5c84af2f9851684a270922f25ed97b5def3cb9232dcf7b3cb341ad040",
+  "private/unsupported/inventory.stdout": "9f16b94fec2e789b57b6bbba1841e3ba98fe07f4e06b722b8d0b4c852664547c",
+  "private/unsupported/klass.cmd.json": "69454325b86ef70b493042a089b4ca1756bb75ad63cb5e07e63e65ddf947be1c",
+  "private/unsupported/privcmd-params.cmd.json": "77ee2a4620c7d2dab9510561333b19a44fc00f53776a78b3760d1324a0dfaffd",
+  "private/unsupported/privcmd-params.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/privcmd-params.stdout": "a78ba133f753322c07ee94c23a109d3be720067cea551158a698c46d3e6d9f8e",
+  "private/unsupported/shutdown.cmd.json": "e61f3e2b852f9d33a4c7eb3d49a36b72333d35cdbe787af398eb6358548bf1b8",
+  "private/unsupported/shutdown.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/shutdown.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/sockets.cmd.json": "5446c314e75433d826b9beaafc13b7cc421fb52beb759af2b85d6f2784a1227e",
+  "private/unsupported/sockets.stderr": "6edf85628b615f5bbf3b2bc70d5411930d083355f9bb9a6cffbff419155f0aeb",
+  "private/unsupported/sockets.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/start.cmd.json": "758989d08273d535f2d96e549569279982b948eac0d196bb174af4e13c6cd7e8",
+  "private/unsupported/start.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/start.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/template.cmd.json": "8432e8bbe367bbf7965988c12fda55268e3199e520cce41d1816e388e1789d49",
+  "private/unsupported/units.cmd.json": "f513e8de5949b394f96789ff080d2c1c5511f03fd2ec2bd76e7dab34845c9ce2",
+  "private/unsupported/units.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/units.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/uuid.cmd.json": "07b99ed4be4878f10989203796ba4c6d68df018ca79142de42b4675c5d42712d",
+  "private/unsupported/uuid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/uuid.stdout": "8889f883da4799ad40ce9dd02520c0951d84764ed588de8f358b178b1d40828f",
+  "private/unsupported/virt-mode.cmd.json": "8995b2ccc1adb8f7ad7dd0fb0e37618bd4ed90c98010949503ed9ff0d4afa017",
+  "private/unsupported/virt-mode.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/virt-mode.stdout": "3150eb36ad26571e765ff01b0d80f58b0417c5d624e5a370f1c341c4ad9301e0",
+  "private/unsupported/xenstore-be.cmd.json": "fa1a53645c1aacc34a2bdcfbe8cbd4e8ff234482b0639dd4b61add75e607b8dc",
+  "private/unsupported/xenstore-be.stderr": "3f46ad78d0e99c72f94631c03d4f512bd0e458d59c95ec2daf63e3b109be866c",
+  "private/unsupported/xenstore-be.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/xenstore-fe.cmd.json": "48101643643c273f53bf32534d1b83b706b6847999432fc0eb6e40a7d353a0c2",
+  "private/unsupported/xid.cmd.json": "dea46af039e47c1247883dd61994631fdb2e841a32fd3ec0da562b91872038e2",
+  "private/unsupported/xid.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "private/unsupported/xid.stdout": "aa67a169b0bba217aa0aa88a65346920c84c42447c36ba5f7ea65f422c1fe5d8"
+ },
+ "tool": {
+  "lend_qa": "6eeb9c31eb1cd46df1b9e2982a6cf22b32a44350c644c7e013eafe9d5f6e2c7a"
+ },
+ "published": [
+  "selection.json"
+ ]
+}

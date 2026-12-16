@@ -1,0 +1,22 @@
+=== MENU CHECK (Rev 6) ===
+MENUS 0
+MENU 0x220019a 399,299,206,234
+MENUS 1
+MENUS 0
+=== CLIPBOARD CHECK (Rev 8: RWF_NOWAIT + policy deny/allow + copy back) ===
+QUBE wl-gpu kernel 7.4.0-rc4-next-20261127-virtgpu-guest (qvm-prefs kernel 7.4.0-rc4-next-20261127-virtgpu-guest)
+RWF_NOWAIT pipe: wrote 65536 then EAGAIN
+POLICY qubes.ClipboardPaste * @adminvm	@anyvm	ask
+POLICY qubes.ClipboardPaste * @anyvm	@anyvm	ask
+POLICY-RULE deny qubes.ClipboardPaste * wl-gpu wl-gpu deny
+CLIPBOARD filled bytes 20000 sha256 a8cab0a33b96f568 owner user
+PASTED paste_action - successful - cleared - size 20000
+POLICY-RULE allow qubes.ClipboardPaste * wl-gpu wl-gpu allow
+CLIPBOARD filled bytes 20000 sha256 a8cab0a33b96f568 owner user
+PASTED paste_action 1 successful 1 cleared 1 size 0
+CLIPBOARD source wl-gpu bytes 20000 match 1 copy_action 1 successful 1
+POLICY-RULE none 
+=== AGENT JOURNAL ERRORS CHECK ===
+Assertion=0
+did_not_read_pasted=0
+non_blocking_err=0

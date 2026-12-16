@@ -1,0 +1,67 @@
+run-clients.sh exit 0
+dom0 boot_id=9816f4e1-58bb-4b48-adb1-cbf01897cc66 2026-12-15T12:23:19Z
+== wl-gpu session environment (qrexec-fork-server)
+DISPLAY=:0
+DISPLAY=:0
+WAYLAND_DISPLAY=wayland-0
+WAYLAND_DISPLAY=wayland-0
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_SESSION_TYPE=wayland
+XDG_SESSION_TYPE=wayland
+== wl-gpu renderer strings
+EGL vendor string: Mesa Project
+EGL version string: 1.5
+OpenGL core profile renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+OpenGL compatibility profile renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+direct rendering: Yes
+OpenGL renderer string: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+	deviceName         = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)
+	driverName         = radv
+	deviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+	driverName         = llvmpipe
+== starting clients in wl-gpu
+started
+started chromium
+started
+== X11 clients that wl-gpu's Xwayland manages (Firefox must not be here)
+_NET_CLIENT_LIST(WINDOW): window id # 0x400002, 0xa0000c, 0x60000a
+WM_CLASS:  not found.
+WM_CLASS(STRING) = "xterm", "XTerm"
+WM_CLASS(STRING) = "xeyes", "XEyes"
+== client logs
+-- simple-egl
+-- gtk4-demo
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+** Message: 12:23:20.756: For syntax highlighting, install the “highlight” program
+-- firefox
+restorecon: SELinux: Could not get canonical path for /home/user/.config/mozilla/firefox/*/gmp-widevinecdm/* restorecon: No such file or directory.
+-- xeyes
+-- xterm
+-- glxgears
+312 frames in 5.0 seconds = 62.285 FPS
+312 frames in 5.0 seconds = 62.291 FPS
+312 frames in 5.0 seconds = 62.288 FPS
+-- chromium
+libva error: /usr/lib64/dri/virtio_gpu_drv_video.so init failed
+[1259:1259:1215/122321.071392:ERROR:media/gpu/vaapi/vaapi_wrapper.cc:1792] vaInitialize failed: resource allocation failed
+[1039:1039:1215/122321.493468:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /org/freedesktop/portal/desktop: org.freedesktop.DBus.Error.Inval
+== agents
+wl-gpu: qubes-gui-agent=inactive qubes-gui-agent-wayland=active
+wl-control: qubes-gui-agent=active qubes-gui-agent-wayland=inactive
+capture all-clients exit 0:
+# dom0 windows at 2026-12-15T12:24:51Z: id | qube | label | title | geometry (absolute x,y,width,height)
+0xe00028 | dom0 |  | Desktop | 0,0,1024,768
+0x2200188 | wl-gpu | 7590422 | xeyes | 44,474,150,100
+0x220018b | wl-gpu | 7590422 | glxgears | 264,464,300,300
+0x2200189 | wl-gpu | 7590422 | user@wl-gpu:~ | 44,84,499,316
+0x360018e | wl-control | 16087296 | user@wl-control:~ | 521,84,499,316
+0x220018c | wl-gpu | 7590422 | simple-egl | 387,284,250,250
+0x220018f | wl-gpu | 7590422 | GTK Demo | 4,164,800,600
+0x2200191 | wl-gpu | 7590422 | WebGL renderer: ANGLE (AMD, AMD Radeon Graphics (radeonsi raphael_mendocino ACO DRM 3.64 7.4.0-rc4-next-20261127-virtgpu-guest) | 107,55,913,1018
+0x2200193 | wl-gpu | 7590422 |  | 141,564,879,200
+0x2200195 | wl-gpu | 7590422 | WebGL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest) ___ Moz | 0,55,1024,713
+0xc00003 | dom0 |  | xfce4-panel | 0,0,1024,31
+WL_CLIENTS_OK rc=0 crc=0
+END rp-wl.sh rc=0 2026-12-15T12:24:51Z

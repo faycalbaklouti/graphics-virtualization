@@ -1,0 +1,12 @@
+[12:28:17] qube=r10-gpu xid=45 frontend=active
+[12:28:17] frontend binary 7b03af0c35a9f12d99ac688d3aac629718722baaa82af16883be1cfe5db84bd1
+[12:28:18] virtio-mmio device in the qube: virtio-mmio.0.auto
+[12:28:18] PASS frontend-stopped: systemctl stop exit=0, unit inactive
+/bin/bash: line 1: echo: write error: No such device
+[12:28:18] probe output: bind=1 [    5.664201] virtio-mmio virtio-mmio.0.auto: Wrong magic value 0xffffffff!
+[12:28:18] PASS probe-answered: qvm-run exit=0 (124: no answer within 30 s, the qube hangs)
+[12:28:18] PASS reads-all-ones: the bind fails on MagicValue 0xffffffff
+[12:28:23] PASS no-stuck-vcpu: vCPUs 0:-b-:2.7 1:-b-:2.4 / 5 s later 0:r--:2.8 1:r--:3.5 ; stuck: none
+[12:28:23] PASS qube-running: state Running
+[12:28:41] PASS shutdown: qvm-shutdown exit=0
+[12:28:41] RESULT PASS

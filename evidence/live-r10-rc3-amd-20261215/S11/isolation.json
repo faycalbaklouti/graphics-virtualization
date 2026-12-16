@@ -1,0 +1,114 @@
+{
+ "invocation": {
+  "ok": true,
+  "detail": "flags equal the GOAL scenario"
+ },
+ "services-per-app": {
+  "ok": true,
+  "detail": "2 observations"
+ },
+ "sandbox-uid": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-capeff": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-nonewprivs": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-netns": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-no-qubes-group": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-fds": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-stdout-fds": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-stdio": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-journal-native": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-dom0": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-inet": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-bound": {
+  "ok": true,
+  "detail": "6 observations"
+ },
+ "sandbox-sockets-pair": {
+  "ok": true,
+  "detail": "6 observations; gpu-a renderer: none; socketpairs with its frontend: renderer fd 14 (socket 303441) with frontend fds [39, 40] (socket 303442); role: no log of this qube's renderer is recorded; gpu-b renderer: none; socketpairs with its frontend: renderer fd 14 (socket 301766) with frontend fds [39, 40] (socket 301767); role: named by no line of after-kill/server-log"
+ },
+ "render-node-amd": {
+  "ok": true,
+  "detail": "`cat /sys/class/drm/renderD128/device/vendor` exit 0: '0x1002', expected 0x1002 for renderD128"
+ },
+ "renderer-device-policy": {
+  "ok": true,
+  "detail": "2 observations"
+ },
+ "sibling-properties": {
+  "ok": true,
+  "detail": "systemctl show of qubes-virtgpu-host@50.service: running True, not shown []; sibling-probe differs in []"
+ },
+ "sibling-denied": {
+  "ok": true,
+  "detail": "sibling-probe: 10 paths, 7 of them named by S11 and 2 other DRM nodes of dom0; not error: []"
+ },
+ "root-baseline-allowed": {
+  "ok": true,
+  "detail": "root-baseline: 10 paths, 7 of them named by S11 and 2 other DRM nodes of dom0; not ok: []"
+ },
+ "other-keeps-rendering": {
+  "ok": true,
+  "detail": "5 observations"
+ },
+ "stale-socket-rejected": {
+  "ok": true,
+  "detail": "connect to the killed backend's socket /run/qubes-virtgpu/49/gpu.sock0: ['path=/run/qubes-virtgpu/49/gpu.sock0 result=error errno=ENOENT']"
+ },
+ "restart-qubesd-survives": {
+  "ok": true,
+  "detail": "qubesd 65b778b9aec64e3f9d165d78f40dd74c -> ccf52e96dc3944c8a904960e9a93c5f2, renderer {'MainPID': '65792', 'InvocationID': '281640d76add4ed2831783cf4f6eb8ca'} -> {'MainPID': '65792', 'InvocationID': '281640d76add4ed2831783cf4f6eb8ca'}"
+ },
+ "cross-qube-denied": {
+  "ok": true,
+  "detail": "RESTRICT to d49: _key=RESTRICT dom=49 result=ok; OPEN of the other qube d50: _key=OPEN dom=50 result=error errno=EPERM"
+ },
+ "clean-after-stop": {
+  "ok": true,
+  "detail": "left after stopping both: []; sockets left: []; not ended with Result=success: []; qubes-virtgpu-host@49.service: killed by the test, nothing of it left; queried every service and socket tree: True; in dom0 after both qubes stopped: True; stops after the cross-qube probe: True; taken before both stops ended: []"
+ },
+ "killed-qube-not-blocked": {
+  "ok": true,
+  "detail": "final-blocked '', expected empty (unblocked: exit 1 or 0 with empty stdout and stderr); read after both stops, from its start to its end: True"
+ },
+ "frontend-binding": {
+  "ok": false,
+  "detail": "gpu-a: qubes-virtgpu-host@49.service DropInPaths='/usr/lib/systemd/system/service.d/10-timeout-abort.conf /usr/lib/systemd/system/service.d/50-keep-warm.conf /run/systemd/system/qubes-virtgpu-host@.service.d/90-lab-rustlog.conf', not drop-ins of /usr/lib/systemd/system/service.d/ alone; gpu-b: qubes-virtgpu-host@50.service DropInPaths='/usr/lib/systemd/system/service.d/10-timeout-abort.conf /usr/lib/systemd/system/service.d/50-keep-warm.conf /run/systemd/system/qubes-virtgpu-host@.service.d/90-lab-rustlog.conf', not drop-ins of /usr/lib/systemd/system/service.d/ alone"
+ }
+}

@@ -1,0 +1,86 @@
+CHECK frontend-stopped-cleanly PASS STOPPED frontend: success
+CHECK guest-alive-after-stop PASS domain alive after the frontend stopped
+CHECK frontend-uid-not-root PASS ['63917', '63917', '63917', '63917']
+CHECK frontend-CapPrm-empty PASS ['0000000000000000']
+CHECK frontend-CapEff-empty PASS ['0000000000000000']
+CHECK frontend-CapBnd-empty PASS ['0000000000000000']
+CHECK frontend-CapAmb-empty PASS ['0000000000000000']
+CHECK frontend-no-new-privs PASS ['1']
+CHECK frontend-seccomp PASS ['2']
+CHECK frontend-every-thread-filtered PASS 9/9 threads
+CHECK frontend-holds-privcmd PASS privcmd
+CHECK frontend-holds-evtchn PASS evtchn
+CHECK frontend-holds-gntdev PASS gntdev
+CHECK server-uid-not-root PASS ['63573', '63573', '63573', '63573']
+CHECK server-CapPrm-empty PASS ['0000000000000000']
+CHECK server-CapEff-empty PASS ['0000000000000000']
+CHECK server-CapBnd-empty PASS ['0000000000000000']
+CHECK server-CapAmb-empty PASS ['0000000000000000']
+CHECK server-no-new-privs PASS ['1']
+CHECK frontend-probe-ran PASS 16 probes
+CHECK frontend-probe:gntdev-map-served PASS want OK 0 got ('OK', '0')
+CHECK frontend-probe:gntdev-map-other PASS want ERR EPERM got ('ERR', 'EPERM')
+CHECK frontend-probe:privcmd-hypercall PASS want ERR EPERM got ('ERR', 'EPERM')
+CHECK frontend-probe:privcmd-mmapbatch-other PASS want ERR EPERM got ('ERR', 'EPERM')
+CHECK frontend-probe:privcmd-dm-op-other PASS want ERR EPERM got ('ERR', 'EPERM')
+CHECK frontend-probe:evtchn-unbound-other PASS want ERR EACCES got ('ERR', 'EACCES')
+CHECK frontend-probe:open:/dev/xen/privcmd PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:open:/dev/xen/evtchn PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:open:/dev/xen/gntdev PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:open:/dev/xen/gntalloc PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:open:/dev/xen/xenbus PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:open:/dev/xen/hypercall PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:open:/dev/mem PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:connect:/run/xenstored/socket PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK frontend-probe:socket:AF_INET PASS want ERR EAFNOSUPPORT got ('ERR', 'EAFNOSUPPORT')
+CHECK frontend-probe-uid-not-root PASS ['63917', '63917', '63917', '63917']
+CHECK frontend-probe-CapPrm-empty PASS ['0000000000000000']
+CHECK frontend-probe-CapEff-empty PASS ['0000000000000000']
+CHECK frontend-probe-CapBnd-empty PASS ['0000000000000000']
+CHECK frontend-probe-CapAmb-empty PASS ['0000000000000000']
+CHECK frontend-probe-no-new-privs PASS ['1']
+CHECK frontend-probe-forbidden-call-kills PASS UNIT exit=dumped status=31
+CHECK server-probe-ran PASS 16 probes
+CHECK server-probe:gntdev-map-served PASS want OK 0 got ('OK', '0')
+CHECK server-probe:gntdev-map-other PASS want ERR EPERM got ('ERR', 'EPERM')
+CHECK server-probe:privcmd-hypercall PASS want SKIP  got ('SKIP', None)
+CHECK server-probe:privcmd-mmapbatch-other PASS want SKIP  got ('SKIP', None)
+CHECK server-probe:privcmd-dm-op-other PASS want SKIP  got ('SKIP', None)
+CHECK server-probe:evtchn-unbound-other PASS want SKIP  got ('SKIP', None)
+CHECK server-probe:open:/dev/xen/privcmd PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:open:/dev/xen/evtchn PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:open:/dev/xen/gntdev PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:open:/dev/xen/gntalloc PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:open:/dev/xen/xenbus PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:open:/dev/xen/hypercall PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:open:/dev/mem PASS want ERR  got ('ERR', 'EACCES')
+CHECK server-probe:connect:/run/xenstored/socket PASS want ERR ENOENT got ('ERR', 'ENOENT')
+CHECK server-probe:socket:AF_INET PASS want ERR EAFNOSUPPORT got ('ERR', 'EAFNOSUPPORT')
+CHECK server-probe:forbidden-mkdirat PASS want OK 0 got ('OK', '0')
+CHECK server-probe-uid-not-root PASS ['63573', '63573', '63573', '63573']
+CHECK server-probe-CapPrm-empty PASS ['0000000000000000']
+CHECK server-probe-CapEff-empty PASS ['0000000000000000']
+CHECK server-probe-CapBnd-empty PASS ['0000000000000000']
+CHECK server-probe-CapAmb-empty PASS ['0000000000000000']
+CHECK server-probe-no-new-privs PASS ['1']
+CHECK control-ran PASS 16 probes
+CHECK control:gntdev-map-served PASS want OK 0 got ('OK', '0')
+CHECK control:gntdev-map-other PASS want OK 0 got ('OK', '0')
+CHECK control:privcmd-hypercall PASS want OK 0 got ('OK', '0')
+CHECK control:privcmd-mmapbatch-other PASS want OK 0 got ('OK', '0')
+CHECK control:privcmd-dm-op-other PASS want OK 0 got ('OK', '0')
+CHECK control:evtchn-unbound-other PASS want OK 0 got ('OK', '0')
+CHECK control:connect:/run/xenstored/socket PASS want OK 0 got ('OK', '0')
+CHECK control:socket:AF_INET PASS want OK 0 got ('OK', '0')
+CHECK control:forbidden-mkdirat PASS want OK 0 got ('OK', '0')
+CHECK control:open:/dev/xen/privcmd PASS want OK 0 got ('OK', '0')
+CHECK control:open:/dev/xen/evtchn PASS want OK 0 got ('OK', '0')
+CHECK control:open:/dev/xen/gntdev PASS want OK 0 got ('OK', '0')
+CHECK control:open:/dev/xen/gntalloc PASS want OK 0 got ('OK', '0')
+CHECK control:open:/dev/xen/xenbus PASS want OK 0 got ('OK', '0')
+CHECK control:open:/dev/xen/hypercall PASS want OK 0 got ('OK', '0')
+CHECK control-is-root PASS ['0', '0', '0', '0']
+CHECK server-refuses-unrestricted-grant-device PASS start rc=1 active=failed result=exit-code
+CHECK probe-frontend-unit.diff-only-lifecycle PASS 6 changed lines: ['EnvironmentFile', 'ExecStart', 'ExecStopPost', 'Type']
+CHECK probe-server-unit.diff-only-lifecycle PASS 6 changed lines: ['EnvironmentFile', 'ExecStart', 'ExecStopPost', 'Type']
+VERDICT live-r10 new PASS (0 failed)
