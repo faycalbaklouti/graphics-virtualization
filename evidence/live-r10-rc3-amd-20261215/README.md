@@ -1,6 +1,6 @@
 # Bare-metal AMD r10-rc3 acceptance and hardening verification (Qubes OS R4.3.2, 2026-12-15)
 
-This directory records the bare-metal Qubes OS R4.3.2 verification of release candidate **`r10-rc3`** on an AMD Ryzen 7 9700X integrated Radeon GPU (PCI ID `1002:13c0`). **These results are for `r10-rc3` ahead of the final `r10-rc5` bare-metal window (`live-r10-rc5`, pending in Stage 2).** `r10-rc3` carries the full AMD and Intel native-context stack, host frontend sandboxing, grant-device restriction, GPU-hang blame and blocking, guest unplug fixes, media-engine refusal, and the Wayland GUI agent (`0.0.1-8`), without the separate `virtio-media` video decode packages (tested separately in [`evidence/video-c4b-amd-20261215/`](../video-c4b-amd-20261215/README.md)) or the `nouveau` driver path.
+This directory records the bare-metal Qubes OS R4.3.2 verification of release candidate **`r10-rc3`** on an AMD Ryzen 7 9700X integrated Radeon GPU (PCI ID `1002:13c0`). **These historical results are for `r10-rc3`; the completed final `r10-rc5` bare-metal AMD run is recorded in [`evidence/live-r10-rc5-amd-20261216/`](../live-r10-rc5-amd-20261216/README.md).** `r10-rc3` carries the full AMD and Intel native-context stack, host frontend sandboxing, grant-device restriction, GPU-hang blame and blocking, guest unplug fixes, media-engine refusal, and the Wayland GUI agent (`0.0.1-8`), without the separate `virtio-media` video decode packages (tested separately in [`evidence/video-c4b-amd-20261215/`](../video-c4b-amd-20261215/README.md)) or the `nouveau` driver path.
 
 Scope: bare-metal Qubes R4.3.2 on AMD Ryzen 7 9700X Radeon iGPU (`1002:13c0`), signed `r10-rc3` packages (`qubes-virtgpu-dom0 0^20261214.1300-1.r10rc3.virtgpulab1`, `qubes-core-dom0 4.3.53-1.virtgpulab3~r10rc3`, `qubes-virtgpu-vm-kernel` release 4 `vmlinuz` `157dcfbe`, Mesa `gpuvirtio3`, `qubes-gui-agent-wayland 0.0.1-8.allgpu`, `r9` Xen `4.19.6-7.virtgpulab3` and `kernel-latest 7.3.7-1.qubes.virtgpulab3`), KSM off (`ksm_run=0`), `printk_ratelimit=0`, 0 `callbacks suppressed`, 0 frontend seccomp kills, exact revert to the 1,373-package `r9` baseline (`7a8bd14d`), and clean return to recovery Debian 13.
 
@@ -18,8 +18,8 @@ Scope: bare-metal Qubes R4.3.2 on AMD Ryzen 7 9700X Radeon iGPU (`1002:13c0`), s
 | `S08` | PASS | - | Hypercall/grant/foreign-map matrix and IOMMU (`07:00.0`, `09:00.0`), undo clean | [`S08/S08.json`](S08/S08.json) |
 | `S09` | PASS | - | Restricted UAPI validation, read-only fault, failure injection | [`S09/S09.json`](S09/S09.json) |
 | `S10` | PASS (reuse N/A) | - | All 6 teardown/death races pass; domain-ID reuse N/A on Qubes R4.3 Xen | [`S10/S10.json`](S10/S10.json) |
-| `S11` | FAIL (27/28 each; union 28/28) | FAIL (expected on legacy r8 capture) | Round 8 drop-in contradiction: `S11-no-rustlog` passed `frontend-binding` and failed `other-keeps-rendering` (no `RUST_LOG` drop-in); `S11` with `90-lab-rustlog.conf` passed `other-keeps-rendering` and failed `frontend-binding`; `killed-qube-not-blocked` passed in both. Fixed in Round 10b via `amdgpu_cs_ioctl` tracefs with zero `/run` drop-ins; fresh bare-metal capture pending `live-r10-rc5` | [`S11/S11.json`](S11/S11.json), [`S11-no-rustlog/S11.json`](S11-no-rustlog/S11.json) |
-| `S12` | NOT RUN | - | Build-host regression check; pending final staged release tree | - |
+| `S11` | FAIL (27/28 each; union 28/28) | FAIL (expected on legacy r8 capture) | Round 8 drop-in contradiction: `S11-no-rustlog` passed `frontend-binding` and failed `other-keeps-rendering` (no `RUST_LOG` drop-in); `S11` with `90-lab-rustlog.conf` passed `other-keeps-rendering` and failed `frontend-binding`; `killed-qube-not-blocked` passed in both. Fixed in Round 10b via `amdgpu_cs_ioctl` tracefs with zero `/run` drop-ins; single-run zero-drop-in `S11` (28/28 PASS) is recorded in [`live-r10-rc5`](../live-r10-rc5-amd-20261216/S11/S11.json) | [`S11/S11.json`](S11/S11.json), [`S11-no-rustlog/S11.json`](S11-no-rustlog/S11.json) |
+| `S12` | NOT RUN | - | Build-host regression check completed separately on the staged r10 tree (`6/6 PASS`) | [`s12-r10`](../../qa/lend-qa/evidence/s12-r10-20261216T004352Z/S12/S12.json) |
 
 ## C4(a), C5 final, and C6 bare-metal results (`r10-rc3`, KSM off)
 
@@ -34,7 +34,7 @@ Scope: bare-metal Qubes R4.3.2 on AMD Ryzen 7 9700X Radeon iGPU (`1002:13c0`), s
 
 ## What this does not show
 
-- Final `r10-rc5` bare-metal AMD verification (`live-r10-rc5`, pending in Stage 2), which runs on the final signed `r10-rc5` package set with accepted harness Round 10b (including a clean single-run zero-drop-in `S11` capture via `amdgpu_cs_ioctl` tracefs).
-- Separate `virtio-media` hardware video decode (`C4(b)` is absent in `r10-rc3` and verified separately in [`evidence/video-c4b-amd-20261215/`](../video-c4b-amd-20261215/README.md)).
-- `S12` build-host regression run against the final staged release tree (pending Stage 2).
-- Final `virtgpu-test-r10` AMD install-guide replay (`replay-amd2`, pending Stage 2).
+- Final `r10-rc5` bare-metal AMD verification (now completed and recorded in [`evidence/live-r10-rc5-amd-20261216/`](../live-r10-rc5-amd-20261216/README.md), including single-run zero-drop-in `S11` 28/28 PASS and co-installed `C4(b)` 48/48 PASS).
+- Separate `virtio-media` hardware video decode (`C4(b)` is absent in `r10-rc3` and verified in [`evidence/video-c4b-amd-20261215/`](../video-c4b-amd-20261215/README.md) and [`evidence/live-r10-rc5-amd-20261216/`](../live-r10-rc5-amd-20261216/README.md)).
+- `S12` build-host regression run against the staged r10 release tree (now completed and recorded in [`qa/lend-qa/evidence/s12-r10-20261216T004352Z/`](../../qa/lend-qa/evidence/s12-r10-20261216T004352Z/README.md)).
+- Final `virtgpu-test-r10` AMD install-guide replay (now completed and recorded in [`evidence/replay-amd-20261216/REPLAY.md`](../replay-amd-20261216/REPLAY.md)).

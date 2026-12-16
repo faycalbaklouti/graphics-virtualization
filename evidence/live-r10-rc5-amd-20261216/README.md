@@ -20,7 +20,7 @@ Scope: bare-metal Qubes OS R4.3.2 on AMD Ryzen 7 9700X Radeon iGPU (`1002:13c0`)
 | `S10` | `VERDICT S10 PASS failed=-` (4 reuse checks N/A) | 52/52 | All 6 teardown/death races pass; domain-ID reuse checks N/A on Qubes R4.3 Xen | [`S10/S10.json`](S10/S10.json) |
 | `S11` | `VERDICT S11 PASS failed=-` | 28/28 | Single run with zero `qubes-virtgpu-host@.service.d/` drop-ins; `render-node-amd`, `other-keeps-rendering`, `frontend-binding`, `killed-qube-not-blocked`, `stale-socket-rejected`, `restart-qubesd-survives`, and `cross-qube-denied` (`EPERM`) all pass; `WARNING:` 0->0 | [`S11/S11.json`](S11/S11.json) |
 
-Build-host regression (`S12`) ran separately on the build host against the staged release tree (see [`qa/lend-qa/`](../../qa/lend-qa/README.md)).
+Build-host regression (`S12`) ran separately on the build host against the staged release tree and passed 6/6 ([`qa/lend-qa/evidence/s12-r10-20261216T004352Z/`](../../qa/lend-qa/evidence/s12-r10-20261216T004352Z/README.md)).
 
 ## C4(a), C4(b), C5, and C6 bare-metal results (`r10-rc5`, KSM off)
 
