@@ -1,0 +1,313 @@
+{
+ "xen-pvh-layout-ci": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "xen-pvh-layout-selftest": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "pvh-config-verify": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [
+    "libvirt-12.8.0-cap",
+    "libvirt-12.8.0-nocap",
+    "libvirt-10.5.0-cap-prefix",
+    "libvirt-10.5.0-cap-postfix",
+    "libvirt-10.5.0-nocap-prefix",
+    "libvirt-10.5.0-nocap-postfix"
+   ],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [
+    "libvirt-12.8.0-cap",
+    "libvirt-12.8.0-nocap",
+    "libvirt-10.5.0-cap-prefix",
+    "libvirt-10.5.0-cap-postfix",
+    "libvirt-10.5.0-nocap-prefix",
+    "libvirt-10.5.0-nocap-postfix"
+   ],
+   "skipped": 0
+  }
+ },
+ "core-admin-cases": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "frontend-cargo-test": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "frontend-lint": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [
+    "/src/frontend: src/device.rs: casting to the same type is unnecessary (`u32` -> `u32`): help: try: `xsh.read_int(&fe, \"event-channel\")?`",
+    "/src/frontend: src/device.rs: field `xec` is never read",
+    "/src/frontend: src/epoll.rs: useless use of `vec!`: help: you can use an array directly: `[EpollEvent::new(EventSet::empty(), 0); 1]`",
+    "/src/frontend: src/interrupt.rs: casting to the same type is unnecessary (`u32` -> `u32`): help: try: `self.dev.irq`",
+    "/src/frontend: src/interrupt.rs: casting to the same type is unnecessary (`u32` -> `u32`): help: try: `xen_int.dev.irq`",
+    "/src/frontend: src/mmio.rs: unused import: `desc::Descriptor`",
+    "/src/frontend: src/mmio.rs: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor",
+    "/src/frontend: src/supported_devices.rs: not formatted",
+    "/src/frontend: src/xec.rs: not formatted",
+    "/src/frontend: src/xfm.rs: mutable borrow from immutable input(s)",
+    "/src/frontend: src/xfm.rs: not formatted",
+    "/src/frontend: src/xs.rs: redundant pattern matching, consider using `is_ok()`: help: try: `self.read_str(BACKEND_PATH, format!(\"{}/{}\", fe_domid, dev_id).as_str()).is_ok()`",
+    "/src/frontend: src/xs.rs: unused import: `xenbus_state_XenbusStateConnected`",
+    "/src/rust-vmm-xen: xen-ioctls/src/xdm/types.rs: not formatted",
+    "/src/rust-vmm-xen: xen-ioctls/src/xdm/xdm.rs: not formatted",
+    "/src/rust-vmm-xen: xen-ioctls/src/xdm/xdm.rs: unused variable: `level`",
+    "/src/rust-vmm-xen: xen-ioctls/src/xfm/xfm.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/vhost: crates/vhost-user-frontend/src/device.rs: not formatted",
+    "/src/vhost: crates/vhost-user-frontend/src/generic.rs: not formatted",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/mod.rs: this can be `std::io::Error::other(_)`",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/mod.rs: this can be `std::io::Error::other(_)`",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: not formatted",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: use of a fallible conversion when an infallible one could be used",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor"
+   ],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [
+    "/src/frontend: src/epoll.rs: useless use of `vec!`: help: you can use an array directly: `[EpollEvent::new(EventSet::empty(), 0); 1]`",
+    "/src/frontend: src/supported_devices.rs: not formatted",
+    "/src/frontend: src/xec.rs: not formatted",
+    "/src/frontend: src/xfm.rs: mutable borrow from immutable input(s)",
+    "/src/frontend: src/xfm.rs: not formatted",
+    "/src/rust-vmm-xen: xen-ioctls/src/xdm/types.rs: not formatted",
+    "/src/rust-vmm-xen: xen-ioctls/src/xdm/xdm.rs: not formatted",
+    "/src/rust-vmm-xen: xen-ioctls/src/xdm/xdm.rs: unused variable: `level`",
+    "/src/rust-vmm-xen: xen-ioctls/src/xfm/xfm.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/rust-vmm-xen: xen-store/src/xs.rs: this can be `std::io::Error::other(_)`",
+    "/src/vhost: crates/vhost-user-frontend/src/device.rs: not formatted",
+    "/src/vhost: crates/vhost-user-frontend/src/generic.rs: not formatted",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: not formatted",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: use of a fallible conversion when an infallible one could be used",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor",
+    "/src/vhost: crates/vhost-user-frontend/src/vhost_user/vu_common_ctrl.rs: use of deprecated type alias `virtio_queue::desc::Descriptor`: Descriptor has been deprecated. Please use RawDescriptor"
+   ],
+   "skipped": 0
+  }
+ },
+ "render-llvmpipe": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "render-vtest": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "kvm-harness-negative": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ },
+ "qubes-disposable-control": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_disposable_control' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_disposable_control' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "qubes-selection-control": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_selection_control' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_selection_control' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "qubes-disposable-attachment-control": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_attachment_control' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_attachment_control' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "qubes-disposable-attachment": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_attachment' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_attachment' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "qubes-backend-lifecycle": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_backend_lifecycle' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_backend_lifecycle' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "xen-buffer-grant": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_buffer_grant' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_buffer_grant' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "xen-buffer-dmabuf": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_buffer_dmabuf' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_buffer_dmabuf' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "xen-frame-lab-frame": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_lab_frame' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_lab_frame' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "xen-frame-lab-virgl": {
+  "blocking": false,
+  "role": "extra control",
+  "baseline": {
+   "not run": "the context configures no 'attachlab_cmd_lab_virgl' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  },
+  "final": {
+   "not run": "the context configures no 'attachlab_cmd_lab_virgl' for this stage",
+   "status": "not run (non-blocking, GOAL host-mapping update)"
+  }
+ },
+ "xen-native-replay": {
+  "blocking": true,
+  "role": "required",
+  "baseline": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  },
+  "final": {
+   "passed": true,
+   "failures": [],
+   "skipped": 0
+  }
+ }
+}
