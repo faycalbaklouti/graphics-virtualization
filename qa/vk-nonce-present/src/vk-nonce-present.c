@@ -1,27 +1,36 @@
 /*
- * vk-nonce-present: draw a nonce-derived 256x128 test image with RADV and present it through the
- * Vulkan X11 WSI, one nonce at a time.
+ * vk-nonce-present: draw a nonce-derived 256x128 test image with a selected native Mesa Vulkan
+ * driver (RADV by default, or ANV / NVK via --driver) and present it through the Vulkan X11 or
+ * Wayland WSI, one nonce at a time.
  *
- *   vk-nonce-present NONCE...        for each nonce: fill the window with the sentinel colour and
- *                                    wait until GetImage returns it, render on the GPU, present,
- *                                    wait until GetImage returns exactly this nonce's image, print
- *                                    "PRESENTED nonce=N", then wait for a line "ACK" on stdin.
+ *   vk-nonce-present [--driver anv|nvk|radv] [--wayland] NONCE...
+ *                                    X11 (default): for each nonce, fill the window with the
+ *                                    sentinel colour and wait until GetImage returns it, render on
+ *                                    the GPU, present, wait until GetImage returns exactly this
+ *                                    nonce's image, print "PRESENTED nonce=N", then wait for a line
+ *                                    "ACK" on stdin.
+ *                                    Wayland (--wayland): render on the GPU, present to an xdg
+ *                                    toplevel, wait for wp_presentation_feedback "presented", print
+ *                                    "PRESENTED nonce=N", then wait for "ACK" on stdin.
  *                                    Adjacent nonces must differ.
  *   vk-nonce-present --expect NONCE  write the expected image as a binary PPM to stdout, computed
- *                                    on the CPU with the same formula; uses neither Vulkan nor X11
+ *                                    on the CPU with the same formula; uses neither Vulkan nor
+ *                                    X11/Wayland
  *
- * Only a physical device whose driverID is VK_DRIVER_ID_MESA_RADV and whose name contains neither
- * "llvmpipe" nor "lavapipe" is used; without one the program exits with status 3. For CPU
- * presentation run it with MESA_VK_WSI_DEBUG=sw. Pixel (x, y), row 0 at the top, is
+ * Only a physical device whose driverID and vendorID match the selected driver (RADV:
+ * VK_DRIVER_ID_MESA_RADV / 0x1002; ANV: VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA / 0x8086; NVK:
+ * VK_DRIVER_ID_MESA_NVK / 0x10de) and whose name contains neither "llvmpipe" nor "lavapipe" is
+ * used; without one the program exits with status 3. For CPU presentation on X11 run it with
+ * MESA_VK_WSI_DEBUG=sw. Pixel (x, y), row 0 at the top, is
  *   h = mix32(mix32((y << 8) | x) ^ nonce); R = h & 0xff, G = (h >> 8) & 0xff, B = (h >> 16) & 0xff
  * nonce.frag computes the same integers on the GPU into an R8G8B8A8_UINT image, which is copied
  * byte for byte into the swapchain image: no float conversion and no CPU upload.
  *
- * A frame counts as presented once GetImage returns it for the window, after the window showed the
- * sentinel colour, which no nonce's image equals (nonce_image.h). With MESA_VK_WSI_DEBUG=sw
- * the X11 WSI uses MIT-SHM only if the X server has DRI3 and the device VK_EXT_external_memory_host;
- * otherwise it sends PutImage from its own thread and never completes a present wait. Xvfb has no
- * DRI3, and RADV over virtio has no VK_EXT_external_memory_host.
+ * On X11 a frame counts as presented once GetImage returns it for the window, after the window
+ * showed the sentinel colour, which no nonce's image equals (nonce_image.h). With
+ * MESA_VK_WSI_DEBUG=sw the X11 WSI uses MIT-SHM only if the X server has DRI3 and the device
+ * VK_EXT_external_memory_host; otherwise it sends PutImage from its own thread and never completes
+ * a present wait. Xvfb has no DRI3, and RADV over virtio has no VK_EXT_external_memory_host.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -35,29 +44,71 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <wayland-client.h>
 #include <xcb/xcb.h>
 #define VK_USE_PLATFORM_XCB_KHR
+#define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 
 #include "nonce.frag.h"
 #include "nonce.vert.h"
 #include "nonce_image.h"
+#include "presentation-time-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
 
 enum {
     RC_VULKAN = 1,      /* a Vulkan call failed */
     RC_USAGE = 2,
-    RC_NO_RADV = 3,     /* no native RADV physical device */
-    RC_X11 = 4,
-    RC_UNSUPPORTED = 5, /* the device, surface or X server lacks something this program needs */
+    RC_NO_DRIVER = 3,   /* no matching native Vulkan physical device */
+    RC_DISPLAY = 4,     /* X11 or Wayland connection error */
+    RC_UNSUPPORTED = 5, /* the device, surface or display server lacks something this program needs */
     RC_STDIN = 6,       /* stdin closed, or input arrived before a PRESENTED line */
     RC_WINDOW = 7,      /* the window was closed or does not have the expected size */
     RC_IO = 8,
     RC_NOT_SHOWN = 9,   /* the window did not show the expected image in time */
 };
 
+enum fb_state {
+    FB_PENDING = 0,
+    FB_PRESENTED = 1,
+    FB_DISCARDED = 2,
+};
+
 #define TIMEOUT_NS (10ull * 1000 * 1000 * 1000)
 
 static const char prog[] = "vk-nonce-present";
+
+struct driver_spec {
+    const char *flag;
+    const char *label;
+    VkDriverId id;
+    const char *id_name;
+    uint32_t vendor_id;
+};
+
+static const struct driver_spec RADV = {
+    .flag = "radv",
+    .label = "RADV",
+    .id = VK_DRIVER_ID_MESA_RADV,
+    .id_name = "VK_DRIVER_ID_MESA_RADV",
+    .vendor_id = 0x1002u,
+};
+
+static const struct driver_spec ANV = {
+    .flag = "anv",
+    .label = "ANV",
+    .id = VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA,
+    .id_name = "VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA",
+    .vendor_id = 0x8086u,
+};
+
+static const struct driver_spec NVK = {
+    .flag = "nvk",
+    .label = "NVK",
+    .id = VK_DRIVER_ID_MESA_NVK,
+    .id_name = "VK_DRIVER_ID_MESA_NVK",
+    .vendor_id = 0x10deu,
+};
 
 static uint64_t monotonic_ns(void)
 {
@@ -166,12 +217,27 @@ struct gpu {
 };
 
 struct app {
+    bool wayland;
+    /* X11 state */
     xcb_connection_t *conn;
     xcb_window_t window;
     xcb_gcontext_t sentinel_gc; /* foreground SENTINEL_RGB */
     xcb_atom_t wm_protocols, wm_delete;
     bool msb_first;     /* byte order of the window's 32-bit ZPixmap pixels */
     uint8_t shift[3];   /* bit position of R, G and B in such a pixel */
+    /* Wayland state */
+    struct wl_display *wl_display;
+    struct wl_registry *wl_registry;
+    struct wl_compositor *wl_compositor;
+    struct xdg_wm_base *xdg_wm_base;
+    struct wp_presentation *wp_presentation;
+    struct wl_surface *wl_surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *xdg_toplevel;
+    struct wp_presentation_feedback *wl_feedback;
+    bool wl_configured;
+    enum fb_state wl_fb_state;
+    /* Vulkan state */
     VkInstance instance;
     struct gpu gpu;
     VkSurfaceKHR surface;
@@ -203,10 +269,13 @@ static bool has_software_name(const char *name)
     return strcasestr(name, "llvmpipe") != NULL || strcasestr(name, "lavapipe") != NULL;
 }
 
-/* The only devices this program renders with: Mesa's RADV, never a software rasterizer. */
-static bool is_native_radv(const VkPhysicalDeviceProperties *props, const VkPhysicalDeviceDriverProperties *driver)
+/* The only devices this program renders with: the selected native Mesa driver and matching PCI
+ * vendorID, never a software rasterizer. */
+static bool is_selected_driver(const struct driver_spec *spec, const VkPhysicalDeviceProperties *props,
+                               const VkPhysicalDeviceDriverProperties *driver)
 {
-    return driver->driverID == VK_DRIVER_ID_MESA_RADV && !has_software_name(props->deviceName);
+    return driver->driverID == spec->id && props->vendorID == spec->vendor_id &&
+           !has_software_name(props->deviceName);
 }
 
 static bool has_device_extension(VkPhysicalDevice pd, const char *name)
@@ -223,9 +292,12 @@ static bool has_device_extension(VkPhysicalDevice pd, const char *name)
     return found;
 }
 
-static VkInstance create_instance(void)
+static VkInstance create_instance(bool wayland)
 {
-    const char *ext[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XCB_SURFACE_EXTENSION_NAME };
+    const char *ext[] = {
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        wayland ? VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME : VK_KHR_XCB_SURFACE_EXTENSION_NAME,
+    };
     VkApplicationInfo info = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = prog,
@@ -244,7 +316,7 @@ static VkInstance create_instance(void)
     return instance;
 }
 
-static struct gpu select_radv(VkInstance instance)
+static struct gpu select_driver(VkInstance instance, const struct driver_spec *spec)
 {
     uint32_t n = 0;
     struct gpu chosen = { 0 };
@@ -264,17 +336,18 @@ static struct gpu select_radv(VkInstance instance)
             vkGetPhysicalDeviceProperties2(pds[i], &p2);
             g.driver.pNext = NULL;
         }
-        bool ok = known && is_native_radv(&g.props, &g.driver);
+        bool ok = known && is_selected_driver(spec, &g.props, &g.driver);
         fprintf(stderr, "%s: device %u: \"%s\" driverID %d \"%s\": %s\n", prog, i, g.props.deviceName,
                 known ? (int)g.driver.driverID : -1, known ? g.driver.driverName : "",
-                !ok ? "rejected" : chosen.pd ? "native RADV, not used" : "selected");
+                !ok ? "rejected" : chosen.pd ? "matching driver, not used" : "selected");
         if (ok && !chosen.pd)
             chosen = g;
     }
     free(pds);
     if (!chosen.pd)
-        die(RC_NO_RADV, "no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV and a name without "
-                        "\"llvmpipe\" or \"lavapipe\"; refusing every other driver");
+        die(RC_NO_DRIVER, "no Vulkan device has driverID %s, vendorID 0x%04x, and a name without "
+                          "\"llvmpipe\" or \"lavapipe\"; refusing every other driver",
+            spec->id_name, spec->vendor_id);
     return chosen;
 }
 
@@ -292,13 +365,194 @@ static void print_device(const struct gpu *g)
     fprintf(stderr, "%s: MESA_VK_WSI_DEBUG=%s\n", prog, wsi ? wsi : "(unset)");
 }
 
+/* ---- Wayland windowing & presentation-time ---- */
+
+static void wl_registry_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version)
+{
+    struct app *a = data;
+
+    if (strcmp(iface, wl_compositor_interface.name) == 0 && !a->wl_compositor) {
+        uint32_t v = version < 4 ? version : 4;
+        a->wl_compositor = wl_registry_bind(reg, name, &wl_compositor_interface, v);
+    } else if (strcmp(iface, xdg_wm_base_interface.name) == 0 && !a->xdg_wm_base) {
+        uint32_t v = version < 2 ? version : 2;
+        a->xdg_wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, v);
+    } else if (strcmp(iface, wp_presentation_interface.name) == 0 && !a->wp_presentation) {
+        a->wp_presentation = wl_registry_bind(reg, name, &wp_presentation_interface, 1);
+    }
+}
+
+static void wl_registry_global_remove(void *data, struct wl_registry *reg, uint32_t name)
+{
+    (void)data;
+    (void)reg;
+    (void)name;
+}
+
+static const struct wl_registry_listener registry_listener = {
+    .global = wl_registry_global,
+    .global_remove = wl_registry_global_remove,
+};
+
+static void wm_base_ping(void *data, struct xdg_wm_base *base, uint32_t serial)
+{
+    (void)data;
+    xdg_wm_base_pong(base, serial);
+}
+
+static const struct xdg_wm_base_listener wm_base_listener = {
+    .ping = wm_base_ping,
+};
+
+static void xdg_surface_configure(void *data, struct xdg_surface *surface, uint32_t serial)
+{
+    struct app *a = data;
+
+    xdg_surface_ack_configure(surface, serial);
+    a->wl_configured = true;
+}
+
+static const struct xdg_surface_listener xdg_surface_listener = {
+    .configure = xdg_surface_configure,
+};
+
+static void toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height,
+                               struct wl_array *states)
+{
+    (void)data;
+    (void)toplevel;
+    (void)states;
+    if ((width != 0 && width != (int32_t)WIDTH) || (height != 0 && height != (int32_t)HEIGHT))
+        die(RC_WINDOW, "the compositor asked for %dx%d; the window must stay %ux%u", width, height, WIDTH, HEIGHT);
+}
+
+static void toplevel_close(void *data, struct xdg_toplevel *toplevel)
+{
+    (void)data;
+    (void)toplevel;
+    die(RC_WINDOW, "the window was closed");
+}
+
+static const struct xdg_toplevel_listener toplevel_listener = {
+    .configure = toplevel_configure,
+    .close = toplevel_close,
+};
+
+static void feedback_sync_output(void *data, struct wp_presentation_feedback *fb, struct wl_output *output)
+{
+    (void)data;
+    (void)fb;
+    (void)output;
+}
+
+static void feedback_presented(void *data, struct wp_presentation_feedback *fb, uint32_t tv_sec_hi, uint32_t tv_sec_lo,
+                               uint32_t tv_nsec, uint32_t refresh, uint32_t seq_hi, uint32_t seq_lo, uint32_t flags)
+{
+    struct app *a = data;
+
+    (void)fb;
+    (void)tv_sec_hi;
+    (void)tv_sec_lo;
+    (void)tv_nsec;
+    (void)refresh;
+    (void)seq_hi;
+    (void)seq_lo;
+    (void)flags;
+    a->wl_fb_state = FB_PRESENTED;
+}
+
+static void feedback_discarded(void *data, struct wp_presentation_feedback *fb)
+{
+    struct app *a = data;
+
+    (void)fb;
+    a->wl_fb_state = FB_DISCARDED;
+}
+
+static const struct wp_presentation_feedback_listener feedback_listener = {
+    .sync_output = feedback_sync_output,
+    .presented = feedback_presented,
+    .discarded = feedback_discarded,
+};
+
+static void wl_dispatch_pending_checked(struct app *a)
+{
+    if (wl_display_dispatch_pending(a->wl_display) < 0 || wl_display_get_error(a->wl_display) != 0)
+        die(RC_DISPLAY, "lost the Wayland connection");
+}
+
+static void wl_step_events(struct app *a, int timeout_ms)
+{
+    wl_dispatch_pending_checked(a);
+    while (wl_display_prepare_read(a->wl_display) != 0)
+        wl_dispatch_pending_checked(a);
+    if (wl_display_flush(a->wl_display) < 0 && errno != EAGAIN) {
+        wl_display_cancel_read(a->wl_display);
+        die(RC_DISPLAY, "lost the Wayland connection");
+    }
+    struct pollfd p = { .fd = wl_display_get_fd(a->wl_display), .events = POLLIN };
+    int r = poll(&p, 1, timeout_ms);
+    if (r > 0 && (p.revents & POLLIN)) {
+        if (wl_display_read_events(a->wl_display) < 0)
+            die(RC_DISPLAY, "lost the Wayland connection");
+        wl_dispatch_pending_checked(a);
+    } else {
+        wl_display_cancel_read(a->wl_display);
+        if (r > 0 && (p.revents & (POLLERR | POLLHUP)))
+            die(RC_DISPLAY, "lost the Wayland connection");
+    }
+    if (wl_display_get_error(a->wl_display) != 0)
+        die(RC_DISPLAY, "lost the Wayland connection");
+}
+
+static void create_wayland_window(struct app *a)
+{
+    const char *display = getenv("WAYLAND_DISPLAY");
+
+    a->wl_display = wl_display_connect(NULL);
+    if (!a->wl_display)
+        die(RC_DISPLAY, "cannot connect to the Wayland compositor (WAYLAND_DISPLAY=%s)", display ? display : "unset");
+    a->wl_registry = wl_display_get_registry(a->wl_display);
+    wl_registry_add_listener(a->wl_registry, &registry_listener, a);
+    if (wl_display_roundtrip(a->wl_display) < 0)
+        die(RC_DISPLAY, "lost the Wayland connection");
+    if (!a->wl_compositor || !a->xdg_wm_base || !a->wp_presentation)
+        die(RC_UNSUPPORTED, "the compositor lacks wl_compositor, xdg_wm_base or wp_presentation");
+
+    xdg_wm_base_add_listener(a->xdg_wm_base, &wm_base_listener, a);
+    a->wl_surface = wl_compositor_create_surface(a->wl_compositor);
+    a->xdg_surface = xdg_wm_base_get_xdg_surface(a->xdg_wm_base, a->wl_surface);
+    xdg_surface_add_listener(a->xdg_surface, &xdg_surface_listener, a);
+    a->xdg_toplevel = xdg_surface_get_toplevel(a->xdg_surface);
+    xdg_toplevel_add_listener(a->xdg_toplevel, &toplevel_listener, a);
+    xdg_toplevel_set_title(a->xdg_toplevel, prog);
+    xdg_toplevel_set_app_id(a->xdg_toplevel, prog);
+    xdg_toplevel_set_min_size(a->xdg_toplevel, (int32_t)WIDTH, (int32_t)HEIGHT);
+    xdg_toplevel_set_max_size(a->xdg_toplevel, (int32_t)WIDTH, (int32_t)HEIGHT);
+    wl_surface_commit(a->wl_surface);
+    if (wl_display_flush(a->wl_display) < 0 && errno != EAGAIN)
+        die(RC_DISPLAY, "lost the Wayland connection");
+
+    const uint64_t start = monotonic_ns();
+    while (!a->wl_configured) {
+        wl_dispatch_pending_checked(a);
+        if (a->wl_configured)
+            break;
+        if (monotonic_ns() - start > TIMEOUT_NS)
+            die(RC_WINDOW, "the compositor did not configure the window within 10 s");
+        wl_step_events(a, 50);
+    }
+}
+
+/* ---- X11 windowing ---- */
+
 static xcb_atom_t intern_atom(xcb_connection_t *conn, const char *name)
 {
     xcb_intern_atom_reply_t *r =
         xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0, (uint16_t)strlen(name), name), NULL);
 
     if (!r)
-        die(RC_X11, "InternAtom %s failed", name);
+        die(RC_DISPLAY, "InternAtom %s failed", name);
     xcb_atom_t atom = r->atom;
     free(r);
     return atom;
@@ -351,7 +605,7 @@ static xcb_generic_event_t *next_event(struct app *a, int timeout_ms)
     if (!ev && !xcb_connection_has_error(a->conn) && poll(&p, 1, timeout_ms) >= 0)
         ev = xcb_poll_for_event(a->conn);
     if (xcb_connection_has_error(a->conn))
-        die(RC_X11, "lost the X connection");
+        die(RC_DISPLAY, "lost the X connection");
     return ev;
 }
 
@@ -382,7 +636,7 @@ static void read_pixel_format(struct app *a, const xcb_screen_t *s)
     a->msb_first = setup->image_byte_order == XCB_IMAGE_ORDER_MSB_FIRST;
 }
 
-static void create_window(struct app *a)
+static void create_x11_window(struct app *a)
 {
     static const char title[] = "vk-nonce-present";
     static const char wm_class[] = "vk-nonce-present\0vk-nonce-present";
@@ -391,12 +645,12 @@ static void create_window(struct app *a)
 
     a->conn = xcb_connect(NULL, &screen_num);
     if (xcb_connection_has_error(a->conn))
-        die(RC_X11, "cannot connect to the X server (DISPLAY=%s)", display ? display : "unset");
+        die(RC_DISPLAY, "cannot connect to the X server (DISPLAY=%s)", display ? display : "unset");
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(a->conn));
     for (int i = 0; i < screen_num && it.rem; i++)
         xcb_screen_next(&it);
     if (!it.rem)
-        die(RC_X11, "X screen %d does not exist", screen_num);
+        die(RC_DISPLAY, "X screen %d does not exist", screen_num);
     const xcb_screen_t *s = it.data;
 
     read_pixel_format(a, s);
@@ -442,6 +696,8 @@ static void create_window(struct app *a)
     }
 }
 
+/* ---- Vulkan device, swapchain & rendering ---- */
+
 static void create_device(struct app *a)
 {
     VkPhysicalDevice pd = a->gpu.pd;
@@ -462,9 +718,9 @@ static void create_device(struct app *a)
     }
     free(q);
     if (a->queue_family == UINT32_MAX)
-        die(RC_UNSUPPORTED, "no graphics queue of \"%s\" can present to this X11 window; on an X server "
+        die(RC_UNSUPPORTED, "no graphics queue of \"%s\" can present to this %s window; on an X server "
                             "without DRI3, Mesa presents only with MESA_VK_WSI_DEBUG=sw",
-            a->gpu.props.deviceName);
+            a->gpu.props.deviceName, a->wayland ? "Wayland" : "X11");
 
     const char *ext[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     if (!has_device_extension(pd, ext[0]))
@@ -811,8 +1067,7 @@ static void record(struct app *a, uint32_t index, uint32_t nonce)
     VK_CHECK(vkEndCommandBuffer(cb));
 }
 
-/* Renders the nonce's image and queues it for presentation; the X11 WSI sends it to the X server
- * from its own thread. Returns once the GPU work is complete. */
+/* Renders the nonce's image and queues it for presentation. Returns once the GPU work is complete. */
 static void render_and_queue(struct app *a, uint32_t nonce)
 {
     uint32_t index;
@@ -848,6 +1103,8 @@ static void render_and_queue(struct app *a, uint32_t nonce)
     VK_CHECK(vkResetFences(a->device, 1, &a->done));
 }
 
+/* ---- X11 present & readback ---- */
+
 /* An image as pixel_hash() gives it: R in bits 0-7, G in 8-15, B in 16-23. */
 typedef uint32_t image_fn(uint32_t x, uint32_t y, uint32_t nonce);
 
@@ -859,7 +1116,7 @@ static uint32_t window_mismatch(struct app *a, image_fn *rgb, uint32_t nonce)
         a->conn, xcb_get_image(a->conn, XCB_IMAGE_FORMAT_Z_PIXMAP, a->window, 0, 0, WIDTH, HEIGHT, UINT32_MAX), &err);
 
     if (!img)
-        die(RC_X11, "GetImage of the window failed with X error %u", err ? (unsigned)err->error_code : 0u);
+        die(RC_DISPLAY, "GetImage of the window failed with X error %u", err ? (unsigned)err->error_code : 0u);
     if (xcb_get_image_data_length(img) != (int)(WIDTH * HEIGHT * 4))
         die(RC_UNSUPPORTED, "GetImage returned %d bytes for the window, not %u", xcb_get_image_data_length(img),
             WIDTH * HEIGHT * 4);
@@ -953,7 +1210,7 @@ static void render_until_shown(struct app *a, uint32_t nonce, bool verbose)
  * showed the sentinel after every earlier frame, and no nonce's image equals the sentinel. The
  * events queued before are handled first and their Expose events dropped: this frame covers the
  * whole window, and a stale Expose must not repaint it after PRESENTED. */
-static void present(struct app *a, uint32_t nonce)
+static void present_x11(struct app *a, uint32_t nonce)
 {
     xcb_generic_event_t *ev;
     while ((ev = next_event(a, 0)))
@@ -962,11 +1219,42 @@ static void present(struct app *a, uint32_t nonce)
     render_until_shown(a, nonce, true);
     xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(a->conn, xcb_get_geometry(a->conn, a->window), NULL);
     if (!g)
-        die(RC_X11, "GetGeometry failed");
+        die(RC_DISPLAY, "GetGeometry failed");
     if ((uint32_t)g->width != WIDTH || (uint32_t)g->height != HEIGHT)
         die(RC_WINDOW, "the window is %ux%u, not %ux%u", (unsigned)g->width, (unsigned)g->height, WIDTH, HEIGHT);
     free(g);
 }
+
+/* ---- Wayland present ---- */
+
+static void present_wayland(struct app *a, uint32_t nonce)
+{
+    wl_dispatch_pending_checked(a);
+    a->wl_fb_state = FB_PENDING;
+    a->wl_feedback = wp_presentation_feedback(a->wp_presentation, a->wl_surface);
+    wp_presentation_feedback_add_listener(a->wl_feedback, &feedback_listener, a);
+    render_and_queue(a, nonce);
+    const uint64_t done_ns = monotonic_ns();
+    if (wl_display_flush(a->wl_display) < 0 && errno != EAGAIN)
+        die(RC_DISPLAY, "lost the Wayland connection");
+
+    while (a->wl_fb_state == FB_PENDING) {
+        wl_dispatch_pending_checked(a);
+        if (a->wl_fb_state != FB_PENDING)
+            break;
+        if (monotonic_ns() - done_ns > TIMEOUT_NS)
+            die(RC_NOT_SHOWN, "the compositor did not present nonce %u within 10 s", nonce);
+        wl_step_events(a, 50);
+    }
+    wp_presentation_feedback_destroy(a->wl_feedback);
+    a->wl_feedback = NULL;
+    if (a->wl_fb_state == FB_DISCARDED)
+        die(RC_NOT_SHOWN, "the compositor discarded the frame of nonce %u", nonce);
+    fprintf(stderr, "%s: the compositor presented nonce %u, %.1f ms after the GPU finished\n", prog, nonce,
+            (double)(monotonic_ns() - done_ns) / 1e6);
+}
+
+/* ---- stdin ACK protocol ---- */
 
 /* An ACK must answer a PRESENTED line; earlier input could acknowledge a frame nobody captured. */
 static void refuse_early_input(struct app *a, uint32_t nonce)
@@ -987,25 +1275,84 @@ static void refuse_early_input(struct app *a, uint32_t nonce)
     die(RC_STDIN, "input arrived before PRESENTED nonce=%u; send one ACK after each PRESENTED line", nonce);
 }
 
-static void wait_for_ack(struct app *a, uint32_t nonce)
+static bool consume_ack_line(struct app *a)
 {
     for (;;) {
         char *nl = memchr(a->in, '\n', a->in_len);
 
-        if (nl) {
-            size_t len = (size_t)(nl - a->in), used = len + 1;
+        if (!nl)
+            return false;
+        size_t len = (size_t)(nl - a->in), used = len + 1;
 
-            if (len && a->in[len - 1] == '\r')
-                len--;
-            bool ack = len == 3 && memcmp(a->in, "ACK", 3) == 0;
-            if (!ack)
-                fprintf(stderr, "%s: ignoring input \"%.*s\" while waiting for ACK\n", prog, (int)len, a->in);
-            memmove(a->in, a->in + used, a->in_len - used);
-            a->in_len -= used;
-            if (ack)
-                return;
-            continue;
+        if (len && a->in[len - 1] == '\r')
+            len--;
+        bool ack = len == 3 && memcmp(a->in, "ACK", 3) == 0;
+        if (!ack)
+            fprintf(stderr, "%s: ignoring input \"%.*s\" while waiting for ACK\n", prog, (int)len, a->in);
+        memmove(a->in, a->in + used, a->in_len - used);
+        a->in_len -= used;
+        if (ack)
+            return true;
+    }
+}
+
+static void read_stdin_chunk(struct app *a, uint32_t nonce)
+{
+    ssize_t n = read(STDIN_FILENO, a->in + a->in_len, sizeof a->in - a->in_len);
+
+    if (n == 0)
+        die(RC_STDIN, "stdin closed before the ACK for nonce %u", nonce);
+    if (n < 0 && errno != EINTR)
+        die(RC_STDIN, "read: %s", strerror(errno));
+    if (n > 0)
+        a->in_len += (size_t)n;
+}
+
+static void wait_for_ack_wayland(struct app *a, uint32_t nonce)
+{
+    for (;;) {
+        if (consume_ack_line(a))
+            return;
+        if (a->in_len == sizeof a->in)
+            die(RC_STDIN, "input line longer than %zu bytes", sizeof a->in);
+        wl_dispatch_pending_checked(a);
+        while (wl_display_prepare_read(a->wl_display) != 0)
+            wl_dispatch_pending_checked(a);
+        if (wl_display_flush(a->wl_display) < 0 && errno != EAGAIN) {
+            wl_display_cancel_read(a->wl_display);
+            die(RC_DISPLAY, "lost the Wayland connection");
         }
+        struct pollfd p[2] = {
+            { .fd = STDIN_FILENO, .events = POLLIN },
+            { .fd = wl_display_get_fd(a->wl_display), .events = POLLIN },
+        };
+        int r = poll(p, 2, 200);
+        if (r > 0 && (p[1].revents & POLLIN)) {
+            if (wl_display_read_events(a->wl_display) < 0)
+                die(RC_DISPLAY, "lost the Wayland connection");
+            wl_dispatch_pending_checked(a);
+        } else {
+            wl_display_cancel_read(a->wl_display);
+            if (r > 0 && (p[1].revents & (POLLERR | POLLHUP)))
+                die(RC_DISPLAY, "lost the Wayland connection");
+        }
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            die(RC_STDIN, "poll: %s", strerror(errno));
+        }
+        if (wl_display_get_error(a->wl_display) != 0)
+            die(RC_DISPLAY, "lost the Wayland connection");
+        if (p[0].revents)
+            read_stdin_chunk(a, nonce);
+    }
+}
+
+static void wait_for_ack_x11(struct app *a, uint32_t nonce)
+{
+    for (;;) {
+        if (consume_ack_line(a))
+            return;
         if (a->in_len == sizeof a->in)
             die(RC_STDIN, "input line longer than %zu bytes", sizeof a->in);
 
@@ -1029,16 +1376,8 @@ static void wait_for_ack(struct app *a, uint32_t nonce)
                 continue;
             die(RC_STDIN, "poll: %s", strerror(errno));
         }
-        if (p[0].revents) {
-            ssize_t n = read(STDIN_FILENO, a->in + a->in_len, sizeof a->in - a->in_len);
-
-            if (n == 0)
-                die(RC_STDIN, "stdin closed before the ACK for nonce %u", nonce);
-            if (n < 0 && errno != EINTR)
-                die(RC_STDIN, "read: %s", strerror(errno));
-            if (n > 0)
-                a->in_len += (size_t)n;
-        }
+        if (p[0].revents)
+            read_stdin_chunk(a, nonce);
     }
 }
 
@@ -1063,24 +1402,58 @@ static void destroy(struct app *a)
     vkDestroySurfaceKHR(a->instance, a->surface, NULL);
     vkDestroyInstance(a->instance, NULL);
     free(a->images);
-    xcb_free_gc(a->conn, a->sentinel_gc);
-    xcb_destroy_window(a->conn, a->window);
-    xcb_disconnect(a->conn);
+    if (a->wayland) {
+        if (a->wl_feedback)
+            wp_presentation_feedback_destroy(a->wl_feedback);
+        if (a->xdg_toplevel)
+            xdg_toplevel_destroy(a->xdg_toplevel);
+        if (a->xdg_surface)
+            xdg_surface_destroy(a->xdg_surface);
+        if (a->wl_surface)
+            wl_surface_destroy(a->wl_surface);
+        if (a->wp_presentation)
+            wp_presentation_destroy(a->wp_presentation);
+        if (a->xdg_wm_base)
+            xdg_wm_base_destroy(a->xdg_wm_base);
+        if (a->wl_compositor)
+            wl_compositor_destroy(a->wl_compositor);
+        if (a->wl_registry)
+            wl_registry_destroy(a->wl_registry);
+        wl_display_disconnect(a->wl_display);
+    } else {
+        xcb_free_gc(a->conn, a->sentinel_gc);
+        xcb_destroy_window(a->conn, a->window);
+        xcb_disconnect(a->conn);
+    }
 }
 
 __attribute__((noreturn))
 static void usage(FILE *out, int rc)
 {
-    fprintf(out, "usage: %s NONCE...\n"
+    fprintf(out, "usage: %s [--driver anv|nvk|radv] [--wayland] NONCE...\n"
                  "       %s --expect NONCE > expected.ppm\n"
                  "NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For\n"
                  "each nonce the program draws the\n"
                  "nonce's 256x128 image with RADV, presents it in an X11 window, prints\n"
                  "\"PRESENTED nonce=NONCE\" once the window shows it, and waits for a line \"ACK\" on\n"
                  "stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with\n"
-                 "MESA_VK_WSI_DEBUG=sw for CPU presentation.\n",
+                 "MESA_VK_WSI_DEBUG=sw for CPU presentation. --wayland presents in a Wayland window\n"
+                 "instead and prints PRESENTED once the compositor reports the frame presented.\n"
+                 "--driver selects the native Mesa Vulkan driver: radv (default, 0x1002), anv (Intel,\n"
+                 "0x8086), or nvk (NVIDIA, 0x10de).\n",
             prog, prog);
     exit(rc);
+}
+
+static const struct driver_spec *parse_driver(const char *arg)
+{
+    if (strcmp(arg, RADV.flag) == 0)
+        return &RADV;
+    if (strcmp(arg, ANV.flag) == 0)
+        return &ANV;
+    if (strcmp(arg, NVK.flag) == 0)
+        return &NVK;
+    return NULL;
 }
 
 int main(int argc, char **argv)
@@ -1095,41 +1468,86 @@ int main(int argc, char **argv)
         write_expected(nonce);
         return 0;
     }
-    if (argc < 2)
+
+    const struct driver_spec *spec = &RADV;
+    bool have_driver = false;
+    bool wayland = false;
+    int argi = 1;
+
+    while (argi < argc) {
+        if (strcmp(argv[argi], "--driver") == 0) {
+            if (have_driver || argi + 1 >= argc)
+                usage(stderr, RC_USAGE);
+            spec = parse_driver(argv[argi + 1]);
+            if (!spec)
+                usage(stderr, RC_USAGE);
+            have_driver = true;
+            argi += 2;
+        } else if (strcmp(argv[argi], "--wayland") == 0) {
+            if (wayland)
+                usage(stderr, RC_USAGE);
+            wayland = true;
+            argi += 1;
+        } else {
+            break;
+        }
+    }
+
+    int count = argc - argi;
+    if (count < 1)
         usage(stderr, RC_USAGE);
-    uint32_t *nonces = xcalloc((size_t)argc - 1, sizeof *nonces);
-    for (int i = 1; i < argc; i++) {
-        if (!parse_nonce(argv[i], &nonces[i - 1]))
+    uint32_t *nonces = xcalloc((size_t)count, sizeof *nonces);
+    for (int i = 0; i < count; i++) {
+        if (!parse_nonce(argv[argi + i], &nonces[i]))
             usage(stderr, RC_USAGE);
         /* The window still shows the previous frame, which would already match a repeated nonce. */
-        if (i > 1 && nonces[i - 1] == nonces[i - 2])
-            die(RC_USAGE, "nonce %u follows itself at position %d; adjacent nonces must differ", nonces[i - 1], i);
+        if (i > 0 && nonces[i] == nonces[i - 1])
+            die(RC_USAGE, "nonce %u follows itself at position %d; adjacent nonces must differ", nonces[i], i + 1);
     }
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    struct app a = { 0 };
-    a.instance = create_instance();
-    a.gpu = select_radv(a.instance);
+    struct app a = { .wayland = wayland };
+    a.instance = create_instance(a.wayland);
+    a.gpu = select_driver(a.instance, spec);
     print_device(&a.gpu);
-    create_window(&a);
-    VkXcbSurfaceCreateInfoKHR sci = {
-        .sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR,
-        .connection = a.conn,
-        .window = a.window,
-    };
-    VK_CHECK(vkCreateXcbSurfaceKHR(a.instance, &sci, NULL, &a.surface));
+    if (a.wayland) {
+        create_wayland_window(&a);
+        VkWaylandSurfaceCreateInfoKHR wci = {
+            .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+            .display = a.wl_display,
+            .surface = a.wl_surface,
+        };
+        VK_CHECK(vkCreateWaylandSurfaceKHR(a.instance, &wci, NULL, &a.surface));
+    } else {
+        create_x11_window(&a);
+        VkXcbSurfaceCreateInfoKHR sci = {
+            .sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR,
+            .connection = a.conn,
+            .window = a.window,
+        };
+        VK_CHECK(vkCreateXcbSurfaceKHR(a.instance, &sci, NULL, &a.surface));
+    }
     create_device(&a);
     create_swapchain(&a);
     create_target(&a);
     create_pipeline(&a);
     create_commands(&a);
-    printf("WINDOW id=0x%08x width=%u height=%u\n", a.window, WIDTH, HEIGHT);
-    for (int i = 0; i < argc - 1; i++) {
-        present(&a, nonces[i]);
+    if (a.wayland)
+        printf("WINDOW wayland width=%u height=%u\n", WIDTH, HEIGHT);
+    else
+        printf("WINDOW id=0x%08x width=%u height=%u\n", a.window, WIDTH, HEIGHT);
+    for (int i = 0; i < count; i++) {
+        if (a.wayland)
+            present_wayland(&a, nonces[i]);
+        else
+            present_x11(&a, nonces[i]);
         refuse_early_input(&a, nonces[i]);
         printf("PRESENTED nonce=%u\n", nonces[i]);
         fflush(stdout);
-        wait_for_ack(&a, nonces[i]);
+        if (a.wayland)
+            wait_for_ack_wayland(&a, nonces[i]);
+        else
+            wait_for_ack_x11(&a, nonces[i]);
     }
     destroy(&a);
     free(nonces);
