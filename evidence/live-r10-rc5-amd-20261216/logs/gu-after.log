@@ -1,0 +1,43 @@
+[01:52:29] LIVE phase=after run=live-after-1 qube=gu-live-fix dom0 7.3.7-1.qubes.virtgpulab4.fc41.x86_64 xen 4.19.6
+[01:52:29] qube xid=50 kernel=7.4.0-rc4-next-20261127-virtgpu-guest
+QUBE kernel 7.4.0-rc4-next-20261127-virtgpu-guest virtio_gpu 7ae8cfd10a62a67a
+QUBE uuid probe module loaded
+QUBE TRACE on: 7 kprobes
+QUBE MESA render-check=/tmp/gu-live/render-check count=1 end=[]
+[01:52:31] GPU server pid=74436 exe=10aa6ddf0b8709af; frontend active
+[01:52:31] server frozen (SIGSTOP)
+QUBE armed map pid=1295 PROBE map pid=1295: armed: mmap of handle 1 at offset 0x10130e000
+QUBE armed uuid pid=1300 PROBE uuid pid=1300: RESULT UUID query failed errno=19 (No such device)
+QUBE armed fence pid=1305 PROBE fence pid=1305: armed: waiting for the out-fence fd 5
+QUBE armed poll pid=1310 PROBE poll pid=1310: armed: polling the DRM file for the event of an execbuffer on ring 0
+QUBE armed shmem pid=1315 PROBE shmem pid=1315: armed: 3D resources 1 (mapped) and 2 (exported as fd 5), guest blob 3; waiting for go
+[01:52:31] server killed (SIGKILL)
+QUBE sent go
+QUBE STATE map pid=1295 state=gone result=[mmap failed errno=19 (No such device)]
+QUBE STATE uuid pid=1300 state=gone result=[UUID query failed errno=19 (No such device)]
+QUBE STATE fence pid=1305 state=gone result=[poll rc=1 revents=0x1 fence status=-19]
+QUBE STATE poll pid=1310 state=gone result=[poll rc=1 revents=0x1 read=8 event=0x90000000; next execbuffer errno=19]
+QUBE STATE shmem pid=1315 state=gone result=[released after the removal: gem_close errno=19,19,19 munmap=0 dma-buf close=0 DRM file close=0]
+QUBE MESA count=3 end=[exit 1]
+QUBE D-TASKS: none
+QUBE DEVICES card0=no renderD128=no
+QUBE DMESG warnings=0 virtio_gpu_warnings=0 non_transport_warnings=0 bug=0 grant_alerts=0
+QUBE TRACE overrun=0 kprobes=7
+QUBE TRACE grant_ops=2724 grant_device_releases=2 ops_after_release=0
+[01:53:06] frontend active Result=success ExecMainStatus=0 
+[01:53:06] CHECK qube-answers PASS 35 s after the kill
+[01:53:06] CHECK device-removed PASS 
+[01:53:06] CHECK no-task-in-D-state PASS [QUBE D-TASKS: none]
+[01:53:06] CHECK no-virtio-gpu-warning PASS 
+[01:53:06] CHECK only-transport-warnings PASS 
+[01:53:06] CHECK mesa-loop-ended-with-error PASS [QUBE MESA count=3 end=[exit 1]]
+[01:53:06] CHECK map-ends-with-error PASS [mmap failed errno=19 (No such device)]
+[01:53:06] CHECK uuid-ends PASS [UUID query failed errno=19 (No such device)]
+[01:53:06] CHECK fence-signalled PASS [poll rc=1 revents=0x1 fence status=-19]
+[01:53:06] CHECK poll-gets-its-event PASS [poll rc=1 revents=0x1 read=8 event=0x90000000; next execbuffer errno=19]
+[01:53:06] CHECK shmem-freed-after-removal PASS [released after the removal: gem_close errno=19,19,19 munmap=0 dma-buf close=0 DRM file close=0]
+[01:53:06] CHECK every-probe-exited PASS 
+[01:53:06] CHECK no-bug-or-oops PASS 
+[01:53:06] CHECK no-grant-op-after-release PASS [QUBE TRACE overrun=0 kprobes=7 QUBE TRACE grant_ops=2724 grant_device_releases=2 ops_after_release=0 ]
+[01:53:06] CHECK no-grant-alert PASS 
+[01:53:06] VERDICT phase=after run=live-after-1 result=PASS fails=0

@@ -1,0 +1,48 @@
+host: dom0 boot_id: c9beb79d-235c-4eb1-a2fc-e197fb1db80e kernel: 7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+tier: bare-metal Qubes R4.3.2 (bare-metal AMD); mode candidate; qube r10-media; started 2026-12-16 01:45:20 UTC
+qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64 xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64 kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64 kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+server unit qubes-virtgpu-host@41.service pid 65267 exe /usr/bin/qubes-virtgpu-host
+/usr/lib64/qubes-virtgpu/libvirglrenderer.so.1.11.0
+/usr/local/lib/qubes-virtgpu-secnative/boundary-amdgpu.so
+guest renderD128 driver: /sys/bus/platform/drivers/virtio-mmio
+probe exit 0
+OBS shmem rsp_mem_offset=88
+OBS hw_ip.gfx ret=0 available_rings=0x1
+OBS hw_ip.compute ret=0 available_rings=0x0
+OBS hw_ip.dma ret=0 available_rings=0x1
+OBS hw_ip.uvd ret=0 available_rings=0x0
+OBS hw_ip.vce ret=0 available_rings=0x0
+OBS hw_ip.uvd_enc ret=0 available_rings=0x0
+OBS hw_ip.vcn_dec ret=0 available_rings=0x0
+OBS hw_ip.vcn_enc ret=0 available_rings=0x0
+OBS hw_ip.vcn_jpeg ret=0 available_rings=0x0
+OBS hw_ip.vpe ret=0 available_rings=0x0
+OBS video_caps.decode ret=0 valid_codecs=0
+OBS hardware_context ret=0 id=1
+OBS vcn_submission sent=0; the host's GPU server log says where it stopped
+vainfo exit 3; first lines:
+/usr/bin/vainfo
+libva info: VA-API version 1.23.0
+libva info: User environment variable requested driver 'radeonsi'
+libva info: Trying to open /usr/lib64/dri-nonfree/radeonsi_drv_video.so
+libva info: Trying to open /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+libva info: Trying to open /usr/lib64/dri/radeonsi_drv_video.so
+libva info: Found init function __vaDriverInit_1_23
+libva error: /usr/lib64/dri/radeonsi_drv_video.so init failed
+OBS guest OpenGL renderer string: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+OBS rings gfx 0x1 compute 0x0 dma 0x1; decode codecs 0
+OBS vainfo decode entrypoints 0, encode entrypoints 0; server journal: guard lines 0, refusal lines 1
+CHECK guard-mapped-in-server PASS /usr/local/lib/qubes-virtgpu-secnative/boundary-amdgpu.so
+CHECK server-under-test PASS /usr/bin/qubes-virtgpu-host
+CHECK library-under-test PASS /usr/lib64/qubes-virtgpu/libvirglrenderer.so.1.11.0 (1 mapped)
+CHECK vainfo-ran PASS 11 lines
+CHECK guest-graphics-engines-visible PASS GFX and DMA rings visible to the guest
+CHECK server-active-after-probe PASS active
+CHECK no-kernel-gpu-errors PASS 0 lines
+CHECK compute-engine-hidden PASS the probe sees no compute ring
+CHECK media-engines-hidden PASS the probe sees no media ring
+CHECK video-caps-empty PASS the probe sees no decode codec
+CHECK vainfo-no-decode-profile PASS 0
+CHECK vcn-submission-refused-by-virglrenderer PASS 1
+CHECK vcn-submission-not-at-kernel-boundary PASS 0 guard lines
+VERDICT candidate PASS (0 failed) record /root/secnative-live/candidate-20261216T014520Z
