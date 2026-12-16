@@ -1,0 +1,72 @@
+=== 08-section4-and-5 2026-12-16T02:41:12Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+--- Section 4: Create and opt in gpu-replay ---
+gpu_replay_uuid=8a54a48d-2989-4c50-a633-feaa62065e8a
+menu-items           qubes-run-terminal.desktop thunar.desktop org.mozilla.firefox.desktop xfce-settings-manager.desktop
+virtio-gpu           native:8a54a48d-2989-4c50-a633-feaa62065e8a
+service.gui-wayland  1
+video-decode         hw:8a54a48d-2989-4c50-a633-feaa62065e8a
+gui-wayland  on
+gpu_replay_xid=3
+--- dom0 unit checks for gpu-replay xid=3 ---
+qubes-virtgpu-host@3.service=active
+qubes-virtgpu-xenstore@3.service=active
+xen-vhost-frontend@3.service=active
+qubes-video-host@3.service=active
+--- systemctl status qubes-video-host@3.service ---
+● qubes-video-host@3.service - Video decoder for Xen domain 3
+     Loaded: loaded (/usr/lib/systemd/system/qubes-video-host@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+     Active: active (running) since Wed 2026-12-16 02:41:15 UTC; 8s ago
+ Invocation: 26072331b51e43069b83c9385914aa7b
+    Process: 7181 ExecStartPre=/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch video 3 (code=exited, status=0/SUCCESS)
+   Main PID: 7183 (qubes-video-hos)
+      Tasks: 12 (limit: 32)
+   FD Store: 3 (limit: 3)
+     Memory: 18.8M (max: 512M available: 493.1M peak: 20.2M)
+        CPU: 153ms
+     CGroup: /system.slice/system-qubes\x2dvideo\x2dhost.slice/qubes-video-host@3.service
+             └─7183 /usr/bin/qubes-video-host --domid 3
+
+Dec 16 02:41:15 dom0 systemd[1]: Starting qubes-video-host@3.service - Video decoder for Xen domain 3...
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: VA-API version 1.22.0
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: User environment variable requested driver 'radeonsi'
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: Trying to open /usr/lib64/qubes-video-host/dri/radeonsi_drv_video.so
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: Found init function __vaDriverInit_1_22
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: va_openDriver() returns 0
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: [WARN  cros_codecs::vaapi_params::av1] Film grain is not officially supported yet.
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: [WARN  cros_codecs::vaapi_params::av1] Film grain is not officially supported yet.
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: [INFO  qubes_video_host::product] Gates passed: video job timeout 2s, profiles [Av1Main, Vp9Profile0, Vp9Profile2], known-answer decodes repeated 0 times
+Dec 16 02:41:15 dom0 systemd[1]: Started qubes-video-host@3.service - Video decoder for Xen domain 3.
+--- /run drop-ins check ---
+no /run drop-ins
+--- negative control: update-lab /dev/dri and /dev/video* ---
+ls: cannot access '/dev/dri': No such file or directory
+ls: cannot access '/dev/video*': No such file or directory
+--- Ensure dom0 :0 screensaver is off ---
+--- Section 5.1: OpenGL render-check --native /dev/dri/renderD128 ---
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+render_check_rc=0
+--- Section 5.2a: Vulkan X11 RADV (MESA_VK_WSI_DEBUG=sw vk-nonce-present 1111 2222) ---
+MESA: error: Opening /dev/dri/card0 failed: Permission denied
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+WINDOW id=0x00400000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1111, 10.9 ms after the GPU finished
+PRESENTED nonce=1111
+Traceback (most recent call last):
+  File "/root/replay-r10-amd/scripts/08-vk-drive.py", line 33, in <module>
+    os.replace(tmp_xwd, shot_xwd)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+OSError: [Errno 18] Invalid cross-device link: '/tmp/section5-vulkan-radv-x11.xwd' -> '/root/replay-r10-amd/shots/section5-vulkan-radv-x11.xwd'
+RUN_EXIT rc=1 2026-12-16T02:41:25Z

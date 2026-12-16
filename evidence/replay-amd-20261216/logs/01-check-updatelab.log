@@ -1,0 +1,137 @@
+=== 00-initial-survey tail ===
+--- yum.repos.d ---
+total 36
+drwxr-xr-x   2 root root 4096 Dec 15 13:20 .
+drwxr-xr-x 112 root root 4096 Dec 16 02:22 ..
+-rw-r--r--   1 root root 1090 Oct  1 00:00 fedora.repo
+-rw-r--r--   1 root root  293 Dec 11 07:19 fedora-test-tools.repo
+-rw-r--r--   1 root root 1051 Oct  1 00:00 fedora-updates.repo
+-rw-r--r--   1 root root 2002 Oct  1 00:00 qubes-dom0.repo
+-rw-r--r--   1 root root  131 Oct  1 00:00 qubes-templates.repo
+-rw-r--r--   1 root root  251 Dec 13 02:13 virtgpu-lab.repo
+-rw-r--r--   1 root root  279 Dec 11 07:20 virtgpu-lab-test.repo
+--- qubes-prefs ---
+updatevm=update-lab
+default-kernel=6.18.51-1.fc41
+--- qvm-ls ---
+dom0|Running|AdminVM|black|-|-
+fe-throwaway|Halted|AppVM|yellow|fedora-44-xfce|-
+fedora-44-gpu|Halted|TemplateVM|black|-|-
+fedora-44-gpu2|Halted|TemplateVM|black|-|-
+fedora-44-xfce|Halted|TemplateVM|black|-|-
+gpu-a|Halted|AppVM|orange|fedora-44-xfce|-
+gpu-b|Halted|AppVM|purple|fedora-44-xfce|-
+gpu-dvm|Halted|AppVM|red|fedora-44-xfce|-
+gpu-nowindow|Halted|AppVM|blue|fedora-44-xfce|-
+gpu-off|Halted|AppVM|green|fedora-44-xfce|-
+gpu-test|Halted|AppVM|red|fedora-44-gpu|-
+gpu-test2|Halted|AppVM|red|fedora-44-gpu2|-
+lend-borrower-a|Halted|AppVM|red|fedora-44-xfce|-
+lend-borrower-b|Halted|AppVM|red|fedora-44-xfce|-
+lend-driver|Halted|AppVM|red|fedora-44-xfce|-
+lend-peer-a|Halted|AppVM|red|fedora-44-xfce|-
+lend-probe-a|Halted|AppVM|red|fedora-44-xfce|-
+lend-t-bdeath|Halted|AppVM|red|fedora-44-xfce|-
+lend-t-close|Halted|AppVM|red|fedora-44-xfce|-
+lend-t-del|Halted|AppVM|red|fedora-44-xfce|-
+lend-t-exec|Halted|AppVM|red|fedora-44-xfce|-
+lend-t-ldeath|Halted|AppVM|red|fedora-44-xfce|-
+lend-t-munmap|Halted|AppVM|red|fedora-44-xfce|-
+lend-throwaway-1|Halted|AppVM|red|fedora-44-xfce|-
+lend-throwaway-2|Halted|AppVM|red|fedora-44-xfce|-
+lend-throwaway-3|Halted|AppVM|red|fedora-44-xfce|-
+lend-throwaway-4|Halted|AppVM|red|fedora-44-xfce|-
+lend-throwaway-5|Halted|AppVM|red|fedora-44-xfce|-
+stock-a|Halted|AppVM|gray|fedora-44-xfce|-
+update-lab|Halted|AppVM|gray|fedora-44-xfce|-
+--- display tools ---
+xwd=/usr/bin/xwd
+xwininfo=/usr/bin/xwininfo
+xdotool=/usr/bin/xdotool
+convert=missing
+python3=/usr/bin/python3
+--- Xorg display ---
+user        3657 xfce4-screensaver
+--- /root/ existing dirs ---
+total 173488
+dr-xr-x---  22 root root      4096 Dec 16 02:22 .
+dr-xr-xr-x. 19 root root      4096 Dec 11 04:38 ..
+drwxr-xr-x  10 root root      4096 Dec 16 02:05 allgpu
+drwxrwxr-x   4 user user      4096 Dec 13 19:19 allgpu-pkg-r10-rc2
+-rw-------   1 root root      9328 Dec 11 04:44 anaconda-ks.cfg
+-rw-r--r--   1 root root        18 Jul 19  2024 .bash_logout
+-rw-r--r--   1 root root       141 Jul 19  2024 .bash_profile
+-rw-r--r--   1 root root       429 Jul 19  2024 .bashrc
+drwx------   5 root root      4096 Dec 11 04:47 .cache
+drwx------   3 root root      4096 Dec 13 02:28 .config
+-rw-r--r--   1 root root       100 Jul 19  2024 .cshrc
+drwxr-xr-x   6 root root      4096 Dec 16 02:04 e2e
+drwx------   2 root root      4096 Dec 13 20:15 .gnupg
+drwxr-xr-x   5 root root      4096 Dec 16 01:56 gpu-hang-live
+-rw-r--r--   1 root root      9335 Dec 11 04:52 initial-setup-ks.cfg
+-rw-------   1 root root      9213 Dec 11 04:44 ks-post-lab.log
+drwx------   2 root root      4096 Dec 11 04:44 lab-esp-removed
+drwxr-xr-x   3 root root      4096 Dec 11 07:07 live
+-rw-r--r--   1 root root     51549 Dec 13 22:41 live3-dom0-rpmqa-end.txt
+-rw-r--r--   1 root root     51549 Dec 13 22:28 live3-dom0-rpmqa-start.txt
+drwxrwxr-x   6 root root      4096 Dec 13 22:28 live3-stage
+-rw-r--r--   1 root root 177367040 Dec 13 22:27 live3-stage.tar
+-rw-r--r--   1 root root      9125 Dec 13 22:28 live3-template-install.txt
+-rw-r--r--   1 root root       547 Dec 13 22:28 live3-xwd-tools.txt
+drwx------   3 root root      4096 Dec 11 04:45 .local
+drwxr-xr-x   3 root root      4096 Dec 11 04:53 newhost-boot-safety
+-rw-------   1 root root      9487 Dec 11 04:44 original-ks.cfg
+drwxr-xr-x   7 root root      4096 Dec 13 02:54 release-replay-20261213
+drwxr-xr-x   5 root root      4096 Dec 16 02:22 replay-r10-amd
+drwxr-xr-x   5 root root      4096 Dec 16 01:50 sechost-live
+drwxr-xr-x   2 root root      4096 Dec 13 20:06 sechost-live-tools
+drwxr-xr-x  10 root root      4096 Dec 16 01:45 secnative-live
+drwxr-xr-x   2 root root      4096 Dec 13 21:48 secnative-live-tools
+drwx------   2 root root      4096 Dec 11 04:43 .ssh
+-rw-r--r--   1 root root       129 Jul 19  2024 .tcshrc
+drwxr-xr-x   4 root root      4096 Dec 13 22:38 wl
+=== update-lab check ===
+Filesystem          Size  Used Avail Use% Mounted on
+/dev/xvdb           2.0G  1.4G  568M  71% /home
+/dev/mapper/dmroot   20G  5.5G   13G  30% /
+---HOME---
+/home/user:
+total 456592
+drwx------. 17 user user      4096 Dec 14 17:56 .
+drwxr-xr-x.  3 root root      4096 Dec 11 04:52 ..
+-rw-r--r--.  1 user user        18 Jan 16  2026 .bash_logout
+-rw-r--r--.  1 user user       144 Jan 16  2026 .bash_profile
+-rw-r--r--.  1 user user       522 Jan 16  2026 .bashrc
+drwx------.  3 user user      4096 Dec 11 04:52 .cache
+drwxr-xr-x.  7 user user      4096 Dec 11 04:53 .config
+drwx------.  4 user user      4096 Dec 11 04:52 .local
+drwx------.  3 user user      4096 Dec 11 04:52 .ssh
+-rw-r--r--.  1 user user         1 Dec 16 02:23 .xsession-errors
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Desktop
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Documents
+drwxr-xr-x.  2 user user      4096 Dec 13 02:13 Downloads
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Music
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Pictures
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Public
+drwx------.  2 user user      4096 Dec 15 13:20 QubesIncoming
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Templates
+drwxr-xr-x.  2 user user      4096 Dec 11 04:52 Videos
+-rw-r--r--.  1 user user 467456000 Dec 13 00:43 qubes-virtgpu-test-r9.tar
+-rw-r--r--.  1 user user        92 Dec 13 00:39 qubes-virtgpu-test-r9.tar.sha256
+drwxr-xr-x.  5 user user      4096 Dec 15 12:21 virtgpu-lab
+drwxr-xr-x.  6 user user      4096 Dec 11 07:18 virtgpu-lab.live-r9-20261211
+
+/home/user/Downloads:
+total 8
+drwxr-xr-x.  2 user user 4096 Dec 13 02:13 .
+drwx------. 17 user user 4096 Dec 14 17:56 ..
+---VARTMP---
+total 32
+drwxrwxrwt.  8 root root 4096 Dec 16 02:23 .
+drwxr-xr-x. 18 root root 4096 Dec 11 04:50 ..
+drwxr-xr-x.  2 abrt abrt 4096 Dec 11 04:50 abrt
+drwx------.  3 root root 4096 Dec 16 02:23 systemd-private-44d068eb337f44d583364980d5dd1184-abrtd.service-GKWUMi
+drwx------.  3 root root 4096 Dec 16 02:23 systemd-private-44d068eb337f44d583364980d5dd1184-dbus-broker.service-Gj3QR9
+drwx------.  3 root root 4096 Dec 16 02:23 systemd-private-44d068eb337f44d583364980d5dd1184-polkit.service-M78TtY
+drwx------.  3 root root 4096 Dec 16 02:23 systemd-private-44d068eb337f44d583364980d5dd1184-systemd-hostnamed.service-0E5Pgx
+drwx------.  3 root root 4096 Dec 16 02:23 systemd-private-44d068eb337f44d583364980d5dd1184-systemd-logind.service-9xf8UR

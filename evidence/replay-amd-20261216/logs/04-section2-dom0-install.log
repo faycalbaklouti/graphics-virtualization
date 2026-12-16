@@ -1,0 +1,351 @@
+=== 04-section2-dom0-install 2026-12-16T02:33:19Z ===
+hostname=dom0 boot_id=ba68baf9-5218-42b2-9439-a1e010458e67
+--- Before you start check ---
+qubes-core-dom0-4.3.53-1.virtgpulab2.fc41.noarch
+kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+--- Copy and check GPG key ---
+pub   rsa4096 2026-12-11 [SC]
+      7406F76088480BD9E8FA7D24BFE778D7F4520614
+uid                      Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>
+
+--- Install GPG key and repo ---
+--- Step 1: qubes-dom0-update --action=upgrade ---
+Using update-lab as UpdateVM for Dom0
+Downloading updates. This may take a while...
+[0;31mUpdating and loading repositories:
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   1.1 MiB/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   3.9 MiB/s |  44.5 KiB |  00m00s
+Repositories loaded.
+Package                                      Arch   Version                                     Repository       Size
+Upgrading:
+ libvirt-client                              x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 973.3 KiB
+   replacing libvirt-client                  x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   973.2 KiB
+ libvirt-daemon                              x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 726.2 KiB
+   replacing libvirt-daemon                  x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   726.2 KiB
+ libvirt-daemon-common                       x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 310.2 KiB
+   replacing libvirt-daemon-common           x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   310.2 KiB
+ libvirt-daemon-driver-interface             x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 754.6 KiB
+   replacing libvirt-daemon-driver-interface x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   754.6 KiB
+ libvirt-daemon-driver-libxl                 x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab   1.0 MiB
+   replacing libvirt-daemon-driver-libxl     x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>     1.0 MiB
+ libvirt-daemon-driver-nodedev               x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 823.3 KiB
+   replacing libvirt-daemon-driver-nodedev   x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   823.3 KiB
+ libvirt-daemon-lock                         x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 103.8 KiB
+   replacing libvirt-daemon-lock             x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   103.8 KiB
+ libvirt-daemon-plugin-lockd                 x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab  31.8 KiB
+   replacing libvirt-daemon-plugin-lockd     x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>    31.8 KiB
+ libvirt-daemon-proxy                        x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab 723.9 KiB
+   replacing libvirt-daemon-proxy            x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>   723.9 KiB
+ libvirt-daemon-xen                          x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab   0.0   B
+   replacing libvirt-daemon-xen              x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>     0.0   B
+ libvirt-libs                                x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41       virtgpu-lab  25.7 MiB
+   replacing libvirt-libs                    x86_64 1000:10.5.0-3.virtgpulab1.fc41              <unknown>    25.7 MiB
+ qubes-core-dom0                             noarch 0:4.3.53-1.virtgpulab3~r10rc4.fc41          virtgpu-lab   9.1 MiB
+   replacing qubes-core-dom0                 noarch 0:4.3.53-1.virtgpulab2.fc41                 <unknown>     9.0 MiB
+ qubes-virtgpu-dom0                          x86_64 0:0^20261215.1100-1.r10rc5.virtgpulab1.fc41 virtgpu-lab   3.7 MiB
+   replacing qubes-virtgpu-dom0              x86_64 0:0^20261210.1319-1.virtgpulab1.fc41        <unknown>     5.2 MiB
+ qubes-virtgpu-vm-kernel                     x86_64 0:7.4.0~rc4^next20261127-5.virtgpulab1.fc41 virtgpu-lab 684.7 MiB
+   replacing qubes-virtgpu-vm-kernel         x86_64 0:7.4.0~rc4^next20261127-2.virtgpulab1.fc41 <unknown>   684.3 MiB
+Installing:
+ kernel-latest                               x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41         virtgpu-lab  46.6 MiB
+ kernel-latest-modules                       x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41         virtgpu-lab 593.3 MiB
+
+Transaction Summary:
+ Installing:         2 packages
+ Upgrading:         14 packages
+ Replacing:         14 packages
+
+Total size of inbound packages is 259 MiB. Need to download 259 MiB.
+After this operation, 639 MiB extra will be used (install 1 GiB, remove 730 MiB).
+The operation will only download packages for the transaction.
+[ 1/16] kernel-latest-1000:7.3.7-1.qube 100% | 324.3 MiB/s |  15.6 MiB |  00m00s
+[ 2/16] kernel-latest-modules-1000:7.3. 100% | 707.3 MiB/s |  94.1 MiB |  00m00s
+[ 3/16] libvirt-client-1000:10.5.0-3.vi 100% |   3.6 MiB/s | 418.1 KiB |  00m00s
+[ 4/16] libvirt-libs-1000:10.5.0-3.virt 100% | 388.1 MiB/s |   4.7 MiB |  00m00s
+[ 5/16] libvirt-daemon-proxy-1000:10.5. 100% |  10.9 MiB/s | 189.2 KiB |  00m00s
+[ 6/16] libvirt-daemon-plugin-lockd-100 100% | 919.0 KiB/s |  21.1 KiB |  00m00s
+[ 7/16] libvirt-daemon-lock-1000:10.5.0 100% |   7.6 MiB/s |  46.5 KiB |  00m00s
+[ 8/16] libvirt-daemon-driver-nodedev-1 100% |  16.5 MiB/s | 219.4 KiB |  00m00s
+[ 9/16] libvirt-daemon-driver-libxl-100 100% |  15.3 MiB/s | 297.7 KiB |  00m00s
+[10/16] libvirt-daemon-driver-interface 100% |  32.0 MiB/s | 196.9 KiB |  00m00s
+[11/16] libvirt-daemon-common-1000:10.5 100% |  11.5 MiB/s | 118.2 KiB |  00m00s
+[12/16] libvirt-daemon-1000:10.5.0-3.vi 100% |  11.6 MiB/s | 190.4 KiB |  00m00s
+[13/16] libvirt-daemon-xen-1000:10.5.0- 100% |   1.3 MiB/s |   9.5 KiB |  00m00s
+[14/16] qubes-core-dom0-0:4.3.53-1.virt 100% |  98.7 MiB/s |   1.4 MiB |  00m00s
+[15/16] qubes-virtgpu-dom0-0:0^20261215 100% |  63.2 MiB/s |   1.3 MiB |  00m00s
+[16/16] qubes-virtgpu-vm-kernel-0:7.4.0 100% | 968.4 MiB/s | 140.4 MiB |  00m00s
+--------------------------------------------------------------------------------
+[16/16] Total                           100% | 681.8 MiB/s | 259.1 MiB |  00m00s
+Complete!
+[0mUpdating and loading repositories:
+ Qubes OS Repository for Dom0           100% |   0.0   B/s |   1.5 KiB |  00m00s
+Repositories loaded.
+kernel-latest.x86_64                   1000:7.3.7-1.qubes.virtgpulab4.fc41       qubes-dom0-cached
+kernel-latest-modules.x86_64           1000:7.3.7-1.qubes.virtgpulab4.fc41       qubes-dom0-cached
+libvirt-client.x86_64                  1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon.x86_64                  1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-common.x86_64           1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-driver-interface.x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-driver-libxl.x86_64     1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-driver-nodedev.x86_64   1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-lock.x86_64             1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-plugin-lockd.x86_64     1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-proxy.x86_64            1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-daemon-xen.x86_64              1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+libvirt-libs.x86_64                    1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached
+qubes-core-dom0.noarch                 4.3.53-1.virtgpulab3~r10rc4.fc41          qubes-dom0-cached
+qubes-virtgpu-dom0.x86_64              0^20261215.1100-1.r10rc5.virtgpulab1.fc41 qubes-dom0-cached
+qubes-virtgpu-vm-kernel.x86_64         7.4.0~rc4^next20261127-5.virtgpulab1.fc41 qubes-dom0-cached
+Updating and loading repositories:
+ Qubes OS Repository for Dom0           100% |   0.0   B/s |   1.5 KiB |  00m00s
+Repositories loaded.
+Package                                      Arch   Version                                   Repository             Size
+Upgrading:
+ libvirt-client                              x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 973.3 KiB
+   replacing libvirt-client                  x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         973.2 KiB
+ libvirt-daemon                              x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 726.2 KiB
+   replacing libvirt-daemon                  x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         726.2 KiB
+ libvirt-daemon-common                       x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 310.2 KiB
+   replacing libvirt-daemon-common           x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         310.2 KiB
+ libvirt-daemon-driver-interface             x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 754.6 KiB
+   replacing libvirt-daemon-driver-interface x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         754.6 KiB
+ libvirt-daemon-driver-libxl                 x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached   1.0 MiB
+   replacing libvirt-daemon-driver-libxl     x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9           1.0 MiB
+ libvirt-daemon-driver-nodedev               x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 823.3 KiB
+   replacing libvirt-daemon-driver-nodedev   x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         823.3 KiB
+ libvirt-daemon-lock                         x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 103.8 KiB
+   replacing libvirt-daemon-lock             x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         103.8 KiB
+ libvirt-daemon-plugin-lockd                 x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached  31.8 KiB
+   replacing libvirt-daemon-plugin-lockd     x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9          31.8 KiB
+ libvirt-daemon-proxy                        x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached 723.9 KiB
+   replacing libvirt-daemon-proxy            x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9         723.9 KiB
+ libvirt-daemon-xen                          x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached   0.0   B
+   replacing libvirt-daemon-xen              x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9           0.0   B
+ libvirt-libs                                x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41     qubes-dom0-cached  25.7 MiB
+   replacing libvirt-libs                    x86_64 1000:10.5.0-3.virtgpulab1.fc41            allgpu-r9          25.7 MiB
+ qubes-core-dom0                             noarch 4.3.53-1.virtgpulab3~r10rc4.fc41          qubes-dom0-cached   9.1 MiB
+   replacing qubes-core-dom0                 noarch 4.3.53-1.virtgpulab2.fc41                 allgpu-r9           9.0 MiB
+ qubes-virtgpu-dom0                          x86_64 0^20261215.1100-1.r10rc5.virtgpulab1.fc41 qubes-dom0-cached   3.7 MiB
+   replacing qubes-virtgpu-dom0              x86_64 0^20261210.1319-1.virtgpulab1.fc41        allgpu-r9           5.2 MiB
+ qubes-virtgpu-vm-kernel                     x86_64 7.4.0~rc4^next20261127-5.virtgpulab1.fc41 qubes-dom0-cached 684.7 MiB
+   replacing qubes-virtgpu-vm-kernel         x86_64 7.4.0~rc4^next20261127-2.virtgpulab1.fc41 allgpu-r9         684.3 MiB
+Installing:
+ kernel-latest                               x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41       qubes-dom0-cached  46.6 MiB
+ kernel-latest-modules                       x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41       qubes-dom0-cached 593.3 MiB
+
+Transaction Summary:
+ Installing:         2 packages
+ Upgrading:         14 packages
+ Replacing:         14 packages
+
+Total size of inbound packages is 259 MiB. Need to download 259 MiB.
+After this operation, 639 MiB extra will be used (install 1 GiB, remove 730 MiB).
+[ 1/16] kernel-latest-1000:7.3.7-1.qube 100% | 130.8 MiB/s |  15.6 MiB |  00m00s
+[ 2/16] kernel-latest-modules-1000:7.3. 100% | 425.6 MiB/s |  94.1 MiB |  00m00s
+[ 3/16] libvirt-client-1000:10.5.0-3.vi 100% |   2.7 MiB/s | 413.5 KiB |  00m00s
+[ 4/16] libvirt-daemon-1000:10.5.0-3.vi 100% |  22.7 MiB/s | 185.8 KiB |  00m00s
+[ 5/16] libvirt-daemon-common-1000:10.5 100% |   6.5 MiB/s | 113.6 KiB |  00m00s
+[ 6/16] libvirt-daemon-driver-interface 100% |   7.5 MiB/s | 192.3 KiB |  00m00s
+[ 7/16] libvirt-daemon-driver-libxl-100 100% |  35.8 MiB/s | 293.1 KiB |  00m00s
+[ 8/16] libvirt-daemon-driver-nodedev-1 100% |  12.3 MiB/s | 214.7 KiB |  00m00s
+[ 9/16] libvirt-daemon-lock-1000:10.5.0 100% |   1.9 MiB/s |  41.8 KiB |  00m00s
+[10/16] libvirt-daemon-plugin-lockd-100 100% |   2.0 MiB/s |  16.5 KiB |  00m00s
+[11/16] libvirt-daemon-proxy-1000:10.5. 100% |  11.3 MiB/s | 184.5 KiB |  00m00s
+[12/16] libvirt-daemon-xen-1000:10.5.0- 100% | 220.9 KiB/s |   4.9 KiB |  00m00s
+[13/16] libvirt-libs-1000:10.5.0-3.virt 100% | 221.5 MiB/s |   4.7 MiB |  00m00s
+[14/16] qubes-core-dom0-0:4.3.53-1.virt 100% |  49.2 MiB/s |   1.4 MiB |  00m00s
+[15/16] qubes-virtgpu-dom0-0:0^20261215 100% |  35.8 MiB/s |   1.3 MiB |  00m00s
+[16/16] qubes-virtgpu-vm-kernel-0:7.4.0 100% | 489.3 MiB/s | 140.4 MiB |  00m00s
+--------------------------------------------------------------------------------
+[16/16] Total                           100% | 399.7 MiB/s | 259.0 MiB |  00m01s
+Running transaction
+[ 1/32] Verify package files            100% |  69.0   B/s |  16.0   B |  00m00s
+[ 2/32] Prepare transaction             100% |  76.0   B/s |  30.0   B |  00m00s
+[ 3/32] Upgrading libvirt-libs-1000:10. 100% | 869.0   B/s | 100.0   B |  00m00s
+[ 4/32] Upgrading libvirt-daemon-common 100% |   3.1 KiB/s | 100.0   B |  00m00s
+[ 5/32] Upgrading libvirt-daemon-driver 100% |   3.1 KiB/s | 100.0   B |  00m00s
+[ 6/32] Upgrading libvirt-daemon-lock-1 100% |   8.9 KiB/s | 100.0   B |  00m00s
+[ 7/32] Upgrading libvirt-daemon-plugin 100% |   4.1 KiB/s | 100.0   B |  00m00s
+[ 8/32] Upgrading libvirt-daemon-driver 100% |   3.5 KiB/s | 100.0   B |  00m00s
+[ 9/32] Upgrading libvirt-daemon-driver 100% |   3.5 KiB/s | 100.0   B |  00m00s
+[10/32] Upgrading libvirt-daemon-proxy- 100% |   7.5 KiB/s | 100.0   B |  00m00s
+[11/32] Upgrading libvirt-daemon-xen-10 100% |   4.6 KiB/s | 100.0   B |  00m00s
+[12/32] Upgrading qubes-core-dom0-0:4.3 100% | 130.0   B/s | 100.0   B |  00m01s
+[13/32] Installing kernel-latest-module 100% |  47.0   B/s | 100.0   B |  00m02s
+[14/32] Installing kernel-latest-1000:7 100% |   1.5 KiB/s | 100.0   B |  00m00s
+[15/32] Upgrading qubes-virtgpu-vm-kern 100% | 120.0   B/s | 100.0   B |  00m01s
+[16/32] Upgrading qubes-virtgpu-dom0-0: 100% |   1.3 KiB/s | 100.0   B |  00m00s
+[17/32] Upgrading libvirt-daemon-1000:1 100% |   5.7 KiB/s | 100.0   B |  00m00s
+[18/32] Upgrading libvirt-client-1000:1 100% |   3.0 KiB/s | 100.0   B |  00m00s
+[19/32] Removing libvirt-daemon-1000:10 100% |   1.1 KiB/s |  14.0   B |  00m00s
+[20/32] Removing libvirt-client-1000:10 100% | 875.0   B/s |  28.0   B |  00m00s
+[21/32] Removing qubes-virtgpu-vm-kerne 100% | 300.0   B/s |   6.0   B |  00m00s
+[22/32] Removing qubes-core-dom0-0:4.3. 100% |  11.6 KiB/s | 631.0   B |  00m00s
+[23/32] Removing libvirt-daemon-xen-100 100% |   5.1 KiB/s | 100.0   B |  00m00s
+[24/32] Removing libvirt-daemon-driver- 100% | 727.0   B/s |  16.0   B |  00m00s
+[25/32] Removing libvirt-daemon-driver- 100% | 727.0   B/s |  16.0   B |  00m00s
+[26/32] Removing libvirt-daemon-proxy-1 100% |   1.0 KiB/s |  12.0   B |  00m00s
+[27/32] Removing libvirt-daemon-plugin- 100% | 250.0   B/s |   5.0   B |  00m00s
+[28/32] Removing libvirt-daemon-lock-10 100% |   1.2 KiB/s |  13.0   B |  00m00s
+[29/32] Removing qubes-virtgpu-dom0-0:0 100% | 757.0   B/s |  25.0   B |  00m00s
+[30/32] Removing libvirt-daemon-driver- 100% |   1.2 KiB/s |  29.0   B |  00m00s
+[31/32] Removing libvirt-daemon-common- 100% |   2.9 KiB/s |  38.0   B |  00m00s
+[32/32] Removing libvirt-libs-1000:10.5 100% |   6.0   B/s | 187.0   B |  00m27s
+>>> Running %posttrans scriptlet: kernel-latest-1000:7.3.7-1.qubes.virtgpulab4.f
+>>> Finished %posttrans scriptlet: kernel-latest-1000:7.3.7-1.qubes.virtgpulab4.
+>>> Scriptlet output:                                                           
+>>> Generating grub configuration file ...                                      
+>>> Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64      
+>>> Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.im
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab3.fc41.x86_64      
+>>> Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab3.fc41.x86_64.im
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Found linux image: /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64                
+>>> Found initrd image: /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Adding boot menu entry for UEFI Firmware Settings ...                       
+>>> done                                                                        
+>>>                                                                             
+Complete!
+--- Step 2: qubes-dom0-update core packages ---
+Using update-lab as UpdateVM for Dom0
+Downloading packages. This may take a while...
+[0;31mUpdating and loading repositories:
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Repositories loaded.
+Package "kernel-latest-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64" is already installed.
+Package "kernel-latest-1000:7.3.7-1.qubes.virtgpulab4.fc41.x86_64" is already installed.
+Package "qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64" is already installed.
+Package "qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-5.virtgpulab1.fc41.x86_64" is already installed.
+
+Package                  Arch   Version                                     Repository      Size
+Changing reason:
+ kernel-latest           x86_64 1000:7.3.7-1.qubes.virtgpulab3.fc41         @System     46.6 MiB
+   External User -> User                                                                        
+ kernel-latest           x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41         @System     46.6 MiB
+   External User -> User                                                                        
+ qubes-virtgpu-dom0      x86_64 0:0^20261215.1100-1.r10rc5.virtgpulab1.fc41 @System      3.7 MiB
+   External User -> User                                                                        
+ qubes-virtgpu-vm-kernel x86_64 0:7.4.0~rc4^next20261127-5.virtgpulab1.fc41 @System    684.7 MiB
+   External User -> User                                                                        
+
+Transaction Summary:
+ Changing reason:    4 packages
+
+After this operation, 0 B extra will be used (install 0 B, remove 0 B).
+The operation will only download packages for the transaction.
+Complete!
+[0mUpdating and loading repositories:
+ Qubes OS Repository for Dom0           100% |   0.0   B/s |   1.5 KiB |  00m00s
+Repositories loaded.
+Package "kernel-latest-1000:7.3.7-1.qubes.virtgpulab3.fc41.x86_64" is already installed.
+Package "kernel-latest-1000:7.3.7-1.qubes.virtgpulab4.fc41.x86_64" is already installed.
+Package "qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64" is already installed.
+Package "qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-5.virtgpulab1.fc41.x86_64" is already installed.
+
+Nothing to do.
+--- Step 3: qubes-dom0-update optional AMD video packages ---
+Using update-lab as UpdateVM for Dom0
+Downloading packages. This may take a while...
+[0;31mUpdating and loading repositories:
+ Qubes virtio-GPU lab packages (R4.3 do 100% |   0.0   B/s |   2.3 KiB |  00m00s
+Repositories loaded.
+Package                  Arch   Version                                     Repository       Size
+Installing:
+ qubes-video-host        x86_64 0:0^20261215.0800-1.r10rc4.virtgpulab1.fc41 virtgpu-lab   2.4 MiB
+ qubes-video-va-radeonsi x86_64 0:25.0.7-1.fc41                             virtgpu-lab  13.3 MiB
+
+Transaction Summary:
+ Installing:         2 packages
+
+Total size of inbound packages is 4 MiB. Need to download 4 MiB.
+After this operation, 16 MiB extra will be used (install 16 MiB, remove 0 B).
+The operation will only download packages for the transaction.
+[1/2] qubes-video-host-0:0^20261215.080 100% | 112.7 MiB/s | 923.2 KiB |  00m00s
+[2/2] qubes-video-va-radeonsi-0:25.0.7- 100% | 133.6 MiB/s |   2.9 MiB |  00m00s
+--------------------------------------------------------------------------------
+[2/2] Total                             100% | 153.7 MiB/s |   3.8 MiB |  00m00s
+Complete!
+[0mUpdating and loading repositories:
+ Qubes OS Repository for Dom0           100% |   0.0   B/s |   1.5 KiB |  00m00s
+Repositories loaded.
+Package                  Arch   Version                                   Repository             Size
+Installing:
+ qubes-video-host        x86_64 0^20261215.0800-1.r10rc4.virtgpulab1.fc41 qubes-dom0-cached   2.4 MiB
+ qubes-video-va-radeonsi x86_64 25.0.7-1.fc41                             qubes-dom0-cached  13.3 MiB
+
+Transaction Summary:
+ Installing:         2 packages
+
+Total size of inbound packages is 4 MiB. Need to download 4 MiB.
+After this operation, 16 MiB extra will be used (install 16 MiB, remove 0 B).
+[1/2] qubes-video-host-0:0^20261215.080 100% |  69.0 MiB/s | 918.6 KiB |  00m00s
+[2/2] qubes-video-va-radeonsi-0:25.0.7- 100% | 117.4 MiB/s |   2.9 MiB |  00m00s
+--------------------------------------------------------------------------------
+[2/2] Total                             100% | 141.9 MiB/s |   3.8 MiB |  00m00s
+Running transaction
+[1/4] Verify package files              100% | 666.0   B/s |   2.0   B |  00m00s
+[2/4] Prepare transaction               100% |   7.0   B/s |   2.0   B |  00m00s
+[3/4] Installing qubes-video-va-radeons 100% |   2.4 KiB/s | 100.0   B |  00m00s
+[4/4] Installing qubes-video-host-0:0^2 100% |  97.0   B/s | 100.0   B |  00m01s
+Complete!
+--- Post-install package inventory ---
+xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab3~r10rc4.fc41.noarch
+qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-5.virtgpulab1.fc41.x86_64
+qubes-video-host-0^20261215.0800-1.r10rc4.virtgpulab1.fc41.x86_64
+qubes-video-va-radeonsi-25.0.7-1.fc41.x86_64
+--- All virtgpulab/video/virtgpu packages ---
+kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+kernel-latest-modules-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+kernel-latest-modules-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+libvirt-client-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-common-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-driver-interface-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-driver-nodedev-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-lock-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-plugin-lockd-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-proxy-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-daemon-xen-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+libvirt-libs-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+python3-libvirt-10.5.0-3.virtgpulab1.fc41.x86_64
+python3-xen-4.19.6-7.virtgpulab3.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab3~r10rc4.fc41.noarch
+qubes-video-host-0^20261215.0800-1.r10rc4.virtgpulab1.fc41.x86_64
+qubes-video-va-radeonsi-25.0.7-1.fc41.x86_64
+qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-5.virtgpulab1.fc41.x86_64
+xen-4.19.6-7.virtgpulab3.fc41.x86_64
+xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64
+xen-libs-4.19.6-7.virtgpulab3.fc41.x86_64
+xen-licenses-4.19.6-7.virtgpulab3.fc41.x86_64
+xen-runtime-4.19.6-7.virtgpulab3.fc41.x86_64
+count=27
+default-kernel=6.18.51-1.fc41
+--- GRUB deadman check ---
+grub_deadman_count=4
+menuentry 'Qubes, with Xen hypervisor' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-simple-/dev/mapper/qubes_dom0-root' {
+	module2	/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 systemd.run=/boot/lab-deadman.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.unit=graphical.target systemd.wants=kernel-command-line.service lab.deadman_sec=1500 lab.deadman_lease=1800 panic=30 rd.emergency=reboot rd.shell=0 
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 7.3.7-1.qubes.virtgpulab4.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-7.3.7-1.qubes.virtgpulab4.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+			module2	/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 systemd.run=/boot/lab-deadman.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.unit=graphical.target systemd.wants=kernel-command-line.service lab.deadman_sec=1500 lab.deadman_lease=1800 panic=30 rd.emergency=reboot rd.shell=0 
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 7.3.7-1.qubes.virtgpulab3.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-7.3.7-1.qubes.virtgpulab3.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+			module2	/vmlinuz-7.3.7-1.qubes.virtgpulab3.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 systemd.run=/boot/lab-deadman.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.unit=graphical.target systemd.wants=kernel-command-line.service lab.deadman_sec=1500 lab.deadman_lease=1800 panic=30 rd.emergency=reboot rd.shell=0 
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 6.18.51-1.qubes.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-6.18.51-1.qubes.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+			module2	/vmlinuz-6.18.51-1.qubes.fc41.x86_64 placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 systemd.run=/boot/lab-deadman.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.unit=graphical.target systemd.wants=kernel-command-line.service lab.deadman_sec=1500 lab.deadman_lease=1800 panic=30 rd.emergency=reboot rd.shell=0 
+	menuentry 'UEFI Firmware Settings' $menuentry_id_option 'uefi-firmware' {
+SEC2_INSTALL_DONE rc=0
+RUN_EXIT rc=0 2026-12-16T02:34:10Z

@@ -1,0 +1,108 @@
+=== 08b-section5-all 2026-12-16T02:42:17Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+gpu_replay_xid=3
+--- Ensure dom0 :0 screensaver is off ---
+--- Section 5.1: OpenGL render-check --native /dev/dri/renderD128 ---
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+render_check_rc=0
+--- Section 5.2a: Vulkan X11 RADV ---
+MESA: error: Opening /dev/dri/card0 failed: Permission denied
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+WINDOW id=0x00400000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 1111, 9.3 ms after the GPU finished
+PRESENTED nonce=1111
+[driver] CAPTURED /root/replay-r10-amd/shots/section5-vulkan-radv-x11.xwd
+vk-nonce-present: the window shows the image of nonce 2222, 7.9 ms after the GPU finished
+PRESENTED nonce=2222
+[driver] EXIT rc=0 presented=2 elapsed=1.2s
+vk_x11_rc=0
+--- Section 5.2b: Guest display env under qvm-run -p & Vulkan --wayland ---
+DISPLAY=:0
+DISPLAY=:0
+WAYLAND_DISPLAY=wayland-0
+WAYLAND_DISPLAY=wayland-0
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_SESSION_TYPE=wayland
+XDG_SESSION_TYPE=wayland
+MESA: error: Opening /dev/dri/card0 failed: Permission denied
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+vk-nonce-present: MESA_VK_WSI_DEBUG=sw
+DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: swapchain of 5 images, VkFormat 44, FIFO
+WINDOW wayland width=256 height=128
+PRESENTED nonce=1111
+[driver] CAPTURED /root/replay-r10-amd/shots/section5-vulkan-radv-wayland.xwd
+vk-nonce-present: the compositor presented nonce 1111, 10.1 ms after the GPU finished
+PRESENTED nonce=2222
+vk-nonce-present: the compositor presented nonce 2222, 4.7 ms after the GPU finished
+[driver] EXIT rc=0 presented=2 elapsed=1.1s
+vk_wayland_plain_rc=0
+--- Section 5.3: Native-context video block (vainfo) ---
+libva info: VA-API version 1.23.0
+libva info: Trying to open /usr/lib64/dri-nonfree/virtio_gpu_drv_video.so
+libva info: Trying to open /usr/lib64/dri-freeworld/virtio_gpu_drv_video.so
+libva info: Trying to open /usr/lib64/dri/virtio_gpu_drv_video.so
+libva info: Found init function __vaDriverInit_1_23
+libva error: /usr/lib64/dri/virtio_gpu_drv_video.so init failed
+libva info: va_openDriver() returns 2
+vaInitialize failed with error code 2 (resource allocation failed),exit
+Trying display: drm
+vainfo_rc=3
+--- Section 5.4: Wayland GUI agent service & socket ---
+active
+srwxr-xr-x. 1 user user 0 Dec 16 02:41 /run/user/1000/wayland-0
+x11_agent=inactive
+qubes-gui-runus /usr/bin/qubes-gui-runuser  /bin/sh sh -l -c exec "$@" sh /usr/bin/qubes-compositor -s /usr/bin/qubes-wayland-session
+qubes-composito /usr/bin/qubes-compositor -s /usr/bin/qubes-wayland-session
+Xwayland        Xwayland :0 -rootless -core -terminate 10 -listenfd 31 -listenfd 32 -displayfd 45 -wm 42
+--- Section 5.5: /dev/video* and qubes-video-host@3.service ---
+crw-rw----. 1 root video 81, 0 Dec 16 02:41 /dev/video0
+active
+● qubes-video-host@3.service - Video decoder for Xen domain 3
+     Loaded: loaded (/usr/lib/systemd/system/qubes-video-host@.service; static)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+     Active: active (running) since Wed 2026-12-16 02:41:15 UTC; 1min 5s ago
+ Invocation: 26072331b51e43069b83c9385914aa7b
+    Process: 7181 ExecStartPre=/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch video 3 (code=exited, status=0/SUCCESS)
+   Main PID: 7183 (qubes-video-hos)
+      Tasks: 12 (limit: 32)
+   FD Store: 3 (limit: 3)
+     Memory: 18.8M (max: 512M available: 493.1M peak: 20.2M)
+        CPU: 153ms
+     CGroup: /system.slice/system-qubes\x2dvideo\x2dhost.slice/qubes-video-host@3.service
+             └─7183 /usr/bin/qubes-video-host --domid 3
+
+Dec 16 02:41:15 dom0 systemd[1]: Starting qubes-video-host@3.service - Video decoder for Xen domain 3...
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: VA-API version 1.22.0
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: User environment variable requested driver 'radeonsi'
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: Trying to open /usr/lib64/qubes-video-host/dri/radeonsi_drv_video.so
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: Found init function __vaDriverInit_1_22
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: libva info: va_openDriver() returns 0
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: [WARN  cros_codecs::vaapi_params::av1] Film grain is not officially supported yet.
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: [WARN  cros_codecs::vaapi_params::av1] Film grain is not officially supported yet.
+Dec 16 02:41:15 dom0 qubes-video-host[7183]: [INFO  qubes_video_host::product] Gates passed: video job timeout 2s, profiles [Av1Main, Vp9Profile0, Vp9Profile2], known-answer decodes repeated 0 times
+Dec 16 02:41:15 dom0 systemd[1]: Started qubes-video-host@3.service - Video decoder for Xen domain 3.
+--- Also check qubes-virtgpu-host@3.service journal lines (no RUST_LOG spam) ---
+Environment=SYSTEMD_SLEEP_FREEZE_USER_SESSIONS=0
+gpu_host_journal_lines=1944
+--- Guest /usr/bin test-tools sha256 and uname ---
+71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e  /usr/bin/render-check
+394954ddf2e4d4db5616f50f4137c504663b5e11be4fff94e7bdcb3dd67df045  /usr/bin/vk-nonce-present
+7.4.0-rc4-next-20261127-virtgpu-guest
+SEC5_ALL_DONE rc=0

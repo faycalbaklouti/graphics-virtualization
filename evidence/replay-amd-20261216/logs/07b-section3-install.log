@@ -1,0 +1,196 @@
+=== 07b-section3-install 2026-12-16T02:39:34Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+--- Step 3.1: Verify screensaver off ---
+--- Step 3.2: qvm-copy-to-vm from update-lab with real :0 dialog confirmation ---
+dialog_win_id=39845896
+qvm_copy_rc=0
+In order to avoid typing target qube name twice, use qvm-copy/qvm-move instead of qvm-copy-to-vm/qvm-move-to-vm.
+sent 0/74939 KB
+sent 14653/74939 KB
+sent 29303/74939 KB
+sent 43954/74939 KB
+sent 58605/74939 KB
+sent 73256/74939 KB
+sent 74939/74939 KB
+--- Step 3.3: Section 3 commands verbatim inside fedora-44-gpu-replay ---
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa and Wayland  100% |   0.0   B/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes virtio-GPU lab Mesa and Wayland  100% |   1.5 MiB/s |   6.2 KiB |  00m00s
+Repositories loaded.
+Package                          Arch   Version                    Repository          Size
+Upgrading:
+ mesa-dri-drivers                x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm  53.3 MiB
+   replacing mesa-dri-drivers    x86_64 0:26.2.8-1.fc44            @commandline    53.3 MiB
+ mesa-filesystem                 x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm   3.6 KiB
+   replacing mesa-filesystem     x86_64 0:26.2.8-1.fc44            @commandline     3.6 KiB
+ mesa-libEGL                     x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm 398.5 KiB
+   replacing mesa-libEGL         x86_64 0:26.2.8-1.fc44            @commandline   398.4 KiB
+ mesa-libGL                      x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm 374.2 KiB
+   replacing mesa-libGL          x86_64 0:26.2.8-1.fc44            @commandline   374.2 KiB
+ mesa-libgbm                     x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm  19.5 KiB
+   replacing mesa-libgbm         x86_64 0:26.2.8-1.fc44            @commandline    19.5 KiB
+ mesa-vulkan-drivers             x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm 174.2 MiB
+   replacing mesa-vulkan-drivers x86_64 0:26.2.8-1.fc44            @commandline   174.0 MiB
+
+Transaction Summary:
+ Upgrading:          6 packages
+ Replacing:          6 packages
+
+Total size of inbound packages is 42 MiB. Need to download 42 MiB.
+After this operation, 145 KiB extra will be used (install 228 MiB, remove 228 MiB).
+[1/6] mesa-dri-drivers-0:26.2.8-1.fc44. 100% | 602.4 MiB/s |  13.9 MiB |  00m00s
+[2/6] mesa-filesystem-0:26.2.8-1.fc44.g 100% | 473.6 KiB/s |  10.9 KiB |  00m00s
+[3/6] mesa-libEGL-0:26.2.8-1.fc44.gpuvi 100% |   4.8 MiB/s | 142.9 KiB |  00m00s
+[4/6] mesa-libGL-0:26.2.8-1.fc44.gpuvir 100% |  10.6 MiB/s | 140.5 KiB |  00m00s
+[5/6] mesa-libgbm-0:26.2.8-1.fc44.gpuvi 100% |   1.0 MiB/s |  16.9 KiB |  00m00s
+[6/6] mesa-vulkan-drivers-0:26.2.8-1.fc 100% | 568.1 MiB/s |  27.8 MiB |  00m00s
+--------------------------------------------------------------------------------
+[6/6] Total                             100% | 512.2 MiB/s |  42.0 MiB |  00m00s
+Running transaction
+[ 1/14] Verify package files            100% |  61.0   B/s |   6.0   B |  00m00s
+[ 2/14] Prepare transaction             100% | 116.0   B/s |  12.0   B |  00m00s
+[ 3/14] Upgrading mesa-filesystem-0:26. 100% | 268.3 KiB/s |   4.3 KiB |  00m00s
+[ 4/14] Upgrading mesa-dri-drivers-0:26 100% | 444.1 MiB/s |  53.3 MiB |  00m00s
+[ 5/14] Upgrading mesa-libgbm-0:26.2.8- 100% |   1.0 MiB/s |  20.4 KiB |  00m00s
+[ 6/14] Upgrading mesa-libEGL-0:26.2.8- 100% |  16.3 MiB/s | 399.5 KiB |  00m00s
+[ 7/14] Upgrading mesa-libGL-0:26.2.8-1 100% |  24.4 MiB/s | 375.2 KiB |  00m00s
+[ 8/14] Upgrading mesa-vulkan-drivers-0 100% | 578.6 MiB/s | 174.2 MiB |  00m00s
+[ 9/14] Removing mesa-libEGL-0:26.2.8-1 100% | 428.0   B/s |   6.0   B |  00m00s
+[10/14] Removing mesa-libGL-0:26.2.8-1. 100% | 500.0   B/s |   6.0   B |  00m00s
+[11/14] Removing mesa-dri-drivers-0:26. 100% |   6.7 KiB/s |  89.0   B |  00m00s
+[12/14] Removing mesa-libgbm-0:26.2.8-1 100% | 500.0   B/s |   5.0   B |  00m00s
+[13/14] Removing mesa-vulkan-drivers-0: 100% |   7.7 KiB/s |  71.0   B |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[14/14] Removing mesa-filesystem-0:26.2 100% |   0.0   B/s |   4.0   B |  00m06s
+Complete!
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa and Wayland  100% |   0.0   B/s |   2.3 KiB |  00m00s
+Repositories loaded.
+Adding versionlock on "mesa-dri-drivers = 26.2.8-1.fc44.gpuvirtio4".
+Adding versionlock on "mesa-filesystem = 26.2.8-1.fc44.gpuvirtio4".
+Adding versionlock on "mesa-libEGL = 26.2.8-1.fc44.gpuvirtio4".
+Adding versionlock on "mesa-libGL = 26.2.8-1.fc44.gpuvirtio4".
+Adding versionlock on "mesa-libgbm = 26.2.8-1.fc44.gpuvirtio4".
+Adding versionlock on "mesa-vulkan-drivers = 26.2.8-1.fc44.gpuvirtio4".
+Updating and loading repositories:
+ Qubes virtio-GPU lab Mesa and Wayland  100% |   0.0   B/s |   2.3 KiB |  00m00s
+ Fedora 44 runtime deps for Wayland age 100% | 562.3 KiB/s |   4.5 KiB |  00m00s
+Repositories loaded.
+Package                   Arch   Version               Repository               Size
+Installing:
+ qubes-gui-agent-wayland  x86_64 0:0.0.1-8.allgpu.fc44 virtgpu-lab-vm        1.1 MiB
+Installing dependencies:
+ libei                    x86_64 0:1.6.0-2.fc44        virtgpu-lab-vm-deps 127.4 KiB
+ libliftoff               x86_64 0:0.5.0-5.fc44        virtgpu-lab-vm-deps  43.1 KiB
+ liboeffis                x86_64 0:1.6.0-2.fc44        virtgpu-lab-vm-deps  32.9 KiB
+ libseat                  x86_64 0:0.9.3-1.fc44        virtgpu-lab-vm-deps  51.4 KiB
+ wlroots                  x86_64 0:0.20.2-1.fc44       virtgpu-lab-vm-deps   1.4 MiB
+ xcb-util-errors          x86_64 0:1.0.1-7.fc44        virtgpu-lab-vm-deps  40.3 KiB
+ xorg-x11-server-Xwayland x86_64 0:24.1.15-1.fc44      virtgpu-lab-vm-deps   2.4 MiB
+
+Transaction Summary:
+ Installing:         8 packages
+
+Total size of inbound packages is 2 MiB. Need to download 2 MiB.
+After this operation, 5 MiB extra will be used (install 5 MiB, remove 0 B).
+[1/8] qubes-gui-agent-wayland-0:0.0.1-8 100% |  67.6 MiB/s | 484.5 KiB |  00m00s
+[2/8] wlroots-0:0.20.2-1.fc44.x86_64    100% |  37.4 MiB/s | 498.2 KiB |  00m00s
+[3/8] xorg-x11-server-Xwayland-0:24.1.1 100% |  53.2 MiB/s |   1.1 MiB |  00m00s
+[4/8] libliftoff-0:0.5.0-5.fc44.x86_64  100% |   4.4 MiB/s |  26.8 KiB |  00m00s
+[5/8] libseat-0:0.9.3-1.fc44.x86_64     100% |   3.8 MiB/s |  30.8 KiB |  00m00s
+[6/8] xcb-util-errors-0:1.0.1-7.fc44.x8 100% |   1.4 MiB/s |  19.8 KiB |  00m00s
+[7/8] libei-0:1.6.0-2.fc44.x86_64       100% |  18.6 MiB/s |  57.2 KiB |  00m00s
+[8/8] liboeffis-0:1.6.0-2.fc44.x86_64   100% |   4.3 MiB/s |  22.1 KiB |  00m00s
+--------------------------------------------------------------------------------
+[8/8] Total                             100% |  53.1 MiB/s |   2.2 MiB |  00m00s
+Running transaction
+[ 1/10] Verify package files            100% |   1.3 KiB/s |   8.0   B |  00m00s
+[ 2/10] Prepare transaction             100% |  69.0   B/s |   8.0   B |  00m00s
+[ 3/10] Installing liboeffis-0:1.6.0-2. 100% |   1.6 MiB/s |  34.0 KiB |  00m00s
+[ 4/10] Installing libei-0:1.6.0-2.fc44 100% |  17.9 MiB/s | 128.5 KiB |  00m00s
+[ 5/10] Installing xorg-x11-server-Xway 100% | 126.3 MiB/s |   2.4 MiB |  00m00s
+[ 6/10] Installing xcb-util-errors-0:1. 100% |   5.8 MiB/s |  41.5 KiB |  00m00s
+[ 7/10] Installing libseat-0:0.9.3-1.fc 100% |   7.3 MiB/s |  52.7 KiB |  00m00s
+[ 8/10] Installing libliftoff-0:0.5.0-5 100% |   6.2 MiB/s |  44.5 KiB |  00m00s
+[ 9/10] Installing wlroots-0:0.20.2-1.f 100% | 151.3 MiB/s |   1.4 MiB |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[10/10] Installing qubes-gui-agent-wayl 100% | 168.1 KiB/s |   1.1 MiB |  00m07s
+>>> Running %post scriptlet: qubes-gui-agent-wayland-0:0.0.1-8.allgpu.fc44.x86_64
+>>> Finished %post scriptlet: qubes-gui-agent-wayland-0:0.0.1-8.allgpu.fc44.x86_64
+>>> Scriptlet output:
+>>> Created symlink '/etc/systemd/system/multi-user.target.wants/qubes-gui-agent-wayland.service' → '/usr/lib/systemd/system/qubes-gui-agent-wayland.service'.
+>>> 
+Complete!
+=== Check vainfo before libva-utils install ===
+vainfo_before=missing
+--- Step 3.4: Install Fedora 44-signed libva-utils per Section 5 ---
+/home/user/QubesIncoming/dom0/libva-utils-2.23.0-2.fc44.x86_64.rpm: digests signatures OK
+Updating and loading repositories:
+Repositories loaded.
+Package      Arch   Version         Repository        Size
+Installing:
+ libva-utils x86_64 0:2.23.0-2.fc44 @commandline   3.2 MiB
+
+Transaction Summary:
+ Installing:         1 package
+
+Total size of inbound packages is 591 KiB. Need to download 0 B.
+After this operation, 3 MiB extra will be used (install 3 MiB, remove 0 B).
+Running transaction
+[1/3] Verify package files              100% | 500.0   B/s |   1.0   B |  00m00s
+[2/3] Prepare transaction               100% |   8.0   B/s |   1.0   B |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[3/3] Installing libva-utils-0:2.23.0-2 100% | 521.0 KiB/s |   3.3 MiB |  00m06s
+Warning: skipped OpenPGP checks for 1 package from repository: @commandline
+Complete!
+=== Template final package & binary check ===
+mesa-dri-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64 RSA/SHA256, Tue Dec 15 15:40:00 2026, Key ID bfe778d7f4520614
+mesa-filesystem-26.2.8-1.fc44.gpuvirtio4.x86_64 RSA/SHA256, Tue Dec 15 15:40:00 2026, Key ID bfe778d7f4520614
+mesa-libEGL-26.2.8-1.fc44.gpuvirtio4.x86_64 RSA/SHA256, Tue Dec 15 15:40:01 2026, Key ID bfe778d7f4520614
+mesa-libGL-26.2.8-1.fc44.gpuvirtio4.x86_64 RSA/SHA256, Tue Dec 15 15:40:01 2026, Key ID bfe778d7f4520614
+mesa-libgbm-26.2.8-1.fc44.gpuvirtio4.x86_64 RSA/SHA256, Tue Dec 15 15:40:01 2026, Key ID bfe778d7f4520614
+mesa-vulkan-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64 RSA/SHA256, Tue Dec 15 15:40:01 2026, Key ID bfe778d7f4520614
+qubes-gui-agent-wayland-0.0.1-8.allgpu.fc44.x86_64 RSA/SHA256, Tue Dec 15 15:40:01 2026, Key ID bfe778d7f4520614
+wlroots-0.20.2-1.fc44.x86_64 RSA/SHA256, Wed Jul  8 04:56:05 2026, Key ID dbfcf71c6d9f90a6
+xorg-x11-server-Xwayland-24.1.15-1.fc44.x86_64 RSA/SHA256, Tue Nov 10 17:15:52 2026, Key ID dbfcf71c6d9f90a6
+libseat-0.9.3-1.fc44.x86_64 RSA/SHA256, Sun Mar  1 18:14:53 2026, Key ID dbfcf71c6d9f90a6
+libliftoff-0.5.0-5.fc44.x86_64 RSA/SHA256, Sat Jan 17 17:45:32 2026, Key ID dbfcf71c6d9f90a6
+libei-1.6.0-2.fc44.x86_64 RSA/SHA256, Mon Aug 17 23:47:06 2026, Key ID dbfcf71c6d9f90a6
+liboeffis-1.6.0-2.fc44.x86_64 RSA/SHA256, Mon Aug 17 23:47:06 2026, Key ID dbfcf71c6d9f90a6
+xcb-util-errors-1.0.1-7.fc44.x86_64 RSA/SHA256, Tue Jan 20 02:02:52 2026, Key ID dbfcf71c6d9f90a6
+libva-utils-2.23.0-2.fc44.x86_64 RSA/SHA256, Sat Jan 17 19:02:21 2026, Key ID dbfcf71c6d9f90a6
+=== versionlock ===
+# Added by 'versionlock add' command on 2026-12-16 02:39:46
+Package name: mesa-dri-drivers
+evr = 26.2.8-1.fc44.gpuvirtio4
+
+# Added by 'versionlock add' command on 2026-12-16 02:39:46
+Package name: mesa-filesystem
+evr = 26.2.8-1.fc44.gpuvirtio4
+
+# Added by 'versionlock add' command on 2026-12-16 02:39:46
+Package name: mesa-libEGL
+evr = 26.2.8-1.fc44.gpuvirtio4
+
+# Added by 'versionlock add' command on 2026-12-16 02:39:46
+Package name: mesa-libGL
+evr = 26.2.8-1.fc44.gpuvirtio4
+
+# Added by 'versionlock add' command on 2026-12-16 02:39:46
+Package name: mesa-libgbm
+evr = 26.2.8-1.fc44.gpuvirtio4
+
+# Added by 'versionlock add' command on 2026-12-16 02:39:46
+Package name: mesa-vulkan-drivers
+evr = 26.2.8-1.fc44.gpuvirtio4
+=== /usr/bin test-tools sha256 ===
+71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e  /usr/bin/render-check
+394954ddf2e4d4db5616f50f4137c504663b5e11be4fff94e7bdcb3dd67df045  /usr/bin/vk-nonce-present
+--- Step 3.5: Shut down fedora-44-gpu-replay ---
+SEC3_DONE rc=0
+RUN_EXIT rc=0 2026-12-16T02:40:04Z

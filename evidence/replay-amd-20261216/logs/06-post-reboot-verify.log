@@ -1,0 +1,91 @@
+=== 06-post-reboot-verify 2026-12-16T02:37:21Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+--- Section 2 post-reboot checks ---
+7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64
+qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab3~r10rc4.fc41.noarch
+qubes-video-host-0^20261215.0800-1.r10rc4.virtgpulab1.fc41.x86_64
+qubes-video-va-radeonsi-25.0.7-1.fc41.x86_64
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-5.virtgpulab1.fc41.x86_64
+ksm_run=0
+default-kernel=6.18.51-1.fc41
+deadman_lease=inactive
+deadman_ok=missing
+--- efibootmgr ---
+BootCurrent: 0000
+BootOrder: 0006,0007,000A,0001,0009
+--- GPU check ---
+08:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0] (rev c5)
+	Subsystem: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0]
+	Kernel driver in use: amdgpu
+	Kernel modules: amdgpu
+08:00.2 Encryption controller [1080]: Advanced Micro Devices, Inc. [AMD] Family 19h PSP/CCP [1022:1649]
+total 0
+drwxr-xr-x   3 root root        140 Dec 16 02:36 .
+drwxr-xr-x  20 root root       6560 Dec 16 02:37 ..
+drwxr-xr-x   2 root root        100 Dec 16 02:36 by-path
+crw-rw----+  1 root video  226,   0 Dec 16 02:37 card0
+crw-rw----+  1 root video  226,   1 Dec 16 02:36 card1
+lrwxrwxrwx   1 root root         10 Dec 16 02:36 qubes-virtgpu-render -> renderD128
+crw-rw-rw-   1 root render 226, 128 Dec 16 02:36 renderD128
+--- Inhibit dom0 XFCE screensaver for dialog & screenshot capture ---
+--- Start update-lab and clone fedora-44-xfce -> fedora-44-gpu-replay ---
+--- Inspect cloned fedora-44-gpu-replay initial state ---
+mesa_pkgs:
+mesa-dri-drivers-26.2.8-1.fc44.amdvirtio2.x86_64
+mesa-filesystem-26.2.8-1.fc44.amdvirtio2.x86_64
+mesa-libEGL-26.2.8-1.fc44.amdvirtio2.x86_64
+mesa-libGL-26.2.8-1.fc44.amdvirtio2.x86_64
+mesa-libGLU-9.0.3-8.fc44.x86_64
+mesa-libgbm-26.2.8-1.fc44.amdvirtio2.x86_64
+mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio2.x86_64
+gpg_pubkeys:
+gpg-pubkey-07b41f5571113294e2bed3a44baabfdb9baef944-680c1fb3 Qubes OS Release 4.3 Unstable Signing Key public key
+gpg-pubkey-36f612dcf27f7d1a48a835e4dbfcf71c6d9f90a6-6786af3b Fedora (44) <fedora-44-primary@fedoraproject.org> public key
+gpg-pubkey-7406f76088480bd9e8fa7d24bfe778d7f4520614-6b1b80d8 Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid> public key
+gpg-pubkey-f3fa3f99d6281f7b3a3e5e871c3d9b627f3fada4-6616f727 Qubes OS Release 4.3 Signing Key public key
+versionlock:
+# Added by 'versionlock add' command on 2026-12-11 07:19:37
+Package name: mesa-dri-drivers
+evr = 26.2.8-1.fc44.amdvirtio2
+
+# Added by 'versionlock add' command on 2026-12-11 07:19:37
+Package name: mesa-filesystem
+evr = 26.2.8-1.fc44.amdvirtio2
+
+# Added by 'versionlock add' command on 2026-12-11 07:19:37
+Package name: mesa-libEGL
+evr = 26.2.8-1.fc44.amdvirtio2
+
+# Added by 'versionlock add' command on 2026-12-11 07:19:37
+Package name: mesa-libGL
+evr = 26.2.8-1.fc44.amdvirtio2
+
+# Added by 'versionlock add' command on 2026-12-11 07:19:37
+Package name: mesa-libgbm
+evr = 26.2.8-1.fc44.amdvirtio2
+
+# Added by 'versionlock add' command on 2026-12-11 07:19:37
+Package name: mesa-vulkan-drivers
+evr = 26.2.8-1.fc44.amdvirtio2
+repos:
+total 60
+drwxr-xr-x.   2 root root 4096 Dec 11 07:19 .
+drwxr-xr-x. 126 root root 4096 Dec 16 02:37 ..
+-rw-r--r--.   1 root root 1102 Aug 24 00:00 fedora-cisco-openh264.repo
+-rw-r--r--.   1 root root 1344 Aug 24 00:00 fedora-updates-testing.repo
+-rw-r--r--.   1 root root 1286 Aug 24 00:00 fedora-updates.repo
+-rw-r--r--.   1 root root 1239 Aug 24 00:00 fedora.repo
+-rw-r--r--.   1 root root  191 Sep 14 02:49 google-chrome.repo
+-rw-r--r--.   1 root root 1563 Aug  9 00:00 qubes-r4.repo
+-rw-r--r--.   1 root root 1324 Apr 17  2026 rpmfusion-free-updates-testing.repo
+-rw-r--r--.   1 root root 1264 Apr 17  2026 rpmfusion-free-updates.repo
+-rw-r--r--.   1 root root 1248 Apr 17  2026 rpmfusion-free.repo
+-rw-r--r--.   1 root root 1369 Apr 17  2026 rpmfusion-nonfree-updates-testing.repo
+-rw-r--r--.   1 root root 1309 Apr 17  2026 rpmfusion-nonfree-updates.repo
+-rw-r--r--.   1 root root 1312 Apr 17  2026 rpmfusion-nonfree.repo
+-rw-r--r--.   1 root root  258 Dec 11 07:19 virtgpu-lab-vm.repo
+tools:
+vainfo_which:
+missing

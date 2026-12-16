@@ -1,0 +1,87 @@
+=== 07-section3-template 2026-12-16T02:38:26Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+--- Step 3.0: Normalize fedora-44-gpu-replay clone back to stock Fedora 44 ---
+/home/user/QubesIncoming/dom0/mesa-stock/mesa-dri-drivers-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+/home/user/QubesIncoming/dom0/mesa-stock/mesa-filesystem-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+/home/user/QubesIncoming/dom0/mesa-stock/mesa-libEGL-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+/home/user/QubesIncoming/dom0/mesa-stock/mesa-libGL-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+/home/user/QubesIncoming/dom0/mesa-stock/mesa-libgbm-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+/home/user/QubesIncoming/dom0/mesa-stock/mesa-vulkan-drivers-26.2.8-1.fc44.x86_64.rpm: digests signatures OK
+Updating and loading repositories:
+Repositories loaded.
+Package                          Arch   Version                    Repository          Size
+Downgrading:
+ mesa-dri-drivers                x86_64 0:26.2.8-1.fc44            @commandline    53.3 MiB
+   replacing mesa-dri-drivers    x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm  53.3 MiB
+ mesa-filesystem                 x86_64 0:26.2.8-1.fc44            @commandline     3.6 KiB
+   replacing mesa-filesystem     x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm   3.6 KiB
+ mesa-libEGL                     x86_64 0:26.2.8-1.fc44            @commandline   398.4 KiB
+   replacing mesa-libEGL         x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm 398.5 KiB
+ mesa-libGL                      x86_64 0:26.2.8-1.fc44            @commandline   374.2 KiB
+   replacing mesa-libGL          x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm 374.2 KiB
+ mesa-libgbm                     x86_64 0:26.2.8-1.fc44            @commandline    19.5 KiB
+   replacing mesa-libgbm         x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm  19.6 KiB
+ mesa-vulkan-drivers             x86_64 0:26.2.8-1.fc44            @commandline   174.0 MiB
+   replacing mesa-vulkan-drivers x86_64 0:26.2.8-1.fc44.amdvirtio2 virtgpu-lab-vm 174.1 MiB
+
+Transaction Summary:
+ Replacing:          6 packages
+ Downgrading:        6 packages
+
+Total size of inbound packages is 42 MiB. Need to download 0 B.
+After this operation, 53 KiB will be freed (install 228 MiB, remove 228 MiB).
+Running transaction
+[ 1/14] Verify package files            100% |  74.0   B/s |   6.0   B |  00m00s
+[ 2/14] Prepare transaction             100% |  99.0   B/s |  12.0   B |  00m00s
+[ 3/14] Downgrading mesa-filesystem-0:2 100% | 330.2 KiB/s |   4.3 KiB |  00m00s
+[ 4/14] Downgrading mesa-dri-drivers-0: 100% | 429.6 MiB/s |  53.3 MiB |  00m00s
+[ 5/14] Downgrading mesa-libgbm-0:26.2. 100% |   2.8 MiB/s |  20.4 KiB |  00m00s
+[ 6/14] Downgrading mesa-libEGL-0:26.2. 100% |  48.8 MiB/s | 399.4 KiB |  00m00s
+[ 7/14] Downgrading mesa-libGL-0:26.2.8 100% |  45.8 MiB/s | 375.2 KiB |  00m00s
+[ 8/14] Downgrading mesa-vulkan-drivers 100% | 518.0 MiB/s | 174.1 MiB |  00m00s
+[ 9/14] Removing mesa-libEGL-0:26.2.8-1 100% | 600.0   B/s |   6.0   B |  00m00s
+[10/14] Removing mesa-libGL-0:26.2.8-1. 100% | 750.0   B/s |   6.0   B |  00m00s
+[11/14] Removing mesa-dri-drivers-0:26. 100% |  12.4 KiB/s |  89.0   B |  00m00s
+[12/14] Removing mesa-libgbm-0:26.2.8-1 100% | 833.0   B/s |   5.0   B |  00m00s
+[13/14] Removing mesa-vulkan-drivers-0: 100% |   6.9 KiB/s |  71.0   B |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[14/14] Removing mesa-filesystem-0:26.2 100% |   0.0   B/s |   4.0   B |  00m07s
+Warning: skipped OpenPGP checks for 6 packages from repository: @commandline
+Complete!
+warning: erasing gpg-pubkey packages is deprecated; use rpmkeys --delete 7406f76088480bd9e8fa7d24bfe778d7f4520614
+=== Stock Mesa state after normalization ===
+mesa-dri-drivers-26.2.8-1.fc44.x86_64
+mesa-filesystem-26.2.8-1.fc44.x86_64
+mesa-libEGL-26.2.8-1.fc44.x86_64
+mesa-libGL-26.2.8-1.fc44.x86_64
+mesa-libGLU-9.0.3-8.fc44.x86_64
+mesa-libgbm-26.2.8-1.fc44.x86_64
+mesa-vulkan-drivers-26.2.8-1.fc44.x86_64
+--- Step 3.1: Ensure dom0 :0 screen is unlocked ---
+
+xwininfo: Window id: 0x3d4 (the root window) (has no name)
+
+  Root window id: 0x3d4 (the root window) (has no name)
+  Parent window id: 0x0 (none)
+     55 children:
+     0x400018d "VMapp command": ("fedora-44-gpu-replay" "fedora-44-gpu-replay")  10x10+0+0  +0+0
+     0x400018c "VMapp command": ("fedora-44-gpu-replay" "fedora-44-gpu-replay")  1x1+-1+-1  +-1+-1
+     0x400018b "xfsettingsd": ("fedora-44-gpu-replay:xfsettingsd" "fedora-44-gpu-replay:Xfsettingsd")  10x10+10+10  +10+10
+     0x4000187 (has no name): ()  1x1+-2+-2  +-2+-2
+     0x240018d "VMapp command": ("update-lab" "update-lab")  10x10+0+0  +0+0
+     0x240018c "VMapp command": ("update-lab" "update-lab")  1x1+-1+-1  +-1+-1
+     0x240018b "xfsettingsd": ("update-lab:xfsettingsd" "update-lab:Xfsettingsd")  10x10+10+10  +10+10
+     0x2400187 (has no name): ()  1x1+-2+-2  +-2+-2
+     0x2c00008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x3400008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x3000008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x3200008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x3600008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x2000008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x3a00001 "qubes-app-menu": ("qubes-app-menu" "")  10x10+10+10  +10+10
+     0x2a00008 (has no name): ()  1x1+-1+-1  +-1+-1
+     0x3600001 "qui-updates": ("qui-updates" "")  10x10+10+10  +10+10
+     0x3400001 "qui-devices": ("qui-devices" "")  10x10+10+10  +10+10
+     0x3200001 "qui-clipboard": ("qui-clipboard" "")  10x10+10+10  +10+10
+Broken pipe
+RUN_EXIT rc=141 2026-12-16T02:38:36Z

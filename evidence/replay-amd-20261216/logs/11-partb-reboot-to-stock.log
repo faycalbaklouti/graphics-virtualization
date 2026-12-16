@@ -1,0 +1,50 @@
+=== 11-partb-reboot-to-stock 2026-12-16T02:47:48Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+uname=7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+--- /boot before freeing non-running kernels ---
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme1n1p2  974M  794M  113M  88% /boot
+-rw------- 1 root root 1.0K Dec 16 02:46 /boot/grub2/grubenv
+-rw------- 1 root root 225M Dec 11 04:43 /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img
+-rw------- 1 root root 231M Dec 13 02:14 /boot/initramfs-7.3.7-1.qubes.virtgpulab3.fc41.x86_64.img
+-rw------- 1 root root 231M Dec 16 02:33 /boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.img
+-rw-r--r-- 1 root root  13M Sep 12 00:00 /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64
+-rw-r--r-- 1 root root  14M Nov 21 00:00 /boot/vmlinuz-7.3.5-1.qubes.fc41.x86_64
+-rw-r--r-- 1 root root  14M Dec  9 00:00 /boot/vmlinuz-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+-rw-r--r-- 1 root root  14M Dec 15 00:00 /boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+--- Remove non-running r9 virtgpulab3 and incomplete 7.3.5 kernel-latest (keeping running virtgpulab4 for Section 6 post-reboot removal) ---
+Package                Arch   Version                             Repository             Size
+Removing:
+ kernel-latest         x86_64 1000:7.3.5-1.qubes.fc41             qubes-dom0-cached  46.5 MiB
+ kernel-latest         x86_64 1000:7.3.7-1.qubes.virtgpulab3.fc41 qubes-dom0-cached  46.6 MiB
+ kernel-latest-modules x86_64 1000:7.3.5-1.qubes.fc41             qubes-dom0-cached 592.6 MiB
+ kernel-latest-modules x86_64 1000:7.3.7-1.qubes.virtgpulab3.fc41 qubes-dom0-cached 593.3 MiB
+
+Transaction Summary:
+ Removing:           4 packages
+
+--- /boot after freeing space ---
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme1n1p2  974M  510M  397M  57% /boot
+-rw------- 1 root root 225M Dec 11 04:43 /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img
+-rw------- 1 root root 231M Dec 16 02:33 /boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.img
+-rw-r--r-- 1 root root  13M Sep 12 00:00 /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64
+-rw-r--r-- 1 root root  14M Dec 15 00:00 /boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+grub_deadman_count=3
+menuentry 'Qubes, with Xen hypervisor' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-simple-/dev/mapper/qubes_dom0-root' {
+submenu 'Advanced options for Qubes (with Xen hypervisor)' $menuentry_id_option 'gnulinux-advanced-/dev/mapper/qubes_dom0-root' {
+	submenu 'Xen hypervisor, version 4.19.6' $menuentry_id_option 'xen-hypervisor-4.19.6-/dev/mapper/qubes_dom0-root' {
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 7.3.7-1.qubes.virtgpulab4.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-7.3.7-1.qubes.virtgpulab4.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 6.18.51-1.qubes.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-6.18.51-1.qubes.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+	menuentry 'UEFI Firmware Settings' $menuentry_id_option 'uefi-firmware' {
+--- Shut down update-lab ---
+--- Set grub2-reboot to stock 6.18.51 under Xen 4.19.6 ---
+saved_entry=8303417f276a4ea8a0e64e78ae062d19-7.3.5-1.qubes.fc41.x86_64
+boot_success=1
+boot_indeterminate=0
+next_entry=gnulinux-advanced-/dev/mapper/qubes_dom0-root>xen-hypervisor-4.19.6-/dev/mapper/qubes_dom0-root>xen-gnulinux-6.18.51-1.qubes.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root
+--- Set one-shot UEFI BootNext 0000 and verify BootOrder ---
+BootNext: 0000
+BootCurrent: 0000
+BootOrder: 0006,0007,000A,0001,0009
+REBOOT_TO_STOCK_READY 2026-12-16T02:47:58Z

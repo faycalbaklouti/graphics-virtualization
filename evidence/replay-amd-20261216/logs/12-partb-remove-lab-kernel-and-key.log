@@ -1,0 +1,31 @@
+=== 12-partb-remove-lab-kernel-and-key 2026-12-16T02:50:27Z ===
+hostname=dom0 boot_id=bf9f074a-1b37-472a-852b-1383f332b87b
+uname=6.18.51-1.qubes.fc41.x86_64
+ksm_run=0
+deadman_lease=active
+xen_extra              : .6
+xen_version            : 4.19.6
+--- Section 6: Remove virtgpulab4 kernel by exact NEVRA ---
+Package                Arch   Version                             Repository             Size
+Removing:
+ kernel-latest         x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41 qubes-dom0-cached  46.6 MiB
+ kernel-latest-modules x86_64 1000:7.3.7-1.qubes.virtgpulab4.fc41 qubes-dom0-cached 593.3 MiB
+
+Transaction Summary:
+ Removing:           2 packages
+
+--- Section 6: Remove lab repository and GPG key (and stand-in repo) ---
+--- Clean temporary replay files in update-lab ---
+--- Check /boot, GRUB deadman, and package state before final stock reboot ---
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p2  974M  253M  654M  28% /boot
+-rw------- 1 root root 225M Dec 11 04:43 /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img
+-rw-r--r-- 1 root root  13M Sep 12 00:00 /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64
+grub_deadman_count=2
+virtgpulab_count=0
+video_virtgpu_count=0
+--- Set one-shot UEFI BootNext 0000 for final stock verification reboot ---
+BootNext: 0000
+BootCurrent: 0000
+BootOrder: 0006,0007,000A,0001,0009
+PARTB_STEP2_DONE rc=0

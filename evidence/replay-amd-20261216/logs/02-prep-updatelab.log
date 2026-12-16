@@ -1,0 +1,22 @@
+=== 02-prep-updatelab 2026-12-16T02:23:36Z ===
+hostname=dom0 boot_id=ba68baf9-5218-42b2-9439-a1e010458e67
+--- existing virtgpu-lab.repo ---
+[virtgpu-lab]
+name=Qubes virtio-GPU lab packages (R4.3 dom0, fc41)
+baseurl=file:///home/user/virtgpu-lab/dom0-fc41
+enabled=0
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+metadata_expire=0
+skip_if_unavailable=False
+--- update-lab disk before ---
+446M	/home/user/qubes-virtgpu-test-r9.tar
+4.0K	/home/user/qubes-virtgpu-test-r9.tar.sha256
+446M	/home/user/virtgpu-lab
+468M	/home/user/virtgpu-lab.live-r9-20261211
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/xvdb       2.0G  1.4G  568M  71% /home
+--- clearing old r9 tarball and ~/virtgpu-lab in update-lab ---
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/xvdb       2.0G  471M  1.5G  25% /home

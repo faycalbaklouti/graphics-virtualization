@@ -1,0 +1,285 @@
+=== 10-partb-step1-remove-and-sync 2026-12-16T02:46:21Z ===
+hostname=dom0 boot_id=2cadace2-e5a7-4e61-acf2-79cc968214ae
+--- Add offline stock stand-in repo (replacing online Qubes repos) ---
+--- Section 6: Remove lab-only dom0 packages ---
+Package                  Arch   Version                                   Repository             Size
+Removing:
+ qubes-video-host        x86_64 0^20261215.0800-1.r10rc4.virtgpulab1.fc41 qubes-dom0-cached   2.4 MiB
+ qubes-video-va-radeonsi x86_64 25.0.7-1.fc41                             qubes-dom0-cached  13.3 MiB
+ qubes-virtgpu-dom0      x86_64 0^20261215.1100-1.r10rc5.virtgpulab1.fc41 qubes-dom0-cached   3.7 MiB
+ qubes-virtgpu-vm-kernel x86_64 7.4.0~rc4^next20261127-5.virtgpulab1.fc41 qubes-dom0-cached 684.7 MiB
+
+Transaction Summary:
+ Removing:           4 packages
+
+After this operation, 704 MiB will be freed (install 0 B, remove 704 MiB).
+Running transaction
+[1/5] Prepare transaction               100% |  15.0   B/s |   4.0   B |  00m00s
+[2/5] Removing qubes-video-host-0:0^202 100% |  44.0   B/s |  12.0   B |  00m00s
+[3/5] Removing qubes-virtgpu-vm-kernel- 100% | 300.0   B/s |   6.0   B |  00m00s
+[4/5] Removing qubes-video-va-radeonsi- 100% | 238.0   B/s |   5.0   B |  00m00s
+[5/5] Removing qubes-virtgpu-dom0-0:0^2 100% |  27.0   B/s |  26.0   B |  00m01s
+Complete!
+--- Section 6: qubes-dom0-update --action=distro-sync (offline stand-in repo) ---
+Using update-lab as UpdateVM for Dom0
+Performing distro-sync. This may take a while...
+[0;31mUpdating and loading repositories:
+ Qubes R4.3 stable dom0 stand-in (offli 100% |   4.6 MiB/s |  37.4 KiB |  00m00s
+Repositories loaded.
+Package                                      Arch   Version                               Repository              Size
+Downgrading:
+ libvirt-client                              x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 973.2 KiB
+   replacing libvirt-client                  x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          973.3 KiB
+ libvirt-daemon                              x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 726.1 KiB
+   replacing libvirt-daemon                  x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          726.2 KiB
+ libvirt-daemon-common                       x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 310.1 KiB
+   replacing libvirt-daemon-common           x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          310.2 KiB
+ libvirt-daemon-driver-interface             x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 754.6 KiB
+   replacing libvirt-daemon-driver-interface x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          754.6 KiB
+ libvirt-daemon-driver-libxl                 x86_64 1000:10.5.0-3.fc41                    r43-stable-standin   1.0 MiB
+   replacing libvirt-daemon-driver-libxl     x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>            1.0 MiB
+ libvirt-daemon-driver-nodedev               x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 823.2 KiB
+   replacing libvirt-daemon-driver-nodedev   x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          823.3 KiB
+ libvirt-daemon-lock                         x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 103.8 KiB
+   replacing libvirt-daemon-lock             x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          103.8 KiB
+ libvirt-daemon-plugin-lockd                 x86_64 1000:10.5.0-3.fc41                    r43-stable-standin  31.8 KiB
+   replacing libvirt-daemon-plugin-lockd     x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>           31.8 KiB
+ libvirt-daemon-proxy                        x86_64 1000:10.5.0-3.fc41                    r43-stable-standin 723.8 KiB
+   replacing libvirt-daemon-proxy            x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>          723.9 KiB
+ libvirt-daemon-xen                          x86_64 1000:10.5.0-3.fc41                    r43-stable-standin   0.0   B
+   replacing libvirt-daemon-xen              x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>            0.0   B
+ libvirt-libs                                x86_64 1000:10.5.0-3.fc41                    r43-stable-standin  25.7 MiB
+   replacing libvirt-libs                    x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 <unknown>           25.7 MiB
+ python3-libvirt                             x86_64 1000:10.5.0-3.fc41                    r43-stable-standin   2.2 MiB
+   replacing python3-libvirt                 x86_64 1000:10.5.0-3.virtgpulab1.fc41        <unknown>            2.2 MiB
+ python3-xen                                 x86_64 2001:4.19.6-5.fc41                    r43-stable-standin 171.2 KiB
+   replacing python3-xen                     x86_64 2001:4.19.6-7.virtgpulab3.fc41        <unknown>          171.3 KiB
+ qubes-core-dom0                             noarch 0:4.3.53-1.fc41                       r43-stable-standin   8.8 MiB
+   replacing qubes-core-dom0                 noarch 0:4.3.53-1.virtgpulab3~r10rc4.fc41    <unknown>            9.1 MiB
+ xen                                         x86_64 2001:4.19.6-5.fc41                    r43-stable-standin  10.7 KiB
+   replacing xen                             x86_64 2001:4.19.6-7.virtgpulab3.fc41        <unknown>           10.7 KiB
+ xen-hypervisor                              x86_64 2001:4.19.6-5.fc41                    r43-stable-standin 107.7 MiB
+   replacing xen-hypervisor                  x86_64 2001:4.19.6-7.virtgpulab3.fc41        <unknown>          109.5 MiB
+ xen-libs                                    x86_64 2001:4.19.6-5.fc41                    r43-stable-standin   1.7 MiB
+   replacing xen-libs                        x86_64 2001:4.19.6-7.virtgpulab3.fc41        <unknown>            1.7 MiB
+ xen-licenses                                x86_64 2001:4.19.6-5.fc41                    r43-stable-standin 243.1 KiB
+   replacing xen-licenses                    x86_64 2001:4.19.6-7.virtgpulab3.fc41        <unknown>          243.1 KiB
+ xen-runtime                                 x86_64 2001:4.19.6-5.fc41                    r43-stable-standin  14.5 MiB
+   replacing xen-runtime                     x86_64 2001:4.19.6-7.virtgpulab3.fc41        <unknown>           14.5 MiB
+Installing:
+ kernel-latest                               x86_64 1000:7.3.5-1.qubes.fc41               r43-stable-standin  46.5 MiB
+ kernel-latest-modules                       x86_64 1000:7.3.5-1.qubes.fc41               r43-stable-standin 592.6 MiB
+
+Transaction Summary:
+ Installing:         2 packages
+ Replacing:         19 packages
+ Downgrading:       19 packages
+
+Total size of inbound packages is 154 MiB. Need to download 154 MiB.
+After this operation, 637 MiB extra will be used (install 805 MiB, remove 169 MiB).
+The operation will only download packages for the transaction.
+[ 1/21] kernel-latest-1000:7.3.5-1.qube 100% | 292.8 MiB/s |  15.5 MiB |  00m00s
+[ 2/21] kernel-latest-modules-1000:7.3. 100% | 630.7 MiB/s |  94.0 MiB |  00m00s
+[ 3/21] libvirt-client-1000:10.5.0-3.fc 100% |   3.1 MiB/s | 418.0 KiB |  00m00s
+[ 4/21] libvirt-daemon-1000:10.5.0-3.fc 100% |  26.5 MiB/s | 190.1 KiB |  00m00s
+[ 5/21] libvirt-daemon-common-1000:10.5 100% |   8.9 MiB/s | 117.9 KiB |  00m00s
+[ 6/21] libvirt-daemon-driver-interface 100% |   9.6 MiB/s | 196.8 KiB |  00m00s
+[ 7/21] libvirt-daemon-driver-libxl-100 100% |  41.4 MiB/s | 297.0 KiB |  00m00s
+[ 8/21] libvirt-daemon-driver-nodedev-1 100% |  16.5 MiB/s | 219.1 KiB |  00m00s
+[ 9/21] libvirt-daemon-lock-1000:10.5.0 100% |   2.4 MiB/s |  46.3 KiB |  00m00s
+[10/21] libvirt-daemon-plugin-lockd-100 100% |   6.8 MiB/s |  20.9 KiB |  00m00s
+[11/21] libvirt-daemon-proxy-1000:10.5. 100% |  18.5 MiB/s | 189.0 KiB |  00m00s
+[12/21] libvirt-daemon-xen-1000:10.5.0- 100% | 576.2 KiB/s |   9.2 KiB |  00m00s
+[13/21] libvirt-libs-1000:10.5.0-3.fc41 100% | 388.1 MiB/s |   4.7 MiB |  00m00s
+[14/21] python3-libvirt-1000:10.5.0-3.f 100% |  20.4 MiB/s | 355.0 KiB |  00m00s
+[15/21] python3-xen-2001:4.19.6-5.fc41. 100% |   2.8 MiB/s |  66.6 KiB |  00m00s
+[16/21] qubes-core-dom0-0:4.3.53-1.fc41 100% |  77.8 MiB/s |   1.3 MiB |  00m00s
+[17/21] xen-2001:4.19.6-5.fc41.x86_64   100% | 820.2 KiB/s |  16.4 KiB |  00m00s
+[18/21] xen-hypervisor-2001:4.19.6-5.fc 100% | 578.1 MiB/s |  34.1 MiB |  00m00s
+[19/21] xen-libs-2001:4.19.6-5.fc41.x86 100% |  84.4 MiB/s | 604.7 KiB |  00m00s
+[20/21] xen-licenses-2001:4.19.6-5.fc41 100% |   2.3 MiB/s |  32.9 KiB |  00m00s
+[21/21] xen-runtime-2001:4.19.6-5.fc41. 100% |  60.2 MiB/s |   1.3 MiB |  00m00s
+--------------------------------------------------------------------------------
+[21/21] Total                           100% | 457.0 MiB/s | 153.6 MiB |  00m00s
+Complete!
+[0mUpdating and loading repositories:
+ Qubes OS Repository for Dom0           100% |   0.0   B/s |   1.5 KiB |  00m00s
+Repositories loaded.
+--- Packages immediately after qubes-dom0-update ---
+xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab3~r10rc4.fc41.noarch
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab2~r10rc4.fc41.x86_64
+--- Section 6: sudo dnf distro-sync -y ---
+Updating and loading repositories:
+ Qubes OS Repository for Dom0           100% |   0.0   B/s |   1.5 KiB |  00m00s
+Repositories loaded.
+Package                                      Arch   Version                               Repository             Size
+Downgrading:
+ libvirt-client                              x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 973.2 KiB
+   replacing libvirt-client                  x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 973.3 KiB
+ libvirt-daemon                              x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 726.1 KiB
+   replacing libvirt-daemon                  x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 726.2 KiB
+ libvirt-daemon-common                       x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 310.1 KiB
+   replacing libvirt-daemon-common           x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 310.2 KiB
+ libvirt-daemon-driver-interface             x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 754.6 KiB
+   replacing libvirt-daemon-driver-interface x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 754.6 KiB
+ libvirt-daemon-driver-libxl                 x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached   1.0 MiB
+   replacing libvirt-daemon-driver-libxl     x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached   1.0 MiB
+ libvirt-daemon-driver-nodedev               x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 823.2 KiB
+   replacing libvirt-daemon-driver-nodedev   x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 823.3 KiB
+ libvirt-daemon-lock                         x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 103.8 KiB
+   replacing libvirt-daemon-lock             x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 103.8 KiB
+ libvirt-daemon-plugin-lockd                 x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached  31.8 KiB
+   replacing libvirt-daemon-plugin-lockd     x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached  31.8 KiB
+ libvirt-daemon-proxy                        x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached 723.8 KiB
+   replacing libvirt-daemon-proxy            x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached 723.9 KiB
+ libvirt-daemon-xen                          x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached   0.0   B
+   replacing libvirt-daemon-xen              x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached   0.0   B
+ libvirt-libs                                x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached  25.7 MiB
+   replacing libvirt-libs                    x86_64 1000:10.5.0-3.virtgpulab2~r10rc4.fc41 qubes-dom0-cached  25.7 MiB
+ python3-libvirt                             x86_64 1000:10.5.0-3.fc41                    qubes-dom0-cached   2.2 MiB
+   replacing python3-libvirt                 x86_64 1000:10.5.0-3.virtgpulab1.fc41        qubes-dom0-cached   2.2 MiB
+ python3-xen                                 x86_64 2001:4.19.6-5.fc41                    qubes-dom0-cached 171.2 KiB
+   replacing python3-xen                     x86_64 2001:4.19.6-7.virtgpulab3.fc41        qubes-dom0-cached 171.3 KiB
+ qubes-core-dom0                             noarch 4.3.53-1.fc41                         qubes-dom0-cached   8.8 MiB
+   replacing qubes-core-dom0                 noarch 4.3.53-1.virtgpulab3~r10rc4.fc41      qubes-dom0-cached   9.1 MiB
+ xen                                         x86_64 2001:4.19.6-5.fc41                    qubes-dom0-cached  10.7 KiB
+   replacing xen                             x86_64 2001:4.19.6-7.virtgpulab3.fc41        qubes-dom0-cached  10.7 KiB
+ xen-hypervisor                              x86_64 2001:4.19.6-5.fc41                    qubes-dom0-cached 107.7 MiB
+   replacing xen-hypervisor                  x86_64 2001:4.19.6-7.virtgpulab3.fc41        qubes-dom0-cached 109.5 MiB
+ xen-libs                                    x86_64 2001:4.19.6-5.fc41                    qubes-dom0-cached   1.7 MiB
+   replacing xen-libs                        x86_64 2001:4.19.6-7.virtgpulab3.fc41        qubes-dom0-cached   1.7 MiB
+ xen-licenses                                x86_64 2001:4.19.6-5.fc41                    qubes-dom0-cached 243.1 KiB
+   replacing xen-licenses                    x86_64 2001:4.19.6-7.virtgpulab3.fc41        qubes-dom0-cached 243.1 KiB
+ xen-runtime                                 x86_64 2001:4.19.6-5.fc41                    qubes-dom0-cached  14.5 MiB
+   replacing xen-runtime                     x86_64 2001:4.19.6-7.virtgpulab3.fc41        qubes-dom0-cached  14.5 MiB
+Installing:
+ kernel-latest                               x86_64 1000:7.3.5-1.qubes.fc41               qubes-dom0-cached  46.5 MiB
+ kernel-latest-modules                       x86_64 1000:7.3.5-1.qubes.fc41               qubes-dom0-cached 592.6 MiB
+
+Transaction Summary:
+ Installing:         2 packages
+ Replacing:         19 packages
+ Downgrading:       19 packages
+
+Total size of inbound packages is 153 MiB. Need to download 153 MiB.
+After this operation, 637 MiB extra will be used (install 805 MiB, remove 169 MiB).
+[ 1/21] kernel-latest-1000:7.3.5-1.qube 100% | 121.2 MiB/s |  15.5 MiB |  00m00s
+[ 2/21] kernel-latest-modules-1000:7.3. 100% | 382.0 MiB/s |  94.0 MiB |  00m00s
+[ 3/21] libvirt-client-1000:10.5.0-3.fc 100% |   2.4 MiB/s | 413.3 KiB |  00m00s
+[ 4/21] libvirt-daemon-1000:10.5.0-3.fc 100% |  22.6 MiB/s | 185.5 KiB |  00m00s
+[ 5/21] libvirt-daemon-common-1000:10.5 100% |   6.5 MiB/s | 113.3 KiB |  00m00s
+[ 6/21] libvirt-daemon-driver-interface 100% |   7.5 MiB/s | 192.2 KiB |  00m00s
+[ 7/21] libvirt-daemon-driver-libxl-100 100% |  31.7 MiB/s | 292.4 KiB |  00m00s
+[ 8/21] libvirt-daemon-driver-nodedev-1 100% |  12.3 MiB/s | 214.5 KiB |  00m00s
+[ 9/21] libvirt-daemon-lock-1000:10.5.0 100% |   1.6 MiB/s |  41.6 KiB |  00m00s
+[10/21] libvirt-daemon-plugin-lockd-100 100% |   2.7 MiB/s |  16.3 KiB |  00m00s
+[11/21] libvirt-daemon-proxy-1000:10.5. 100% |  12.9 MiB/s | 184.4 KiB |  00m00s
+[12/21] libvirt-daemon-xen-1000:10.5.0- 100% | 207.8 KiB/s |   4.6 KiB |  00m00s
+[13/21] libvirt-libs-1000:10.5.0-3.fc41 100% | 244.9 MiB/s |   4.7 MiB |  00m00s
+[14/21] python3-libvirt-1000:10.5.0-3.f 100% |  14.9 MiB/s | 350.3 KiB |  00m00s
+[15/21] python3-xen-2001:4.19.6-5.fc41. 100% |   1.9 MiB/s |  63.1 KiB |  00m00s
+[16/21] qubes-core-dom0-0:4.3.53-1.fc41 100% |  32.2 MiB/s |   1.3 MiB |  00m00s
+[17/21] xen-2001:4.19.6-5.fc41.x86_64   100% | 280.2 KiB/s |  12.9 KiB |  00m00s
+[18/21] xen-hypervisor-2001:4.19.6-5.fc 100% | 348.0 MiB/s |  34.1 MiB |  00m00s
+[19/21] xen-libs-2001:4.19.6-5.fc41.x86 100% |  53.4 MiB/s | 601.2 KiB |  00m00s
+[20/21] xen-licenses-2001:4.19.6-5.fc41 100% |   1.9 MiB/s |  29.4 KiB |  00m00s
+[21/21] xen-runtime-2001:4.19.6-5.fc41. 100% |  48.5 MiB/s |   1.3 MiB |  00m00s
+--------------------------------------------------------------------------------
+[21/21] Total                           100% | 299.2 MiB/s | 153.5 MiB |  00m01s
+Running transaction
+[ 1/42] Verify package files            100% | 151.0   B/s |  21.0   B |  00m00s
+[ 2/42] Prepare transaction             100% |  93.0   B/s |  40.0   B |  00m00s
+[ 3/42] Downgrading libvirt-libs-1000:1 100% | 806.0   B/s | 100.0   B |  00m00s
+[ 4/42] Downgrading libvirt-daemon-comm 100% |   3.1 KiB/s | 100.0   B |  00m00s
+[ 5/42] Downgrading libvirt-daemon-lock 100% |   8.1 KiB/s | 100.0   B |  00m00s
+[ 6/42] Downgrading xen-licenses-2001:4 100% |   6.1 KiB/s | 100.0   B |  00m00s
+[ 7/42] Downgrading xen-libs-2001:4.19. 100% |   1.2 KiB/s | 100.0   B |  00m00s
+[ 8/42] Downgrading libvirt-daemon-driv 100% |   6.5 KiB/s | 100.0   B |  00m00s
+[ 9/42] Downgrading python3-xen-2001:4. 100% |   7.0 KiB/s | 100.0   B |  00m00s
+[10/42] Downgrading xen-hypervisor-2001 100% | 325.0   B/s | 100.0   B |  00m00s
+[11/42] Downgrading xen-runtime-2001:4. 100% | 833.0   B/s | 100.0   B |  00m00s
+[12/42] Downgrading xen-2001:4.19.6-5.f 100% |  10.9 KiB/s | 100.0   B |  00m00s
+[13/42] Downgrading libvirt-daemon-plug 100% |   4.1 KiB/s | 100.0   B |  00m00s
+[14/42] Downgrading libvirt-daemon-driv 100% |   3.4 KiB/s | 100.0   B |  00m00s
+[15/42] Downgrading libvirt-daemon-driv 100% |   3.5 KiB/s | 100.0   B |  00m00s
+[16/42] Downgrading libvirt-daemon-prox 100% |   7.0 KiB/s | 100.0   B |  00m00s
+[17/42] Downgrading libvirt-daemon-xen- 100% |  12.2 KiB/s | 100.0   B |  00m00s
+[18/42] Downgrading python3-libvirt-100 100% |   3.6 KiB/s | 100.0   B |  00m00s
+[19/42] Installing kernel-latest-module 100% |  47.0   B/s | 100.0   B |  00m02s
+[20/42] Installing kernel-latest-1000:7 100% |   1.7 KiB/s | 100.0   B |  00m00s
+[21/42] Downgrading qubes-core-dom0-0:4 100% | 129.0   B/s | 100.0   B |  00m01s
+[22/42] Downgrading libvirt-daemon-1000 100% |   4.4 KiB/s | 100.0   B |  00m00s
+[23/42] Downgrading libvirt-client-1000 100% |   3.9 KiB/s | 100.0   B |  00m00s
+[24/42] Removing libvirt-daemon-1000:10 100% |   1.1 KiB/s |  14.0   B |  00m00s
+[25/42] Removing libvirt-client-1000:10 100% |   1.2 KiB/s |  26.0   B |  00m00s
+[26/42] Removing qubes-core-dom0-0:4.3. 100% |  11.0 KiB/s | 631.0   B |  00m00s
+[27/42] Removing python3-libvirt-1000:1 100% |   4.8 KiB/s |  49.0   B |  00m00s
+[28/42] Removing libvirt-daemon-xen-100 100% |   5.1 KiB/s | 100.0   B |  00m00s
+[29/42] Removing libvirt-daemon-driver- 100% |   1.2 KiB/s |  29.0   B |  00m00s
+[30/42] Removing libvirt-daemon-driver- 100% | 727.0   B/s |  16.0   B |  00m00s
+[31/42] Removing libvirt-daemon-driver- 100% | 727.0   B/s |  16.0   B |  00m00s
+[32/42] Removing libvirt-daemon-proxy-1 100% | 545.0   B/s |  12.0   B |  00m00s
+[33/42] Removing libvirt-daemon-common- 100% |   2.9 KiB/s |  38.0   B |  00m00s
+[34/42] Removing python3-xen-2001:4.19. 100% |   5.0 KiB/s |  51.0   B |  00m00s
+[35/42] Removing xen-2001:4.19.6-7.virt 100% | 150.0   B/s |   3.0   B |  00m00s
+[36/42] Removing xen-runtime-2001:4.19. 100% |  11.5 KiB/s | 248.0   B |  00m00s
+[37/42] Removing libvirt-daemon-plugin- 100% | 555.0   B/s |   5.0   B |  00m00s
+[38/42] Removing xen-hypervisor-2001:4. 100% |   4.0   B/s |  12.0   B |  00m03s
+>>> Running %postun scriptlet: xen-hypervisor-2001:4.19.6-7.virtgpulab3.fc41.x86
+>>> Finished %postun scriptlet: xen-hypervisor-2001:4.19.6-7.virtgpulab3.fc41.x8
+>>> Scriptlet output:                                                           
+>>> Generating grub configuration file ...                                      
+>>> Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64      
+>>> Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.im
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab3.fc41.x86_64      
+>>> Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab3.fc41.x86_64.im
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Found linux image: /boot/vmlinuz-7.3.5-1.qubes.fc41.x86_64                  
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Found linux image: /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64                
+>>> Found initrd image: /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> fgrep: warning: fgrep is obsolescent; using grep -F                         
+>>> Adding boot menu entry for UEFI Firmware Settings ...                       
+>>> done                                                                        
+>>>                                                                             
+[39/42] Removing libvirt-daemon-lock-10 100% |   1.1 KiB/s |  13.0   B |  00m00s
+[40/42] Removing xen-libs-2001:4.19.6-7 100% |   1.0 KiB/s |  61.0   B |  00m00s
+[41/42] Removing xen-licenses-2001:4.19 100% |   5.5 KiB/s |  51.0   B |  00m00s
+[42/42] Removing libvirt-libs-1000:10.5 100% |   7.0   B/s | 186.0   B |  00m24s
+>>> Running %posttrans scriptlet: kernel-latest-1000:7.3.5-1.qubes.fc41.x86_64  
+>>> Non-critical error in %posttrans scriptlet: kernel-latest-1000:7.3.5-1.qubes
+>>> Scriptlet output:                                                           
+>>> cp: error writing '/boot/initramfs-7.3.5-1.qubes.fc41.x86_64.img': No space 
+>>> dracut[F]: Creation of /boot/initramfs-7.3.5-1.qubes.fc41.x86_64.img failed 
+>>> /usr/lib/kernel/install.d/50-dracut.install failed with exit status 1.      
+>>>                                                                             
+>>> [RPM] %posttrans(kernel-latest-1000:7.3.5-1.qubes.fc41.x86_64) scriptlet fai
+Complete!
+--- Post-distro-sync package state ---
+xen-hypervisor-4.19.6-5.fc41.x86_64
+qubes-core-dom0-4.3.53-1.fc41.noarch
+libvirt-daemon-driver-libxl-10.5.0-3.fc41.x86_64
+python3-libvirt-10.5.0-3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+kernel-latest-7.3.5-1.qubes.fc41.x86_64
+--- Remaining virtgpulab/video/virtgpu packages ---
+kernel-latest-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+kernel-latest-modules-7.3.7-1.qubes.virtgpulab3.fc41.x86_64
+kernel-latest-modules-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+--- Inspect GRUB menuentries and deadman count ---
+grub_deadman_count=5
+menuentry 'Qubes, with Xen hypervisor' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-simple-/dev/mapper/qubes_dom0-root' {
+submenu 'Advanced options for Qubes (with Xen hypervisor)' $menuentry_id_option 'gnulinux-advanced-/dev/mapper/qubes_dom0-root' {
+	submenu 'Xen hypervisor, version 4.19.6' $menuentry_id_option 'xen-hypervisor-4.19.6-/dev/mapper/qubes_dom0-root' {
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 7.3.7-1.qubes.virtgpulab4.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-7.3.7-1.qubes.virtgpulab4.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 7.3.7-1.qubes.virtgpulab3.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-7.3.7-1.qubes.virtgpulab3.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 7.3.5-1.qubes.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-7.3.5-1.qubes.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+		menuentry 'Qubes, with Xen 4.19.6 and Linux 6.18.51-1.qubes.fc41.x86_64' --class qubes --class gnu-linux --class gnu --class os --class xen $menuentry_id_option 'xen-gnulinux-6.18.51-1.qubes.fc41.x86_64-advanced-/dev/mapper/qubes_dom0-root' {
+	menuentry 'UEFI Firmware Settings' $menuentry_id_option 'uefi-firmware' {
+PARTB_STEP1_DONE rc=0
+RUN_EXIT rc=0 2026-12-16T02:47:02Z
