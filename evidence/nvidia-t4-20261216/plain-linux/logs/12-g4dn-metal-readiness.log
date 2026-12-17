@@ -1,0 +1,117 @@
+=== Plain Linux on AWS g4dn.xlarge, T4 Turing, no Xen ===
+=== g4dn.metal Qubes readiness notes ===
+--- /usr/lib/udev/rules.d/70-qubes-virtgpu-render.rules ---
+# A fixed name for the render node of a supported GPU (AMD, Intel or NVIDIA),
+# the only device node that the per-qube virtio-GPU servers may open:
+# DeviceAllow= in qubes-virtgpu-host@.service needs a path that does not depend
+# on the order in which the kernel probed the GPUs. With several matching GPUs
+# the name points to one of them.
+SUBSYSTEM=="drm", KERNEL=="renderD*", DRIVERS=="amdgpu|i915|nouveau", SYMLINK+="dri/qubes-virtgpu-render"
+--- /dev/dri/qubes-virtgpu-render symlink check ---
+/dev/dri/:
+total 0
+drwxr-xr-x  3 root root        140 Dec 16 17:19 .
+drwxr-xr-x 17 root root       3780 Dec 16 17:19 ..
+drwxr-xr-x  2 root root        100 Dec 16 17:19 by-path
+crw-rw----  1 root video  226,   0 Dec 16 17:19 card0
+crw-rw----  1 root video  226,   1 Dec 16 17:19 card1
+lrwxrwxrwx  1 root root         10 Dec 16 17:19 qubes-virtgpu-render -> renderD128
+crw-rw-rw-  1 root render 226, 128 Dec 16 17:19 renderD128
+
+/dev/dri/by-path/:
+total 0
+drwxr-xr-x 2 root root 100 Dec 16 17:19 .
+drwxr-xr-x 3 root root 140 Dec 16 17:19 ..
+lrwxrwxrwx 1 root root   8 Dec 16 17:19 pci-0000:00:03.0-platform-simple-framebuffer.0-card -> ../card0
+lrwxrwxrwx 1 root root   8 Dec 16 17:19 pci-0000:00:1e.0-card -> ../card1
+lrwxrwxrwx 1 root root  13 Dec 16 17:19 pci-0000:00:1e.0-render -> ../renderD128
+--- ldd /usr/bin/qubes-virtgpu-host ---
+	linux-vdso.so.1 (0x00007afc387d0000)
+	libvirglrenderer.so.1 => /usr/lib64/qubes-virtgpu/libvirglrenderer.so.1 (0x00007afc387a7000)
+	libgcc_s.so.1 => /lib64/libgcc_s.so.1 (0x00007afc38773000)
+	libc.so.6 => /lib64/libc.so.6 (0x00007afc3820d000)
+	/lib64/ld-linux-x86-64.so.2 (0x00007afc387d2000)
+	libdrm.so.2 => /lib64/libdrm.so.2 (0x00007afc3875c000)
+	libdrm_amdgpu.so.1 => /lib64/libdrm_amdgpu.so.1 (0x00007afc3874d000)
+--- qubes-virtgpu-host --help ---
+A virtio-gpu device using the vhost-user protocol.
+
+Usage: qubes-virtgpu-host [OPTIONS] --socket-path <SOCKET>
+
+Options:
+  -s, --socket-path <SOCKET>
+          vhost-user Unix domain socket
+
+  -c, --capset <CAPSET>
+          Comma separated list of enabled capsets
+
+          Possible values:
+          - drm: GPU native contexts (vDRM)
+
+      --gpu-device <PATH>
+          GPU device path (e.g., /dev/dri/renderD128)
+
+      --host-visible-size <BYTES>
+          Size of the host-visible shared memory region. It must fit in the shared memory window that the toolstack gives the device. [default: 1 GiB, the window of Qubes OS]
+
+      --nouveau-sysmem-limit-mb <MIB>
+          MiB of GPU buffers that the qube may hold with the nouveau context, from 16 to half of dom0's memory. [default: the smaller of 1024 and a quarter of dom0's memory]
+
+      --nouveau-channels <CHANNELS>
+          Channels that the qube may hold with the nouveau context, from 1 to 1024. [default: 256]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+--- nvidia-gpu-firmware rpm ---
+linux-firmware-20251021-1.fc41.noarch
+nvidia-gpu-firmware-20251021-1.fc41.noarch
+qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+--- T4 PCI BARs & MSI/IOMMU notes ---
+00:1e.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Physical Slot: 30
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV+ VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx-
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupt: pin A routed to IRQ 10
+	Region 0: Memory at c0000000 (32-bit, non-prefetchable) [size=16M]
+	Region 1: Memory at 440000000 (64-bit, prefetchable) [size=256M]
+	Region 3: Memory at 450000000 (64-bit, prefetchable) [size=32M]
+	Capabilities: [60] Power Management version 3
+		Flags: PMEClk- DSI- D1- D2- AuxCurrent=375mA PME(D0-,D1-,D2-,D3hot-,D3cold-)
+		Status: D0 NoSoftRst+ PME-Enable- DSel=0 DScale=0 PME-
+	Capabilities: [78] Express (v2) Endpoint, IntMsgNum 0
+		DevCap:	MaxPayload 256 bytes, PhantFunc 0, Latency L0s unlimited, L1 <64us
+			ExtTag+ AttnBtn- AttnInd- PwrInd- RBE+ FLReset- SlotPowerLimit 0W TEE-IO-
+		DevCtl:	CorrErr+ NonFatalErr+ FatalErr+ UnsupReq-
+			RlxdOrd+ ExtTag+ PhantFunc- AuxPwr- NoSnoop-
+			MaxPayload 256 bytes, MaxReadReq 512 bytes
+		DevSta:	CorrErr- NonFatalErr- FatalErr- UnsupReq- AuxPwr+ TransPend-
+		LnkCap:	Port #0, Speed 8GT/s, Width x16, ASPM not supported
+			ClockPM+ Surprise- LLActRep- BwNot- ASPMOptComp+
+		LnkCtl:	ASPM Disabled; RCB 64 bytes, LnkDisable- CommClk+
+			ExtSynch- ClockPM+ AutWidDis- BWInt- AutBWInt- FltModeDis-
+		LnkSta:	Speed 2.5GT/s (downgraded), Width x8 (downgraded)
+			TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+		DevCap2: Completion Timeout: Range AB, TimeoutDis+ NROPrPrP- LTR-
+			 10BitTagComp- 10BitTagReq- OBFF Via message, ExtFmt- EETLPPrefix-
+			 EmergencyPowerReduction Not Supported, EmergencyPowerReductionInit-
+			 FRS- TPHComp- ExtTPHComp-
+			 AtomicOpsCap: 32bit- 64bit- 128bitCAS-
+		DevCtl2: Completion Timeout: 50us to 50ms, TimeoutDis-
+			 AtomicOpsCtl: ReqEn-
+			 IDOReq- IDOCompl- LTR- EmergencyPowerReductionReq-
+			 10BitTagReq- OBFF Disabled, EETLPPrefixBlk-
+		LnkSta2: Current De-emphasis Level: -3.5dB, EqualizationComplete+ EqualizationPhase1+
+			 EqualizationPhase2+ EqualizationPhase3+ LinkEqualizationRequest-
+			 Retimer- 2Retimers- CrosslinkRes: unsupported, FltMode-
+	Capabilities: [c8] MSI-X: Enable- Count=6 Masked-
+		Vector table: BAR=0 offset=00b90000
+		PBA: BAR=0 offset=00ba0000
+	Kernel driver in use: nouveau
+	Kernel modules: nouveau
+

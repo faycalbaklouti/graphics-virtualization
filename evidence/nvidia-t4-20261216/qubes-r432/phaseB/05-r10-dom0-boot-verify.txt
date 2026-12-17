@@ -1,0 +1,104 @@
+# Bare-metal Qubes R4.3.2 r10-rc5 dom0 verify 2026-12-16T21:56:29Z
+hostname=dom0 boot_id=200feb00-e7e2-48ed-abec-b12a1fc5733b
+qubes_release=Qubes release 4.3.2 (R4.3)
+uname=Linux dom0 7.3.7-1.qubes.virtgpulab4.fc41.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Dec 15 11:02:55 UTC 2026 x86_64 GNU/Linux
+cmdline=placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap console=hvc0 xen-pciback.hide=(0000:19:00.0)(0000:35:00.0)(0000:36:00.0)(0000:e7:00.0)(0000:e8:00.0)(0000:f4:00.0)(0000:f5:00.0)(0000:9f:00.0)
+ksm_run=0
+=== xl info ===
+nr_cpus                : 48
+virt_caps              : pv hvm hvm_directio pv_directio hap iommu_hap_pt_share vmtrace gnttab-v1
+total_memory           : 392848
+free_memory            : 372585
+xen_version            : 4.19.6
+xen_commandline        : placeholder console=com1 com1=115200,8n1,0xeac00000,0,9f:00.0 iommu=on dom0_mem=min:8192M dom0_mem=max:16384M dom0_max_vcpus=16 conring_size=32M loglvl=all guest_loglvl=all smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096
+build_id               : 70f66f72714ccc0eee18e502dd4445450da07ba3
+=== rpm versions ===
+xen-hypervisor-4.19.6-7.virtgpulab3.fc41.x86_64
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab3~r10rc4.fc41.noarch
+qubes-virtgpu-dom0-0^20261215.1100-1.r10rc5.virtgpulab1.fc41.x86_64
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-5.virtgpulab1.fc41.x86_64
+libvirt-daemon-xen-<priv-ipv4>-3.virtgpulab2~r10rc4.fc41.x86_64
+nvidia-gpu-firmware-20260916-2.fc41.noarch
+=== vm-kernels ===
+total 16
+drwxrws--- 4 root qubes 4096 Dec 16 20:14 .
+drwxrws--- 7 root qubes 4096 Dec 16 20:17 ..
+drwxr-xr-x 2 root root  4096 Dec 16 18:30 6.18.51-1.fc41
+drwxr-xr-x 2 root root  4096 Dec 16 20:14 7.4.0-rc4-next-20261127-virtgpu-guest
+=== /dev/dri ===
+total 0
+drwxr-xr-x  3 root root        120 Dec 16 21:56 .
+drwxr-xr-x 20 root root       4600 Dec 16 21:56 ..
+drwxr-xr-x  2 root root         80 Dec 16 21:56 by-path
+crw-rw----  1 root video  226,   0 Dec 16 21:56 card0
+lrwxrwxrwx  1 root root         10 Dec 16 21:56 qubes-virtgpu-render -> renderD128
+crw-rw-rw-  1 root render 226, 128 Dec 16 21:56 renderD128
+=== T4 drivers ===
+0000:18:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: nouveau
+	Kernel modules: nouveau
+0000:19:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+--
+0000:35:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+0000:36:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+--
+0000:e7:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+0000:e8:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+--
+0000:f4:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+0000:f5:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+=== dmesg nouveau / gsp / privcmd / gntdev / pciback ===
+[    0.000000] Command line: placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap console=hvc0 xen-pciback.hide=(0000:19:00.0)(0000:35:00.0)(0000:36:00.0)(0000:e7:00.0)(0000:e8:00.0)(0000:f4:00.0)(0000:f5:00.0)(0000:9f:00.0)
+[    1.699930] Kernel command line: placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap console=hvc0 xen-pciback.hide=(0000:19:00.0)(0000:35:00.0)(0000:36:00.0)(0000:e7:00.0)(0000:e8:00.0)(0000:f4:00.0)(0000:f5:00.0)(0000:9f:00.0)
+[    9.525740] pciback 0000:19:00.0: xen_pciback: seizing device
+[    9.527314] pciback 0000:35:00.0: xen_pciback: seizing device
+[    9.528633] pciback 0000:36:00.0: xen_pciback: seizing device
+[    9.531087] pciback 0000:e7:00.0: xen_pciback: seizing device
+[    9.532474] pciback 0000:e8:00.0: xen_pciback: seizing device
+[    9.533924] pciback 0000:f4:00.0: xen_pciback: seizing device
+[    9.535221] pciback 0000:f5:00.0: xen_pciback: seizing device
+[   10.767533] xen_pciback: backend is vpci
+[   12.060644] ena 0000:c6:00.0: ENA device version: 0.10
+[   12.064157] ena 0000:c6:00.0: ENA controller version: 0.0.1 implementation version 1
+[   12.079870] ena 0000:c6:00.0: Elastic Network Adapter (ENA) found at mem f3a20000, mac addr <mac>
+[   13.626105] nouveau 0000:18:00.0: NVIDIA TU104 (164000a1)
+[   13.779302] nouveau 0000:18:00.0: gsp: RM version: 570.144
+[   13.847703] nouveau 0000:18:00.0: bios: version 90.04.96.00.02
+[   15.096050] nouveau 0000:18:00.0: drm: VRAM: 15360 MiB
+[   15.100737] nouveau 0000:18:00.0: drm: GART: 536870912 MiB
+[   15.182447] nouveau 0000:18:00.0: drm: MM: using COPY for buffer copies
+[   15.265406] [drm] Initialized nouveau 1.4.3 for 0000:18:00.0 on minor 0
+[   15.272185] nouveau 0000:18:00.0: [drm] No compatible format found
+[   15.277761] nouveau 0000:18:00.0: [drm] Cannot find any crtc or sizes
+[   38.917846] ena 0000:c6:00.0 enp198s0: renamed from eth0
+=== Xorg :0 ===
+active
+active
+Authorization required, but no authorization protocol specified
+
+xwininfo: error: unable to open display ":0"
+=== lsmod nvidia check ===
+ZERO_NVIDIA_MODULES

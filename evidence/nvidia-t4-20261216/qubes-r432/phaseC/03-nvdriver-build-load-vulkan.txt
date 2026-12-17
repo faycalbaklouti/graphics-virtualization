@@ -1,0 +1,249 @@
+# 17-phaseC-build-load-nvdriver.sh started 2026-12-16T23:41:04Z
+=== 1. Ensure nvidia_icd.json is present and build nvdriver inside nv-passthrough ONLY ===
+uname=Linux nv-passthrough 7.3.9-200.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Dec 14 15:21:54 UTC 2026 x86_64 GNU/Linux
+rustc=rustc 1.100.0 (0ef1bc386 2026-11-09)
+targets=x86_64-unknown-linux-gnu x86_64-unknown-none 
+=== lspci T4 inside nv-passthrough ===
+0000:00:05.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Physical Slot: 5
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR+ FastB2B- DisINTx-
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Latency: 0
+	Interrupts: pin B routed to IRQ 34
+	Region 0: Memory at f4000000 (32-bit, non-prefetchable) [size=16M]
+	Region 1: Memory at 210000000 (64-bit, prefetchable) [size=256M]
+	Region 3: Memory at f0000000 (64-bit, prefetchable) [size=32M]
+	Capabilities: [60] Power Management version 3
+		Flags: PMEClk- DSI- D1- D2- AuxCurrent=0mA PME(D0-,D1-,D2-,D3hot-,D3cold-)
+		Status: D0 NoSoftRst+ PME-Enable- DSel=0 DScale=0 PME-
+	Capabilities: [78] Express (v2) Endpoint, IntMsgNum 0
+		DevCap:	MaxPayload 256 bytes, PhantFunc 0, Latency L0s unlimited, L1 <64us
+			ExtTag+ AttnBtn- AttnInd- PwrInd- RBE+ FLReset- SlotPowerLimit 0W TEE-IO-
+		DevCtl:	CorrErr+ NonFatalErr+ FatalErr+ UnsupReq+
+			RlxdOrd+ ExtTag+ PhantFunc- AuxPwr- NoSnoop+
+			MaxPayload 256 bytes, MaxReadReq 512 bytes
+		DevSta:	CorrErr- NonFatalErr- FatalErr- UnsupReq- AuxPwr+ TransPend-
+		LnkCap:	Port #2, Speed 8GT/s, Width x16, ASPM not supported
+			ClockPM+ Surprise- LLActRep- BwNot- ASPMOptComp+
+		LnkCtl:	ASPM Disabled; RCB 64 bytes, LnkDisable- CommClk-
+			ExtSynch- ClockPM- AutWidDis- BWInt- AutBWInt- FltModeDis-
+		LnkSta:	Speed 8GT/s, Width x8 (downgraded)
+			TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+		DevCap2: Completion Timeout: Range AB, TimeoutDis+ NROPrPrP- LTR+
+			 10BitTagComp- 10BitTagReq- OBFF Via message, ExtFmt- EETLPPrefix-
+			 EmergencyPowerReduction Not Supported, EmergencyPowerReductionInit-
+			 FRS- TPHComp- ExtTPHComp-
+=== Ensure NVIDIA 580.178.04 Vulkan ICD json ===
+ls: cannot access '/usr/share/vulkan/icd.d/nvidia_icd.json': No such file or directory
+/etc/vulkan/icd.d/:
+total 12
+drwxr-xr-x. 2 root root 4096 Dec 16 23:39 .
+drwxr-xr-x. 5 root root 4096 Sep 14 02:43 ..
+-rw-r--r--. 1 root root  140 Dec 16 23:39 nvidia_icd.json
+{
+    "file_format_version" : "1.0.1",
+    "ICD": {
+        "library_path": "libGLX_nvidia.so.0",
+        "api_version" : "1.4.312"
+    }
+}
+=== nvdriver commit & tree ===
+NVDRIVER_COMMIT=0e631d9d03485ec314521499e1ba3658e03f1496
+0e631d9 Merge pull request #1772 from superbudvar/fix/kernel-unit-pci-gpu-id-stub
+=== Build nvdriver kernel modules (make modules) ===
+  CC [M]  nvidia/thread_state_adapter.o
+  CC [M]  nvidia/memory_copy.o
+  CC [M]  nvidia/rom_buffer.o
+  CC [M]  nvidia/rom_fw_adapter.o
+  CC [M]  nvidia/rom_acpi_adapter.o
+  RUSTOBJ nvidia/rust-core.o
+  LD [M]  nvidia_rs.o
+nvidia_rs.o: warning: objtool: _RINvXs_NtNtNtCsjPmCv1BfRTS_4core4iter8adapters5chainINtB5_5ChainINtNtB7_10filter_map9FilterMapINtNtB7_6filter6FilterINtNtB7_6copied6CopiedINtNtNtBb_5slice4iter4IterTmmEEENCNvNtNtNtCs4wok82BDgti_10nv_rs_core5rmapi9providers8class_db13stage_records0ENCNvB2M_16records_for_arch0EINtNtB7_7flatten7FlattenINtNtBb_6option8IntoIterINtNtB7_3map3MapIB1v_B1u_NCNCB40_s_00ENCB5D_s_0EEEENtNtNtB9_6traits8iterator8Iterator8try_folduNCINvNvB61_3any5checkB2C_NCNCNvMs8_NtB2Q_3gpuINtB7i_5BoundKj0_NtNtNtCsasxyZCYDw83_12nv_rs_kernel10rmapi_node12kernel_alloc11KernelAllocE13engine_objects_00E0INtNtNtBb_3ops12control_flow11ControlFlowuEEB7P_: symbol name too long, can't create __pfx_ symbol
+nvidia_rs.o: warning: objtool: _RINvXs0_NtNtNtCsjPmCv1BfRTS_4core4iter8adapters3mapINtB6_3MapINtNtB8_6filter6FilterIBY_INtNtB8_6copied6CopiedINtNtNtBc_5slice4iter4IterTmmEEENCNvNtNtNtCs4wok82BDgti_10nv_rs_core5rmapi9providers8class_db13stage_records0ENCNCNvB2j_16records_for_archs_00ENCB3x_s_0ENtNtNtBa_6traits8iterator8Iterator8try_folduQNCINvNvB4c_3any5checkB29_NCNCNvMs8_NtB2n_3gpuINtB5u_5BoundKj0_NtNtNtCsasxyZCYDw83_12nv_rs_kernel10rmapi_node12kernel_alloc11KernelAllocE13engine_objects_00E0INtNtNtBc_3ops12control_flow11ControlFlowuEEB61_: symbol name too long, can't create __pfx_ symbol
+nvidia_rs.o: warning: objtool: _RINvXs0_NtNtNtCsjPmCv1BfRTS_4core4iter8adapters3mapINtB6_3MapINtNtB8_6filter6FilterIBY_INtNtB8_7flatten7FlattenINtNtNtBc_5slice4iter4IterINtNtBc_6option6OptionNtNtNtCs4wok82BDgti_10nv_rs_core5rmapi7channel7ChannelEEENCNvMs4_B2z_INtB2z_5TableNtNtNtCsasxyZCYDw83_12nv_rs_kernel10rmapi_node12kernel_alloc11KernelAllocE7members0ENCINvB3w_24for_each_member_in_orderNCNvB3w_12stop_channels0_0E0ENCINvNvNtNtNtBa_6traits8iterator8Iterator10min_by_key3keyRB2x_mNCB5f_s_0E0EB6m_4foldINtNtBc_3cmp11KeyAndValuemB7a_ENvYB7B_NtB7E_3Ord3minEB3X_: symbol name too long, can't create __pfx_ symbol
+  CC [M]  nvidia-modeset/nvidia_rs_modeset.o
+  LD [M]  nvidia_rs_modeset.o
+  CC [M]  nvidia-peermem/nvidia_rs_peermem.o
+  LD [M]  nvidia_rs_peermem.o
+  CC [M]  nvidia-drm/nvidia_rs_drm.o
+  LD [M]  nvidia_rs_drm.o
+  MODPOST Module.symvers
+  CC [M]  nvidia_rs.mod.o
+  CC [M]  .module-common.o
+  LD [M]  nvidia_rs.ko
+  BTF [M] nvidia_rs.ko
+Skipping BTF generation for nvidia_rs.ko due to unavailability of vmlinux
+  CC [M]  nvidia_rs_modeset.mod.o
+  LD [M]  nvidia_rs_modeset.ko
+  BTF [M] nvidia_rs_modeset.ko
+Skipping BTF generation for nvidia_rs_modeset.ko due to unavailability of vmlinux
+  CC [M]  nvidia_rs_peermem.mod.o
+  LD [M]  nvidia_rs_peermem.ko
+  BTF [M] nvidia_rs_peermem.ko
+Skipping BTF generation for nvidia_rs_peermem.ko due to unavailability of vmlinux
+  CC [M]  nvidia_rs_drm.mod.o
+  LD [M]  nvidia_rs_drm.ko
+  BTF [M] nvidia_rs_drm.ko
+Skipping BTF generation for nvidia_rs_drm.ko due to unavailability of vmlinux
+make[2]: Leaving directory '/root/nv-stage/nvdriver-assets/nvdriver/kernel-open'
+make[1]: Leaving directory '/usr/src/kernels/7.3.9-200.fc44.x86_64'
+cd /root/nv-stage/nvdriver-assets/nvdriver && \
+	KERNEL_OUTPUT='/usr/src/kernels/7.3.9-200.fc44.x86_64' \
+	python3 tools/check_kernel_module.py
+{"passed": true, "checks": {"data_relocation_targets_resolve_to_instructions": true, "module_present": true, "no_SIMD_x87_registers": true, "no_ARM64_NEON_FP": true, "no_ARM64_x18_clobber_under_scs": true, "no_naked_ret_under_rethunk": true, "no_bare_indirect_branch_under_retpoline": true, "no_unhardened_sls_return": true, "no_Rust_object_calls_to_memcpy_memset_memmove": true, "no_Rust_unwind_sections": true, "bounded_fixed_function_stack": true, "no_dynamic_RSP_subtraction": true, "no_RSP_redzone_reference": true, "endbr64_at_data_relocation_targets": true, "protocol_exports_present": true, "no_unresolved_private_or_Rust_runtime_symbols": true, "no_unsupported_GOT_relocations": true, "distinct_diagnostic_module_name": true, "no_PCI_aliases": true}, "largest_stack": 1016, "functions_without_endbr": 7833, "data_relocations_to_code": 980, "data_relocation_targets_without_endbr": 0, "data_relocations_with_nonzero_addend": 0, "unresolved_code_targets": 0, "ambiguous_truncated_names": 0, "unattributable_duplicate_names": 2, "ibt_gate_enforced": true, "rust_object_calls_to_memcpy_memset_memmove": []}
+ls: cannot access 'kernel-open/nvidia-drm/nvidia_rs*.ko': No such file or directory
+ls: cannot access 'kernel-open/nvidia-modeset/nvidia_rs*.ko': No such file or directory
+-rw-r--r--. 1 root root  21M Dec 16 23:43 kernel-open/nvidia_rs.ko
+-rw-r--r--. 1 root root 1.4M Dec 16 23:43 kernel-open/nvidia_rs_drm.ko
+-rw-r--r--. 1 root root 2.4M Dec 16 23:43 kernel-open/nvidia_rs_modeset.ko
+-rw-r--r--. 1 root root 370K Dec 16 23:43 kernel-open/nvidia_rs_peermem.ko
+-rw-r--r--. 1 root root  21M Dec 16 23:43 kernel-open/nvidia_rs.ko
+-rw-r--r--. 1 root root 1.4M Dec 16 23:43 kernel-open/nvidia_rs_drm.ko
+-rw-r--r--. 1 root root 2.4M Dec 16 23:43 kernel-open/nvidia_rs_modeset.ko
+-rw-r--r--. 1 root root 370K Dec 16 23:43 kernel-open/nvidia_rs_peermem.ko
+=== Install & load nvidia_rs + nvidia_rs_modeset + nvidia_rs_drm ===
+'kernel-open/nvidia_rs_drm.ko' -> '/lib/modules/7.3.9-200.fc44.x86_64/updates/nvdriver/nvidia_rs_drm.ko'
+'kernel-open/nvidia_rs_peermem.ko' -> '/lib/modules/7.3.9-200.fc44.x86_64/updates/nvdriver/nvidia_rs_peermem.ko'
+'kernel-open/nvidia_rs_modeset.ko' -> '/lib/modules/7.3.9-200.fc44.x86_64/updates/nvdriver/nvidia_rs_modeset.ko'
+'kernel-open/nvidia_rs.ko' -> '/lib/modules/7.3.9-200.fc44.x86_64/updates/nvdriver/nvidia_rs.ko'
+=== Guest lsmod (nvidia_rs*) ===
+nvidia_rs_drm          86016  0
+drm_ttm_helper         20480  1 nvidia_rs_drm
+ttm                   172032  1 drm_ttm_helper
+nvidia_rs_modeset     237568  1 nvidia_rs_drm
+nvidia_rs           11345920  3 nvidia_rs_modeset,nvidia_rs_drm
+=== Guest /dev/nvidia* and /dev/dri ===
+crw-rw-rw-. 1 root root 10, 273 Dec 16 23:43 /dev/nvidia-modeset
+crw-------. 1 root root 10, 269 Dec 16 23:43 /dev/nvidia-rs-0000:00:05.0
+crw-rw-rw-. 1 root root 10, 272 Dec 16 23:43 /dev/nvidia-rs-modeset
+crw-rw-rw-. 1 root root 10, 267 Dec 16 23:43 /dev/nvidia-rs-rmapi-ctl
+crw-rw-rw-. 1 root root 10, 270 Dec 16 23:43 /dev/nvidia-rs-rmapi-gpu0
+crw-rw-rw-. 1 root root 10, 268 Dec 16 23:43 /dev/nvidia-rs-uvm
+crw-------. 1 root root 10, 271 Dec 16 23:43 /dev/nvidia-rsctl
+
+/dev/dri/:
+total 0
+drwxr-xr-x.  3 root root        100 Dec 16 23:43 .
+drwxr-xr-x. 19 root root       4200 Dec 16 23:43 ..
+drwxr-xr-x.  2 root root         80 Dec 16 23:43 by-path
+crw-rw----.  1 root video  226,   0 Dec 16 23:43 card0
+crw-rw-rw-.  1 root render 226, 128 Dec 16 23:43 renderD128
+=== Guest /sys/module/nvidia* ===
+lrwxrwxrwx. 1 root root 0 Dec 16 23:43 /sys/module/nvidia -> nvidia_rs
+lrwxrwxrwx. 1 root root 0 Dec 16 23:43 /sys/module/nvidia_modeset -> nvidia_rs_modeset
+
+/sys/module/nvidia_rs:
+total 0
+drwxr-xr-x.   7 root root    0 Dec 16 23:43 .
+drwxr-xr-x. 231 root root    0 Dec 16 23:39 ..
+-r--r--r--.   1 root root 4096 Dec 16 23:43 coresize
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 drivers
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 holders
+-r--r--r--.   1 root root 4096 Dec 16 23:43 import_ns
+-r--r--r--.   1 root root 4096 Dec 16 23:43 initsize
+-r--r--r--.   1 root root 4096 Dec 16 23:43 initstate
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 notes
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 parameters
+-r--r--r--.   1 root root 4096 Dec 16 23:43 refcnt
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 sections
+-r--r--r--.   1 root root 4096 Dec 16 23:43 srcversion
+-r--r--r--.   1 root root 4096 Dec 16 23:43 taint
+--w-------.   1 root root 4096 Dec 16 23:43 uevent
+-r--r--r--.   1 root root 4096 Dec 16 23:43 version
+
+/sys/module/nvidia_rs_drm:
+total 0
+drwxr-xr-x.   6 root root    0 Dec 16 23:43 .
+drwxr-xr-x. 231 root root    0 Dec 16 23:39 ..
+-r--r--r--.   1 root root 4096 Dec 16 23:43 coresize
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 holders
+-r--r--r--.   1 root root 4096 Dec 16 23:43 import_ns
+-r--r--r--.   1 root root 4096 Dec 16 23:43 initsize
+-r--r--r--.   1 root root 4096 Dec 16 23:43 initstate
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 notes
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 parameters
+-r--r--r--.   1 root root 4096 Dec 16 23:43 refcnt
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 sections
+-r--r--r--.   1 root root 4096 Dec 16 23:43 taint
+--w-------.   1 root root 4096 Dec 16 23:43 uevent
+
+/sys/module/nvidia_rs_modeset:
+total 0
+drwxr-xr-x.   6 root root    0 Dec 16 23:43 .
+drwxr-xr-x. 231 root root    0 Dec 16 23:39 ..
+-r--r--r--.   1 root root 4096 Dec 16 23:43 coresize
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 holders
+-r--r--r--.   1 root root 4096 Dec 16 23:43 import_ns
+-r--r--r--.   1 root root 4096 Dec 16 23:43 initsize
+-r--r--r--.   1 root root 4096 Dec 16 23:43 initstate
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 notes
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 parameters
+-r--r--r--.   1 root root 4096 Dec 16 23:43 refcnt
+drwxr-xr-x.   2 root root    0 Dec 16 23:43 sections
+-r--r--r--.   1 root root 4096 Dec 16 23:43 taint
+--w-------.   1 root root 4096 Dec 16 23:43 uevent
+=== Guest dmesg nvidia_rs ===
+[    1.089380] pci 0000:00:05.0: [10de:1eb8] type 00 class 0x030200 PCIe Endpoint
+[    1.093969] pci 0000:00:05.0: BAR 0 [mem 0xf4000000-0xf4ffffff]
+[    1.096291] pci 0000:00:05.0: BAR 1 [mem 0x210000000-0x21fffffff 64bit pref]
+[    1.097284] pci 0000:00:05.0: BAR 3 [mem 0x39fef0000000-0x39fef1ffffff 64bit pref]
+[    1.099681] pci 0000:00:05.0: enabling Extended Tags
+[    1.105515] pci 0000:00:05.0: 63.008 Gb/s available PCIe bandwidth, limited by 8.0 GT/s PCIe x8 link at 0000:00:05.0 (capable of 126.016 Gb/s with 8.0 GT/s PCIe x16 link)
+[    1.211737] pci 0000:00:05.0: BAR 3 [mem 0x39fef0000000-0x39fef1ffffff 64bit pref]: can't claim; no compatible bridge window
+[    1.404088] pci 0000:00:05.0: BAR 3 [mem 0xf0000000-0xf1ffffff 64bit pref]: assigned
+[  246.097576] nvidia_rs: loading out-of-tree module taints kernel.
+[  246.097667] nvidia_rs: module verification failed: signature and/or required key missing - tainting kernel
+[  246.206540] nvidia_rs 0000:00:05.0: Rust PCI/DMA preparation complete; runtime engines armed for first open
+[  246.206774] nvidia_rs: /dev/nvidia-rsctl protocol 2 (runtime_engines=1)
+[  248.221722] nvidia_rs_modeset: registered /dev/nvidia-rs-modeset and /dev/nvidia-modeset (standalone KAPI, virtual_display=1)
+[  249.253468] nvidia_rs 0000:00:05.0: bringup note 47530002 00000001
+[  249.253529] nvidia_rs 0000:00:05.0: bringup note 47530001 00000001
+[  249.253952] nvidia_rs 0000:00:05.0: ga10x: GSP-RM 580 (gsp_abi is for gsp_bringup's path, not this one; driver_version picks 580.178.04 or 580.196.07) 0 0 0 0
+[  249.254046] nvidia_rs 0000:00:05.0: streaming DMA mask raised to 47 bits (DMA leases and the coherent mask stay at 32)
+[  249.254114] nvidia_rs 0000:00:05.0: ga10x: GSP-RM release (580.196.07 = 1, else 580.178.04) 0 0 0 0
+[  249.254174] nvidia_rs 0000:00:05.0: ga10x: PMC_BOOT_0, GFW boot, WPR2 hi, GSP debug fuse 164000a1 3ff 0 1
+[  249.528477] nvidia_rs 0000:00:05.0: ga10x: VBIOS: image0, image 0xe0 at, FWSEC V2 desc, IMEM bytes f200 f200 28fe4 9500
+[  249.528545] nvidia_rs 0000:00:05.0: ga10x: FWSEC built (command, cmd buffer at DMEM, IMEM, DMEM) 19 390 9500 3d0
+[  249.808055] nvidia_rs 0000:00:05.0: ga10x: gsp_ga10x.bin: .fwimage bytes, pages, table pages, signature bytes 1d0eea0 1d0f f 1000
+[  249.808876] nvidia_rs 0000:00:05.0: ga10x: LibOS args, queues (dma, PTEs, entries) 1162000 1200000 81 3f
+[  249.809742] nvidia_rs 0000:00:05.0: ga10x: sysinfo (hypervisor, passthru, fhb vid:did, up_aspm_dis) 0 1 80861237 0
+[  249.809790] nvidia_rs 0000:00:05.0: ga10x: ACPI sysinfo: primary=0 dod=ffff(n=0) jt=ffff(caps=0) opt=ffff(caps=0)
+[  249.809827] nvidia_rs 0000:00:05.0: ga10x: WPR2: start, heap, ELF, FRTS 3b7500000 3b7600000 3be0f0000 3bfe00000
+[  249.809872] nvidia_rs 0000:00:05.0: ga10x: pre-GSP tensor speed-select probe (rate, plm, ss0, readout) 1 ffffff8f 1004000 0
+[  249.809932] nvidia_rs 0000:00:05.0: ga10x: FWSEC built (command, cmd buffer at DMEM, IMEM, DMEM) 15 390 9500 3d0
+[  249.809960] nvidia_rs 0000:00:05.0: DMA ownership pins nvidia_rs; unbind this GPU before unloading
+[  249.810253] nvidia_rs 0000:00:05.0: ga10x: sysmem flush buffer programmed (dma, hi, lo) 1165000 0 11650 0
+[  249.907093] nvidia_rs 0000:00:05.0: ga10x: fwsec-frts (halted, mbox0, mbox1, falcon) 1 0 0 110000
+[  249.907154] nvidia_rs 0000:00:05.0: ga10x: fwsec-frts: result, error, WPR2 lo, hi 0 0 3bfe000 3bfee00
+[  250.032808] nvidia_rs 0000:00:05.0: ga10x: booter-load (halted, mbox0, mbox1, falcon) 1 0 0 840000
+[  250.717051] nvidia_rs 0000:00:05.0: ga10x: sequencer: writes, modifies, polls, other 9e 0 1 6
+[  250.929870] nvidia_rs 0000:00:05.0: ga10x: GSP-RM up: ms after booter-load, result 460 0 0 0
+[  250.933447] nvidia_rs 0000:00:05.0: ga10x: static info: FB length, heap base, limit, BAR1 root 3c0000000 3b80000 3b3eaffff 3b7354000
+[  250.933512] nvidia_rs 0000:00:05.0: ga10x: static info: internal client, device, subdevice, engineCaps[0] c2000006 abcd0080 abcd2080 8183e02
+[  250.941389] nvidia_rs 0000:00:05.0: ga10x: GR0 context buffers: main, PM, patch, FECS event 114000 b900 5000 10000
+[  250.941453] nvidia_rs 0000:00:05.0: ga10x: heap split: user video memory from, to, kernel-side from, to 3b80000 3ae7fffff 3ae800000 3b3e00000
+[  250.942324] nvidia_rs 0000:00:05.0: ga10x: BAR1 check: window->BAR1, BAR1->window (want 6a102b1a, 51de0ba1) 6a102b1a 51de0ba1 0 0
+[  250.942381] nvidia_rs 0000:00:05.0: ga10x: BAR1 window: VRAM 1:1 (bytes, PD1, PD0, root) 10000000 3b3dfe000 3b3dfd000 3b7354000
+[  251.243559] nvidia_rs 0000:00:05.0: ga10x: GR0 global buffers: bundle CB, pagepool, attribute CB, RTV CB 3000 20000 7d8000 80000
+[  251.244766] nvidia_rs 0000:00:05.0: ga10x: runlists: GR0, CE2, NVDEC0, NVENC0 0 8 1 2
+[  251.249602] nvidia_rs 0000:00:05.0: ga10x: CE class DB (stubbed CE mask, status, error), engineCaps[0] 0 0 0 8183e02
+[  251.249635] nvidia_rs 0000:00:05.0: ga10x: runlists COPY0, COPY1, COPY4; copy engines not exposed (mask) 0 0 a 0
+[  251.249859] nvidia_rs 0000:00:05.0: ga10x: events: GR0, CE2, CE3 non-stall vectors, leaf registers c 7 a 2
+[  251.249884] nvidia_rs 0000:00:05.0: ga10x: events: GSP, DISP_LOW stall vectors 9b 9a 0 0
+[  251.265350] nvidia_rs 0000:00:05.0: ga10x: CE scrubber active (engine, class, chid, token) b c5b5 8 80008
+[  251.265437] nvidia_rs 0000:00:05.0: ga10x: CE scrubber: client heap zero queued, allocs wait for its chunks (bytes, chunks, last seq, base) 3aac80000 f 10 3b80000
+[  251.265777] nvidia_rs 0000:00:05.0: ga10x: RUSD buffer linked (DMA address, status, default poll interval ms, 620 shadow) 118f000 0 1f4 1
+[  251.275376] nvidia_rs_modeset: display session init: gpu_id=5 dev_inst=0 core_class=0xc57d win_class=0xc57e display_present=1 disp_bar0=1
+[  251.275470] nvidia_rs_modeset: display session mark root-client 0 ms (total 0 ms)
+[  251.277119] nvidia_rs_modeset: display session mark device+subdevice 1 ms (total 1 ms)
+[  251.277506] nvidia_rs_modeset: display session init done: h_client=0xc1d00000 notify=0 core=0 win=0000 rc=0x56
+[  251.277572] nvidia_rs_modeset: display session mark done 0 ms (total 2 ms)
+[  251.280726] nvidia_rs 0000:00:05.0: ga10x: events: on (rc, GPU, TOP_EN) 0 5 5 0
+[  251.280759] nvidia_rs 0000:00:05.0: ga10x: events: msi#, top, nleaf 1 5 2 0
+[  251.286670] [drm] Initialized nvidia-drm 1.0.0 for 0000:00:05.0 on minor 0
+[  251.286722] nvidia_rs_drm: registered DRM device (name=nvidia-drm gpu_id=0x5 heads=4 conns=1 modeset=1 fbdev=0)
+=== Guest nvidia-smi ===
+NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. Make sure that the latest NVIDIA driver is installed and running.
+
+=== Guest vulkaninfo --summary ===

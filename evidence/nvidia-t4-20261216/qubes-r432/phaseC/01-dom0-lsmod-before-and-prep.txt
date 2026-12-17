@@ -1,0 +1,41 @@
+# Phase C prep started 2026-12-16T23:33:26Z
+=== 1. dom0 lsmod nvidia check BEFORE passthrough ===
+DOM0_LSMOD_BEFORE_NVIDIA_COUNT=0
+=== 2. Verify T4 #2 (0000:19:00.0) is pristine in xen-pciback ===
+0000:19:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+/sys/devices/pci0000:17/0000:17:02.0/0000:19:00.0
+=== 3. Create HVM StandaloneVM nv-passthrough (NO virtio-gpu) ===
+nv-passthrough: Cloning private volume
+nv-passthrough: Cloning root volume
+kernel                D  6.18.51-1.fc41
+kernelopts            D  swiotlb=2048
+maxmem                -  0
+memory                -  8192
+netvm                 -  None
+vcpus                 -  4
+virt_mode             -  hvm
+NO_VIRTIO_GPU_FEATURE_OK
+=== 4. Start nv-passthrough (pre-passthrough staging boot) ===
+NAME      SIZE TYPE FSTYPE MOUNTPOINT
+xvda     32.6G disk        
+├─xvda1   200M part vfat   /efi
+├─xvda2     2M part        
+└─xvda3  32.4G part ext4   /
+xvdb        2G disk ext4   /rw
+xvdc       10G disk        
+├─xvdc1     1G part swap   [SWAP]
+└─xvdc3     9G part        
+xvdd    724.5M disk ext3   
+zram0     7.8G disk swap   [SWAP]
+Filesystem          Size  Used Avail Use% Mounted on
+/dev/mapper/dmroot   32G  5.5G   25G  18% /
+6.18.51-1.qubes.fc41.x86_64
+grub2-pc-2.12-64.fc44.x86_64
+kernel-7.2.5-200.fc44.x86_64
+=== 5. Mount Fedora root btrfs read-only and stream Phase C offline assets into nv-passthrough ===
+FED_BTRFS=/dev/nvme0n1p4
+du: cannot access '/mnt/fedora-root/var/tmp/c3-qubes/stage/nvdriver-assets': No such file or directory
+du: cannot access '/mnt/fedora-root/var/tmp/c3-qubes/stage/fc44-nvdriver-rpms': No such file or directory

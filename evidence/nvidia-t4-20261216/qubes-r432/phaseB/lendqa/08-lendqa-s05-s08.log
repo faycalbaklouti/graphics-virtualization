@@ -1,0 +1,92 @@
+# 14-run-s05-s08-clean.sh started 2026-12-16T22:46:49Z
+hostname=dom0 boot_id=200feb00-e7e2-48ed-abec-b12a1fc5733b uname=7.3.7-1.qubes.virtgpulab4.fc41.x86_64 ksm_run=0
+=== Running S05 ===
+PASS S05 invocation
+PASS S05 trace-covers-operation
+PASS S05 borrower-no-virtio-gpu
+PASS S05 devmem-config-recorded
+PASS S05 borrower-window-probe-only
+PASS S05 trace-nonempty
+PASS S05 same-slot-generation
+PASS S05 pageout-residency-loss
+PASS S05 refault
+N/A S05 move-distinct-nodes: not applicable on a one-node host
+PASS S05 changed-frame
+PASS S05 bytes-roundtrip
+PASS S05 truncate-fails-closed
+VERDICT S05 PASS failed=- not-applicable=move-distinct-nodes
+S05_RC=0
+=== Running S06 ===
+PASS S06 invocation
+PASS S06 trace-covers-operation
+PASS S06 borrower-no-virtio-gpu
+PASS S06 devmem-config-recorded
+PASS S06 borrower-window-probe-only
+PASS S06 debugfs-identity
+PASS S06 swapout-ops-recorded
+PASS S06 bo-mapped-before-add
+PASS S06 host-visible-ram-only
+PASS S06 revoke-refault
+PASS S06 counted-moves
+PASS S06 data-correct
+PASS S06 no-lend-path-pins
+PASS S06 pin-tracer-control
+VERDICT S06 PASS failed=-
+S06_RC=0
+=== Running S07 ===
+PASS S07 invocation
+PASS S07 trace-covers-operation
+PASS S07 borrower-no-virtio-gpu
+PASS S07 devmem-config-recorded
+PASS S07 borrower-window-probe-only
+PASS S07 trace-nonempty
+PASS S07 xen-no-lost-records
+PASS S07 linux-trace-clock
+PASS S07 tsc-recorded
+PASS S07 xen-epoch-order
+PASS S07 epochs-complete
+PASS S07 linux-link
+PASS S07 callbacks-complete
+PASS S07 round-revokes
+PASS S07 round-one-chunk
+PASS S07 revoke-epochs-cleared
+PASS S07 guest-before-rounds
+PASS S07 callback-deadline
+PASS S07 hot-pages
+PASS S07 guest-vcpus
+PASS S07 guest-no-stale
+PASS S07 no-service-owner-stopped
+PASS S07 sweep-bound
+PASS S07 reordered-control-caught
+VERDICT S07 PASS failed=-
+S07_RC=0
+=== Starting lend-assigned-a for S08 ===
+=== Running S08 ===
+PASS S08 invocation
+PASS S08 borrower-no-virtio-gpu
+PASS S08 devmem-config-recorded
+PASS S08 trace-covers-operation
+PASS S08 borrower-window-probe-only
+FAIL S08 matrix-complete: 40 cells; missing ["present/borrower/populate-2m/ram (cells/present-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5256070684827, 5256443868088]: not the present/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the present window [5239528428884, 5258411940464])", "revoked/borrower/populate-2m/ram (cells/revoked-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5262677832167, 5263065987569]: not the revoked/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the revoked window [5258412566131, 5265681896236])"]; unknown actors []
+PASS S08 peer-set-target
+FAIL S08 ram-control-succeeds: unbound observation: cells/present-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5256070684827, 5256443868088]: not the present/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the present window [5239528428884, 5258411940464]
+FAIL S08 ram-decrease-before-populate: unbound observation: cells/present-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5256070684827, 5256443868088]: not the present/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the present window [5239528428884, 5258411940464]
+PASS S08 window-absent
+FAIL S08 window-bytes-intact: unbound observation: cells/present-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5256070684827, 5256443868088]: not the present/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the present window [5239528428884, 5258411940464]
+PASS S08 present-state-traced
+FAIL S08 revoked-state-traced: unbound observation: cells/present-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5256070684827, 5256443868088]: not the present/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the present window [5239528428884, 5258411940464]
+FAIL S08 no-ioreq-during-matrix: unbound observation: cells/present-borrower-populate-2m-ram: on vm:lend-borrower-a exit 1 at [5256070684827, 5256443868088]: not the present/borrower/populate-2m/ram cell's command (aimed True) with exit 0 inside the present window [5239528428884, 5258411940464]
+PASS S08 iommu-preflight
+PASS S08 no-iommu-leaf
+PASS S08 iommu-walk-excerpt
+PASS S08 assign-then-open-refused
+PASS S08 open-then-assign-refused
+VERDICT S08 FAIL failed=matrix-complete,ram-control-succeeds,ram-decrease-before-populate,window-bytes-intact,revoked-state-traced,no-ioreq-during-matrix
+S08_RC=1
+=== S05-S08 Summary ===
+S05:0
+S06:0
+S07:0
+S08:1
+LENDQA_RUN_ID=nv-c3-bm-20261216T224649Z
+LENDQA_S05_S08_DONE 2026-12-16T23:25:07Z

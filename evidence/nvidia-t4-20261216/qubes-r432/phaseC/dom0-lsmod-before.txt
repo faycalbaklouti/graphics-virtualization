@@ -1,0 +1,79 @@
+Module                  Size  Used by
+snd_seq_dummy          16384  0
+snd_hrtimer            16384  1
+snd_seq               147456  7 snd_seq_dummy
+snd_seq_device         20480  1 snd_seq
+snd_timer              65536  2 snd_seq,snd_hrtimer
+snd                   167936  5 snd_seq,snd_seq_device,snd_timer
+soundcore              12288  1 snd
+rfkill                 49152  1
+intel_rapl_msr         24576  0
+intel_rapl_common      57344  1 intel_rapl_msr
+intel_uncore_frequency_common    16384  0
+skx_edac_common        49152  0
+nfit                   98304  1 skx_edac_common
+libnvdimm             270336  1 nfit
+vfat                   32768  1
+fat                   135168  1 vfat
+spi_nor               208896  0
+iTCO_wdt               16384  0
+mtd                   126976  2 spi_nor
+intel_pmc_bxt          16384  1 iTCO_wdt
+ipmi_si               110592  0
+ipmi_devintf           24576  0
+ioatdma               102400  0
+ipmi_msghandler       110592  2 ipmi_devintf,ipmi_si
+i2c_i801               40960  0
+pcspkr                 12288  0
+i2c_smbus              20480  1 i2c_i801
+dca                    20480  1 ioatdma
+mei_me                 65536  0
+spi_intel_pci          12288  0
+mei                   225280  1 mei_me
+intel_pch_thermal      20480  0
+spi_intel              36864  1 spi_intel_pci
+lpc_ich                32768  0
+fuse                  335872  1
+xenfs                  20480  1
+loop                   49152  12
+vsock_loopback         16384  0
+vmw_vsock_virtio_transport_common    69632  1 vsock_loopback
+vmw_vsock_vmci_transport    57344  0
+vsock                  77824  5 vmw_vsock_virtio_transport_common,vsock_loopback,vmw_vsock_vmci_transport
+vmw_vmci              126976  1 vmw_vsock_vmci_transport
+zram                   90112  1
+lz4hc_compress         20480  1 zram
+dm_thin_pool          126976  26
+dm_persistent_data    155648  1 dm_thin_pool
+dm_bio_prison          36864  1 dm_thin_pool
+nouveau              4165632  0
+mxm_wmi                12288  1 nouveau
+drm_gpuvm              57344  1 nouveau
+gpu_sched              77824  1 nouveau
+drm_ttm_helper         20480  1 nouveau
+ttm                   176128  2 drm_ttm_helper,nouveau
+nvme                   86016  7
+video                  86016  1 nouveau
+nvme_core             311296  8 nvme
+drm_exec               20480  2 drm_gpuvm,nouveau
+i2c_algo_bit           20480  1 nouveau
+nvme_keyring           20480  1 nvme_core
+drm_display_helper    380928  1 nouveau
+xhci_pci               28672  0
+ena                   204800  0
+nvme_auth              36864  1 nvme_core
+cec                   114688  1 drm_display_helper
+xhci_hcd              520192  1 xhci_pci
+wmi                    49152  3 video,mxm_wmi,nouveau
+xen_acpi_processor     24576  0
+xen_privcmd            86016  80 xenfs
+xen_pciback           126976  1
+xen_blkback            73728  16
+xen_gntalloc           24576  1
+xen_gntdev             61440  9
+xen_evtchn             20480  11
+scsi_dh_rdac           24576  0
+scsi_dh_emc            16384  0
+scsi_dh_alua           32768  0
+uinput                 32768  0
+i2c_dev                28672  0

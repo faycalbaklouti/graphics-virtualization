@@ -1,0 +1,24 @@
+# Live malformed command fuzz from gpu-nv (xid=14) against bare-metal dom0 qubes-virtgpu-host (2026-12-16T22:13:07Z)
+fuzz_rc=0
+CAPSET wire=1 ctx_type=7 chipset=0x164 vendor=0x10de dev=0x1eb8 has_vram=4294967295 vram_size=0 sysmem_limit=1073741824 max_ch=62
+SHMEM rsp_mem_offset=32 sysmem_used=30404608
+PRE_FUZZ_PING rc=0 ptimer=8350092046624
+VALID_CHAN alloc rc=0 ret=0 chan_id=0
+POST_FUZZ_PING rc=0 ptimer=8374335742272 delta=24243695648
+GUEST_NCTX_FUZZ_SUMMARY total=130 pass=130 fail=0
+GUEST_NCTX_FUZZ_PASS
+host_pid_before=9850 host_pid_after=9850 active_before=active active_after=active
+=== post-fuzz valid render ===
+MESA: error: vdrm_device_connect failed
+radv/amdgpu: failed to initialize device.
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+MESA: error: vdrm_device_connect failed
+radv/amdgpu: failed to initialize device.
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: zink Vulkan 1.4(Tesla T4 (NVK TU104) (MESA_NVK))
+RGBA8: ff0000ff 00ff00ff
+ff0000ff00ff00ff
+=== dom0 dmesg new lines (0) ===
+

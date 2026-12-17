@@ -1,0 +1,346 @@
+STEP 1/4: FROM registry.fedoraproject.org/fedora:44
+STEP 2/4: COPY r10/RPM-GPG-KEY-virtgpu-lab /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+--> Using cache 5c1cf6d21e595b67ff55d33235b2241ea398c5767360490cca5b79a918382143
+--> 5c1cf6d21e59
+STEP 3/4: COPY r10/vm-fc44 /tmp/vm-fc44
+--> Using cache 4573c01d70b125b9eabf5116e53444443d9cdea6b3bd99a9421928bd5bce5574
+--> 4573c01d70b1
+STEP 4/4: RUN rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab &&     dnf -y install --setopt=install_weak_deps=False       vulkan-loader vulkan-tools libva-utils       xorg-x11-server-Xvfb xwd       gcc make pkgconf       libglvnd-devel libglvnd-egl libglvnd-gles libglvnd-glx       libdrm-devel vulkan-loader-devel vulkan-headers       libxcb libX11 libX11-xcb libXau libXdmcp       libwayland-client libxkbcommon       python3 python3-pillow       /tmp/vm-fc44/mesa-filesystem-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-libGL-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-libGL-devel-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-libEGL-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-libEGL-devel-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-libgbm-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-libgbm-devel-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-dri-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm       /tmp/vm-fc44/mesa-vulkan-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64.rpm &&     rm -rf /tmp/vm-fc44 &&     dnf clean all &&     rpm -qa 'mesa-*' | sort
+Updating and loading repositories:
+ Fedora 44 - x86_64 - Updates           100% |  10.3 MiB/s |  13.7 MiB |  00m01s
+ Fedora 44 openh264 (From Cisco) - x86_ 100% |   4.0 KiB/s |   5.3 KiB |  00m01s
+ Fedora 44 - x86_64                     100% |  19.5 MiB/s |  41.7 MiB |  00m02s
+Repositories loaded.
+Package                     Arch   Version                    Repository        Size
+Installing:
+ gcc                        x86_64 0:16.2.1-3.fc44            updates      121.8 MiB
+ libX11                     x86_64 0:1.8.13-3.fc44            updates        1.3 MiB
+ libX11-xcb                 x86_64 0:1.8.13-3.fc44            updates       10.8 KiB
+ libdrm-devel               x86_64 0:2.4.134-1.fc44           updates      743.6 KiB
+ libva-utils                x86_64 0:2.23.0-2.fc44            fedora         3.2 MiB
+ libwayland-client          x86_64 0:1.26.0-1.fc44            updates       66.0 KiB
+ libxkbcommon               x86_64 0:1.13.1-2.fc44            fedora       432.2 KiB
+ make                       x86_64 1:4.4.1-12.fc44            fedora         1.8 MiB
+ mesa-dri-drivers           x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline  53.3 MiB
+ mesa-filesystem            x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline   3.6 KiB
+ mesa-libEGL                x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline 398.5 KiB
+ mesa-libEGL-devel          x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline  21.5 KiB
+ mesa-libGL                 x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline 374.2 KiB
+ mesa-libGL-devel           x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline  80.8 KiB
+ mesa-libgbm                x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline  19.5 KiB
+ mesa-libgbm-devel          x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline  30.1 KiB
+ mesa-vulkan-drivers        x86_64 0:26.2.8-1.fc44.gpuvirtio4 @commandline 174.2 MiB
+ pkgconf                    x86_64 0:2.5.1-1.fc44             fedora        92.7 KiB
+ python3                    x86_64 0:3.14.10-2.fc44           updates       28.7 KiB
+ python3-pillow             x86_64 0:12.3.0-8.fc44            updates        4.5 MiB
+ vulkan-headers             noarch 0:<IP>-1.fc44         fedora        36.1 MiB
+ vulkan-loader-devel        x86_64 0:<IP>-1.fc44         fedora         8.0 KiB
+ vulkan-tools               x86_64 0:<IP>-1.fc44         fedora         1.6 MiB
+ xorg-x11-server-Xvfb       x86_64 0:21.1.26-1.fc44           updates        1.9 MiB
+ xwd                        x86_64 0:1.0.9-5.fc44             fedora        35.8 KiB
+Installing dependencies:
+ binutils                   x86_64 0:2.46.1-1.fc44            updates       28.2 MiB
+ cmake-filesystem           x86_64 0:4.3.0-1.fc44             fedora         0.0   B
+ cpp                        x86_64 0:16.2.1-3.fc44            updates       42.6 MiB
+ elfutils-debuginfod-client x86_64 0:0.197-1.fc44             updates       83.9 KiB
+ expat                      x86_64 0:2.9.0-1.fc44             updates      349.6 KiB
+ freetype                   x86_64 0:2.14.3-1.fc44            updates      918.3 KiB
+ fribidi                    x86_64 0:1.0.18-1.fc44            updates      407.2 KiB
+ glibc-devel                x86_64 0:2.43-9.fc44              updates        2.3 MiB
+ graphite2                  x86_64 0:1.3.14-20.fc44           fedora       191.5 KiB
+ harfbuzz                   x86_64 0:14.1.0-2.fc44            updates        2.8 MiB
+ hwdata                     noarch 0:0.414-1.fc44             updates       10.2 MiB
+ jansson                    x86_64 0:2.14-4.fc44              fedora        88.9 KiB
+ jbigkit-libs               x86_64 0:2.1-33.fc44              fedora       117.2 KiB
+ kernel-headers             x86_64 0:7.3.3-200.fc44           updates        7.1 MiB
+ lcms2                      x86_64 0:2.16-7.fc44              fedora       445.7 KiB
+ libICE                     x86_64 0:1.1.2-4.fc44             fedora       198.3 KiB
+ libSM                      x86_64 0:1.2.5-4.fc44             fedora       100.9 KiB
+ libX11-common              noarch 0:1.8.13-3.fc44            updates        1.1 MiB
+ libX11-devel               x86_64 0:1.8.13-3.fc44            updates        1.0 MiB
+ libXau                     x86_64 0:1.0.12-4.fc44            fedora        72.8 KiB
+ libXau-devel               x86_64 0:1.0.12-4.fc44            fedora         7.3 KiB
+ libXdmcp                   x86_64 0:1.1.5-5.fc44             fedora        82.1 KiB
+ libXext                    x86_64 0:1.3.6-5.fc44             fedora        89.8 KiB
+ libXfixes                  x86_64 0:6.0.1-7.fc44             fedora        34.0 KiB
+ libXfont2                  x86_64 0:2.0.10-1.fc44            updates      321.6 KiB
+ libXmu                     x86_64 0:1.2.1-5.fc44             fedora       191.1 KiB
+ libXt                      x86_64 0:1.3.1-4.fc44             fedora       437.6 KiB
+ libXxf86vm                 x86_64 0:1.1.6-4.fc44             fedora        25.1 KiB
+ libatomic                  x86_64 0:16.2.1-3.fc44            updates       45.6 KiB
+ libdisplay-info            x86_64 0:0.3.0-1.fc44             fedora       226.5 KiB
+ libdrm                     x86_64 0:2.4.134-1.fc44           updates      405.8 KiB
+ libedit                    x86_64 0:3.1-59.20260512cvs.fc44  updates      248.3 KiB
+ libfdisk                   x86_64 0:2.41.6-1.fc44            updates      388.3 KiB
+ libfontenc                 x86_64 0:1.1.10-1.fc44            updates       74.1 KiB
+ libglvnd                   x86_64 1:1.7.0-9.fc44             fedora       526.5 KiB
+ libglvnd-core-devel        x86_64 1:1.7.0-9.fc44             fedora        40.3 KiB
+ libglvnd-devel             x86_64 1:1.7.0-9.fc44             fedora         2.1 MiB
+ libglvnd-egl               x86_64 1:1.7.0-9.fc44             fedora        68.6 KiB
+ libglvnd-gles              x86_64 1:1.7.0-9.fc44             fedora        97.7 KiB
+ libglvnd-glx               x86_64 1:1.7.0-9.fc44             fedora       601.0 KiB
+ libglvnd-opengl            x86_64 1:1.7.0-9.fc44             fedora       144.7 KiB
+ libimagequant              x86_64 0:4.1.0-2.fc44             fedora       707.6 KiB
+ libjpeg-turbo              x86_64 0:3.1.3-1.fc44             fedora       818.2 KiB
+ liblastlog2                x86_64 0:2.41.6-1.fc44            updates       41.6 KiB
+ liblerc                    x86_64 0:4.3.0-1.fc44             updates      661.2 KiB
+ libmpc                     x86_64 0:1.4.1-1.fc44             updates      168.7 KiB
+ libpciaccess               x86_64 0:0.16-17.fc44             fedora        48.4 KiB
+ libpciaccess-devel         x86_64 0:0.16-17.fc44             fedora        15.3 KiB
+ libpkgconf                 x86_64 0:2.5.1-1.fc44             fedora        90.1 KiB
+ libpng                     x86_64 2:1.6.59-1.fc44            updates      249.6 KiB
+ libraqm                    x86_64 0:0.10.1-4.fc44            fedora        32.5 KiB
+ libtiff                    x86_64 0:4.7.2-3.fc44             updates      648.6 KiB
+ libunwind                  x86_64 0:1.8.3-4.fc44             updates      194.0 KiB
+ libva                      x86_64 0:2.23.0-3.fc44            fedora       345.6 KiB
+ libwebp                    x86_64 0:1.6.0-3.fc44             fedora       968.0 KiB
+ libxcb                     x86_64 0:1.17.0-7.fc44            fedora         1.1 MiB
+ libxcb-devel               x86_64 0:1.17.0-7.fc44            fedora         2.6 MiB
+ libxcrypt-devel            x86_64 0:4.5.2-3.fc44             fedora        31.0 KiB
+ libxkbfile                 x86_64 0:1.1.3-5.fc44             fedora       201.7 KiB
+ libxshmfence               x86_64 0:1.3.2-8.fc44             fedora        12.3 KiB
+ llvm-filesystem            x86_64 0:22.1.8-4.fc44            updates        0.0   B
+ llvm-libs                  x86_64 0:22.1.8-4.fc44            updates      140.5 MiB
+ lm_sensors-libs            x86_64 0:3.6.0-24.fc44            fedora        85.7 KiB
+ mpdecimal                  x86_64 0:4.0.1-3.fc44             fedora       217.1 KiB
+ openjpeg                   x86_64 0:2.5.4-5.fc44             updates      464.2 KiB
+ pixman                     x86_64 0:0.46.2-3.fc44            fedora       718.2 KiB
+ pkgconf-m4                 noarch 0:2.5.1-1.fc44             fedora        14.3 KiB
+ pkgconf-pkg-config         x86_64 0:2.5.1-1.fc44             fedora       989.0   B
+ python-pip-wheel           noarch 0:26.0.1-3.fc44            updates        1.2 MiB
+ python3-libs               x86_64 0:3.14.10-2.fc44           updates       44.2 MiB
+ python3-olefile            noarch 0:0.47-13.fc44             fedora       346.5 KiB
+ spirv-tools-libs           x86_64 0:2026.1-1.fc44            fedora         6.1 MiB
+ util-linux                 x86_64 0:2.41.6-1.fc44            updates        3.5 MiB
+ vulkan-loader              x86_64 0:<IP>-1.fc44         fedora       577.6 KiB
+ xkbcomp                    x86_64 0:1.5.0-2.fc44             fedora       225.0 KiB
+ xkeyboard-config           noarch 0:2.47-1.fc44              fedora         6.4 MiB
+ xorg-x11-proto-devel       noarch 0:2025.1-2.fc44            fedora         1.8 MiB
+ xorg-x11-server-common     x86_64 0:21.1.26-1.fc44           updates      127.3 KiB
+ xorg-x11-xauth             x86_64 1:1.1.5-1.fc44             fedora        52.1 KiB
+
+Transaction Summary:
+ Installing:       104 packages
+
+Total size of inbound packages is 176 MiB. Need to download 134 MiB.
+After this operation, 722 MiB extra will be used (install 722 MiB, remove 0 B).
+[ 1/95] libva-utils-0:2.23.0-2.fc44.x86 100% |  27.5 MiB/s | 591.4 KiB |  00m00s
+[ 2/95] make-1:4.4.1-12.fc44.x86_64     100% |  82.1 MiB/s | 588.7 KiB |  00m00s
+[ 3/95] vulkan-tools-0:<IP>-1.fc44 100% |  13.4 MiB/s | 426.6 KiB |  00m00s
+[ 4/95] libxcb-0:1.17.0-7.fc44.x86_64   100% |  38.7 MiB/s | 238.0 KiB |  00m00s
+[ 5/95] vulkan-headers-0:<IP>-1.fc 100% | 110.4 MiB/s |   1.7 MiB |  00m00s
+[ 6/95] libva-0:2.23.0-3.fc44.x86_64    100% |  14.8 MiB/s | 121.3 KiB |  00m00s
+[ 7/95] expat-0:2.9.0-1.fc44.x86_64     100% |  66.4 MiB/s | 136.0 KiB |  00m00s
+[ 8/95] libxkbfile-0:1.1.3-5.fc44.x86_6 100% |  22.9 MiB/s |  93.7 KiB |  00m00s
+[ 9/95] libXxf86vm-0:1.1.6-4.fc44.x86_6 100% |   8.9 MiB/s |  18.2 KiB |  00m00s
+[10/95] libXext-0:1.3.6-5.fc44.x86_64   100% |  13.3 MiB/s |  40.7 KiB |  00m00s
+[11/95] libglvnd-glx-1:1.7.0-9.fc44.x86 100% |  64.7 MiB/s | 132.5 KiB |  00m00s
+[12/95] libglvnd-devel-1:1.7.0-9.fc44.x 100% |  52.8 MiB/s | 162.1 KiB |  00m00s
+[13/95] libglvnd-egl-1:1.7.0-9.fc44.x86 100% |  18.2 MiB/s |  37.2 KiB |  00m00s
+[14/95] libxshmfence-0:1.3.2-8.fc44.x86 100% |   3.2 MiB/s |  13.2 KiB |  00m00s
+[15/95] lm_sensors-libs-0:3.6.0-24.fc44 100% |  10.2 MiB/s |  41.9 KiB |  00m00s
+[16/95] libdisplay-info-0:0.3.0-1.fc44. 100% |  17.5 MiB/s |  89.6 KiB |  00m00s
+[17/95] spirv-tools-libs-0:2026.1-1.fc4 100% | 124.4 MiB/s |   1.7 MiB |  00m00s
+[18/95] vulkan-loader-0:<IP>-1.fc4 100% |  23.1 MiB/s | 165.8 KiB |  00m00s
+[19/95] libXau-0:1.0.12-4.fc44.x86_64   100% |  11.0 MiB/s |  33.7 KiB |  00m00s
+[20/95] libXfixes-0:6.0.1-7.fc44.x86_64 100% |   6.3 MiB/s |  19.3 KiB |  00m00s
+[21/95] libglvnd-core-devel-1:1.7.0-9.f 100% |   8.4 MiB/s |  17.2 KiB |  00m00s
+[22/95] libglvnd-1:1.7.0-9.fc44.x86_64  100% |  28.0 MiB/s | 114.7 KiB |  00m00s
+[23/95] libglvnd-gles-1:1.7.0-9.fc44.x8 100% |  14.0 MiB/s |  28.6 KiB |  00m00s
+[24/95] libglvnd-opengl-1:1.7.0-9.fc44. 100% |  12.1 MiB/s |  37.2 KiB |  00m00s
+[25/95] xorg-x11-server-Xvfb-0:21.1.26- 100% |  95.2 MiB/s | 877.4 KiB |  00m00s
+[26/95] xorg-x11-server-common-0:21.1.2 100% |   4.9 MiB/s |  35.4 KiB |  00m00s
+[27/95] libXdmcp-0:1.1.5-5.fc44.x86_64  100% |  18.1 MiB/s |  37.1 KiB |  00m00s
+[28/95] pixman-0:0.46.2-3.fc44.x86_64   100% |  72.6 MiB/s | 297.4 KiB |  00m00s
+[29/95] xorg-x11-xauth-1:1.1.5-1.fc44.x 100% |  16.8 MiB/s |  34.3 KiB |  00m00s
+[30/95] libXmu-0:1.2.1-5.fc44.x86_64    100% |  38.9 MiB/s |  79.6 KiB |  00m00s
+[31/95] xkeyboard-config-0:2.47-1.fc44. 100% | 122.1 MiB/s |   1.0 MiB |  00m00s
+[32/95] libXt-0:1.3.1-4.fc44.x86_64     100% |  30.1 MiB/s | 184.9 KiB |  00m00s
+[33/95] libICE-0:1.1.2-4.fc44.x86_64    100% |  26.1 MiB/s |  80.2 KiB |  00m00s
+[34/95] libSM-0:1.2.5-4.fc44.x86_64     100% |  21.8 MiB/s |  44.6 KiB |  00m00s
+[35/95] xwd-0:1.0.9-5.fc44.x86_64       100% | 191.7 KiB/s |  26.3 KiB |  00m00s
+[36/95] pkgconf-0:2.5.1-1.fc44.x86_64   100% |   5.3 MiB/s |  48.7 KiB |  00m00s
+[37/95] libpkgconf-0:2.5.1-1.fc44.x86_6 100% |   4.6 MiB/s |  42.7 KiB |  00m00s
+[38/95] libdrm-devel-0:2.4.134-1.fc44.x 100% |  20.3 MiB/s | 186.9 KiB |  00m00s
+[39/95] libdrm-0:2.4.134-1.fc44.x86_64  100% |  23.3 MiB/s | 166.7 KiB |  00m00s
+[40/95] libpciaccess-0:0.16-17.fc44.x86 100% |   3.3 MiB/s |  27.2 KiB |  00m00s
+[41/95] vulkan-loader-devel-0:<IP> 100% |   2.4 MiB/s |  12.3 KiB |  00m00s
+[42/95] cmake-filesystem-0:4.3.0-1.fc44 100% |   2.1 MiB/s |  15.0 KiB |  00m00s
+[43/95] cpp-0:16.2.1-3.fc44.x86_64      100% | 111.5 MiB/s |  14.6 MiB |  00m00s
+[44/95] libX11-0:1.8.13-3.fc44.x86_64   100% |  11.9 MiB/s | 680.0 KiB |  00m00s
+[45/95] libX11-common-0:1.8.13-3.fc44.n 100% |   6.8 MiB/s | 175.3 KiB |  00m00s
+[46/95] libX11-xcb-0:1.8.13-3.fc44.x86_ 100% | 451.4 KiB/s |  10.8 KiB |  00m00s
+[47/95] libX11-devel-0:1.8.13-3.fc44.x8 100% |  33.8 MiB/s |   1.0 MiB |  00m00s
+[48/95] xorg-x11-proto-devel-0:2025.1-2 100% |  10.5 MiB/s | 302.3 KiB |  00m00s
+[49/95] gcc-0:16.2.1-3.fc44.x86_64      100% | 127.5 MiB/s |  43.2 MiB |  00m00s
+[50/95] libwayland-client-0:1.26.0-1.fc 100% | 235.0 KiB/s |  35.5 KiB |  00m00s
+[51/95] libxkbcommon-0:1.13.1-2.fc44.x8 100% |   1.2 MiB/s | 185.8 KiB |  00m00s
+[52/95] python3-0:3.14.10-2.fc44.x86_64 100% |   7.3 MiB/s |  29.7 KiB |  00m00s
+[53/95] mpdecimal-0:4.0.1-3.fc44.x86_64 100% |  16.1 MiB/s |  99.1 KiB |  00m00s
+[54/95] python3-pillow-0:12.3.0-8.fc44. 100% | 105.3 MiB/s |   1.1 MiB |  00m00s
+[55/95] lcms2-0:2.16-7.fc44.x86_64      100% |  20.8 MiB/s | 191.4 KiB |  00m00s
+[56/95] libimagequant-0:4.1.0-2.fc44.x8 100% |  35.0 MiB/s | 323.0 KiB |  00m00s
+[57/95] libjpeg-turbo-0:3.1.3-1.fc44.x8 100% |  29.7 MiB/s | 243.4 KiB |  00m00s
+[58/95] libraqm-0:0.10.1-4.fc44.x86_64  100% |   4.5 MiB/s |  22.9 KiB |  00m00s
+[59/95] libwebp-0:1.6.0-3.fc44.x86_64   100% |  40.3 MiB/s | 329.9 KiB |  00m00s
+[60/95] python3-olefile-0:0.47-13.fc44. 100% |   8.1 MiB/s |  75.0 KiB |  00m00s
+[61/95] llvm-filesystem-0:22.1.8-4.fc44 100% |   2.4 MiB/s |  10.0 KiB |  00m00s
+[62/95] python3-libs-0:3.14.10-2.fc44.x 100% | 128.9 MiB/s |  10.2 MiB |  00m00s
+[63/95] pkgconf-pkg-config-0:2.5.1-1.fc 100% | 263.0 KiB/s |   9.5 KiB |  00m00s
+[64/95] pkgconf-m4-0:2.5.1-1.fc44.noarc 100% | 687.6 KiB/s |  13.8 KiB |  00m00s
+[65/95] freetype-0:2.14.3-1.fc44.x86_64 100% |  19.7 MiB/s | 444.0 KiB |  00m00s
+[66/95] fribidi-0:1.0.18-1.fc44.x86_64  100% |   7.9 MiB/s | 104.6 KiB |  00m00s
+[67/95] harfbuzz-0:14.1.0-2.fc44.x86_64 100% |  58.1 MiB/s |   1.1 MiB |  00m00s
+[68/95] graphite2-0:1.3.14-20.fc44.x86_ 100% |   8.6 MiB/s |  96.5 KiB |  00m00s
+[69/95] xkbcomp-0:1.5.0-2.fc44.x86_64   100% |  12.7 MiB/s | 103.9 KiB |  00m00s
+[70/95] hwdata-0:0.414-1.fc44.noarch    100% |  86.3 MiB/s |   1.7 MiB |  00m00s
+[71/95] libXfont2-0:2.0.10-1.fc44.x86_6 100% |   9.4 MiB/s | 135.0 KiB |  00m00s
+[72/95] libunwind-0:1.8.3-4.fc44.x86_64 100% |   6.0 MiB/s |  79.6 KiB |  00m00s
+[73/95] util-linux-0:2.41.6-1.fc44.x86_ 100% |  63.4 MiB/s |   1.2 MiB |  00m00s
+[74/95] libfdisk-0:2.41.6-1.fc44.x86_64 100% |  11.8 MiB/s | 168.8 KiB |  00m00s
+[75/95] llvm-libs-0:22.1.8-4.fc44.x86_6 100% | 137.4 MiB/s |  34.1 MiB |  00m00s
+[76/95] liblastlog2-0:2.41.6-1.fc44.x86 100% | 214.2 KiB/s |  24.4 KiB |  00m00s
+[77/95] libtiff-0:4.7.2-3.fc44.x86_64   100% |   2.0 MiB/s | 233.5 KiB |  00m00s
+[78/95] jbigkit-libs-0:2.1-33.fc44.x86_ 100% |  13.3 MiB/s |  54.3 KiB |  00m00s
+[79/95] openjpeg-0:2.5.4-5.fc44.x86_64  100% |  32.0 MiB/s | 196.8 KiB |  00m00s
+[80/95] python-pip-wheel-0:26.0.1-3.fc4 100% | 115.0 MiB/s |   1.1 MiB |  00m00s
+[81/95] libedit-0:3.1-59.20260512cvs.fc 100% |  13.5 MiB/s | 110.4 KiB |  00m00s
+[82/95] liblerc-0:4.3.0-1.fc44.x86_64   100% |  28.2 MiB/s | 231.2 KiB |  00m00s
+[83/95] libpciaccess-devel-0:0.16-17.fc 100% |   2.0 MiB/s |  12.5 KiB |  00m00s
+[84/95] libfontenc-0:1.1.10-1.fc44.x86_ 100% |   6.7 MiB/s |  34.5 KiB |  00m00s
+[85/95] kernel-headers-0:7.3.3-200.fc44 100% | 125.9 MiB/s |   1.8 MiB |  00m00s
+[86/95] libxcb-devel-0:1.17.0-7.fc44.x8 100% |  84.3 MiB/s |   1.4 MiB |  00m00s
+[87/95] jansson-0:2.14-4.fc44.x86_64    100% |   3.8 MiB/s |  47.1 KiB |  00m00s
+[88/95] glibc-devel-0:2.43-9.fc44.x86_6 100% |  60.5 MiB/s | 619.5 KiB |  00m00s
+[89/95] libxcrypt-devel-0:4.5.2-3.fc44. 100% |   3.3 MiB/s |  30.0 KiB |  00m00s
+[90/95] binutils-0:2.46.1-1.fc44.x86_64 100% | 121.2 MiB/s |   6.2 MiB |  00m00s
+[91/95] libatomic-0:16.2.1-3.fc44.x86_6 100% |   2.4 MiB/s |  58.9 KiB |  00m00s
+[92/95] libmpc-0:1.4.1-1.fc44.x86_64    100% |   3.2 MiB/s |  75.5 KiB |  00m00s
+[93/95] elfutils-debuginfod-client-0:0. 100% |  15.2 MiB/s |  46.7 KiB |  00m00s
+[94/95] libXau-devel-0:1.0.12-4.fc44.x8 100% |   4.5 MiB/s |  14.0 KiB |  00m00s
+[95/95] libpng-2:1.6.59-1.fc44.x86_64   100% |  31.7 MiB/s | 129.7 KiB |  00m00s
+--------------------------------------------------------------------------------
+[95/95] Total                           100% | 162.8 MiB/s | 134.0 MiB |  00m01s
+Running transaction
+[  1/106] Verify package files          100% |  55.0   B/s | 104.0   B |  00m02s
+[  2/106] Prepare transaction           100% | 920.0   B/s | 104.0   B |  00m00s
+[  3/106] Installing libX11-xcb-0:1.8.1 100% |  11.4 MiB/s |  11.6 KiB |  00m00s
+[  4/106] Installing expat-0:2.9.0-1.fc 100% |  16.4 MiB/s | 351.7 KiB |  00m00s
+[  5/106] Installing libwayland-client- 100% |  32.8 MiB/s |  67.2 KiB |  00m00s
+[  6/106] Installing libglvnd-1:1.7.0-9 100% | 128.9 MiB/s | 527.8 KiB |  00m00s
+[  7/106] Installing libXau-0:1.0.12-4. 100% |  36.3 MiB/s |  74.3 KiB |  00m00s
+[  8/106] Installing libxcb-0:1.17.0-7. 100% |  71.8 MiB/s |   1.1 MiB |  00m00s
+[  9/106] Installing mesa-filesystem-0: 100% |   4.2 MiB/s |   4.3 KiB |  00m00s
+[ 10/106] Installing libmpc-0:1.4.1-1.f 100% |  27.7 MiB/s | 170.4 KiB |  00m00s
+[ 11/106] Installing kernel-headers-0:7 100% |  60.1 MiB/s |   7.2 MiB |  00m00s
+[ 12/106] Installing libwebp-0:1.6.0-3. 100% | 118.7 MiB/s | 972.1 KiB |  00m00s
+[ 13/106] Installing libjpeg-turbo-0:3. 100% | 160.1 MiB/s | 819.9 KiB |  00m00s
+[ 14/106] Installing cmake-filesystem-0 100% |   1.8 MiB/s |   9.4 KiB |  00m00s
+[ 15/106] Installing libICE-0:1.1.2-4.f 100% |  65.0 MiB/s | 199.7 KiB |  00m00s
+[ 16/106] Installing xkeyboard-config-0 100% | 501.8 KiB/s |   6.5 MiB |  00m13s
+[ 17/106] Installing pixman-0:0.46.2-3. 100% | 140.5 MiB/s | 719.3 KiB |  00m00s
+[ 18/106] Installing vulkan-loader-0:1. 100% | 113.3 MiB/s | 580.2 KiB |  00m00s
+[ 19/106] Installing spirv-tools-libs-0 100% | 174.2 MiB/s |   6.1 MiB |  00m00s
+[ 20/106] Installing libxshmfence-0:1.3 100% |  13.1 MiB/s |  13.4 KiB |  00m00s
+[ 21/106] Installing libSM-0:1.2.5-4.fc 100% |  49.9 MiB/s | 102.2 KiB |  00m00s
+[ 22/106] Installing cpp-0:16.2.1-3.fc4 100% | 165.0 MiB/s |  42.6 MiB |  00m00s
+[ 23/106] Installing libglvnd-opengl-1: 100% |  71.0 MiB/s | 145.5 KiB |  00m00s
+[ 24/106] Installing elfutils-debuginfo 100% |   4.4 MiB/s |  86.2 KiB |  00m00s
+[ 25/106] Installing libpng-2:1.6.59-1. 100% |  81.7 MiB/s | 250.9 KiB |  00m00s
+[ 26/106] Installing libatomic-0:16.2.1 100% |  45.6 MiB/s |  46.7 KiB |  00m00s
+[ 27/106] Installing jansson-0:2.14-4.f 100% |  29.4 MiB/s |  90.3 KiB |  00m00s
+[ 28/106] Installing binutils-0:2.46.1- 100% | 235.5 MiB/s |  28.3 MiB |  00m00s
+[ 29/106] Installing libfontenc-0:1.1.1 100% |  36.9 MiB/s |  75.5 KiB |  00m00s
+[ 30/106] Installing liblerc-0:4.3.0-1. 100% | 129.4 MiB/s | 662.7 KiB |  00m00s
+[ 31/106] Installing libedit-0:3.1-59.2 100% |  81.4 MiB/s | 250.0 KiB |  00m00s
+[ 32/106] Installing python-pip-wheel-0 100% | 203.9 MiB/s |   1.2 MiB |  00m00s
+[ 33/106] Installing openjpeg-0:2.5.4-5 100% | 113.8 MiB/s | 466.2 KiB |  00m00s
+[ 34/106] Installing jbigkit-libs-0:2.1 100% |  58.2 MiB/s | 119.2 KiB |  00m00s
+[ 35/106] Installing libtiff-0:4.7.2-3. 100% | 127.1 MiB/s | 650.8 KiB |  00m00s
+[ 36/106] Installing liblastlog2-0:2.41 100% |   3.9 MiB/s |  43.8 KiB |  00m00s
+[ 37/106] Installing libfdisk-0:2.41.6- 100% |  63.4 MiB/s | 389.4 KiB |  00m00s
+[ 38/106] Installing util-linux-0:2.41. 100% |   2.0 MiB/s |   3.6 MiB |  00m02s
+[ 39/106] Installing libunwind-0:1.8.3- 100% |  48.2 MiB/s | 197.3 KiB |  00m00s
+[ 40/106] Installing hwdata-0:0.414-1.f 100% | 196.2 MiB/s |  10.2 MiB |  00m00s
+[ 41/106] Installing libpciaccess-0:0.1 100% |  24.3 MiB/s |  49.8 KiB |  00m00s
+[ 42/106] Installing libdrm-0:2.4.134-1 100% |  66.7 MiB/s | 409.7 KiB |  00m00s
+[ 43/106] Installing graphite2-0:1.3.14 100% |   9.0 MiB/s | 193.6 KiB |  00m00s
+[ 44/106] Installing freetype-0:2.14.3- 100% | 112.3 MiB/s | 920.0 KiB |  00m00s
+[ 45/106] Installing harfbuzz-0:14.1.0- 100% | 148.0 MiB/s |   2.8 MiB |  00m00s
+[ 46/106] Installing libXfont2-0:2.0.10 100% | 105.2 MiB/s | 323.3 KiB |  00m00s
+[ 47/106] Installing fribidi-0:1.0.18-1 100% |  19.1 MiB/s | 409.9 KiB |  00m00s
+[ 48/106] Installing libraqm-0:0.10.1-4 100% |  16.4 MiB/s |  33.6 KiB |  00m00s
+[ 49/106] Installing pkgconf-m4-0:2.5.1 100% |  14.4 MiB/s |  14.7 KiB |  00m00s
+[ 50/106] Installing llvm-filesystem-0: 100% |   1.0 MiB/s |   1.1 KiB |  00m00s
+[ 51/106] Installing llvm-libs-0:22.1.8 100% | 171.5 MiB/s | 140.5 MiB |  00m01s
+[ 52/106] Installing libimagequant-0:4. 100% | 115.4 MiB/s | 709.2 KiB |  00m00s
+[ 53/106] Installing lcms2-0:2.16-7.fc4 100% | 109.2 MiB/s | 447.3 KiB |  00m00s
+[ 54/106] Installing mpdecimal-0:4.0.1- 100% |  21.4 MiB/s | 218.6 KiB |  00m00s
+[ 55/106] Installing python3-libs-0:3.1 100% |   5.6 MiB/s |  44.6 MiB |  00m08s
+[ 56/106] Installing python3-0:3.14.10- 100% |   1.6 MiB/s |  30.4 KiB |  00m00s
+[ 57/106] Installing vulkan-headers-0:1 100% | 265.7 MiB/s |  36.1 MiB |  00m00s
+[ 58/106] Installing python3-olefile-0: 100% |  85.4 MiB/s | 349.8 KiB |  00m00s
+[ 59/106] Installing libX11-common-0:1. 100% |  29.6 MiB/s |   1.2 MiB |  00m00s
+[ 60/106] Installing libX11-0:1.8.13-3. 100% |  84.0 MiB/s |   1.3 MiB |  00m00s
+[ 61/106] Installing libXext-0:1.3.6-5. 100% |  44.5 MiB/s |  91.1 KiB |  00m00s
+[ 62/106] Installing libxkbfile-0:1.1.3 100% |  14.2 MiB/s | 203.0 KiB |  00m00s
+[ 63/106] Installing xkbcomp-0:1.5.0-2. 100% |   7.6 MiB/s | 226.1 KiB |  00m00s
+[ 64/106] Installing xorg-x11-server-co 100% |  62.6 MiB/s | 128.2 KiB |  00m00s
+[ 65/106] Installing libXxf86vm-0:1.1.6 100% |  12.9 MiB/s |  26.4 KiB |  00m00s
+[ 66/106] Installing libXfixes-0:6.0.1- 100% |  17.3 MiB/s |  35.4 KiB |  00m00s
+[ 67/106] Installing libXt-0:1.3.1-4.fc 100% |  85.7 MiB/s | 438.9 KiB |  00m00s
+[ 68/106] Installing libXmu-0:1.2.1-5.f 100% |  62.8 MiB/s | 193.0 KiB |  00m00s
+[ 69/106] Installing xorg-x11-xauth-1:1 100% |   2.9 MiB/s |  53.3 KiB |  00m00s
+[ 70/106] Installing libpkgconf-0:2.5.1 100% |  44.6 MiB/s |  91.3 KiB |  00m00s
+[ 71/106] Installing pkgconf-0:2.5.1-1. 100% |   4.9 MiB/s |  95.2 KiB |  00m00s
+[ 72/106] Installing pkgconf-pkg-config 100% |  98.5 KiB/s |   1.8 KiB |  00m00s
+[ 73/106] Installing xorg-x11-proto-dev 100% |  78.1 MiB/s |   1.8 MiB |  00m00s
+[ 74/106] Installing libXau-devel-0:1.0 100% | 760.1 KiB/s |   9.1 KiB |  00m00s
+[ 75/106] Installing libxcb-devel-0:1.1 100% |  88.7 MiB/s |   3.0 MiB |  00m00s
+[ 76/106] Installing libX11-devel-0:1.8 100% | 110.5 MiB/s |   1.1 MiB |  00m00s
+[ 77/106] Installing libglvnd-core-deve 100% |  40.1 MiB/s |  41.1 KiB |  00m00s
+[ 78/106] Installing libpciaccess-devel 100% |  15.5 MiB/s |  15.9 KiB |  00m00s
+[ 79/106] Installing libdrm-devel-0:2.4 100% |  81.7 MiB/s | 752.7 KiB |  00m00s
+[ 80/106] Installing libxcrypt-devel-0: 100% |   8.1 MiB/s |  33.3 KiB |  00m00s
+[ 81/106] Installing glibc-devel-0:2.43 100% |  33.6 MiB/s |   2.4 MiB |  00m00s
+[ 82/106] Installing libXdmcp-0:1.1.5-5 100% |  40.8 MiB/s |  83.6 KiB |  00m00s
+[ 83/106] Installing libdisplay-info-0: 100% |  74.2 MiB/s | 227.9 KiB |  00m00s
+[ 84/106] Installing lm_sensors-libs-0: 100% |  21.2 MiB/s |  86.8 KiB |  00m00s
+[ 85/106] Installing mesa-dri-drivers-0 100% | 183.8 MiB/s |  53.3 MiB |  00m00s
+[ 86/106] Installing mesa-libgbm-0:26.2 100% |  19.9 MiB/s |  20.4 KiB |  00m00s
+[ 87/106] Installing mesa-libEGL-0:26.2 100% |  97.5 MiB/s | 399.5 KiB |  00m00s
+[ 88/106] Installing libglvnd-egl-1:1.7 100% |  34.3 MiB/s |  70.2 KiB |  00m00s
+[ 89/106] Installing mesa-libGL-0:26.2. 100% |  91.6 MiB/s | 375.2 KiB |  00m00s
+[ 90/106] Installing libglvnd-glx-1:1.7 100% | 117.7 MiB/s | 602.4 KiB |  00m00s
+[ 91/106] Installing libva-0:2.23.0-3.f 100% |  68.3 MiB/s | 349.6 KiB |  00m00s
+[ 92/106] Installing libglvnd-gles-1:1. 100% |  48.4 MiB/s |  99.1 KiB |  00m00s
+[ 93/106] Installing libglvnd-devel-1:1 100% | 176.7 MiB/s |   2.1 MiB |  00m00s
+[ 94/106] Installing make-1:4.4.1-12.fc 100% |  72.0 MiB/s |   1.8 MiB |  00m00s
+[ 95/106] Installing gcc-0:16.2.1-3.fc4 100% | 208.6 MiB/s | 121.8 MiB |  00m01s
+[ 96/106] Installing mesa-libGL-devel-0 100% |  79.6 MiB/s |  81.5 KiB |  00m00s
+[ 97/106] Installing mesa-libEGL-devel- 100% |  21.6 MiB/s |  22.1 KiB |  00m00s
+[ 98/106] Installing libva-utils-0:2.23 100% |  83.4 MiB/s |   3.3 MiB |  00m00s
+[ 99/106] Installing xorg-x11-server-Xv 100% |  65.2 MiB/s |   1.9 MiB |  00m00s
+[100/106] Installing mesa-libgbm-devel- 100% |  30.1 MiB/s |  30.8 KiB |  00m00s
+[101/106] Installing mesa-vulkan-driver 100% | 234.4 MiB/s | 174.2 MiB |  00m01s
+[102/106] Installing vulkan-loader-deve 100% |   8.9 MiB/s |   9.1 KiB |  00m00s
+[103/106] Installing xwd-0:1.0.9-5.fc44 100% |   1.9 MiB/s |  36.9 KiB |  00m00s
+[104/106] Installing vulkan-tools-0:1.4 100% |  58.7 MiB/s |   1.6 MiB |  00m00s
+[105/106] Installing python3-pillow-0:1 100% |  41.6 MiB/s |   4.5 MiB |  00m00s
+[106/106] Installing libxkbcommon-0:1.1 100% |   2.3 MiB/s | 433.9 KiB |  00m00s
+Warning: skipped OpenPGP checks for 9 packages from repository: @commandline
+Complete!
+Removed 18 files, 13 directories (total of 111 MiB). 0 errors occurred.
+mesa-dri-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-filesystem-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-libEGL-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-libEGL-devel-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-libGL-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-libGL-devel-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-libgbm-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-libgbm-devel-26.2.8-1.fc44.gpuvirtio4.x86_64
+mesa-vulkan-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64
+COMMIT localhost/t4-f44-mesa
+--> d27f035e25fd
+Successfully tagged localhost/t4-f44-mesa:latest
+d27f035e25fd143567167f55f3af5fef81f86ff8d2bfd14fca188bfacabc4e4e

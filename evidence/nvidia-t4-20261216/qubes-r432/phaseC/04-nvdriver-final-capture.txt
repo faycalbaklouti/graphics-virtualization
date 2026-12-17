@@ -1,0 +1,177 @@
+# Phase C final capture started 2026-12-16T23:45:07Z
+nvdriver-build.log lines=208
+=== nvdriver git provenance ===
+NVDRIVER_COMMIT=0e631d9d03485ec314521499e1ba3658e03f1496
+0e631d9 Merge pull request #1772 from superbudvar/fix/kernel-unit-pci-gpu-id-stub
+=== Guest uname ===
+Linux nv-passthrough 7.3.9-200.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Dec 14 15:21:54 UTC 2026 x86_64 GNU/Linux
+=== Guest lspci -Dnn ===
+0000:00:00.0 Host bridge [0600]: Intel Corporation 440FX - 82441FX PMC [Natoma] [8086:1237] (rev 02)
+0000:00:01.0 ISA bridge [0601]: Intel Corporation 82371SB PIIX3 ISA [Natoma/Triton II] [8086:7000]
+0000:00:01.1 IDE interface [0101]: Intel Corporation 82371SB PIIX3 IDE [Natoma/Triton II] [8086:7010]
+0000:00:01.3 Bridge [0680]: Intel Corporation 82371AB/EB/MB PIIX4 ACPI [8086:7113] (rev 03)
+0000:00:02.0 Unassigned class [ff80]: XenSource, Inc. Xen Platform Device [5853:0001] (rev 01)
+0000:00:03.0 VGA compatible controller [0300]: Device [1234:1111] (rev 02)
+0000:00:04.0 USB controller [0c03]: Intel Corporation 82801DB/DBM (ICH4/ICH4-M) USB2 EHCI Controller [8086:24cd] (rev 10)
+0000:00:05.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+=== Guest lsmod (nvidia_rs*) ===
+nvidia_rs_drm          86016  0
+drm_ttm_helper         20480  1 nvidia_rs_drm
+ttm                   172032  1 drm_ttm_helper
+nvidia_rs_modeset     237568  1 nvidia_rs_drm
+nvidia_rs           11345920  3 nvidia_rs_modeset,nvidia_rs_drm
+=== Guest /dev/nvidia* and /dev/dri ===
+crw-rw-rw-. 1 root root 10, 273 Dec 16 23:43 /dev/nvidia-modeset
+crw-------. 1 root root 10, 269 Dec 16 23:43 /dev/nvidia-rs-0000:00:05.0
+crw-rw-rw-. 1 root root 10, 272 Dec 16 23:43 /dev/nvidia-rs-modeset
+crw-rw-rw-. 1 root root 10, 267 Dec 16 23:43 /dev/nvidia-rs-rmapi-ctl
+crw-rw-rw-. 1 root root 10, 270 Dec 16 23:43 /dev/nvidia-rs-rmapi-gpu0
+crw-rw-rw-. 1 root root 10, 268 Dec 16 23:43 /dev/nvidia-rs-uvm
+crw-------. 1 root root 10, 271 Dec 16 23:43 /dev/nvidia-rsctl
+
+/dev/dri/:
+total 0
+drwxr-xr-x.  3 root root        100 Dec 16 23:43 .
+drwxr-xr-x. 20 root root       4220 Dec 16 23:43 ..
+drwxr-xr-x.  2 root root         80 Dec 16 23:43 by-path
+crw-rw----.  1 root video  226,   0 Dec 16 23:43 card0
+crw-rw-rw-.  1 root render 226, 128 Dec 16 23:43 renderD128
+
+/dev/nvidia-caps:
+total 0
+drwxr-xr-x.  2 root root   40 Dec 16 23:43 .
+drwxr-xr-x. 20 root root 4220 Dec 16 23:43 ..
+=== Guest nvidia_icd.json ===
+{
+    "file_format_version" : "1.0.1",
+    "ICD": {
+        "library_path": "libGLX_nvidia.so.0",
+        "api_version" : "1.4.312"
+    }
+}
+=== Guest nvidia-smi via rmapi_namespace_launcher.py ===
+46. [planned] write_file: initstate for the absent module nvidia_uvm
+      /tmp/rmapi-ns-hgj7tnoi/sys-module/nvidia_uvm/initstate mode 0444 content 'live\n'
+47. [planned] write_file: non-executable file to mask nvidia-modprobe
+      /tmp/rmapi-ns-hgj7tnoi/nvidia-modprobe-mask mode 0644 content ''
+48. [planned] mount: cover /proc/driver/nvidia (hides the original's files, including capabilities/)
+      mount(source=/tmp/rmapi-ns-hgj7tnoi/proc-driver-nvidia, target=/proc/driver/nvidia, fstype=None, flags=bind, data=None)
+49. [planned] mount: cover /sys/module with the staged directory (host entries appear as symlinks into /sys/module/.host; entries created later on the host do not appear)
+      mount(source=/tmp/rmapi-ns-hgj7tnoi/sys-module, target=/sys/module, fstype=None, flags=bind|rec, data=None)
+50. [planned] mount: mask /usr/bin/nvidia-modprobe so the libraries cannot run it (it would load modules and create nodes of the original driver)
+      mount(source=/tmp/rmapi-ns-hgj7tnoi/nvidia-modprobe-mask, target=/usr/bin/nvidia-modprobe, fstype=None, flags=bind, data=None)
+51. [planned] mount: replace /dev; the host's /dev is no longer reachable by path
+      mount(source=/tmp/rmapi-ns-hgj7tnoi/dev, target=/dev, fstype=None, flags=move, data=None)
+52. [planned] verify_dev: stat every entry of /dev and /dev/char (no open): abort if any has a major of the original driver, or if /dev/nvidiactl is not the Rust control node
+53. [planned] environment: environment is inherited unchanged; the launcher sets no variable
+54. [planned] exec: execvp nvidia-smi
+Wed Dec 16 23:45:09 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 580.178.04             Driver Version: 580.178.04     CUDA Version: 13.0     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  Tesla T4                       Off |   00000000:00:05.0 Off |                    0 |
+| N/A   27C    P8             15W /   70W |       0MiB /  15360MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+=== Guest vulkaninfo --summary via rmapi_namespace_launcher.py ===
+      mount(source=/dev/random, target=/tmp/rmapi-ns-_wsrld3c/dev/random, fstype=None, flags=bind, data=None)
+13. [planned] write_file: empty mount point for /dev/urandom
+      /tmp/rmapi-ns-_wsrld3c/dev/urandom mode 0644 content ''
+14. [planned] mount: bind /dev/urandom (generic node; char 1:9 mode 0666 owner 0:0) as /dev/urandom
+      mount(source=/dev/urandom, target=/tmp/rmapi-ns-_wsrld3c/dev/urandom, fstype=None, flags=bind, data=None)
+15. [planned] write_file: empty mount point for /dev/tty
+      /tmp/rmapi-ns-_wsrld3c/dev/tty mode 0644 content ''
+16. [planned] mount: bind /dev/tty (generic node; char 5:0 mode 0666 owner 0:5) as /dev/tty
+      mount(source=/dev/tty, target=/tmp/rmapi-ns-_wsrld3c/dev/tty, fstype=None, flags=bind, data=None)
+17. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/fd -> /proc/self/fd
+18. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/stdin -> /proc/self/fd/0
+19. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/stdout -> /proc/self/fd/1
+20. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/stderr -> /proc/self/fd/2
+21. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/ptmx -> pts/ptmx
+22. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/dev/pts
+23. [planned] mount: host pseudo-terminals
+      mount(source=/dev/pts, target=/tmp/rmapi-ns-_wsrld3c/dev/pts, fstype=None, flags=bind, data=None)
+24. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/dev/shm
+25. [planned] mount: private, writable /dev/shm
+      mount(source=tmpfs, target=/tmp/rmapi-ns-_wsrld3c/dev/shm, fstype=tmpfs, flags=nosuid|nodev, data=mode=1777)
+26. [planned] write_file: empty mount point for /dev/nvidiactl
+      /tmp/rmapi-ns-_wsrld3c/dev/nvidiactl mode 0644 content ''
+27. [planned] mount: bind /dev/nvidia-rs-rmapi-ctl (Rust control node; char 10:267 mode 0666 owner 0:0) as /dev/nvidiactl
+      mount(source=/dev/nvidia-rs-rmapi-ctl, target=/tmp/rmapi-ns-_wsrld3c/dev/nvidiactl, fstype=None, flags=bind, data=None)
+28. [planned] write_file: empty mount point for /dev/nvidia0
+      /tmp/rmapi-ns-_wsrld3c/dev/nvidia0 mode 0644 content ''
+29. [planned] mount: bind /dev/nvidia-rs-rmapi-gpu0 (Rust GPU node; char 10:270 mode 0666 owner 0:0) as /dev/nvidia0
+      mount(source=/dev/nvidia-rs-rmapi-gpu0, target=/tmp/rmapi-ns-_wsrld3c/dev/nvidia0, fstype=None, flags=bind, data=None)
+30. [planned] write_file: empty mount point for /dev/nvidia-uvm
+      /tmp/rmapi-ns-_wsrld3c/dev/nvidia-uvm mode 0644 content ''
+31. [planned] mount: bind /dev/nvidia-rs-uvm (Rust UVM node; char 10:268 mode 0666 owner 0:0) as /dev/nvidia-uvm
+      mount(source=/dev/nvidia-rs-uvm, target=/tmp/rmapi-ns-_wsrld3c/dev/nvidia-uvm, fstype=None, flags=bind, data=None)
+32. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/dev/char
+33. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/char/195:255 -> ../nvidiactl
+34. [planned] symlink: /tmp/rmapi-ns-_wsrld3c/dev/char/195:0 -> ../nvidia0
+35. [planned] mount: make the staged /dev read-only: mknod, remove and chmod fail in it
+      mount(source=None, target=/tmp/rmapi-ns-_wsrld3c/dev, fstype=None, flags=remount|bind|rdonly|nosuid|nodev|noexec, data=None)
+36. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/proc-driver-nvidia
+37. [planned] write_file: params with ModifyDeviceFiles: 0 (key list copied from the host)
+      /tmp/rmapi-ns-_wsrld3c/proc-driver-nvidia/params mode 0444 content 42 lines
+38. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/proc-driver-nvidia/gpus
+39. [planned] mkdir: create empty directory /tmp/rmapi-ns-_wsrld3c/proc-driver-nvidia/gpus/0000:00:05.0 for GPU 0: numa_status stays absent (ENOENT, as under the original); no information file
+40. [skipped] note: /sys/module/nvidia/initstate exists on the host ('live'); left alone
+41. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/sys-module
+42. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/sys-module/.host
+43. [planned] mount: keep the host's /sys/module reachable below the cover
+      mount(source=/sys/module, target=/tmp/rmapi-ns-_wsrld3c/sys-module/.host, fstype=None, flags=bind, data=None)
+44. [planned] symlink_farm: 232 symlinks /tmp/rmapi-ns-_wsrld3c/sys-module/<entry> -> .host/<entry>
+45. [planned] mkdir: create directory /tmp/rmapi-ns-_wsrld3c/sys-module/nvidia_uvm
+46. [planned] write_file: initstate for the absent module nvidia_uvm
+      /tmp/rmapi-ns-_wsrld3c/sys-module/nvidia_uvm/initstate mode 0444 content 'live\n'
+47. [planned] write_file: non-executable file to mask nvidia-modprobe
+      /tmp/rmapi-ns-_wsrld3c/nvidia-modprobe-mask mode 0644 content ''
+48. [planned] mount: cover /proc/driver/nvidia (hides the original's files, including capabilities/)
+      mount(source=/tmp/rmapi-ns-_wsrld3c/proc-driver-nvidia, target=/proc/driver/nvidia, fstype=None, flags=bind, data=None)
+49. [planned] mount: cover /sys/module with the staged directory (host entries appear as symlinks into /sys/module/.host; entries created later on the host do not appear)
+      mount(source=/tmp/rmapi-ns-_wsrld3c/sys-module, target=/sys/module, fstype=None, flags=bind|rec, data=None)
+50. [planned] mount: mask /usr/bin/nvidia-modprobe so the libraries cannot run it (it would load modules and create nodes of the original driver)
+      mount(source=/tmp/rmapi-ns-_wsrld3c/nvidia-modprobe-mask, target=/usr/bin/nvidia-modprobe, fstype=None, flags=bind, data=None)
+51. [planned] mount: replace /dev; the host's /dev is no longer reachable by path
+      mount(source=/tmp/rmapi-ns-_wsrld3c/dev, target=/dev, fstype=None, flags=move, data=None)
+52. [planned] verify_dev: stat every entry of /dev and /dev/char (no open): abort if any has a major of the original driver, or if /dev/nvidiactl is not the Rust control node
+53. [planned] environment: environment is inherited unchanged; the launcher sets no variable
+54. [planned] exec: execvp vulkaninfo --summary
+'DISPLAY' environment variable not set... skipping surface info
+=== Guest nv-vk-verify via rmapi_namespace_launcher.py ===
+46. [planned] write_file: initstate for the absent module nvidia_uvm
+      /tmp/rmapi-ns-njfaf_i8/sys-module/nvidia_uvm/initstate mode 0444 content 'live\n'
+47. [planned] write_file: non-executable file to mask nvidia-modprobe
+      /tmp/rmapi-ns-njfaf_i8/nvidia-modprobe-mask mode 0644 content ''
+48. [planned] mount: cover /proc/driver/nvidia (hides the original's files, including capabilities/)
+      mount(source=/tmp/rmapi-ns-njfaf_i8/proc-driver-nvidia, target=/proc/driver/nvidia, fstype=None, flags=bind, data=None)
+49. [planned] mount: cover /sys/module with the staged directory (host entries appear as symlinks into /sys/module/.host; entries created later on the host do not appear)
+      mount(source=/tmp/rmapi-ns-njfaf_i8/sys-module, target=/sys/module, fstype=None, flags=bind|rec, data=None)
+50. [planned] mount: mask /usr/bin/nvidia-modprobe so the libraries cannot run it (it would load modules and create nodes of the original driver)
+      mount(source=/tmp/rmapi-ns-njfaf_i8/nvidia-modprobe-mask, target=/usr/bin/nvidia-modprobe, fstype=None, flags=bind, data=None)
+51. [planned] mount: replace /dev; the host's /dev is no longer reachable by path
+      mount(source=/tmp/rmapi-ns-njfaf_i8/dev, target=/dev, fstype=None, flags=move, data=None)
+52. [planned] verify_dev: stat every entry of /dev and /dev/char (no open): abort if any has a major of the original driver, or if /dev/nvidiactl is not the Rust control node
+53. [planned] environment: environment is inherited unchanged; the launcher sets no variable
+54. [planned] exec: execvp /usr/local/bin/nv-vk-verify
+DEVICE[0] name='Tesla T4' vendor=0x10de device=0x1eb8 type=2 driverID=4 driverName='NVIDIA' driverInfo='580.178.04'
+NONCE 0x11223344 wrong=0 of 32768 fnv1a64=0xbcdc7d99c2a58f25
+NONCE 0x55667788 wrong=0 of 32768 fnv1a64=0x86ef19c3ecee6325
+NONCE_DIFF frame0_vs_frame1=32768 of 32768
+NV_VK_VERIFY_PASS
+=== dom0 lsmod AFTER Phase C ===
+DOM0_LSMOD_AFTER_NVIDIA_COUNT=0
+PHASE_C_CAPTURE_COMPLETE 2026-12-16T23:45:15Z

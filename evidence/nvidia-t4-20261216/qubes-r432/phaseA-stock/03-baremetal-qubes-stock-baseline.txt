@@ -1,0 +1,195 @@
+# Bare-metal Qubes R4.3.2 stock baseline 2026-12-16T20:12:10Z
+hostname=dom0
+boot_id=feaaee37-b6b7-4450-891f-0c37f1d5063d
+qubes_release=Qubes release 4.3.2 (R4.3)
+uname=Linux dom0 6.18.51-1.qubes.fc41.x86_64 #1 SMP PREEMPT_DYNAMIC Sat Sep 12 20:19:12 UTC 2026 x86_64 GNU/Linux
+cmdline=placeholder root=/dev/mapper/qubes_dom0-root ro rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap console=hvc0 xen-pciback.hide=(0000:19:00.0)(0000:35:00.0)(0000:36:00.0)(0000:e7:00.0)(0000:e8:00.0)(0000:f4:00.0)(0000:f5:00.0)(0000:9f:00.0)
+ksm_run=0
+rpm_count=1368
+rpm_sha256=2ab8b9deb1c1123058b335a1fd174f2cc4cc48f78ffaeaa962554731451549cd
+
+=== xl info ===
+host                   : dom0
+release                : 6.18.51-1.qubes.fc41.x86_64
+version                : #1 SMP PREEMPT_DYNAMIC Sat Sep 12 20:19:12 UTC 2026
+machine                : x86_64
+nr_cpus                : 48
+max_cpu_id             : 95
+nr_nodes               : 2
+cores_per_socket       : 24
+threads_per_core       : 1
+cpu_mhz                : 2500.001
+hw_caps                : bfebfbff:77fef3ff:2c100800:00000121:0000000f:d29ffffb:00000808:00000100
+virt_caps              : pv hvm hvm_directio pv_directio hap iommu_hap_pt_share vmtrace gnttab-v1
+total_memory           : 392848
+free_memory            : 372585
+sharing_freed_memory   : 0
+sharing_used_memory    : 0
+outstanding_claims     : 0
+free_cpus              : 0
+xen_major              : 4
+xen_minor              : 19
+xen_extra              : .5
+xen_version            : 4.19.5
+xen_caps               : xen-3.0-x86_64 hvm-3.0-x86_32 hvm-3.0-x86_32p hvm-3.0-x86_64 
+xen_scheduler          : credit2
+xen_pagesize           : 4096
+platform_params        : virt_start=0xffff800000000000
+xen_changeset          : 
+xen_commandline        : placeholder console=com1 com1=115200,8n1,0xeac00000,0,9f:00.0 iommu=on dom0_mem=min:8192M dom0_mem=max:16384M dom0_max_vcpus=16 conring_size=32M loglvl=all guest_loglvl=all smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096
+cc_compiler            : gcc (GCC) 14.3.1 20251022 (Red Hat 14.3.1-4)
+cc_compile_by          : mockbuild
+cc_compile_domain      : [unknown]
+cc_compile_date        : Tue Jul 28 12:15:40 UTC 2026
+build_id               : afe38a9c2949165caa0bb373225b912a7a815fea
+xend_config_format     : 4
+
+=== xl dmesg (IOMMU / VT-d / Serial / Command line) ===
+(XEN) Built-in command line: ept=exec-sp spec-ctrl=unpriv-mmio
+(XEN) Xen version 4.19.5 (mockbuild@[unknown]) (gcc (GCC) 14.3.1 20251022 (Red Hat 14.3.1-4)) debug=n Tue Jul 28 12:15:40 UTC 2026
+(XEN) Command line: placeholder console=com1 com1=115200,8n1,0xeac00000,0,9f:00.0 iommu=on dom0_mem=min:8192M dom0_mem=max:16384M dom0_max_vcpus=16 conring_size=32M loglvl=all guest_loglvl=all smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096
+(XEN) ACPI: DMAR 9E3F8650, 02D0 (r1 ALASKA   A M I         1 INTL 20091013)
+(XEN)   Support for HVM VMs: MSR_SPEC_CTRL MSR_VIRT_SPEC_CTRL RSB EAGER_FPU BHB-entry
+(XEN) Intel VT-d iommu 6 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 5 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 4 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 3 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 2 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 1 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 0 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d iommu 7 supported page sizes: 4kB, 2MB, 1GB
+(XEN) Intel VT-d Snoop Control enabled.
+(XEN) Intel VT-d Dom0 DMA Passthrough not enabled.
+(XEN) Intel VT-d Queued Invalidation enabled.
+(XEN) Intel VT-d Interrupt Remapping enabled.
+(XEN) Intel VT-d Posted Interrupt not enabled.
+(XEN) Intel VT-d Shared EPT tables enabled.
+(XEN) HVM: ASIDs enabled.
+(XEN) HVM: VMX enabled
+(XEN) HVM: Hardware Assisted Paging (HAP) detected
+(XEN) HVM: HAP page sizes: 4kB, 2MB, 1GB
+(XEN) *** Serial input to DOM0 (type 'CTRL-a' three times to switch input)
+
+=== lspci -Dnnk for T4s, UART, ENA ===
+0000:18:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: nouveau
+	Kernel modules: nouveau
+0000:19:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+--
+0000:35:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+0000:36:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+--
+0000:9f:00.0 Serial controller [0700]: Amazon.com, Inc. Device [1d0f:8250]
+	Subsystem: Amazon.com, Inc. Device [1d0f:0000]
+	Kernel driver in use: serial
+	Kernel modules: 8250_pci
+--
+0000:c6:00.0 Ethernet controller [0200]: Amazon.com, Inc. Elastic Network Adapter (ENA) [1d0f:ec20]
+	Subsystem: Amazon.com, Inc. Elastic Network Adapter (ENA) [1d0f:ec20]
+	Kernel driver in use: ena
+	Kernel modules: ena
+0000:e6:00.0 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port A [8086:2030] (rev 07)
+--
+0000:e7:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+0000:e8:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+--
+0000:f4:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+0000:f5:00.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: pciback
+	Kernel modules: nouveau
+
+=== xl pci-assignable-list ===
+0000:19:00.0 
+0000:36:00.0 
+0000:35:00.0 
+0000:f5:00.0 
+0000:f4:00.0 
+0000:e8:00.0 
+0000:e7:00.0 
+
+=== /dev/dri ===
+total 0
+drwxr-xr-x   3 root root        100 Dec 16 20:04 .
+drwxr-xr-x  20 root root       4580 Dec 16 20:04 ..
+drwxr-xr-x   2 root root         80 Dec 16 20:04 by-path
+crw-rw----+  1 root video  226,   0 Dec 16 20:04 card0
+crw-rw-rw-   1 root render 226, 128 Dec 16 20:04 renderD128
+
+=== dmesg nouveau / pciback / ena ===
+[    9.383071] pciback 0000:19:00.0: xen_pciback: seizing device
+[    9.385001] pciback 0000:35:00.0: xen_pciback: seizing device
+[    9.386929] pciback 0000:36:00.0: xen_pciback: seizing device
+[    9.393280] pciback 0000:e7:00.0: xen_pciback: seizing device
+[    9.397250] pciback 0000:e8:00.0: xen_pciback: seizing device
+[    9.399114] pciback 0000:f4:00.0: xen_pciback: seizing device
+[    9.404948] pciback 0000:f5:00.0: xen_pciback: seizing device
+[   10.644066] xen_pciback: backend is vpci
+[   11.765256] ena 0000:c6:00.0: ENA device version: 0.10
+[   11.777410] ena 0000:c6:00.0: ENA controller version: 0.0.1 implementation version 1
+[   11.785654] ena 0000:c6:00.0: Elastic Network Adapter (ENA) found at mem f3a20000, mac addr <mac>
+[   13.106223] nouveau 0000:18:00.0: NVIDIA TU104 (164000a1)
+[   13.274732] nouveau 0000:18:00.0: gsp: RM version: 570.144
+[   13.343913] nouveau 0000:18:00.0: bios: version 90.04.96.00.02
+[   14.596180] nouveau 0000:18:00.0: drm: VRAM: 15360 MiB
+[   14.600775] nouveau 0000:18:00.0: drm: GART: 536870912 MiB
+[   14.653038] nouveau 0000:18:00.0: drm: MM: using COPY for buffer copies
+[   14.660917] [drm] Initialized nouveau 1.4.0 for 0000:18:00.0 on minor 0
+[   14.670134] nouveau 0000:18:00.0: [drm] No compatible format found
+[   14.677058] nouveau 0000:18:00.0: [drm] Cannot find any crtc or sizes
+[   20.872761] ena 0000:c6:00.0 enp198s0: renamed from eth0
+
+=== Xorg :0 / LightDM ===
+active
+active
+active
+active
+
+xwininfo: Window id: 0x39a (the root window) (has no name)
+
+  Absolute upper-left X:  0
+  Absolute upper-left Y:  0
+  Relative upper-left X:  0
+  Relative upper-left Y:  0
+  Width: 1920
+  Height: 1080
+  Depth: 24
+  Visual: 0x21
+  Visual Class: TrueColor
+
+=== qvm-ls ===
+dom0|AdminVM|Running|-|-
+fedora-44-xfce|TemplateVM|Halted|-|-
+
+=== lsmod nvidia check ===
+nouveau              4014080  0
+mxm_wmi                12288  1 nouveau
+drm_gpuvm              49152  1 nouveau
+gpu_sched              69632  1 nouveau
+drm_ttm_helper         16384  1 nouveau
+ttm                   135168  2 drm_ttm_helper,nouveau
+video                  86016  1 nouveau
+drm_exec               12288  2 drm_gpuvm,nouveau
+i2c_algo_bit           20480  1 nouveau
+drm_display_helper    335872  1 nouveau
+wmi                    32768  3 video,mxm_wmi,nouveau
+xen_pciback           114688  0

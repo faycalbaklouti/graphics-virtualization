@@ -1,0 +1,74 @@
+# 10-setup-fedora44-gpu.sh started 2026-12-16T21:59:40Z
+Updating and loading repositories:
+ virtgpu-lab-vm-r10-rc5                 100% |   1.1 MiB/s |   2.3 KiB |  00m00s
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///tmp/c3-tmpl/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ virtgpu-lab-vm-r10-rc5                 100% |  70.3 KiB/s |   6.2 KiB |  00m00s
+Repositories loaded.
+Package "mesa-filesystem-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-libgbm-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-libEGL-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-libGL-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-dri-drivers-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-vulkan-drivers-26.1.8-1.fc44.x86_64" is already installed.
+
+Nothing to do.
+Updating and loading repositories:
+Repositories loaded.
+Package "libva-2.23.0-3.fc44.x86_64" is already installed.
+Package "vulkan-loader-1.4.341.0-1.fc44.x86_64" is already installed.
+Package "libwayland-client-1.26.0-1.fc44.x86_64" is already installed.
+
+Package            Arch   Version            Repository        Size
+Installing:
+ libva-utils       x86_64 0:2.23.0-2.fc44    @commandline   3.2 MiB
+ libwayland-client i686   0:1.26.0-1.fc44    @commandline  56.9 KiB
+ vulkan-loader     i686   0:1.4.341.0-1.fc44 @commandline 625.1 KiB
+ vulkan-tools      x86_64 0:1.4.341.0-1.fc44 @commandline   1.6 MiB
+
+Transaction Summary:
+ Installing:         4 packages
+
+Total size of inbound packages is 1 MiB. Need to download 0 B.
+After this operation, 6 MiB extra will be used (install 6 MiB, remove 0 B).
+Running transaction
+[1/6] Verify package files              100% | 160.0   B/s |   4.0   B |  00m00s
+[2/6] Prepare transaction               100% |   7.0   B/s |   4.0   B |  00m01s
+[3/6] Installing vulkan-tools-0:1.4.341 100% |   5.8 MiB/s |   1.6 MiB |  00m00s
+[4/6] Installing libva-utils-0:2.23.0-2 100% |  10.8 MiB/s |   3.3 MiB |  00m00s
+[5/6] Installing libwayland-client-0:1. 100% |   2.8 MiB/s |  58.0 KiB |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[6/6] Installing vulkan-loader-0:1.4.34 100% |  23.8 KiB/s | 627.7 KiB |  00m26s
+Warning: skipped OpenPGP checks for 4 packages from repository: @commandline
+Complete!
+mesa-filesystem-26.1.8-1.fc44.x86_64
+mesa-libgbm-26.1.8-1.fc44.x86_64
+mesa-libEGL-26.1.8-1.fc44.x86_64
+mesa-libGL-26.1.8-1.fc44.x86_64
+mesa-dri-drivers-26.1.8-1.fc44.x86_64
+mesa-vulkan-drivers-26.1.8-1.fc44.x86_64
+libva-utils-2.23.0-2.fc44.x86_64
+vulkan-loader-1.4.341.0-1.fc44.x86_64
+vulkan-loader-1.4.341.0-1.fc44.i686
+vulkan-tools-1.4.341.0-1.fc44.x86_64
+71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e  /usr/local/bin/render-check
+842468838717916b8853b8d98a32b4870bb956981acd6f493ef06f6cba32ce2c  /usr/local/bin/vk-nonce-present
+27a705e5dfeb66364cf30b0539c71815211e2c5b820851a6f2b9e0b5e82e74f4  /usr/local/bin/lend-guest
+14992c573798a9ef7e9e0e43effaf6527f03791ddbbf66f35dece2d2effd5f0a  /usr/local/bin/vk-nvk-probe
+62bbd8b64145f1bd3cd6be0717101f689c8bee6e77f7e0cc519ba2905f59e8b8  /usr/local/bin/guest-nctx-fuzz
+usage: vk-nonce-present [--driver anv|nvk|radv] [--wayland] NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation. --wayland presents in a Wayland window
+instead and prints PRESENTED once the compositor reports the frame presented.
+--driver selects the native Mesa Vulkan driver: radv (default, 0x1002), anv (Intel,
+0x8086), or nvk (NVIDIA, 0x10de).
+fedora-44-gpu|TemplateVM|Halted|-
+SETUP_FEDORA44_GPU_OK 2026-12-16T22:00:39Z

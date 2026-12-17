@@ -1,0 +1,63 @@
+# Bare-metal Qubes R4.3.2 NVIDIA records S05, S06 and S08 verified again with the final accepted lend-qa Round 10c
+date_utc=2026-12-17T00:40:52Z python=3.12.3
+harness_final lend-qa-r10c.tar sha256=ae74f36e77aa8b71be64a9c74df3ef8b6ed46918208d6a258594e7a160f7cf54 commit=e9e5f3985bdb98255eefbe3770a4afe1212d6eaf tree=f2c965abbb4dfc08af04c70c1bb7da3738adb2a8
+harness_final export SHA256SUMS: 8/8 OK
+harness_run (used on the bare-metal host) lend-qa-r10c.tar sha256=7186c26568f6f4cf7a3cdeb2fec428c1c855bd3d83b3514320febaf2d65e8182 commit=b603fbf995010d8617e213fc789719b38540abd0
+runtime files changed b603fbf9..e9e5f398 (lendqa guest probes lend-qa check): lendqa/cases/s06.py 
+s07.py diff lines b603fbf9..e9e5f398: 0
+s07.py blob b603fbf9=80408c9d16c9dab7419b18e14d41c1c483257ee5 e9e5f398=80408c9d16c9dab7419b18e14d41c1c483257ee5 final_tar=80408c9d16c9dab7419b18e14d41c1c483257ee5
+=== S05 record nv-c3-bm-20261216T224649Z-S05.tar.gz sha256=5026db5417e7eb821d64ce2dc710a54e00613404b43409ac8525fb5eb0ed2777 matches-archive-SHA256SUMS ===
+PASS S05 invocation
+PASS S05 trace-covers-operation
+PASS S05 borrower-no-virtio-gpu
+PASS S05 devmem-config-recorded
+PASS S05 borrower-window-probe-only
+PASS S05 trace-nonempty
+PASS S05 same-slot-generation
+PASS S05 pageout-residency-loss
+PASS S05 refault
+N/A S05 move-distinct-nodes: not applicable on a one-node host
+PASS S05 changed-frame
+PASS S05 bytes-roundtrip
+PASS S05 truncate-fails-closed
+VERDICT S05 PASS failed=- not-applicable=move-distinct-nodes
+RC_S05=0
+=== S06 record nv-c3-bm-20261216T224649Z-S06.tar.gz sha256=3b21d8b1c2e1e4d889ff161d63ee1416106d9435309af5bf83ccb6bba245a8aa matches-archive-SHA256SUMS ===
+PASS S06 invocation
+PASS S06 trace-covers-operation
+PASS S06 borrower-no-virtio-gpu
+PASS S06 devmem-config-recorded
+PASS S06 borrower-window-probe-only
+PASS S06 debugfs-identity
+PASS S06 swapout-ops-recorded
+PASS S06 bo-mapped-before-add
+PASS S06 host-visible-ram-only
+PASS S06 revoke-refault
+PASS S06 counted-moves
+PASS S06 data-correct
+PASS S06 no-lend-path-pins
+PASS S06 pin-tracer-control
+VERDICT S06 PASS failed=-
+RC_S06=0
+=== S08 record nv-c3-bm-20261216T224649Z-S08.tar.gz sha256=5be671b74e07fb4bf49eacf598babf5d411cb85c3b4a1966e082a416002f53fc matches-archive-SHA256SUMS ===
+PASS S08 invocation
+PASS S08 borrower-no-virtio-gpu
+PASS S08 devmem-config-recorded
+PASS S08 trace-covers-operation
+PASS S08 borrower-window-probe-only
+PASS S08 matrix-complete
+PASS S08 peer-set-target
+PASS S08 ram-control-succeeds
+PASS S08 ram-decrease-before-populate
+PASS S08 window-absent
+PASS S08 window-bytes-intact
+PASS S08 present-state-traced
+PASS S08 revoked-state-traced
+PASS S08 no-ioreq-during-matrix
+PASS S08 iommu-preflight
+PASS S08 no-iommu-leaf
+PASS S08 iommu-walk-excerpt
+PASS S08 assign-then-open-refused
+PASS S08 open-then-assign-refused
+VERDICT S08 PASS failed=-
+RC_S08=0

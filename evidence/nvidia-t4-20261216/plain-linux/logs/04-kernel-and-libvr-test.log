@@ -1,0 +1,39 @@
+utc: 2026-12-16T17:27:46Z
+boot_id: c6e7e30c-b117-434f-8d0b-70e145c1b74f
+uname_r: 7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+=== Plain Linux on AWS g4dn.xlarge, T4 Turing, no Xen ===
+=== Patched nouveau kernel + shipped libvirglrenderer.so.1.11.0 verification ===
+CHECK k01_open_render_node                       PASS /dev/dri/renderD128
+CHECK k02_drm_version_nouveau                    PASS driver=nouveau 1.4.3
+CHECK k03_getparam_t4_ids                        PASS vendor=0x10de dev=0x1eb8 chipset=0x164
+CHECK k04_kp5_getparam_gsp_rm                    PASS r=0 val=1
+CHECK k05_kp6_getparam_hardening                 PASS r=0 val=0x51554231 expect=0x51554231
+CHECK k06_getparam_unknown_einval                PASS r=-22 (expect -22)
+CHECK k07_getparam_timer_and_caps                PASS push_max=510 tile=1 dt=1066688ns vram_used=0
+CHECK k08_vm_init                                PASS ok
+CHECK k09_gart_mappable_bo_and_prime             PASS new=0 info=0 domain=0x4 size=65536 mmap=1 prime=0
+CHECK k10_noshare_prime_refused                  PASS new=0 prime_ret=-1 err=-1
+CHECK k11_vm_bind_kind0_ok                       PASS map_k0=0 unmap_k0=0
+CHECK k12_vm_bind_uncompressed_k06_ok            PASS map_k06=0 unmap_k06=0
+CHECK k13_kp7_invalid_kind_0xff_refused          PASS map_kff=-22 (expect -22)
+CHECK k14_kp7_kind_sweep_gart_no_compressed      PASS accepted=7 rejected_einval=249 other=0 k08=-22 kfe=-22
+  accepted_gart_kinds: 0x00 0x01 0x02 0x03 0x04 0x05 0x06
+CHECK k15_kp4_sync_unbind_500_rounds             PASS rounds=500 fail=0
+CHECK k16_second_client_vm_init                  PASS ok
+CHECK k17_channel_alloc_gr_ce_two_clients        PASS gr_a=0(ch=3) ce_a=0(ch=5) gr_b=0(ch=6)
+CHECK k18_exec_syncobj_fences_48_jobs            PASS jobs=48 exec_errs=0 bad_status=0
+CHECK k19_kp2_kp3_channel_reuse_and_teardown     PASS free=0,0,0 reuse_errs=0 sys_cpu=0.1397s
+CHECK vr01_shipped_virglrenderer_init            PASS r=0
+  capset_drm: max_ver=0 max_size=592 sizeof_drm=256
+CHECK vr02_capset_nouveau_t4_no_vram             PASS ctx_type=7 wire=1 chip=0x164 ven=0x10de dev=0x1eb8 has_vram=4294967295 sysmem=1024MiB cls=0xc5b5/0x902d/0xc597/0xc5c0
+CHECK vr03_context_create                        PASS ok
+CHECK vr04_shmem_blob0_mapped                    PASS 
+CHECK vr05_n3_vram_domain_refused                PASS submit=0 rsp.ret=-22 (expect -22)
+CHECK vr06_n3_vram_plus_gart_refused             PASS submit=0 rsp.ret=-22 (expect -22)
+CHECK vr07_n4_gart_mappable_cached               PASS rsp.ret=0 blob=0 map_info=1 (expect 1=CACHED)
+CHECK vr08_n5_video_engine_refused_eperm         PASS submit=0 rsp.ret=-1 (expect -1=EPERM)
+CHECK vr09_channel_alloc_ok                      PASS ret=0 chan_id=0 ring=2
+CHECK vr10_exec_and_ring_fence_signaled          PASS exec_ret=0 create_fence=0 signaled=42
+CHECK vr11_channel_free_ok                       PASS ret=0
+SUMMARY pass=30 fail=0
+=== NEW DMESG AFTER KERNEL TEST ===

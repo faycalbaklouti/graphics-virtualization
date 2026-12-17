@@ -1,0 +1,46 @@
+# 16-phaseC-install-and-attach.sh started 2026-12-16T23:34:20Z
+1.7G	/mnt/fedora-var/tmp/c3-qubes/stage/nvdriver-assets
+541M	/mnt/fedora-var/tmp/c3-qubes/stage/fc44-nvdriver-rpms
+541M	/root/nv-stage/fc44-nvdriver-rpms
+24K	/root/nv-stage/nv-vk-verify
+1.7G	/root/nv-stage/nvdriver-assets
+Filesystem          Size  Used Avail Use% Mounted on
+/dev/mapper/dmroot   32G  7.6G   23G  26% /
+=== Configure nv-passthrough in-VM kernel, build tools, NVIDIA 580.178.04 userspace ICD, and blacklist nouveau ===
+--- Install build deps, kernel + kernel-devel, vulkan-loader/tools from staged fc44-nvdriver-rpms ---
+[ 83/141] Removing python3-urllib3+sock 100% | 166.0   B/s |   1.0   B |  00m00s
+[ 84/141] Removing python3-urllib3-0:2. 100% |  14.0 KiB/s | 129.0   B |  00m00s
+[ 85/141] Removing grub2-pc-modules-1:2 100% |  10.3 KiB/s | 305.0   B |  00m00s
+[ 86/141] Removing python-unversioned-c 100% | 125.0   B/s |   2.0   B |  00m00s
+[ 87/141] Removing grub2-efi-x64-module 100% |  11.5 KiB/s | 295.0   B |  00m00s
+[ 88/141] Removing python3-0:3.14.7-1.f 100% | 705.0   B/s |  12.0   B |  00m00s
+[ 89/141] Removing libcomps-0:0.1.24-1. 100% |   2.0 KiB/s |   8.0   B |  00m00s
+[ 90/141] Removing unbound-libs-0:1.26. 100% |  99.0   B/s |  16.0   B |  00m00s
+[ 91/141] Removing python3-libs-0:3.14. 100% |  30.8 KiB/s |   2.3 KiB |  00m00s
+[ 92/141] Removing grub2-tools-1:2.12-6 100% | 204.0   B/s |  78.0   B |  00m00s
+[ 93/141] Removing libXfont2-0:2.0.9-1. 100% |   1.5 KiB/s |  11.0   B |  00m00s
+[ 94/141] Removing libX11-0:1.8.13-1.fc 100% | 555.0   B/s |   5.0   B |  00m00s
+[ 95/141] Removing libX11-common-0:1.8. 100% |  31.6 KiB/s | 259.0   B |  00m00s
+[ 96/141] Removing grub2-common-1:2.12- 100% |   6.2 KiB/s |  57.0   B |  00m00s
+[ 97/141] Removing xorg-x11-server-comm 100% | 857.0   B/s |   6.0   B |  00m00s
+[ 98/141] Removing libfontenc-0:1.1.8-5 100% | 375.0   B/s |   9.0   B |  00m00s
+[ 99/141] Removing expat-0:2.8.3-1.fc44 100% | 777.0   B/s |  14.0   B |  00m00s
+[100/141] Removing fuse3-libs-0:3.18.2- 100% | 466.0   B/s |   7.0   B |  00m00s
+[101/141] Removing sudo-0:1.9.17-8.p2.f 100% |   8.1 KiB/s | 165.0   B |  00m00s
+[102/141] Removing libdnf-0:0.75.0-2.fc 100% |   4.1 KiB/s |  63.0   B |  00m00s
+[103/141] Removing zstd-0:1.5.7-5.fc44. 100% |   1.5 KiB/s |  25.0   B |  00m00s
+[104/141] Removing libunwind-0:1.8.3-1. 100% |   3.6 KiB/s |  22.0   B |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[105/141] Removing libX11-xcb-0:1.8.13- 100% |   0.0   B/s |   5.0   B |  01m13s
+>>> Running %posttrans scriptlet: kernel-core-0:7.3.9-200.fc44.x86_64
+>>> Finished %posttrans scriptlet: kernel-core-0:7.3.9-200.fc44.x86_64
+>>> Scriptlet output:
+>>> dracut[E]: Module 'systemd-cryptsetup' depends on module 'crypt', which can't be installed
+>>> dracut[E]: Module 'systemd-pcrphase' depends on module 'tpm2-tss', which can't be installed
+>>> zstd: symbol lookup error: zstd: undefined symbol: ZSTD_isDeterministicBuild
+>>> dracut[F]: Creation of /boot/initramfs-7.3.9-200.fc44.x86_64.img failed
+>>> /usr/lib/kernel/install.d/50-dracut.install failed with exit status 1.
+>>> 
+Warning: skipped OpenPGP checks for 71 packages from repository: @commandline
+Complete!
+--- Verify installed kernel and matching kernel-devel ---

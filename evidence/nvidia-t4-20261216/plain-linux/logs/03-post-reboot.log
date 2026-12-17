@@ -1,0 +1,55 @@
+=== Plain Linux on AWS g4dn.xlarge, T4 Turing, no Xen ===
+utc: 2026-12-16T17:19:42Z
+boot_id: c6e7e30c-b117-434f-8d0b-70e145c1b74f
+uname_r: 7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+cmdline: BOOT_IMAGE=(hd0,gpt3)/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64 root=UUID=602f4885-533b-426e-8b77-aef9676f4d7f ro rootflags=subvol=root plymouth.ignore-serial-consoles no_timer_check systemd.firstboot=off rootflags=subvol=root console=tty1 console=ttyS0,115200n8
+=== LSPCI -k 10de:1eb8 ===
+00:1e.0 3D controller [0302]: NVIDIA Corporation TU104GL [Tesla T4] [10de:1eb8] (rev a1)
+	Subsystem: NVIDIA Corporation Device [10de:12a2]
+	Kernel driver in use: nouveau
+	Kernel modules: nouveau
+=== /dev/dri ===
+total 0
+drwxr-xr-x  3 root root        140 Dec 16 17:19 .
+drwxr-xr-x 17 root root       3780 Dec 16 17:19 ..
+drwxr-xr-x  2 root root        100 Dec 16 17:19 by-path
+crw-rw----  1 root video  226,   0 Dec 16 17:19 card0
+crw-rw----  1 root video  226,   1 Dec 16 17:19 card1
+lrwxrwxrwx  1 root root         10 Dec 16 17:19 qubes-virtgpu-render -> renderD128
+crw-rw-rw-  1 root render 226, 128 Dec 16 17:19 renderD128
+=== DRM SYSFS DRIVER ===
+/sys/class/drm/renderD128 -> /sys/bus/pci/drivers/nouveau
+=== LSMOD ===
+nouveau              4165632  0
+drm_ttm_helper         20480  1 nouveau
+ttm                   176128  2 drm_ttm_helper,nouveau
+video                  86016  1 nouveau
+gpu_sched              77824  1 nouveau
+i2c_algo_bit           20480  1 nouveau
+drm_gpuvm              57344  1 nouveau
+drm_exec               20480  2 drm_gpuvm,nouveau
+mxm_wmi                12288  1 nouveau
+wmi                    49152  3 video,mxm_wmi,nouveau
+drm_display_helper    380928  1 nouveau
+ena                   204800  0
+cec                   114688  1 drm_display_helper
+=== DMESG NOUVEAU / GSP / ENA ===
+[    1.924950] pci 0000:00:1e.0: [10de:1eb8] type 00 class 0x030200 PCIe Endpoint
+[    3.128832] ena 0000:00:05.0: ENA device version: 0.10
+[    3.130092] ena 0000:00:05.0: ENA controller version: 0.0.1 implementation version 1
+[    3.149739] ena 0000:00:05.0: Elastic Network Adapter (ENA) found at mem c1504000, mac addr <mac>
+[    3.756870] nouveau 0000:00:1e.0: NVIDIA TU104 (164000a1)
+[    4.394632] nouveau 0000:00:1e.0: gsp: RM version: 570.144
+[    4.458185] nouveau 0000:00:1e.0: bios: version <IP>.02
+[    5.751709] nouveau 0000:00:1e.0: drm: VRAM: 15360 MiB
+[    5.751950] nouveau 0000:00:1e.0: drm: GART: 536870912 MiB
+[    5.825163] nouveau 0000:00:1e.0: drm: MM: using COPY for buffer copies
+[    5.825967] [drm] Initialized nouveau 1.4.3 for 0000:00:1e.0 on minor 1
+[    5.827865] nouveau 0000:00:1e.0: [drm] No compatible format found
+[    5.828055] nouveau 0000:00:1e.0: [drm] Cannot find any crtc or sizes
+[   11.945743] ena 0000:00:05.0 ens5: renamed from eth0
+=== DMESG OOPS/BUG/WARN/FIRMWARE ERROR CHECK ===
+[   14.764460] faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2
+=== ENA NETWORK CHECK ===
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP> 
+ens5             UP             <mac> <BROADCAST,MULTICAST,UP,LOWER_UP> 

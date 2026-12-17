@@ -1,0 +1,133 @@
+=== CHECK FW COMPRESS CONFIG ===
+CONFIG_FW_LOADER=y
+CONFIG_FW_LOADER_DEBUG=y
+CONFIG_FW_LOADER_PAGED_BUF=y
+CONFIG_FW_LOADER_SYSFS=y
+# CONFIG_FW_LOADER_USER_HELPER is not set
+CONFIG_FW_LOADER_COMPRESS=y
+CONFIG_FW_LOADER_COMPRESS_XZ=y
+CONFIG_FW_LOADER_COMPRESS_ZSTD=y
+CONFIG_DRM_NOUVEAU=m
+CONFIG_NOUVEAU_DEBUG=5
+CONFIG_NOUVEAU_DEBUG_DEFAULT=3
+# CONFIG_NOUVEAU_DEBUG_MMU is not set
+# CONFIG_NOUVEAU_DEBUG_PUSH is not set
+CONFIG_DRM_NOUVEAU_BACKLIGHT=y
+# CONFIG_DRM_NOUVEAU_SVM is not set
+CONFIG_DRM_NOUVEAU_CH7006=m
+CONFIG_DRM_NOUVEAU_SIL164=m
+=== DNF INSTALL FIRMWARE AND TOOLING ===
+[64/77] Installing amd-ucode-firmware-0 100% |  19.7 MiB/s | 423.5 KiB |  00m00s
+[65/77] Installing atheros-firmware-0:2 100% |  90.4 MiB/s |  40.9 MiB |  00m00s
+[66/77] Installing brcmfmac-firmware-0: 100% |  51.4 MiB/s |   9.6 MiB |  00m00s
+[67/77] Installing cirrus-audio-firmwar 100% |   5.0 MiB/s |   2.1 MiB |  00m00s
+[68/77] Installing intel-audio-firmware 100% |  75.1 MiB/s |   3.3 MiB |  00m00s
+[69/77] Installing intel-gpu-firmware-0 100% |  79.8 MiB/s |   8.8 MiB |  00m00s
+[70/77] Installing mt7xxx-firmware-0:20 100% | 166.3 MiB/s |  18.5 MiB |  00m00s
+[71/77] Installing nxpwireless-firmware 100% |  80.5 MiB/s | 906.9 KiB |  00m00s
+[72/77] Installing qcom-wwan-firmware-0 100% |  42.1 MiB/s | 301.5 KiB |  00m00s
+[73/77] Installing realtek-firmware-0:2 100% |  65.5 MiB/s |   5.2 MiB |  00m00s
+[74/77] Installing tiwilink-firmware-0: 100% | 109.2 MiB/s |   4.6 MiB |  00m00s
+[75/77] Installing zstd-0:1.5.7-1.fc41. 100% |  68.4 MiB/s |   1.7 MiB |  00m00s
+[76/77] Installing python3-pip-0:24.2-3 100% |  15.4 MiB/s |  11.7 MiB |  00m01s
+[77/77] Installing strace-0:6.17-1.fc41 100% |   4.5 MiB/s |   2.7 MiB |  00m01s
+Complete!
+=== CHECK TU102/TU104 GSP FIRMWARE FILES ===
+/usr/lib/firmware/nvidia/ad102/gsp
+/usr/lib/firmware/nvidia/ad102/gsp/gsp-535.113.01.bin.xz
+/usr/lib/firmware/nvidia/ad102/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/ga100/gsp
+/usr/lib/firmware/nvidia/ga100/gsp/gsp-535.113.01.bin.xz
+/usr/lib/firmware/nvidia/ga100/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/ga102/gsp
+/usr/lib/firmware/nvidia/ga102/gsp/gsp-535.113.01.bin.xz
+/usr/lib/firmware/nvidia/ga102/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/ga103/gsp
+/usr/lib/firmware/nvidia/ga104/gsp
+/usr/lib/firmware/nvidia/ga106/gsp
+/usr/lib/firmware/nvidia/ga107/gsp
+/usr/lib/firmware/nvidia/gb100/gsp
+/usr/lib/firmware/nvidia/gb100/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/gb202/gsp
+/usr/lib/firmware/nvidia/gb202/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/gh100/gsp
+/usr/lib/firmware/nvidia/gh100/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/tu102
+/usr/lib/firmware/nvidia/tu102/gsp
+/usr/lib/firmware/nvidia/tu102/gsp/gsp-535.113.01.bin.xz
+/usr/lib/firmware/nvidia/tu102/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/tu104
+/usr/lib/firmware/nvidia/tu104/gsp
+/usr/lib/firmware/nvidia/tu106
+/usr/lib/firmware/nvidia/tu106/gsp
+/usr/lib/firmware/nvidia/tu10x
+/usr/lib/firmware/nvidia/tu116/gsp
+/usr/lib/firmware/nvidia/tu116/gsp/gsp-535.113.01.bin.xz
+/usr/lib/firmware/nvidia/tu116/gsp/gsp-570.144.bin.xz
+/usr/lib/firmware/nvidia/tu117/gsp
+=== CHECK NOUVEAU BLACKLIST ===
+NO_NOUVEAU_BLACKLIST
+=== INSTALL R10-RC5 KERNEL + VIRTGPU-DOM0 + DEBUGSOURCE ===
+Verifying...                          ########################################
+Preparing...                          ########################################
+Updating / installing...
+kernel-latest-modules-1000:7.3.7-1.qub########################################
+kernel-latest-1000:7.3.7-1.qubes.virtg########################################
+kernel-latest-devel-1000:7.3.7-1.qubes########################################
+Verifying...                          ########################################
+Preparing...                          ########################################
+Updating / installing...
+qubes-virtgpu-dom0-debugsource-0^20261########################################
+qubes-virtgpu-dom0-0^20261215.1100-1.r########################################
+=== DEPMOD & DRACUT WITH ENA + NVME + NOUVEAU ===
+=== CHECK KERNEL-INSTALL / GRUBBY ENTRY ===
+=== VERIFY GRUBBY DEFAULT ===
+/boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+index=0
+kernel="/boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64"
+args="ro rootflags=subvol=root plymouth.ignore-serial-consoles no_timer_check systemd.firstboot=off rootflags=subvol=root console=tty1 console=ttyS0,115200n8"
+root="UUID=602f4885-533b-426e-8b77-aef9676f4d7f"
+initrd="/boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.img"
+title="Fedora Linux (7.3.7-1.qubes.virtgpulab4.fc41.x86_64) 41 (Cloud Edition)"
+id="ec26f3b7e923a05636047eb6c00482c4-7.3.7-1.qubes.virtgpulab4.fc41.x86_64"
+=== VERIFY LSINITRD FOR ENA, NVME, NOUVEAU, GSP FW ===
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu102
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu102/acr
+lrwxrwxrwx   1 root     root           25 Aug 21  2025 usr/lib/firmware/nvidia/tu102/acr/bl.bin.xz -> ../../gp102/acr/bl.bin.xz
+-rw-r--r--   1 root     root        15580 Aug 21  2025 usr/lib/firmware/nvidia/tu102/acr/ucode_ahesasc.bin.xz
+-rw-r--r--   1 root     root        10788 Aug 21  2025 usr/lib/firmware/nvidia/tu102/acr/ucode_asb.bin.xz
+-rw-r--r--   1 root     root        10168 Aug 21  2025 usr/lib/firmware/nvidia/tu102/acr/ucode_unload.bin.xz
+lrwxrwxrwx   1 root     root           32 Aug 21  2025 usr/lib/firmware/nvidia/tu102/acr/unload_bl.bin.xz -> ../../gp102/acr/unload_bl.bin.xz
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr
+lrwxrwxrwx   1 root     root           29 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/fecs_bl.bin.xz -> ../../gv100/gr/fecs_bl.bin.xz
+-rw-r--r--   1 root     root          732 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/fecs_data.bin.xz
+-rw-r--r--   1 root     root        15164 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/fecs_inst.bin.xz
+-rw-r--r--   1 root     root          168 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/fecs_sig.bin.xz
+lrwxrwxrwx   1 root     root           30 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/gpccs_bl.bin.xz -> ../../gp107/gr/gpccs_bl.bin.xz
+-rw-r--r--   1 root     root          736 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/gpccs_data.bin.xz
+-rw-r--r--   1 root     root         6176 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/gpccs_inst.bin.xz
+-rw-r--r--   1 root     root          172 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/gpccs_sig.bin.xz
+-rw-r--r--   1 root     root         1548 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/sw_bundle_init.bin.xz
+-rw-r--r--   1 root     root         1268 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/sw_ctx.bin.xz
+-rw-r--r--   1 root     root         2156 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/sw_method_init.bin.xz
+-rw-r--r--   1 root     root          856 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/sw_nonctx.bin.xz
+-rw-r--r--   1 root     root          144 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gr/sw_veid_bundle_init.bin.xz
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp
+-rw-r--r--   1 root     root        32956 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/booter_load-535.113.01.bin.xz
+-rw-r--r--   1 root     root        34104 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/booter_load-570.144.bin.xz
+-rw-r--r--   1 root     root        18316 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/booter_unload-535.113.01.bin.xz
+-rw-r--r--   1 root     root        19256 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/booter_unload-570.144.bin.xz
+-rw-r--r--   1 root     root          888 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/bootloader-535.113.01.bin.xz
+lrwxrwxrwx   1 root     root           28 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/bootloader-570.144.bin.xz -> bootloader-535.113.01.bin.xz
+-rw-r--r--   1 root     root     12589816 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/gsp-535.113.01.bin.xz
+-rw-r--r--   1 root     root     13371848 Aug 21  2025 usr/lib/firmware/nvidia/tu102/gsp/gsp-570.144.bin.xz
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu102/nvdec
+-rw-r--r--   1 root     root         4080 Aug 21  2025 usr/lib/firmware/nvidia/tu102/nvdec/scrubber.bin.xz
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu102/sec2
+-rw-r--r--   1 root     root          176 Aug 21  2025 usr/lib/firmware/nvidia/tu102/sec2/desc.bin.xz
+-rw-r--r--   1 root     root        12852 Aug 21  2025 usr/lib/firmware/nvidia/tu102/sec2/image.bin.xz
+-rw-r--r--   1 root     root          192 Aug 21  2025 usr/lib/firmware/nvidia/tu102/sec2/sig.bin.xz
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu104
+drwxr-xr-x   2 root     root            0 Aug 21  2025 usr/lib/firmware/nvidia/tu104/acr
+lrwxrwxrwx   1 root     root           25 Aug 21  2025 usr/lib/firmware/nvidia/tu104/acr/bl.bin.xz -> ../../tu102/acr/bl.bin.xz
+lrwxrwxrwx   1 root     root           36 Aug 21  2025 usr/lib/firmware/nvidia/tu104/acr/ucode_ahesasc.bin.xz -> ../../tu102/acr/ucode_ahesasc.bin.xz
