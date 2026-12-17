@@ -1,6 +1,6 @@
-# NVIDIA GPUs through a dedicated GPU qube with nvdriver (not tested)
+# NVIDIA GPUs through a dedicated GPU qube with nvdriver (tested once, on a Tesla T4)
 
-**Status: not tested.** No NVIDIA hardware was available to this project, so nothing on this page has run. It describes the second NVIDIA path of the GPU work, what would decide it, and a provenance question to settle first.
+**Status: tested once.** On 2026-12-16 this path ran on bare-metal Qubes R4.3.2 with an NVIDIA Tesla T4 ([record](../evidence/nvidia-t4-20261216/README.md#a-dedicated-gpu-qube-with-nvdriver-not-part-of-the-release)). PT1 below is partly met, because `vulkaninfo --summary` does not complete, and the `lsmod` half of PT2 passed. This page describes the second NVIDIA path of the GPU work, what would decide it, and a provenance question to settle first.
 
 ## The path
 
@@ -36,12 +36,16 @@ Everything in this section was read on 2026-12-13 from `github.com/nvdriver/nvdr
 
 | Check | What passes | State |
 |---|---|---|
-| PT1 | In the GPU qube, the nvdriver modules are loaded, `vulkaninfo` reports the NVIDIA device with a driver ID that is not a Mesa driver, and the Vulkan nonce client renders offscreen with 0 wrong pixels. In dom0, `qvm-pci` lists the device as attached, and its dom0 driver is `pciback`. | not run: no NVIDIA host |
-| PT2 | In dom0, no nvdriver or NVIDIA module is loaded or installed (`lsmod`, `rpm -qa`), before and after PT1. | not run: no NVIDIA host |
+| PT1 | In the GPU qube, the nvdriver modules are loaded, `vulkaninfo` reports the NVIDIA device with a driver ID that is not a Mesa driver, and the Vulkan nonce client renders offscreen with 0 wrong pixels. In dom0, `qvm-pci` lists the device as attached, and its dom0 driver is `pciback`. | partly met on a Tesla T4 (2026-12-16): the modules loaded, and NVIDIA's Vulkan driver (`driverID=4`, 580.178.04) rendered both nonces offscreen with 0 of 32,768 pixels wrong. `vulkaninfo --summary` does not complete (SIGSEGV under Xvfb). The device was attached with `qvm-pci` and hidden from dom0 with `xen-pciback`, but no `qvm-pci` listing was recorded |
+| PT2 | In dom0, no nvdriver or NVIDIA module is loaded or installed (`lsmod`, `rpm -qa`), before and after PT1. | `lsmod` half passed (2026-12-16): 0 NVIDIA modules in dom0 before and after. The `rpm -qa` half was not recorded |
 | PT3 | The caveat above is in this guide and in the [security ledger](security-compliance.md). | done (documentation) |
 
-PT1 checks offscreen rendering only. How the qube's windows then reach the screen is not covered. On a host with one NVIDIA GPU, PT1 and the nouveau tests need different boots: the GPU is either bound to nouveau in dom0 or assigned to the GPU qube.
+PT1 checks offscreen rendering only. How the qube's windows then reach the screen is not covered. On a host with one NVIDIA GPU, PT1 and the nouveau tests need different boots: the GPU is either bound to nouveau in dom0 or assigned to the GPU qube. The test host had eight T4s, so one stayed on nouveau in dom0 while another went to the GPU qube.
+
+## The run of 2026-12-16
+
+The GPU qube ran its own Fedora 44 kernel (`7.3.9-200.fc44`) with nvdriver commit `0e631d9d03485ec314521499e1ba3658e03f1496`, built with rustc 1.100.0. That commit is newer than the one read for the caveat above. NVIDIA's 580.178.04 userspace ran through a mount-namespace launcher that gives NVIDIA's libraries nvdriver's device nodes. `nvidia-smi` listed the T4, and a Vulkan nonce check on NVIDIA's driver passed. dom0 loaded no NVIDIA module before or after. The commands and outputs are in the [record](../evidence/nvidia-t4-20261216/README.md#a-dedicated-gpu-qube-with-nvdriver-not-part-of-the-release).
 
 ## What this page does not show
 
-Anything on hardware. The steps above have not run, and nvdriver's claims about which GPUs work are its own.
+Any GPU but one Tesla T4 (Turing), a working `vulkaninfo`, or how the qube's windows would reach the screen. nvdriver's claims about which GPUs work are its own.

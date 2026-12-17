@@ -1,26 +1,28 @@
 # vk-nonce-present: a Vulkan client whose frames can be checked from outside the guest
 
-**Outcome:** `vk-nonce-present` draws a 256x128 image computed from a number (a nonce) chosen by the tester, with the guest's native AMD Vulkan driver (RADV), and presents it through X11. It reports a frame only after reading the window back and finding exactly that image. A checker outside the guest recomputes the image from the nonce, so a stale or forged frame cannot pass. It is the guest client for the planned memory-lending frame check, which has **not run**: this client has run only in containers on the build host, under Xvfb, on lavapipe through a labelled test double and on the build host's own AMD GPU (reference only). Nothing here ran on Xen, in Qubes or on a virtio GPU.
+**Outcome:** `vk-nonce-present` draws a 256x128 image computed from a number (a nonce) chosen by the tester, with the guest's native Mesa Vulkan driver (RADV by default, ANV or NVK with `--driver`), and presents it through X11, or through Wayland with `--wayland`. On X11 it reports a frame only after reading the window back and finding exactly that image. A checker outside the guest recomputes the image from the nonce, so a stale or forged frame cannot pass. Rounds 1 to 3 below ran only in containers on the build host. The r10 release's multi-vendor build (`394954dd...`) then ran in opted-in qubes on bare-metal Qubes R4.3.2 with AMD and Intel GPUs, and this directory's revision ran there with an NVIDIA Tesla T4 ([record](../../evidence/nvidia-t4-20261216/README.md)).
 
 ## How it works
 
 Run it in the guest as `MESA_VK_WSI_DEBUG=sw ./vk-nonce-present N1 N2 ...`. For each nonce it:
 
 1. fills the whole window with the sentinel colour, magenta (`0xff00ff`), and reads it back with X `GetImage` until the window shows exactly that, for at most 10 s;
-2. renders the nonce's image with RADV and presents it through the X11 WSI;
+2. renders the nonce's image with the selected driver and presents it through the X11 WSI;
 3. reads the window back until it shows exactly the nonce's image, for at most 10 s, and only then prints `PRESENTED nonce=N`;
 4. waits for one line `ACK` on stdin before the next frame.
 
 The image of a nonce: `h = mix32(mix32((y << 8) | x) ^ nonce)`, `R = h & 0xff`, `G = (h >> 8) & 0xff`, `B = (h >> 16) & 0xff` ([`src/nonce_image.h`](src/nonce_image.h)). `--expect N` writes it as a PPM, and [`src/nonce_oracle.py`](src/nonce_oracle.py) is a separately written copy. [`src/tests/sentinel-proof.c`](src/tests/sentinel-proof.c) shows that `mix32()` is a bijection (by inverting it for all 2^32 inputs, with a control that fails), so no nonce's image is the all-magenta sentinel.
 
-Output, in order: `DEVICE ...`, `DRIVER id=3 name="radv" ...`, `WINDOW id=0x........ width=256 height=128`, then one `PRESENTED nonce=N` per nonce. A capture taken in dom0 sees the magenta sentinel between frames, so it must wait, with a bound, for the expected image.
+With `--wayland` it presents to an `xdg-shell` window instead, prints `PRESENTED nonce=N` once the compositor's `wp_presentation` feedback reports the frame presented, and exits 9 if the compositor discards it. It cannot read a Wayland window back, so there only the capture outside the guest checks the pixels.
+
+Output, in order: `DEVICE ...`, `DRIVER id=3 name="radv" ...` (on ANV `id=6`, on NVK `id=24 name="NVK"`), `WINDOW id=0x........ width=256 height=128`, then one `PRESENTED nonce=N` per nonce. A capture taken in dom0 sees the magenta sentinel between frames, so it must wait, with a bound, for the expected image.
 
 | Exit status | Meaning |
 |---|---|
 | 0 | success |
 | 1 | a Vulkan call failed |
 | 2 | usage error, including a nonce equal to the previous one |
-| 3 | no native RADV device: lavapipe and llvmpipe are refused |
+| 3 | no device of the selected native driver: its Vulkan driver ID and PCI vendor ID must both match, and lavapipe and llvmpipe are refused |
 | 4 | X11 error |
 | 5 | something needed is unsupported |
 | 6 | stdin problem, including input before a `PRESENTED` line |
@@ -29,6 +31,22 @@ Output, in order: `DEVICE ...`, `DRIVER id=3 name="radv" ...`, `WINDOW id=0x....
 | 9 | the window did not show the sentinel, or the nonce's image, within 10 s |
 
 [`src/present_capture.py OUTDIR CLIENT NONCE...`](src/present_capture.py) is the capture harness for a single X server: it compares capture i with the i-th nonce of its own command line, never with the nonce the client printed.
+
+## Multi-vendor and Wayland revision (2026-12-16)
+
+`vk-nonce-present [--driver anv|nvk|radv] [--wayland] NONCE...` picks the first physical device whose Vulkan driver ID and PCI vendor ID both match the selected driver and whose name contains neither `llvmpipe` nor `lavapipe`:
+
+| `--driver` | Vulkan driver ID | PCI vendor |
+|---|---|---|
+| `radv` (default) | `VK_DRIVER_ID_MESA_RADV` (3) | `0x1002` |
+| `anv` | `VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA` (6) | `0x8086` |
+| `nvk` | `VK_DRIVER_ID_MESA_NVK` (24) | `0x10de` |
+
+The revision is one commit on round 3 (`887ccfe0`, tree `09eb5b07`), the source in `src/`. Its build, `-std=c11 -Wall -Wextra -Werror` with GCC 16.2.1 in Fedora 44, has SHA-256 `842468838717916b8853b8d98a32b4870bb956981acd6f493ef06f6cba32ce2c` and build ID `9777eff44fd337ccd64b5a146079e5c26a0327d5`, and is the one in test release r10.1.
+
+An independent review found no defect in it ([`REVIEW-R10C.md`](../../evidence/reviews-r10/REVIEW-R10C.md), section 1). It rebuilt the binary byte for byte from the patch, ran the present, multi-vendor, round-2 and round-3 suites on the build and on the exported binary, ran 18 adversarial checks with the expected exit status, and killed 4 one-site mutants of the device selection, each by a named check. Those runs used containers under Xvfb and headless Weston, with lavapipe through the test double `radv-identity-shim.so`.
+
+On hardware, this build ran with `--driver nvk` on an NVIDIA Tesla T4: in an opted-in qube on bare-metal Qubes R4.3.2, where dom0's captures had 0 of 32,768 pixels wrong for both nonces, and under Xvfb on plain Linux ([record](../../evidence/nvidia-t4-20261216/README.md)). It has not run on bare-metal AMD or Intel; the r10 replays there used the r10 build. Its `--wayland` mode has not run on NVIDIA.
 
 ## Results (round 3, 2026-12-09)
 
@@ -85,7 +103,7 @@ No Fable review exists for this work: the provider's safeguards stopped Fable re
 
 ## What this does not show
 
-- No Xen, Qubes or virtio GPU. The GPU run used the build host's AMD GPU directly; it is reference only.
+- Rounds 1 to 3 had no Xen, Qubes or virtio GPU. Their GPU run used the build host's AMD GPU directly and is reference only.
 - Xvfb has no DRI3, so the DRI3 prime-blit path of review finding F4 was not exercised; the validation layer checks the semaphore rule on the software path.
 - In Qubes the GUI agent redirects windows with Composite. `GetImage` and the sentinel fill on such a window are not verified on a Qubes X server.
 - Round 3's Expose fix ran only under Xvfb, which has no window manager and no Composite redirection. In Qubes the GUI agent redirects windows, so Expose events are rarer there, and the fix is not observed on a Qubes X server.
@@ -110,6 +128,6 @@ Each evidence file written by `work/logged.sh` starts with its `COMMAND:` line a
 
 | | |
 |---|---|
-| Client | branch `lending` of the guest lane's `client/` repository at `93d4f414ff2487626801e025187c02ec536f3541` (round 3), not pushed; this directory's `src/` and Containerfiles are `git archive` of that commit. Round 2 ended at `fa05b989057b5294af6adbc84358f8e53d10eec9`, round 1 at `01d9e1a1272d65fc053857678369c548bf3cdd8e` |
+| Client | the multi-vendor and Wayland revision `887ccfe0dde50542535819b3ecf2c252c72ca8e8` (tree `09eb5b07536041588ca0c96085e1c25d2b3d52e3`, one commit on round 3), not pushed; this directory's `src/` and Containerfiles are that tree. Round 3 is branch `lending` of the guest lane's `client/` repository at `93d4f414ff2487626801e025187c02ec536f3541`. Round 2 ended at `fa05b989057b5294af6adbc84358f8e53d10eec9`, round 1 at `01d9e1a1272d65fc053857678369c548bf3cdd8e` |
 | Base image | Fedora 44, `registry.fedoraproject.org/fedora@sha256:fda4ca1ebd3e2a3eee136d17aa711198bb38c33283c23cdba0c5ec55a39a38c1` |
 | Validation layer image | `localhost/lending-guest-clienttest:f44-validation` (`f536e0bf08cd`): the test image plus `vulkan-validation-layers-1.4.341.0-2.fc44` ([`Containerfile.test-validation`](Containerfile.test-validation)) |
