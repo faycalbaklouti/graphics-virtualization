@@ -1,0 +1,175 @@
+E2E_DOM0_READY_RECEIVED=YES
+
+===== TEMPLATE_UPGRADE_AND_FRESH_SETUP_V5 =====
+===E2E_BEGIN===
+=== 1. LIVE FEDORA 44 TEMPLATE UPGRADE 1.0-2 -> 1.0-3 ===
+qubes-virtgpu-lab-vm-repo-1.0-2.fc44.noarch
+Updating and loading repositories:
+ Fedora 44 - x86_64 - Updates           100% |  10.6 KiB/s |  18.8 KiB |  00m02s
+ Qubes OS Repository for VM (updates)   100% |   2.3 KiB/s |   2.8 KiB |  00m01s
+ Fedora 44 openh264 (From Cisco) - x86_ 100% | 548.0   B/s | 986.0   B |  00m02s
+ Fedora 44 - x86_64                     100% |  11.5 KiB/s |  20.7 KiB |  00m02s
+ Qubes OS R4.3 virtio-GPU Lab (Fedora 4 100% |   3.7 KiB/s |   8.3 KiB |  00m02s
+Repositories loaded.
+Package                                Arch   Version      Repository          Size
+Upgrading:
+ qubes-virtgpu-lab-vm-repo             noarch 0:1.0-3.fc44 virtgpu-lab-vm   4.6 KiB
+   replacing qubes-virtgpu-lab-vm-repo noarch 0:1.0-2.fc44 virtgpu-lab-vm   4.6 KiB
+
+Transaction Summary:
+ Upgrading:          1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 10 KiB. Need to download 10 KiB.
+After this operation, 8 B extra will be used (install 5 KiB, remove 5 KiB).
+[1/1] qubes-virtgpu-lab-vm-repo-0:1.0-3 100% |   9.0 KiB/s |   9.9 KiB |  00m01s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% |   9.0 KiB/s |   9.9 KiB |  00m01s
+Running transaction
+[1/4] Verify package files              100% |  83.0   B/s |   1.0   B |  00m00s
+[2/4] Prepare transaction               100% |   7.0   B/s |   2.0   B |  00m00s
+[3/4] Upgrading qubes-virtgpu-lab-vm-re 100% |  91.3 KiB/s |   5.0 KiB |  00m00s
+[4/4] Removing qubes-virtgpu-lab-vm-rep 100% |   0.0   B/s |   2.0   B |  00m48s
+Complete!
+qubes-virtgpu-lab-vm-repo-1.0-3.fc44.noarch
+[virtgpu-lab-vm]
+enabled=1
+priority=10
+repo_gpgcheck=1
+[virtgpu-lab-agent-deps]
+enabled=0
+repo_gpgcheck=0
+TEMPLATE_UPGRADE_1_0_3_PASS=OK
+=== 2. FRESH CLONE fedora-44-xfce -> fedora-44-gpu-v5 + HARDENED qubes-virtgpu-setup-template ===
+fedora-44-gpu-v5: Cloning private volume
+fedora-44-gpu-v5: Cloning root volume
+Updating and loading repositories:
+ Qubes OS R4.3 virtio-GPU Lab (Fedora 4 100% |   1.8 KiB/s |   3.8 KiB |  00m02s
+ Fedora 44 - x86_64 - Updates           100% |   3.2 MiB/s |  10.9 MiB |  00m03s
+ Fedora 44 openh264 (From Cisco) - x86_ 100% |   1.4 KiB/s |   5.3 KiB |  00m04s
+ Qubes OS Repository for VM (updates)   100% |  42.8 KiB/s | 139.9 KiB |  00m03s
+ Fedora 44 - x86_64                     100% |   3.1 MiB/s |  15.3 MiB |  00m05s
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.noreply.github.com>"
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes OS R4.3 virtio-GPU Lab (Fedora 4 100% |   3.7 KiB/s |   8.3 KiB |  00m02s
+Repositories loaded.
+Package "mesa-dri-drivers-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-filesystem-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-libEGL-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-libGL-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-libgbm-26.1.8-1.fc44.x86_64" is already installed.
+Package "mesa-vulkan-drivers-26.1.8-1.fc44.x86_64" is already installed.
+
+Total size of inbound packages is 148 KiB. Need to download 148 KiB.
+After this operation, 369 KiB extra will be used (install 369 KiB, remove 0 B).
+Package                    Arch   Version       Repository          Size
+Installing:
+ qubes-virtgpu-lab-vm-repo noarch 0:1.0-3.fc44  virtgpu-lab-vm   4.6 KiB
+ qubes-virtgpu-test-tools  x86_64 0:10.1-1.fc44 virtgpu-lab-vm 364.2 KiB
+
+Transaction Summary:
+ Installing:         2 packages
+
+[1/2] qubes-virtgpu-lab-vm-repo-0:1.0-3 100% |  13.4 KiB/s |   9.9 KiB |  00m01s
+[2/2] qubes-virtgpu-test-tools-0:10.1-1 100% | 165.2 KiB/s | 138.1 KiB |  00m01s
+--------------------------------------------------------------------------------
+[2/2] Total                             100% | 176.4 KiB/s | 148.0 KiB |  00m01s
+Running transaction
+[1/4] Verify package files              100% | 200.0   B/s |   2.0   B |  00m00s
+[2/4] Prepare transaction               100% |  12.0   B/s |   2.0   B |  00m00s
+[3/4] Installing qubes-virtgpu-test-too 100% |   5.0 MiB/s | 364.5 KiB |  00m00s
+[4/4] Installing qubes-virtgpu-lab-vm-r 100% | 116.0   B/s |   5.0 KiB |  00m44s
+Complete!
+Updating and loading repositories:
+Repositories loaded.
+Package                          Arch   Version                    Repository          Size
+Upgrading:
+ mesa-dri-drivers                x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm  53.3 MiB
+   replacing mesa-dri-drivers    x86_64 0:26.1.8-1.fc44            updates         52.3 MiB
+ mesa-filesystem                 x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm   3.6 KiB
+   replacing mesa-filesystem     x86_64 0:26.1.8-1.fc44            updates          3.6 KiB
+ mesa-libEGL                     x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm 398.5 KiB
+   replacing mesa-libEGL         x86_64 0:26.1.8-1.fc44            updates        394.4 KiB
+ mesa-libGL                      x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm 374.2 KiB
+   replacing mesa-libGL          x86_64 0:26.1.8-1.fc44            updates        374.0 KiB
+ mesa-libgbm                     x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm  19.5 KiB
+   replacing mesa-libgbm         x86_64 0:26.1.8-1.fc44            updates         19.5 KiB
+ mesa-vulkan-drivers             x86_64 0:26.2.8-1.fc44.gpuvirtio4 virtgpu-lab-vm 174.2 MiB
+   replacing mesa-vulkan-drivers x86_64 0:26.1.8-1.fc44            updates        169.3 MiB
+
+Transaction Summary:
+ Upgrading:          6 packages
+ Replacing:          6 packages
+
+Total size of inbound packages is 42 MiB. Need to download 42 MiB.
+After this operation, 6 MiB extra will be used (install 228 MiB, remove 222 MiB).
+[1/6] mesa-libgbm-0:26.2.8-1.fc44.gpuvi 100% |  23.7 KiB/s |  16.9 KiB |  00m01s
+[2/6] mesa-filesystem-0:26.2.8-1.fc44.g 100% |  13.7 KiB/s |  10.9 KiB |  00m01s
+[3/6] mesa-libGL-0:26.2.8-1.fc44.gpuvir 100% | 444.7 KiB/s | 140.5 KiB |  00m00s
+[4/6] mesa-libEGL-0:26.2.8-1.fc44.gpuvi 100% | 450.6 KiB/s | 142.9 KiB |  00m00s
+[5/6] mesa-dri-drivers-0:26.2.8-1.fc44. 100% |  11.5 MiB/s |  13.9 MiB |  00m01s
+[6/6] mesa-vulkan-drivers-0:26.2.8-1.fc 100% |  15.4 MiB/s |  27.8 MiB |  00m02s
+--------------------------------------------------------------------------------
+[6/6] Total                             100% |  14.8 MiB/s |  42.0 MiB |  00m03s
+Running transaction
+[ 1/14] Verify package files            100% |  21.0   B/s |   6.0   B |  00m00s
+[ 2/14] Prepare transaction             100% |  37.0   B/s |  12.0   B |  00m00s
+[ 3/14] Upgrading mesa-filesystem-0:26. 100% |  70.4 KiB/s |   4.3 KiB |  00m00s
+[ 4/14] Upgrading mesa-dri-drivers-0:26 100% | 166.0 MiB/s |  53.3 MiB |  00m00s
+[ 5/14] Upgrading mesa-libgbm-0:26.2.8- 100% | 702.3 KiB/s |  20.4 KiB |  00m00s
+[ 6/14] Upgrading mesa-libEGL-0:26.2.8- 100% |  12.6 MiB/s | 399.5 KiB |  00m00s
+[ 7/14] Upgrading mesa-libGL-0:26.2.8-1 100% |  15.3 MiB/s | 375.2 KiB |  00m00s
+[ 8/14] Upgrading mesa-vulkan-drivers-0 100% | 150.7 MiB/s | 174.2 MiB |  00m01s
+[ 9/14] Removing mesa-libEGL-0:26.1.8-1 100% | 150.0   B/s |   6.0   B |  00m00s
+[10/14] Removing mesa-libGL-0:26.1.8-1. 100% | 222.0   B/s |   6.0   B |  00m00s
+[11/14] Removing mesa-dri-drivers-0:26. 100% |   2.3 KiB/s |  76.0   B |  00m00s
+[12/14] Removing mesa-vulkan-drivers-0: 100% |   1.1 KiB/s |  55.0   B |  00m00s
+[13/14] Removing mesa-filesystem-0:26.1 100% | 173.0   B/s |   4.0   B |  00m00s
+[14/14] Removing mesa-libgbm-0:26.1.8-1 100% |   0.0   B/s |   5.0   B |  00m39s
+Complete!
+Done: fedora-44-gpu-v5 is configured with virtgpu-lab-vm.repo (GitHub + Radicle).
+Shut down the template before starting AppVMs from it:
+  qvm-shutdown --wait fedora-44-gpu-v5
+Opt in an AppVM explicitly with:
+  UUID=$(qvm-prefs <qube> uuid)
+  qvm-features <qube> virtio-gpu "native:$UUID"
+  qvm-prefs <qube> kernel 7.4.0-rc4-next-20261127-virtgpu-guest
+qubes-virtgpu-lab-vm-repo-1.0-3.fc44.noarch
+qubes-virtgpu-test-tools-10.1-1.fc44.x86_64
+mesa-vulkan-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64
+VM_REPO_CONTENT_VERIFY_OK=0
+71fcf8cbed1e891f04406596f47714286261884343a11f361a5c2c1e5b21658e  /usr/bin/render-check
+842468838717916b8853b8d98a32b4870bb956981acd6f493ef06f6cba32ce2c  /usr/bin/vk-nonce-present
+[virtgpu-lab-vm]
+enabled=1
+priority=10
+repo_gpgcheck=1
+[virtgpu-lab-agent-deps]
+enabled=0
+repo_gpgcheck=0
+FRESH_SETUP_TEMPLATE_V5_PASS=OK
+ZERO_OPTIN_AFTER_V5_UPDATE=OK
+please wait... -\|/-\|/-\|/-\|/-._.-^-._.-^-\|/-\|/-\
+                
+NAME              STATE    CLASS       LABEL  TEMPLATE        NETVM
+dom0              Running  AdminVM     black  -               -
+fedora-44-gpu     Halted   TemplateVM  black  -               -
+fedora-44-gpu-v5  Halted   TemplateVM  black  -               -
+fedora-44-xfce    Halted   TemplateVM  black  -               -
+sys-firewall      Running  AppVM       green  fedora-44-xfce  sys-net
+sys-net           Running  AppVM       red    fedora-44-xfce  -
+__STEP_DONE_TEMPLATE_UPGRADE_AND_FRESH_SETUP_V5__:0
+
+===== SHUTDOWN =====
+===E2E_END rc=0===
+===E2E_BEGIN===
+__STEP_DONE_SHUTDOWN__:0
+V5_TEMPLATE_ALL_PASS=YES
