@@ -165,5 +165,27 @@ mutate slot-add-raw-lent-base probe_lend.c "print_lent(p, b, (uintptr_t)b->map +
 mutate slot-add-child-unshown probe_lend.c $'print_lent(p, b, (uintptr_t)b->map);\n\tfflush(p->out);' \
     'fflush(p->out);' slot-add-child-lent
 mutate lent-tag probe_lend.c '" tag=%u", addr, b->tag);' '" tag=%u", addr, b->tag + 1);' slot-add-lent
+# allgpu (round 9 + round 10 REVIEW-9 F4): nouveau N4 probe mutants
+mutate r9-nouveau-vm-init-skipped probe_nouveau.c "if (!p->nouveau_vm_init) {" "if (0 && !p->nouveau_vm_init) {" bo-nouveau-n4
+mutate r9-nouveau-vm-init-size probe_nouveau.c ".kernel_managed_size = LQ_NOUVEAU_VA_KERNEL_SIZE," ".kernel_managed_size = 0," bo-nouveau-n4
+mutate r9-nouveau-domain-vram probe_nouveau.c ".domain = LQ_NOUVEAU_N4_DOMAIN," ".domain = NOUVEAU_GEM_DOMAIN_VRAM," bo-nouveau-n4
+mutate r9-nouveau-domain-no-share probe_nouveau.c ".domain = LQ_NOUVEAU_N4_DOMAIN," ".domain = LQ_NOUVEAU_N4_DOMAIN | NOUVEAU_GEM_DOMAIN_NO_SHARE," bo-nouveau-n4
+mutate r9-nouveau-tiled probe_nouveau.c ".tile_mode = 0," ".tile_mode = 1," bo-nouveau-n4
+mutate r9-nouveau-kind-nonzero probe_nouveau.c ".tile_flags = 0," ".tile_flags = 0x0600," bo-nouveau-n4
+mutate r9-nouveau-channel-hint probe_nouveau.c ".channel_hint = 0," ".channel_hint = 1," bo-nouveau-n4
+mutate r9-nouveau-align-zero probe_nouveau.c ".align = LQ_PAGE," ".align = 0," bo-nouveau-n4
+mutate r9-nouveau-bo-extra-arg probe_nouveau.c "if (argc != 3 || !lq_parse_name(argv[1])" "if (argc < 3 || !lq_parse_name(argv[1])" bo-nouveau-usage-extra
+mutate r9-nouveau-hold-extra-arg probe_nouveau.c "if (argc != 2 || !lq_parse_u64(argv[1], LQ_MAX_PAGES, &pages)" "if (argc < 2 || !lq_parse_u64(argv[1], LQ_MAX_PAGES, &pages)" hold-nouveau-usage-extra
+mutate r9-nouveau-hold-map-private probe_nouveau.c "PROT_READ | PROT_WRITE, MAP_SHARED," "PROT_READ | PROT_WRITE, MAP_PRIVATE," hold-nouveau-n4
+mutate r9-nouveau-hold-untouched probe_nouveau.c "*(volatile uint32_t *)(cpu + i * LQ_PAGE) = (uint32_t)i;" "(void)cpu;" hold-nouveau-touches-each
+mutate r9-nouveau-hold-first-page-only probe_nouveau.c "for (uint64_t i = 0; i < pages; i++)" "for (uint64_t i = 0; i < 1 && i < pages; i++)" hold-nouveau-touches-each
+mutate r9-nouveau-hold-ignore-open-err probe_nouveau.c "int err = nouveau_open_vm(p);" "int err = 0; (void)nouveau_open_vm(p);" hold-nouveau-open-failure
+mutate r9-nouveau-hold-ignore-gem-err probe_nouveau.c "err = nouveau_bo_n4(p->render_fd, bytes, &info);" "(void)nouveau_bo_n4(p->render_fd, bytes, &info);" hold-nouveau-refused-einval
+mutate r10-nouveau-hardcode-domain probe_nouveau.c "if (mem == NOUVEAU_GEM_DOMAIN_VRAM)" "if (0 && mem == NOUVEAU_GEM_DOMAIN_VRAM)" bo-nouveau-kernel-fields
+mutate r10-nouveau-hardcode-kind probe_nouveau.c "unsigned kind = (info->tile_flags >> 8) & 0xffu;" "unsigned kind = 0;" bo-nouveau-kernel-fields
+mutate r10-nouveau-hardcode-tile-mode probe_nouveau.c "unsigned tile_mode = info->tile_mode;" "unsigned tile_mode = 0;" bo-nouveau-kernel-fields
+mutate r10-nouveau-hardcode-exportable probe_nouveau.c "int exportable = (info->domain && !(info->domain & NOUVEAU_GEM_DOMAIN_NO_SHARE)) ? 1 : 0;" "int exportable = 1;" bo-nouveau-kernel-fields
+mutate r10-nouveau-size-mismatch-unchecked probe_nouveau.c "if (req.info.size != bytes) {" "if (0 && req.info.size != bytes) {" bo-nouveau-size-mismatch
+mutate r10-nouveau-hold-mmap-no-close probe_nouveau.c "nouveau_gem_close(p->render_fd, info.handle);" "(void)0;" hold-nouveau-mmap-failure
 echo "$([ $bad -eq 0 ] && echo PROBE MUTANTS PASS || echo PROBE MUTANTS FAIL)"
 exit $bad

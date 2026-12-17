@@ -170,6 +170,8 @@ class BindingDifferences(unittest.TestCase):
         self.assertTrue(s11.binding_differences("frontend", units, xid, fe_wrong, facts, members, rc5_video=False))
         rd_vid = {**shown["renderer"], "Before": shown["renderer"]["Before"] + " " + vid}
         self.assertTrue(s11.binding_differences("renderer", units, xid, rd_vid, facts, members, rc5_video=True))
+        xs_after = {**shown["filter"], "After": shown["filter"]["After"] + " " + vid}
+        self.assertTrue(s11.binding_differences("filter", units, xid, xs_after, facts, members, rc5_video=True))
 
 
 class KilledQubeNotBlockedTests(unittest.TestCase):

@@ -4,7 +4,7 @@ CFLAGS ?= -O2 -g
 WARN = -std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE
 SAN = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 HEADER = uapi/xen-privcmd-lend.h
-PROBE = lend-probe.c probe_lend.c probe_mem.c probe_more.c probe_gpu.c probe_i915.c common.c
+PROBE = lend-probe.c probe_lend.c probe_mem.c probe_more.c probe_gpu.c probe_i915.c probe_nouveau.c common.c
 GUEST = lend-guest.c guest_window.c guest_run.c guest_hcall.c common.c
 DEPS = common.h probe.h guest.h xen-abi.h $(HEADER)
 # s10-domctl (PLAN A34): the s10-lender lane's dom0 helper, built set-target only against R4.3's libxenctrl. It

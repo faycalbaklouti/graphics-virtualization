@@ -8,7 +8,7 @@ from pathlib import Path
 from . import flags
 from .cases import VERIFIERS
 from .raw import CaseData, Expect, Missing, Unparseable
-from .verdict import INTEL_CASES, VENDORS, Outcome, Report
+from .verdict import INTEL_CASES, NVIDIA_CASES, VENDORS, Outcome, Report
 
 ENVIRONMENT = """environment:
   LEND_QA_CONTEXT    JSON file with this host's expected values and paths (see RAW-FORMAT.md)
@@ -49,6 +49,8 @@ def invocation_check(case: str, invocation: dict) -> Outcome:
         return False, f"{detail}; invocation.json names vendor {vendor!r}, not one of {', '.join(VENDORS)}"
     if vendor == "intel" and case not in INTEL_CASES:
         return False, f"{detail}; invocation.json names vendor intel, and {case} has no Intel predicates"
+    if vendor == "nvidia" and case not in NVIDIA_CASES:
+        return False, f"{detail}; invocation.json names vendor nvidia, and {case} has no NVIDIA predicates"
     return ok, detail if vendor == VENDORS[0] else f"{detail}; vendor {vendor}"
 
 

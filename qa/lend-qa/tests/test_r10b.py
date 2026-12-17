@@ -63,6 +63,20 @@ class S11R10bPartialTraceGuardTests(unittest.TestCase):
         self.assertFalse(crashed, results)
         self.assertEqual(results["other-keeps-rendering"][0], "fail", results["other-keeps-rendering"])
 
+    def test_early_server_pid_fails_amdgpu_trace(self):
+        pos = ROOT / "fixtures/positive/S11/r10-rc5-amdgpu-trace"
+        if not pos.is_dir():
+            self.skipTest("S11/r10-rc5-amdgpu-trace fixture absent")
+        client_cmd = json.loads((pos / "private/after-kill/client.cmd.json").read_text())
+        pid_cmd = json.loads((pos / "private/after-kill/server-pid.cmd.json").read_text())
+        pid_cmd["t0_mono_ns"] = client_cmd["t0_mono_ns"] - 1_000_000
+        pid_cmd["t1_mono_ns"] = client_cmd["t0_mono_ns"] - 500_000
+        results, _, crashed = judge_in_place("S11", pos, {
+            "after-kill/server-pid.cmd.json": (json.dumps(pid_cmd, indent=1, sort_keys=True) + "\n").encode(),
+        })
+        self.assertFalse(crashed, results)
+        self.assertEqual(results["other-keeps-rendering"][0], "fail", results["other-keeps-rendering"])
+
 
 if __name__ == "__main__":
     unittest.main()

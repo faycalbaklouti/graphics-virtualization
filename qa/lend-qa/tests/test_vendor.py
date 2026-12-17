@@ -76,7 +76,7 @@ class VendorContextTests(unittest.TestCase):
 
     def test_unknown_vendor_refused(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit):
-            collector(tmp, {"vendor": "nvidia", "S03": {}})
+            collector(tmp, {"vendor": "bogus", "S03": {}})
 
     def test_other_stage_vendor_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -262,12 +262,13 @@ class AmdgpuTraceTests(unittest.TestCase):
             ftrace.amdgpu_submissions(AMDGPU_TRACE.replace("ring_name=gfx_0.0.0, num_ibs=1", "ring_name=gfx_0.0.0"))
 
     def test_amdgpu_marks_bracket_window_as_printed(self):
-        trace = ("# tracer: nop\n#\n# entries-in-buffer/entries-written: 3/3   #P:4\n#\n"
+        trace = ("# tracer: nop\n#\n# entries-in-buffer/entries-written: 4/4   #P:4\n#\n"
                  "         python3-3301    (   3301) [000] ..... 2400.000000: tracing_mark_write: lend-qa-amdgpu begin\n"
                  " qubes-virtgpu-h-5133    (   5121) [002] ..... 2401.101000: amdgpu_cs_ioctl: timeline=gfx_0.0.0, fence=12:34, ring_name=gfx_0.0.0, num_ibs=1\n"
-                 "         python3-3301    (   3301) [000] ..... 2404.200000: tracing_mark_write: lend-qa-amdgpu end\n")
-        stats = ("cpu0\nentries: 2\noverrun: 0\noldest event ts: 2400.000000\nnow ts: 2404.201000\n"
-                 "cpu2\nentries: 1\noverrun: 0\noldest event ts: 2401.101000\nnow ts: 2404.201000\n")
+                 " qubes-virtgpu-h-5133    (   5121) [002] ..... 2404.200500: amdgpu_cs_ioctl: timeline=gfx_0.0.0, fence=12:35, ring_name=gfx_0.0.0, num_ibs=1\n"
+                 "         python3-3301    (   3301) [000] ..... 2404.201000: tracing_mark_write: lend-qa-amdgpu end\n")
+        stats = ("cpu0\nentries: 2\noverrun: 0\noldest event ts: 2400.000000\nnow ts: 2404.202000\n"
+                 "cpu2\nentries: 2\noverrun: 0\noldest event ts: 2401.101000\nnow ts: 2404.202000\n")
         with tempfile.TemporaryDirectory() as tmp:
             ak = Path(tmp) / "private" / "after-kill"
             ak.mkdir(parents=True)
@@ -276,6 +277,30 @@ class AmdgpuTraceTests(unittest.TestCase):
             (ak / "amdgpu-trace-stats.txt").write_text(stats)
             got = desktop.amdgpu_submissions(CaseData(Path(tmp)), "after-kill/", (2399_999_999_800, 2404_200_000_100))
         self.assertEqual(got, [(2401_101_000_000, 5121, 1)])
+
+
+class NvidiaVendorTests(unittest.TestCase):
+    def test_nouveau_submit_and_video_violations(self):
+        ok_line = "[ 2000.300000] dom0 qubes-virtgpu-host[4711]: drm: nouveau_ccmd_exec:518: chan=0 pushes=1 -> r=0"
+        bad_prefix = "[ 2000.300000] dom0 qubes-virtgpu-host[4711]: drm: nouveau_ccmd_exec:518: extra=1 chan=0 pushes=1 -> r=0"
+        zero_push = "[ 2000.300000] dom0 qubes-virtgpu-host[4711]: drm: nouveau_ccmd_exec:518: chan=0 pushes=0 -> r=0"
+        self.assertEqual(len(desktop.accepted_submissions(ok_line, "nvidia")), 1)
+        self.assertEqual(desktop.accepted_submissions(bad_prefix, "nvidia"), [])
+        self.assertEqual(desktop.accepted_submissions(zero_push, "nvidia"), [])
+        self.assertTrue(desktop.nouveau_video_violations("selector=0x300 NOUVEAU_FIFO_ENGINE_NVDEC"))
+        self.assertTrue(desktop.nouveau_video_violations("oclass=0xc4b0 NVC4B0_VIDEO_DECODER"))
+        self.assertTrue(desktop.nouveau_video_violations("VK_QUEUE_VIDEO_DECODE_BIT_KHR"))
+        self.assertEqual(desktop.nouveau_video_violations(ok_line), [])
+
+    def test_client_nonces_requires_driver_nvk(self):
+        from lendqa.raw import Cmd
+        good = Cmd("client", ["qvm-run", "-p", "gpu-a", "MESA_VK_WSI_DEBUG=sw vk-nonce-present --driver nvk 11 22"],
+                   "vm:gpu-a", 0, b"", b"", 1, 2, 1, 2)
+        self.assertEqual(desktop.client_nonces(good, desktop.NOUVEAU_DRIVER), [11, 22])
+        missing = Cmd("client", ["qvm-run", "-p", "gpu-a", "MESA_VK_WSI_DEBUG=sw vk-nonce-present 11 22"],
+                      "vm:gpu-a", 0, b"", b"", 1, 2, 1, 2)
+        with self.assertRaises(Unparseable):
+            desktop.client_nonces(missing, desktop.NOUVEAU_DRIVER)
 
 
 

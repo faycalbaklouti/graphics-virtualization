@@ -9,9 +9,9 @@ from pathlib import Path
 
 from .. import ftrace, lending
 from ..common import (BORROWER_ABLATION_EXEMPT, CGROUP, DISPLACE_MIN, EAGAIN, I915_DROP, I915_MOVES, LENDER_SCOPE, LENDER_UNIT,
-                      MANIFEST, PIN_FUNCTIONS, REF_EVENTS, REF_PROBES, REFS_SCRIPT, WRITE, bound_borrower_checks, brief, drained,
-                      guest_args, linux, memory_stat, probe_only_check, reclaim_request, trace_coverage, trace_setting,
-                      traced_text, xen, xenstore_window)
+                      MANIFEST, NOUVEAU_MOVES, NOUVEAU_PIN_FUNCTIONS, PIN_FUNCTIONS, REF_EVENTS, REF_PROBES, REFS_SCRIPT,
+                      TT_SHRINK, WRITE, bound_borrower_checks, brief, drained, guest_args, linux, memory_stat,
+                      probe_only_check, reclaim_request, trace_coverage, trace_setting, traced_text, xen, xenstore_window)
 from ..flags import csv
 from ..probelines import first, parse, session_out
 from ..raw import CaseData, Cmd, Unbound, Unparseable
@@ -29,7 +29,7 @@ _CLOCK = ("each phase's linux-trace-clock.txt is tracefs' trace_clock, a host-wi
 ABLATION_EXEMPT = {**BORROWER_ABLATION_EXEMPT,
                    **{(check, "*/linux-trace-clock.txt", "other"): _CLOCK
                       for check in ("revoke-refault", "counted-moves", "gtt-same-pages-correct-bytes",
-                                    "bo-mapped-before-add")},
+                                    "bo-mapped-before-add", "host-visible-ram-only")},
                    # R6-R58 (qa round 6): no-lend-path-refs reads the phases' traces through phase_traces too, and the
                    # page-reference instrument's tracefs instance, whose trace_clock collect sets to global as well
                    ("no-lend-path-refs", "*/linux-trace-clock.txt", "other"):
@@ -82,6 +82,18 @@ DISPLACE_SESSION = (
 )
 #: round 6: each {name}'s spelling in those templates: canonical decimal, 0x-hex as lend-probe and Python's #x print it,
 #: or decimal and -1 (first_bad)
+LENDER_SESSION_NVIDIA = (
+    *LENDER_SESSION[:2],
+    ("bo-nouveau b {bytes}",
+     "BO name=b bytes={bytes} domain=gart kind=0 tile_mode=0 exportable=1 handle={handle} fd={bo_fd} result=ok"),
+    *LENDER_SESSION[3:9],
+    LENDER_SESSION[10],
+)
+DISPLACE_SESSION_NVIDIA = (
+    ("hold-nouveau {held}",
+     "HOLD pages={held} held={held} domain=gart kind=0 tile_mode=0 exportable=1 addr={hold_addr:x} len={bytes} result=ok"),
+    *DISPLACE_SESSION[1:],
+)
 NUMBERS = {"": "0|[1-9][0-9]*", "x": "0x(?:0|[1-9a-f][0-9a-f]*)", "s": "-1|0|[1-9][0-9]*"}
 
 
@@ -166,13 +178,16 @@ def lend_path_frame(frame: str) -> bool:
 
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
-    intel = rep.vendor == "intel"
+    intel, nvidia = rep.vendor == "intel", rep.vendor == "nvidia"
     domains = csv(flags, "evict")
     phases = [f"evict-{d}" for d in domains] + ["gpu-move"]
     steps = list(zip(domains + ["gpu"], phases, ["setup"] + phases[:-1]))
     if intel:   # allgpu (PLAN A3): GOAL's flags, the vendor's moves: two shrinks and reclaims, each a phase of its own
         phases = list(I915_MOVES)
         steps = list(zip(I915_MOVES, phases, ["setup", *phases[:-1]]))
+    elif nvidia:
+        phases = list(NOUVEAU_MOVES)
+        steps = list(zip(NOUVEAU_MOVES, phases, ["setup", *phases[:-1]]))
     #: R6-R58 (qa round 6): the steps measured while the BO is lent, in collect's order, and the phase of each
     measured = ["setup", *domains, "gpu"]
     measured_phase = {"setup": "setup", **{d: f"evict-{d}" for d in domains}, "gpu": "gpu-move"}
@@ -185,34 +200,48 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             raise Unbound(f"{obs}: {c.argv} on {c.where} exit {c.rc}, not S06's command for it on {where} with exit 0")
         return c
 
+    def probe_tail() -> list[str]:
+        """lend-probe's arguments after its path: `--render` and expect.json's render_node, unless that is lend-probe's
+        default (REVIEW-9 F2). Review r10c F1: an NVIDIA run's expect.json names the render node, and a render_node given
+        is one (/dev/dri/renderD<n>), so a missing, empty or malformed value fails each check that binds lend-probe"""
+        render = expect["render_node"] if nvidia else expect.get("render_node")
+        if (nvidia or render is not None) \
+                and not (isinstance(render, str) and re.fullmatch(r"/dev/dri/renderD\d+", render)):
+            raise Unparseable(f"../expect.json#render_node: {render!r} is no render node (/dev/dri/renderD<n>)")
+        return ["--render", render] if isinstance(render, str) and render and render != "/dev/dri/renderD128" else []
+
     @data.memo
     def session() -> tuple[Cmd, list]:
         """The probe's session, bound to it: lend-probe in dom0, exit 0; allgpu (PLAN A3): on an Intel host, started in the
         lender's unit (LENDER_SCOPE); round 6 (review 5 F1): and there exactly collect's commands and their answers
         (LENDER_SESSION)"""
         c, events = data.session("probe")
-        scope = LENDER_SCOPE if intel else []
-        if not (c.argv[:len(scope)] == scope and len(c.argv) == len(scope) + 1 and Path(c.argv[-1]).name == "lend-probe") \
+        scope, tail = (LENDER_SCOPE if intel else []), probe_tail()
+        if not (c.argv[:len(scope)] == scope and len(c.argv) == len(scope) + 1 + len(tail)
+                and Path(c.argv[len(scope)]).name == "lend-probe" and c.argv[len(scope) + 1:] == tail) \
                 or c.where != "dom0" or c.rc != 0:
             raise Unbound(f"probe: {c.argv} on {c.where} exit {c.rc}, not lend-probe {'in its unit ' if intel else ''}in "
                           "dom0 with exit 0")
         if intel:
             exact_session(events, LENDER_SESSION, "probe")
             collected(c, events)
+        elif nvidia:
+            exact_session(events, LENDER_SESSION_NVIDIA, "probe")
+            collected(c, events)
         return c, events
 
     lines = data.memo(lambda: session_out(session()[1]))
 
     def verb(e) -> list[str]:
-        """a probe command's verb, as a list of one word; round 6: on an Intel host after its id (LENDER_SESSION)"""
-        return e.text.split()[1:2] if intel else e.text.split()[:1]
+        """a probe command's verb, as a list of one word; round 6: on an Intel or NVIDIA host after its id"""
+        return e.text.split()[1:2] if intel or nvidia else e.text.split()[:1]
 
     @data.memo
     def debugfs() -> Cmd:
         """The run's DRM debugfs name file, read with exit 0: drm_name_info()'s line for an amdgpu device (dev=); allgpu: an
         i915 device on an Intel host"""
         c = rec("debugfs-name", lambda argv: len(argv) == 2 and argv[0] == "cat" and bool(DEBUGFS_NAME.fullmatch(argv[1])))
-        words, driver = c.out.split(), "i915" if intel else "amdgpu"
+        words, driver = c.out.split(), "i915" if intel else "nouveau" if nvidia else "amdgpu"
         if words[:1] != [driver] or not any(w.startswith("dev=") for w in words):
             raise Unbound(f"debugfs-name: {c.out.strip()!r} names no {driver} device")
         return c
@@ -345,17 +374,77 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         """The PATTERN line that wrote the BO's data, the session's one (on an Intel host: LENDER_SESSION)"""
         return record("PATTERN")
 
+    @data.memo
+    def nvidia_moves() -> dict[str, tuple[list[tuple[Cmd, int]], Cmd]]:
+        last, out = record("GUP_CONTROL")["_ns"], {}
+        for step, _, _ in steps:
+            prefix = f"tt-shrink-{step}-"
+            nums = []
+            for name in data.glob(f"{prefix}*.cmd.json"):
+                tail = name.removeprefix(prefix).removesuffix(".cmd.json")
+                if not re.fullmatch(r"[1-9][0-9]*", tail):
+                    raise Unbound(f"{step}: unexpected tt-shrink record name {name!r}")
+                nums.append(int(tail))
+            nums.sort()
+            if not nums:
+                raise Unbound(f"{step}: no tt-shrink-{step}-1 read recorded")
+            if nums != list(range(1, len(nums) + 1)):
+                raise Unbound(f"{step}: tt-shrink indices {nums} have a gap (expected 1..{len(nums)})")
+            reads = []
+            for n in nums:
+                c = rec(f"tt-shrink-{step}-{n}", ["cat", TT_SHRINK])
+                raw_val = c.out.strip()
+                if not re.fullmatch(r"0|[1-9][0-9]*", raw_val):
+                    raise Unbound(f"{c.obs} printed {raw_val!r}, not a non-negative TTM swapout page count")
+                reads.append((c, int(raw_val)))
+            if any(val == 0 for _, val in reads[:-1]):
+                raise Unbound(f"{step}: a non-final tt-shrink read returned 0 before the drain ended")
+            if reads[-1][1] != 0:
+                raise Unbound(f"{step}: {reads[-1][0].obs} did not finish the TTM drain with zero pages")
+            check = guest_check(step)
+            times = [last, *(t for c, _ in reads for t in (c.t0, c.t1)), check.t0]
+            if times != sorted(times):
+                raise Unbound(f"{step}: tt-shrink reads and guest check are not in collect's order after the step before: {times}")
+            out[step], last = (reads, check), check.t1
+        return out
+
+    def swapout_ops() -> Outcome:
+        bo_pages, rows = bo()["bytes"] // 4096, []
+        for step, _, _ in steps:
+            reads, _ = nvidia_moves()[step]
+            counts = [val for _, val in reads]
+            swapped = sum(counts)
+            rows.append((swapped >= bo_pages, f"{step}: {len(reads)} {TT_SHRINK} reads {counts}, total {swapped} pages "
+                                              f"(BO {bo_pages})"))
+        return all_ok(rows)
+
+    def host_visible_ram_only() -> Outcome:
+        phase_traces()
+        win, slot_gen, _ = own()
+        want_gfns = bo_gfns()
+        rows = []
+        for phase in ["setup", *phases]:
+            resolves = [e for e in linux(data, f"{phase}/linux-trace.txt")
+                        if e.name == "privcmd_lend_resolve" and e.fields["window"] == win
+                        and e.fields["gen"] == slot_gen and e.fields["rc"] == 0 and e.fields["gfn"] in want_gfns]
+            seen = {e.fields["gfn"] for e in resolves}
+            iomem = [e for e in resolves if e.fields["kind"] != "ram"]
+            rows.append((seen == want_gfns and not iomem,
+                         f"{phase}: {len(seen)} of {len(want_gfns)} BO GFNs resolved on window {win} gen {slot_gen}, "
+                         f"{len(iomem)} non-ram (iomem) resolves"))
+        return all_ok(rows)
+
     def step_check(step: str) -> Cmd:
-        """The step's guest check (timeline; allgpu: moves on an Intel host)"""
-        return moves()[step][3] if intel else timeline()[step][1]
+        """The step's guest check (timeline; allgpu: moves on an Intel or NVIDIA host)"""
+        return moves()[step][3] if intel else nvidia_moves()[step][1] if nvidia else timeline()[step][1]
 
     def first_record() -> Cmd:
-        """The first step's first record: its gem-info-before (allgpu: the first move's drop-caches on an Intel host)"""
-        return moves()[steps[0][0]][0] if intel else timeline()[steps[0][0]][0]
+        """The first step's first record: its gem-info-before (allgpu: drop-caches or tt-shrink on Intel/NVIDIA)"""
+        return moves()[steps[0][0]][0] if intel else nvidia_moves()[steps[0][0]][0][0][0] if nvidia else timeline()[steps[0][0]][0]
 
     def last_record() -> Cmd:
-        """The last step's last record: its gem-info-after (allgpu: the last move's guest check on an Intel host)"""
-        return moves()[steps[-1][0]][3] if intel else timeline()[steps[-1][0]][2]
+        """The last step's last record: its gem-info-after (allgpu: the last move's guest check on Intel/NVIDIA)"""
+        return moves()[steps[-1][0]][3] if intel else nvidia_moves()[steps[-1][0]][1] if nvidia else timeline()[steps[-1][0]][2]
 
     def shrink_ops() -> Outcome:
         """allgpu (PLAN A3): each move wrote I915_DROP into i915_gem_drop_caches and asked the lender unit's
@@ -571,7 +660,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         reference the lend path kept would have kept a page, and its frame, from being freed."""
         rows, counted = [], []
         for step, phase, prev in steps:
-            where = "" if intel else " {} -> {}".format(*placements(step)[2:])
+            where = "" if intel or nvidia else " {} -> {}".format(*placements(step)[2:])
             facts = {"backing change": backing(step, phase, prev)[0], "revoke and refault": revoke_refault(phase)[0],
                      "correct data": checks_ok(step)[0]}
             missing = [name for name, ok in facts.items() if not ok]
@@ -579,7 +668,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                 counted.append(step)
             rows.append(f"{step}{where}: " + ("counted" if not missing else f"not counted, no {', no '.join(missing)}"))
         detail = f"counted {counted}; moves made: " + "; ".join(rows)
-        if intel:
+        if intel or nvidia:
             return len(counted) == len(steps), detail
         return "vram" in counted and len(counted) >= 2, detail
 
@@ -776,7 +865,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         hits = [c for c in ftrace.function_calls(traced_text(data, "lend-path-trace.txt")) if c.pid == gup["pid"] and c.stack]
         traced = {line.split()[0] for line in data.text(trace_setting("lend-path-trace.txt", "filter")).splitlines()
                   if line.strip() and not line.startswith("#")}
-        unseen = [pattern for pattern in PIN_FUNCTIONS if not fnmatch.filter(traced, pattern)]
+        want_pins = NOUVEAU_PIN_FUNCTIONS if nvidia else PIN_FUNCTIONS
+        unseen = [pattern for pattern in want_pins if not fnmatch.filter(traced, pattern)]
         clock = ftrace.selected_clock(data.text(trace_setting("lend-path-trace.txt", "clock")))
         return memfd is not None and mapped is not None and bool(hits) and not unseen \
             and clock in ftrace.CROSS_CPU_CLOCKS, \
@@ -792,13 +882,18 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         frames the displacement does not hold. Round 7 (review 6 F3): as collect records a session (collected), holding
         fill's pages (at least max(4 x the BO's bytes, DISPLACE_MIN), collectors/memory.py fill) and its memfd mapped
         whole at a page, not at 0, until the guest check ended. Returns the moves' count"""
+        tail = probe_tail()
         for step, _, _ in steps:
             c, events = data.session(f"displace-{step}")
-            if len(c.argv) != 1 or Path(c.argv[0]).name != "lend-probe" or c.where != "dom0" or c.rc != 0:
+            if len(c.argv) != 1 + len(tail) or Path(c.argv[0]).name != "lend-probe" or c.argv[1:] != tail or c.where != "dom0" or c.rc != 0:
                 raise Unbound(f"{c.obs}: {c.argv} on {c.where} exit {c.rc}, not lend-probe alone in dom0 with exit 0")
-            exact_session(events, DISPLACE_SESSION, c.obs)
-            collected(c, events)
-            _, _, final, check = moves()[step]
+            if nvidia:
+                exact_session(events, DISPLACE_SESSION_NVIDIA, c.obs)
+                collected(c, events)
+            else:
+                exact_session(events, DISPLACE_SESSION, c.obs)
+                collected(c, events)
+            final, check = (nvidia_moves()[step][0][-1][0], nvidia_moves()[step][1]) if nvidia else moves()[step][2:]
             if not (final.t1 <= events[0].ns and events[-1].ns <= check.t0):
                 raise Unbound(f"{c.obs}: its commands ran from {events[0].ns} to {events[-1].ns}, not between {final.obs} "
                               f"and {check.obs}")
@@ -809,12 +904,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                               "bytes, not all of them")
             if not (mapped["addr"] > 0 and mapped["addr"] % 4096 == 0):
                 raise Unbound(f"{c.obs}: its mapping does not begin at a page, or begins at 0")
+            if nvidia and not (held["addr"] > 0 and held["addr"] % 4096 == 0):
+                raise Unbound(f"{c.obs}: hold-nouveau mapping is not page-aligned and non-zero")
             if c.t1 < check.t1:
                 raise Unbound(f"{c.obs} ended before {check.obs} did: it no longer held its pages for the guest's refault")
         return len(steps)
 
     def mapped_before_add() -> Outcome:
-        if intel:
+        if intel or nvidia:
             # allgpu (review 2 F3, review 3 F2, review 4 F1), round 6 (review 5 F1): the probe's session is collect's
             # commands exactly (session: LENDER_SESSION), each answered in turn by its id: the i915 BO was made, mapped and
             # lent at the slot, filled and read back through that one mapping (its address, length and tag), and no other
@@ -832,10 +929,13 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                 (all(whole_slot(phase) for _, phase, _ in steps), "a move has no callback that covered the slot's GFNs "
                  "exactly")) if not ok]
             fine = "its mapping and g's apart, each at a page, the BO on a fd of its own, and each move revoked the whole slot"
-            return not problems, (f"the probe's session is collect's {len(LENDER_SESSION)} commands, each answered in turn "
-                                  f"by its id: slot {add['slot']} lent the i915 BO {bo()['name']!r} at its mapping (tag "
+            tpl = LENDER_SESSION_NVIDIA if nvidia else LENDER_SESSION
+            dtpl = DISPLACE_SESSION_NVIDIA if nvidia else DISPLACE_SESSION
+            bo_label = "nouveau N4" if nvidia else "i915"
+            return not problems, (f"the probe's session is collect's {len(tpl)} commands, each answered in turn "
+                                  f"by its id: slot {add['slot']} lent the {bo_label} BO {bo()['name']!r} at its mapping (tag "
                                   f"{add['tag']}), the one PATTERN wrote and READBACK read; {'; '.join(problems) or fine}; "
-                                  f"{displaced()} displacement sessions of fill's {len(DISPLACE_SESSION)} commands alone")
+                                  f"{displaced()} displacement sessions of fill's {len(dtpl)} commands alone")
         name = record("BO")["name"]
         order = [i for i, r in enumerate(lines()) if r.get("result") == "ok" and (
             (r["_key"] == "BO" and r.get("name") == name) or (r["_key"] == "MMAP" and r.get("name") == name)
@@ -855,20 +955,23 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     bound_borrower_checks(rep, data)
     probe_only_check(rep, data, ["probe"])
     rep.check("debugfs-identity", identity)
-    rep.check("shrink-ops-recorded" if intel else "evict-ops-recorded", shrink_ops if intel else operations)
+    rep.check("shrink-ops-recorded" if intel else "swapout-ops-recorded" if nvidia else "evict-ops-recorded",
+              shrink_ops if intel else swapout_ops if nvidia else operations)
     rep.check("bo-mapped-before-add", mapped_before_add)
     if intel:   # allgpu (PLAN A3)
         rep.check("bo-pages-released", pages_released)
+    elif nvidia:
+        rep.check("host-visible-ram-only", host_visible_ram_only)
     else:
         rep.check("bo-moved", lambda: (all(moved(step)[0] for step in REQUIRED_MOVES),
                                        "; ".join(moved(step)[1] for step, _, _ in steps)))
     rep.check("revoke-refault", lambda: all_ok([revoke_refault(phase) for _, phase, _ in steps]))
     rep.check("counted-moves", counted_moves)
-    if not intel:
+    if not intel and not nvidia:
         rep.check("gtt-same-pages-correct-bytes", gtt_pages)
     rep.check("data-correct", data_ok)
     rep.check("no-lend-path-pins", no_pins)
-    if not intel:   # allgpu (PLAN A3): counted-moves shows it on Intel (RAW-FORMAT.md S06)
+    if not intel and not nvidia:   # allgpu (PLAN A3): counted-moves shows it on Intel and NVIDIA (RAW-FORMAT.md S06)
         rep.check("no-lend-path-refs", no_refs)
     rep.check("pin-tracer-control", tracer_control)
     rep.publish("bo-move.json", json.dumps({c["id"]: {"ok": c["ok"], "detail": c["detail"]} for c in rep.checks}, indent=1) + "\n")

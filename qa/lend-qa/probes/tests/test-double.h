@@ -38,6 +38,9 @@ struct lq_double {
 	 * DRM_IOCTL_I915_GEM_EXECBUFFER2 keeps the first exec object it names, as issued */
 	int fds[LQ_DOUBLE_HISTORY];
 	uint8_t exec_object[64];
+	int nouveau_override;
+	uint64_t nouveau_ret_size;
+	uint32_t nouveau_ret_domain, nouveau_ret_tile_mode, nouveau_ret_tile_flags;
 };
 
 extern struct lq_double lq_double;

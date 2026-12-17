@@ -15,7 +15,7 @@ from ..cases.s11 import (BINDING_ORDER, DRI_LIST, FDSTORE, REQUIRED_PATHS, SANDB
                          dri_nodes, mount_units, other_dri)
 from ..collect import Collector, now
 from ..common import PRIVCMD_PARAMS_CMD, trace_setting, trace_stats
-from ..desktop import AMDGPU_CLOCK, AMDGPU_MARK, CLIENT, I915_CLOCK, I915_DRIVER, I915_MARK
+from ..desktop import AMDGPU_CLOCK, AMDGPU_MARK, CLIENT, I915_CLOCK, I915_DRIVER, I915_MARK, NOUVEAU_DRIVER
 from ..ftrace import AMDGPU_EVENT, I915_EVENT
 from .host import gpu_unblocked, stock_control
 from .lab import TRACE_BUFFER_KB, TRACEFS, expected_window, probe, save_stats
@@ -118,7 +118,8 @@ def amdgpu_trace(col: Collector, prefix: str):
 
 def client_command(col: Collector) -> str:
     """The client as a run starts it; allgpu: on an Intel host in its mode that refuses every driver but ANV"""
-    return col.tool("client") + (f" --driver {I915_DRIVER}" if col.vendor == "intel" else "")
+    return col.tool("client") + (f" --driver {I915_DRIVER}" if col.vendor == "intel"
+                                 else f" --driver {NOUVEAU_DRIVER}" if col.vendor == "nvidia" else "")
 
 
 def uuid(col: Collector, obs: str, vm: str) -> str:

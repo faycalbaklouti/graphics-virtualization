@@ -102,6 +102,7 @@ GPU_PCI_ID = "1002:13c0"
 #: allgpu: an Intel host's GPU, expect.json's gpu_pci_id: no criterion names one, so the context does, and it must be an
 #: Intel device (PCI vendor 8086)
 INTEL_GPU = re.compile(r"8086:[0-9a-f]{4}")
+NVIDIA_GPU = re.compile(r"10de:[0-9a-f]{4}")
 BUILD_ID = re.compile(r"(?:[0-9a-f]{2}){16,32}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 KERNEL_RELEASE = re.compile(r"\d+\.\d+\S*")
@@ -728,6 +729,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             return False, f"expect.json gpu_pci_id {pci_id!r} is no Intel device (8086:<device>)"
         return all_ok([(driver_bound(rec(s, "lspci").out, pci_id, "i915"), f"{s}: {pci_id} bound to i915") for s in QUBES])
 
+    def nvidia_gpu() -> Outcome:
+        """allgpu: nvidia-gpu-nouveau, an NVIDIA run's amd-gpu-amdgpu: expect.json's gpu_pci_id is an NVIDIA device,
+        and lspci shows it bound to nouveau in the candidate and return stages"""
+        pci_id = expect["gpu_pci_id"]
+        if not isinstance(pci_id, str) or not NVIDIA_GPU.fullmatch(pci_id):
+            return False, f"expect.json gpu_pci_id {pci_id!r} is no NVIDIA device (10de:<device>)"
+        return all_ok([(driver_bound(rec(s, "lspci").out, pci_id, "nouveau"), f"{s}: {pci_id} bound to nouveau") for s in QUBES])
+
     rep.check("stage-chain", chain)
     rep.check("boot-order-same", boot_order)
     rep.check("stock-open-unavailable", lambda: opened("stock", False))
@@ -744,6 +753,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("packages-signed", signed)
     if rep.vendor == "intel":
         rep.check("intel-gpu-i915", intel_gpu)
+    elif rep.vendor == "nvidia":
+        rep.check("nvidia-gpu-nouveau", nvidia_gpu)
     else:
         rep.check("amd-gpu-amdgpu", lambda: all_ok([(amdgpu_bound(rec(s, "lspci").out, GPU_PCI_ID),
                                                       f"{s}: {GPU_PCI_ID} bound to amdgpu") for s in QUBES]))

@@ -217,6 +217,17 @@ class CaseData:
         base = self.private / rel
         return sorted(p.name for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
 
+    def glob(self, pattern: str) -> list[str]:
+        self.note(pattern, "listing")
+        found = set()
+        for path in self.private.glob(pattern):
+            if path.is_file():
+                rel = str(path.relative_to(self.private))
+                rel = rel[:-3] if rel.endswith(".gz") else rel
+                if self._present(rel):
+                    found.add(rel)
+        return sorted(found)
+
 
 class Expect(dict):
     """expect.json's object. A key read is noted against the running check; an absent key is a missing

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import flags as goal
-from .verdict import INTEL_CASES, VENDORS
+from .verdict import INTEL_CASES, NVIDIA_CASES, VENDORS
 
 DEFAULT_TIMEOUT = 1800
 
@@ -65,6 +65,8 @@ class Collector:
             raise SystemExit(f"lend-qa: the context's vendor {self.vendor!r} is not one of {', '.join(VENDORS)}")
         if self.vendor == "intel" and case not in INTEL_CASES:
             raise SystemExit(f"lend-qa {case}: no Intel predicates for this case; the context's vendor is intel")
+        if self.vendor == "nvidia" and case not in NVIDIA_CASES:
+            raise SystemExit(f"lend-qa {case}: no NVIDIA predicates for this case; the context's vendor is nvidia")
         root = Path(os.environ.get("LEND_QA_EVIDENCE", "evidence"))
         run_id = os.environ.get("LEND_QA_RUN_ID") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.dir = root / run_id / case

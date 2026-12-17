@@ -23,7 +23,11 @@ result capset_probe "$(verdict $?)"
 render-check --native /dev/dri/renderD128 --write-rgba "$tmp/native.rgba"
 result native_render_check "$(verdict $?)"
 [ -s "$tmp/native.rgba" ] && echo "SMOKE native_rgba=$(od -An -tx1 "$tmp/native.rgba" | tr -d ' \n')"
-GLPROBE_RGBA_FILE="$tmp/readback.rgba" gl-readback-probe "$vendor"
+if [ "$vendor" = "NVIDIA" ]; then
+    GLPROBE_RGBA_FILE="$tmp/readback.rgba" gl-readback-probe zink NVK
+else
+    GLPROBE_RGBA_FILE="$tmp/readback.rgba" gl-readback-probe "$vendor"
+fi
 result native_gl_readback "$(verdict $?)"
 [ -s "$tmp/readback.rgba" ] && echo "SMOKE readback_rgba_gz_b64=$(gzip -9nc "$tmp/readback.rgba" | base64 -w0)"
 echo "SMOKE_DONE mode=native"

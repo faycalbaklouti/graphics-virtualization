@@ -1,6 +1,8 @@
 /* Unit tests of lend-probe's argument validation and ioctl packing, against the TEST DOUBLE seam. */
 #include <drm/amdgpu_drm.h>
 #include <drm/i915_drm.h>
+#include <drm/drm.h>
+#include <drm/nouveau_drm.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -417,6 +419,143 @@ int main(void)
 	memset(&lq_double, 0, sizeof lq_double);
 	lq_double.open_errno = EACCES;	/* review 4 F2: the render node cannot be opened */
 	output_case("hold-i915-open-failure", "hold-i915 2\n", "HOLD pages=2 held=0 result=error errno=EACCES\n");
+	lq_double.device = NULL;
+
+	/* allgpu (round 9 + round 10 REVIEW-9 F4): bo-nouveau and hold-nouveau N4 contract */
+	memset(&lq_double, 0, sizeof lq_double);
+	usage_case("bo-nouveau-usage-extra", "bo-nouveau b 4096 vram\n");
+	usage_case("bo-nouveau-usage-zero", "bo-nouveau b 0\n");
+	usage_case("bo-nouveau-usage-unaligned", "bo-nouveau b 4097\n");
+	usage_case("hold-nouveau-usage-extra", "hold-nouveau 2 tiled\n");
+	usage_case("hold-nouveau-usage-zero", "hold-nouveau 0\n");
+	expect("nouveau-usage-zero-ioctls", lq_double.calls == 0, "usage errors issued no ioctls");
+
+	memset(&lq_double, 0, sizeof lq_double);
+	rc = run("id=1 bo-nouveau b 8192\n", &out);
+	struct drm_nouveau_vm_init nv_vm;
+	struct drm_nouveau_gem_new nv_new;
+	memcpy(&nv_vm, lq_double.args[0], sizeof nv_vm);
+	memcpy(&nv_new, lq_double.args[1], sizeof nv_new);
+	expect("bo-nouveau-n4", rc == 0 && lq_double.calls == 2
+	       && lq_double.requests[0] == DRM_IOCTL_NOUVEAU_VM_INIT
+	       && nv_vm.kernel_managed_addr == (1ull << 39) && nv_vm.kernel_managed_size == (1ull << 39)
+	       && lq_double.requests[1] == DRM_IOCTL_NOUVEAU_GEM_NEW
+	       && nv_new.info.size == 8192
+	       && nv_new.info.domain == (NOUVEAU_GEM_DOMAIN_GART | NOUVEAU_GEM_DOMAIN_MAPPABLE)
+	       && nv_new.info.tile_mode == 0 && nv_new.info.tile_flags == 0
+	       && nv_new.channel_hint == 0 && nv_new.align == LQ_PAGE
+	       && line_of(out, "BO id=1 name=b bytes=8192 domain=gart kind=0 tile_mode=0 exportable=1 handle=2 fd=") != NULL
+	       && strstr(out, " result=ok\n") != NULL, out);
+	free(out);
+
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.open_errno = EACCES;
+	output_case("bo-nouveau-open-failure", "id=1 bo-nouveau b 4096\n",
+		    "BO id=1 name=b bytes=4096 domain=none kind=0 tile_mode=0 exportable=0 handle=0 fd=-1 result=error errno=EACCES\n");
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.fail_call = 1;
+	lq_double.fail_call_errno = ENOSYS;
+	rc = run("id=1 bo-nouveau b 4096\n", &out);
+	expect("bo-nouveau-vm-init-failure", rc == 0 && lq_double.calls == 1
+	       && strstr(out, "BO id=1 name=b bytes=4096 domain=none kind=0 tile_mode=0 exportable=0 handle=0 fd=") != NULL
+	       && strstr(out, " result=error errno=ENOSYS\n") != NULL, out);
+	free(out);
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.fail_call = 2;
+	lq_double.fail_call_errno = EINVAL;
+	rc = run("id=1 bo-nouveau b 4096\n", &out);
+	expect("bo-nouveau-refused-einval", rc == 0 && lq_double.calls == 2
+	       && strstr(out, "BO id=1 name=b bytes=4096 domain=none kind=0 tile_mode=0 exportable=0 handle=0 fd=") != NULL
+	       && strstr(out, " result=error errno=EINVAL\n") != NULL, out);
+	free(out);
+
+	char nv_held_path[] = "/tmp/lend-qa-nvhold-XXXXXX";
+	int nv_held_fd = mkstemp(nv_held_path);
+	uint32_t nv_words[3] = { 0xffffffffu, 0xffffffffu, 0xffffffffu };
+	int nv_sized = nv_held_fd >= 0 && ftruncate(nv_held_fd, 3 * LQ_PAGE) == 0;
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.device = nv_held_path;
+	rc = run("id=1 hold-nouveau 3\n", &out);
+	for (int i = 0; i < 3; i++)
+		nv_sized = nv_sized && pread(nv_held_fd, &nv_words[i], sizeof nv_words[i], i * LQ_PAGE) == (ssize_t)sizeof nv_words[i];
+	if (nv_held_fd >= 0) {
+		close(nv_held_fd);
+		unlink(nv_held_path);
+	}
+	expect("hold-nouveau-touches-each", nv_sized && nv_words[0] == 0 && nv_words[1] == 1 && nv_words[2] == 2,
+	       "each page of hold-nouveau written with its page index");
+	memcpy(&nv_vm, lq_double.args[0], sizeof nv_vm);
+	memcpy(&nv_new, lq_double.args[1], sizeof nv_new);
+	expect("hold-nouveau-n4", rc == 0 && lq_double.calls == 2 && (lq_double.mmap_flags & MAP_SHARED)
+	       && lq_double.requests[0] == DRM_IOCTL_NOUVEAU_VM_INIT
+	       && nv_vm.kernel_managed_addr == (1ull << 39) && nv_vm.kernel_managed_size == (1ull << 39)
+	       && lq_double.requests[1] == DRM_IOCTL_NOUVEAU_GEM_NEW
+	       && nv_new.info.size == 3 * LQ_PAGE
+	       && nv_new.info.domain == (NOUVEAU_GEM_DOMAIN_GART | NOUVEAU_GEM_DOMAIN_MAPPABLE)
+	       && nv_new.info.tile_mode == 0 && nv_new.info.tile_flags == 0
+	       && nv_new.channel_hint == 0 && nv_new.align == LQ_PAGE
+	       && line_of(out, "HOLD id=1 pages=3 held=3 domain=gart kind=0 tile_mode=0 exportable=1 addr=0x") != NULL
+	       && strstr(out, " len=12288 result=ok\n") != NULL, out);
+	free(out);
+
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.open_errno = EACCES;
+	output_case("hold-nouveau-open-failure", "id=1 hold-nouveau 2\n",
+		    "HOLD id=1 pages=2 held=0 domain=none kind=0 tile_mode=0 exportable=0 addr=0x0 len=0 result=error errno=EACCES\n");
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.device = "/dev/zero";
+	lq_double.fail_call = 1;
+	lq_double.fail_call_errno = ENOSYS;
+	output_case("hold-nouveau-vm-init-failure", "id=1 hold-nouveau 2\n",
+		    "HOLD id=1 pages=2 held=0 domain=none kind=0 tile_mode=0 exportable=0 addr=0x0 len=0 result=error errno=ENOSYS\n");
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.device = "/dev/zero";
+	lq_double.fail_call = 2;
+	lq_double.fail_call_errno = EINVAL;
+	output_case("hold-nouveau-refused-einval", "id=1 hold-nouveau 2\n",
+		    "HOLD id=1 pages=2 held=0 domain=none kind=0 tile_mode=0 exportable=0 addr=0x0 len=0 result=error errno=EINVAL\n");
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.device = "/dev/zero";
+	lq_double.mmap_errno = EINVAL;
+	rc = run("id=1 hold-nouveau 2\n", &out);
+	struct drm_gem_close closed_hold;
+	memcpy(&closed_hold, lq_double.args[2], sizeof closed_hold);
+	expect("hold-nouveau-mmap-failure", rc == 0 && lq_double.calls == 3
+	       && lq_double.requests[2] == DRM_IOCTL_GEM_CLOSE && closed_hold.handle == 2
+	       && strcmp(out, "HOLD id=1 pages=2 held=0 domain=gart kind=0 tile_mode=0 exportable=1 addr=0x0 len=0 result=error errno=EINVAL\n") == 0,
+	       out);
+	free(out);
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.nouveau_override = 1;
+	lq_double.nouveau_ret_domain = NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_NO_SHARE;
+	lq_double.nouveau_ret_tile_mode = 2;
+	lq_double.nouveau_ret_tile_flags = 0x0600;
+	rc = run("id=1 bo-nouveau b 8192\n", &out);
+	expect("bo-nouveau-kernel-fields", rc == 0
+	       && line_of(out, "BO id=1 name=b bytes=8192 domain=vram kind=6 tile_mode=2 exportable=0 handle=2 fd=") != NULL, out);
+	free(out);
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.nouveau_override = 1;
+	lq_double.nouveau_ret_size = 16384;
+	lq_double.nouveau_ret_domain = NOUVEAU_GEM_DOMAIN_GART | NOUVEAU_GEM_DOMAIN_MAPPABLE;
+	rc = run("id=1 bo-nouveau b 8192\n", &out);
+	struct drm_gem_close closed_sz;
+	memcpy(&closed_sz, lq_double.args[2], sizeof closed_sz);
+	expect("bo-nouveau-size-mismatch", rc == 0 && lq_double.calls == 3
+	       && lq_double.requests[2] == DRM_IOCTL_GEM_CLOSE && closed_sz.handle == 2
+	       && strstr(out, "BO id=1 name=b bytes=16384 domain=gart kind=0 tile_mode=0 exportable=1 handle=0 fd=") != NULL
+	       && strstr(out, " result=error errno=EIO\n") != NULL, out);
+	free(out);
+	memset(&lq_double, 0, sizeof lq_double);
+	lq_double.device = "/dev/zero";
+	lq_double.nouveau_override = 1;
+	lq_double.nouveau_ret_domain = NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_GART;
+	lq_double.nouveau_ret_tile_mode = 1;
+	lq_double.nouveau_ret_tile_flags = 0x0500;
+	rc = run("id=1 hold-nouveau 2\n", &out);
+	expect("hold-nouveau-kernel-fields", rc == 0
+	       && line_of(out, "HOLD id=1 pages=2 held=2 domain=vram+gart kind=5 tile_mode=1 exportable=1 addr=0x") != NULL, out);
+	free(out);
 	lq_double.device = NULL;
 
 	uint32_t words[2] = { 0xffffffffu, 0xffffffffu };

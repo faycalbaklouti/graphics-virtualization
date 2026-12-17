@@ -238,7 +238,7 @@ CONTINUED = {"present": "S08's present phase: collectors/isolation.py lends the 
 
 #: R6-R85 (qa round 6): the phases collect chains (RAW-FORMAT.md 3.1): S05's <part>/setup and <part>/operation, and
 #: S06's setup, each evict-<domain> and gpu-move; allgpu: on an Intel host, S06's setup and its moves (I915_MOVES)
-CHAIN_START, CHAINED = "setup", re.compile(r"operation|evict-.+|gpu-move|shrink-\d")
+CHAIN_START, CHAINED = "setup", re.compile(r"operation|evict-.+|gpu-move|shrink-\d|swapout-\d")
 #: R6-R93, R6-R96 (qa round 6): the phases whose collector never writes the other half: the half each may hold alone
 #: (its Xen trace or its Linux snapshot), whether its directory must hold that half, and the evidence. Every other phase
 #: holds both, as lab.Phase saves its Xen run and its tracefs snapshot, and trace-covers-operation fails a phase with one
@@ -352,6 +352,7 @@ def trace_setting(rel: str, name: str) -> str:
 #: S06's pin tracer (collectors.lab.PinTrace): the set_ftrace_filter patterns of the pin, GUP and attach entry points
 PIN_FUNCTIONS = ("pin_user_pages*", "get_user_pages*", "__get_user_pages", "dma_buf_attach",
                  "dma_buf_dynamic_attach", "dma_buf_pin", "memfd_pin_folios")
+NOUVEAU_PIN_FUNCTIONS = (*PIN_FUNCTIONS, "nouveau_bo_pin", "nouveau_bo_pin_locked", "nouveau_gem_prime_pin")
 
 #: allgpu (PLAN A3): S06 on an Intel host moves the lent i915 BO twice, each move a shrink and a reclaim in a phase of
 #: its own (collectors/memory.py s06_i915)
@@ -360,6 +361,8 @@ I915_MOVES = ("shrink-1", "shrink-2")
 #: drivers/gpu/drm/i915/i915_debugfs.c:562-571). The first two wait for the GT to idle (:602-612); the third shrinks
 #: bound and unbound objects under a runtime-PM wakeref (:649-650, gem/i915_gem_shrinker.c i915_gem_shrink_all())
 I915_DROP = "0x68"
+NOUVEAU_MOVES = ("swapout-1", "swapout-2")
+TT_SHRINK = "/sys/kernel/debug/ttm/tt_shrink"
 #: the transient scope lend-probe runs in on an Intel host, so that a reclaim of its cgroup reaches the lender's memory,
 #: the BO's shmem pages among it, and nothing else
 LENDER_UNIT = "lend-qa-lender.scope"

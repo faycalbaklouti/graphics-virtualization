@@ -1,6 +1,7 @@
 """lendqa/ablate.py (D3) on S01's positive fixture: what each check read, the four variants, a careless check reported,
 and exemptions that give a reason and must be used."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -157,6 +158,27 @@ class AblateTests(unittest.TestCase):
         self.assertEqual([(r[6], r[7]) for r in exempted], [("exempt-pass", "TEST: the reason")])
         self.assertIn("S01: stale exemption careless nothing/* missing", problems)
         self.assertNotIn("S01/basic careless passes candidate/uname error (pass)", problems)
+
+
+class OverlayGlob(unittest.TestCase):
+    """round 10c (review F4): Ablated.glob() lists a case's files as the overlay leaves them, so a check that finds its
+    records by a pattern (S06's NVIDIA tt-shrink reads) sees an ablated record gone and a swapped-in one there"""
+
+    def glob(self, overlay: dict) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "private").mkdir()
+            for n in (1, 2):
+                (root / "private" / f"tt-shrink-swapout-1-{n}.cmd.json").write_text("{}\n")
+            return ablate.Ablated(root, overlay).glob("tt-shrink-swapout-1-*.cmd.json")
+
+    def test_ablated_glob_drops_a_file_the_overlay_removes(self):
+        self.assertEqual(self.glob({"tt-shrink-swapout-1-1.cmd.json": None}), ["tt-shrink-swapout-1-2.cmd.json"])
+
+    def test_ablated_glob_lists_a_file_the_overlay_adds(self):
+        self.assertEqual(self.glob({"tt-shrink-swapout-1-99.cmd.json": b"{}\n", "../expect.json": b"{}\n"}),
+                         ["tt-shrink-swapout-1-1.cmd.json", "tt-shrink-swapout-1-2.cmd.json",
+                          "tt-shrink-swapout-1-99.cmd.json"])
 
 
 if __name__ == "__main__":

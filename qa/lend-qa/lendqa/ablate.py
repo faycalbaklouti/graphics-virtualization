@@ -79,6 +79,16 @@ class Ablated(CaseData):
     def _present(self, rel: str) -> bool:
         return self.overlay[rel] is not None if rel in self.overlay else super()._present(rel)
 
+    def glob(self, pattern: str) -> list[str]:
+        found = set(super().glob(pattern))
+        for rel, value in self.overlay.items():
+            if not rel.startswith("../") and fnmatch.fnmatchcase(rel, pattern):
+                if value is None:
+                    found.discard(rel)
+                else:
+                    found.add(rel)
+        return sorted(found)
+
     def _top(self, name: str) -> bytes:
         key = f"../{name}"
         if key in self.overlay:

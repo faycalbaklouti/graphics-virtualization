@@ -1,6 +1,6 @@
 # lend-qa: the acceptance harness for memory lending (S01-S12)
 
-`lend-qa` judges the twelve acceptance cases of memory lending, S01 to S12, from raw observations. This directory updates the published `ff1dd577d5a8` harness to accepted Round 10b (`e62405dfa4cf34672c40e0d5612f36eace260cc9`, tree `9490a24d7864405ebcaaad459a46cd71bc929b1e`, built on top of Round 8 `4c5905a8` and accepted by independent review with four non-blocking Low test-coverage notes; see [`evidence/reviews-r10/`](../../evidence/reviews-r10/README.md)). A PASS of its own checks (`./check`) shows only that each verifier accepts its positive fixtures and rejects each negative one: it is never evidence about Xen, Qubes or a GPU. Acceptance evidence is a run of `./lend-qa <CASE> collect` and `verify` on the target, published under `evidence/<RUN_ID>/` when it exists.
+`lend-qa` judges the twelve acceptance cases of memory lending, S01 to S12, from raw observations. This directory updates the published `ff1dd577d5a8` harness to accepted Round 10c (`e9e5f3985bdb98255eefbe3770a4afe1212d6eaf`, tree `f2c965abbb4dfc08af04c70c1bb7da3738adb2a8`). Round 10c adds NVIDIA `nouveau` support on top of Round 10b (`e62405dfa4cf`) and passed its second independent review with no findings; see [`evidence/reviews-r10/`](../../evidence/reviews-r10/README.md). A PASS of its own checks (`./check`) shows only that each verifier accepts its positive fixtures and rejects each negative one: it is never evidence about Xen, Qubes or a GPU. Acceptance evidence is a run of `./lend-qa <CASE> collect` and `verify` on the target, published under `evidence/<RUN_ID>/` when it exists.
 
 ## What it checks
 
@@ -309,7 +309,7 @@ Each fix below was checked again outside the harness lane, at the commit named. 
 - Fault/completion pairing (rulings R6-R100 to R6-R102). Xen's `LEND_FAULT_DONE` carries only the request number and the reply, and each window numbers its own requests. So every check that pairs a fault with its completion (S10's no-paused-vCPU, faults-completed, crash binding, under-load and post-death reads, and the shared fail-closed check of S05 truncate and S09's failure phases) now first requires the trace to pair uniquely: one lease, no repeated request number, and no completion without its fault. Otherwise it fails by name as unverifiable. Every published live trace those checks read pairs uniquely (all counts 0). One limit remains, stated in RAW-FORMAT.md: "in flight at the trigger" compares a completion's trace position with the trigger record. A skewed clock can only make that check fail, and a scan of 1585 trace parts found no fault/completion inversions.
 - ROUNDS, the replay of earlier rounds' before/after claims: round 5 is now replayed on its own final tree (`e760e57a`), as rounds 1 to 4 already were. Round 6 has no rounds table; its fixes are proven by their negatives and mutants. The replay passes, and a control with one deliberately renamed expected failure fails by name.
 
-## Round 8 and Round 10b updates (r10)
+## Round 8, Round 10b and Round 10c updates (r10)
 
 Round 8 (`4c5905a8`, independent review: PASS) added Intel `i915` vendor support (`vendor: "intel"`, `probes/probe_i915.c`, `i915_request_queue` tracefs submission counting, `S06` i915 shrink-and-reclaim displacement via `i915_gem_drop_caches` and cgroup v2 `memory.reclaim`, `S11` strict systemd unit-binding checks, and `S12` configurable `frontend_inputs`).
 
@@ -321,12 +321,27 @@ Round 10b (`e62405dfa4cf`, tree `9490a24d7864`, independent review: PASS-WITH-FI
 
 Independent verification of Round 10b passed 865/865 verifier fixtures (`S01`-`S12`, including the Round 10b positives and negatives), 3/3 ablations, 22/22 runnable new and re-anchored mutants, 406/408 unit tests (the two misses are an absent `xwud` binary and the Round 6 `S03/intel-synthetic` fixture), and all five archived bare-metal records. The Round 6 synthetic Intel fixture generators (`d_intel.py`, `m_s06_intel.py`) were on the secondary cloud build hosts lost on 2026-12-15 ([artifact provenance](../../docs/r10-artifact-provenance.md)); `fixtures/gen/{d_s11.py,m_s07.py,m_tracefs.py}` carry the Round 10b additions while `fixtures/gen/gzipped.py` keeps the published host-alias redaction.
 
+Round 10c (`e9e5f3985bdb`, tree `f2c965abbb4d`, five commits on Round 10b) adds NVIDIA `nouveau` support:
+
+- `vendor: "nvidia"` in the verdicts, the command line, the collectors and the shared code. On NVIDIA, GPU submissions are counted from the GPU server's journal (`nouveau_ccmd_exec` lines, which need `RUST_LOG=debug`) instead of tracefs.
+- `probes/probe_nouveau.c` gives lend-probe its nouveau commands (`bo-nouveau`, `hold-nouveau`), with C tests and 21 nouveau probe mutants.
+- `S04` and `S11` run `vk-nonce-present --driver nvk`. NVK's driver ID is 24 (`VK_DRIVER_ID_MESA_NVK`); 27 is another driver and is refused.
+- `S06` on nouveau moves a lent buffer out through TTM swap-out (`tt-shrink`) and requires its host-visible memory to stay in RAM (`host-visible-ram-only`). It refuses a missing or malformed `render_node` (anything but `/dev/dri/renderD<n>`).
+- [`evidence/context.nvidia.template.json`](evidence/context.nvidia.template.json) is the context file for an NVIDIA host.
+
+The first independent review of Round 10c passed with findings: one Medium (`S06` fell back to the default render node when `render_node` was missing or empty, found by `./check ablate --case S06 --positive nvidia-synthetic`) and three Low test-coverage gaps. The fix added 12 negatives, 3 unit tests and 12 mutants. The second review passed with no findings: 919/919 verifier fixtures (64 positive, 855 negative), 9/9 ablations, 44/44 `--all-cases` mutants killed by their named catcher, 416/418 unit tests (the same two environment misses as Round 10b), and the five archived bare-metal `S07` and `S11` records keep their Round 10b verdicts.
+
+On bare-metal Qubes R4.3.2 with an NVIDIA Tesla T4, `S05`-`S08` passed under the first reviewed Round 10c head (`b603fbf9`). `S05`, `S06` and `S08` passed again under `e9e5f398`, whose only runtime change is `lendqa/cases/s06.py`; `S07`'s verifier is byte-identical in both ([`evidence/nvidia-t4-20261216/`](../../evidence/nvidia-t4-20261216/README.md)).
+
+The 54 NVIDIA fixtures (6 positive, 48 negative) were generated outside `fixtures/gen/` and are not published here, so `./check verifier` and `./check unit` run from this checkout do not include them. Moving their generators into `fixtures/gen/` is a follow-up.
+
 ## Source pins
 
 | | |
 |---|---|
 | lend-qa | `ff1dd577d5a87ed15ff868c152f1d573994a841c`, branch `lending` of the harness lane's repository, not pushed (read 2026-12-11) |
 | lend-qa (Round 10b) | `e62405dfa4cf34672c40e0d5612f36eace260cc9` (tree `9490a24d7864405ebcaaad459a46cd71bc929b1e`), on Round 8 `4c5905a8cf61b1c5ab45b481e231622f056ee042`, `lend-qa-r10b.tar` sha256 `a9e97c1e9608d539c217c7b39521eff1dc10b842106609c840bf483bad48ab92` (2026-12-15) |
+| lend-qa (Round 10c) | `e9e5f3985bdb98255eefbe3770a4afe1212d6eaf` (tree `f2c965abbb4dfc08af04c70c1bb7da3738adb2a8`), on Round 10b `e62405dfa4cf34672c40e0d5612f36eace260cc9`, `lend-qa-r10c.tar` sha256 `ae74f36e77aa8b71be64a9c74df3ef8b6ed46918208d6a258594e7a160f7cf54` (2026-12-16) |
 | Freeze table | the harness lane's handoff, location block, read 2026-12-11 |
 
 ---

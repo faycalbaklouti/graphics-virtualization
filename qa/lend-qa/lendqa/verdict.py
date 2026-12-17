@@ -13,10 +13,11 @@ PACKAGE = Path(__file__).resolve().parent
 NA = "n/a"
 #: allgpu: the GPU vendors whose predicates the verifiers know, as invocation.json's `vendor` names them (collect copies
 #: the context's); a record without one is an AMD run, as every record before the key was
-VENDORS = ("amd", "intel")
+VENDORS = ("amd", "intel", "nvidia")
 #: allgpu: the cases with predicates for an Intel host (S06 since PLAN A3: an i915 BO, moved by shrinks and reclaims);
 #: collect refuses any other case on an Intel host, and its invocation check fails an Intel record of one
 INTEL_CASES = ("S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08", "S09", "S10", "S11", "S12")
+NVIDIA_CASES = ("S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08", "S09", "S10", "S11", "S12")
 #: L6 (diag5): the only checks that may end "not applicable" rather than PASS or FAIL, each with the one reason it
 #: may give; a check that raises NotApplicable anywhere else, or with another reason, ends FAIL
 #: A33: S10's XID reuse part on the R4.3 target, whose Xen never reuses a domid; its checks share this one reason

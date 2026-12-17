@@ -14,13 +14,15 @@ import tempfile
 from pathlib import Path
 
 from ..common import BoundRecords, no_added_privcmd_relaxation, stock_record, xenstore
-from ..desktop import SUBMIT, i915_requests, server_of, server_pid, server_record
+from ..desktop import (NOUVEAU_SUBMIT, SUBMIT, i915_requests, nouveau_video_violations, server_of, server_pid,
+                       server_record, submit_pattern)
 from ..images import kvm_pattern_rgba
 from ..raw import CaseData, Cmd, Missing, Unbound, Unparseable
 from ..verdict import Outcome, Report
 from .s02 import SERVICES
 
-SOFTWARE = ("llvmpipe", "softpipe", "swrast", "lavapipe")
+SOFTWARE = ("llvmpipe", "softpipe", "swrast", "lavapipe", "venus", "swiftshader")
+OTHER_WIRE1_DRIVERS = re.compile(r"\b(?:asahi|panfrost|panthor)\b", re.IGNORECASE)
 SESSIONS = ("native", "no-window", "software")
 #: verify_native.py checks a control must fail: its two GL programs ran without the AMD hardware path
 CONTROL_FAILS = ("renderer_names_vendor", "probe_renderer_names_vendor")
@@ -58,6 +60,10 @@ INTEL_CONTEXT = {key: value.replace(" AMD", " Intel") if key.endswith("_console_
 #: allgpu: Mesa's iris names a device `Mesa <device name>`, and Intel's device names start with Intel (Mesa 26.2.8
 #: src/gallium/drivers/iris/iris_screen.c, iris_get_name(); iris_get_vendor() returns "Intel")
 IRIS_RENDERER = "Mesa Intel"
+NVIDIA_CONTEXT = {key: value.replace(" AMD", " NVIDIA") if key.endswith("_console_cmd") else value
+                  for key, value in EXPECTED_CONTEXT.items()}
+ZINK_VENDOR = "Mesa"
+NOUVEAU_CAPSET_WORDS = re.compile(r"^PROBE get_caps\(drm\): first words 00000001 [0-9a-f]{8} [0-9a-f]{8} [0-9a-f]{8}$", re.M)
 #: allgpu: the verify_native.py check that counts amdgpu's submission line in the server log; i915 prints none, so an
 #: Intel run's host-submissions counts i915's requests (desktop.i915_requests) in its place
 NATIVE_SUBMISSIONS = "host_accepted_gpu_submissions"
@@ -137,6 +143,92 @@ def verify_native(console: bytes, server: bytes, vendor: str = "AMD") -> tuple[i
     return run.returncode, report, run.stderr.strip()[-300:]
 
 
+def is_zink_nvk(name: str) -> bool:
+    return name.lower().startswith("zink ") and "NVK" in name and not any(s in name.lower() for s in SOFTWARE)
+
+
+def _fnv1a64(data: bytes) -> str:
+    value = 0xCBF29CE484222325
+    for byte in data:
+        value = ((value ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{value:016x}"
+
+
+def _only(lines: list[str], pattern: str) -> re.Match | None:
+    found = [m for m in map(re.compile(pattern).search, lines) if m]
+    return found[0] if len(found) == 1 else None
+
+
+def verify_native_nvidia(console: bytes, server: bytes) -> tuple[int, dict, str]:
+    lines = [line.rstrip("\r\n").replace("\r", "") for line in console.decode("utf-8", "replace").splitlines()]
+    backend = [line.rstrip("\r\n") for line in server.decode("utf-8", "replace").splitlines()]
+    host_submissions = sum(1 for line in backend if NOUVEAU_SUBMIT.search(line))
+    mask = _only(lines, r"^virtio capset mask: 0x([0-9a-f]+)$")
+    mask_value = int(mask.group(1), 16) if mask else None
+    driver = _only(lines, r"Mesa driver: (\S+)")
+    renderer = _only(lines, r"^GL renderer: (.*)$")
+    rgba = _only(lines, r"^RGBA8: ([0-9a-f]{8}) ([0-9a-f]{8})$")
+    probe_renderer = _only(lines, r"^GLPROBE egl .* renderer='(.*)' version=")
+    probe_vendor = _only(lines, r"^GLPROBE egl \S+ vendor='([^']*)' renderer=")
+    rb = _only(lines, r"^GLPROBE readback (\d+)x(\d+) mismatches=(\d+) gl_error=0x([0-9a-f]+) "
+                      r"pattern_fnv1a64=([0-9a-f]{16}) readback_fnv1a64=([0-9a-f]{16})$")
+    pixels = readback("\n".join(lines))
+    dri_nodes = sorted(m.group(1) for m in map(
+        re.compile(r"^c\S+\s+\d+\s+\S+\s+\S+\s+226,\s+\d+\s+.*\s(card\d+|renderD\d+)$").search, lines) if m)
+    guest_pci = [m.groups() for m in map(
+        re.compile(r"^guest-pci\| \S+ 0x([0-9a-f]{4}):0x[0-9a-f]{4} class=0x([0-9a-f]{6})$").search, lines) if m]
+    no_pci = _only(lines, r"^guest-pci\| none$") is not None
+    pci_lines = sum(1 for line in lines if line.startswith("guest-pci| "))
+    want_image = kvm_pattern_rgba(0x123456)
+    want_hash = _fnv1a64(bytes(b for i, b in enumerate(want_image) if i % 4 != 3))
+    mismatches = (sum(pixels[i:i + 4] != want_image[i:i + 4] for i in range(0, len(want_image), 4))
+                  if pixels is not None and len(pixels) == len(want_image) else None)
+    verdicts = ("capset_probe", "native_render_check", "native_gl_readback")
+    checks = {
+        "guest_dri_nodes_are_the_virtio_gpu": dri_nodes == ["card0", "renderD128"],
+        "guest_has_no_other_display_device": (no_pci and pci_lines == 1) or (
+            bool(guest_pci) and pci_lines == len(guest_pci)
+            and all(cls[:2] != "03" or ven == "1af4" for ven, cls in guest_pci)),
+        "capset_drm_without_legacy": mask_value in (1 << 6, (1 << 6) | (1 << 5)),
+        "mesa_driver_virtio_gpu": bool(driver) and driver.group(1) == "virtio_gpu",
+        "renderer_names_vendor": bool(renderer) and is_zink_nvk(renderer.group(1)),
+        "shader_pixels_match": bool(rgba) and rgba.group(1) + rgba.group(2) == "ff0000ff00ff00ff",
+        "probe_renderer_names_vendor": bool(probe_renderer) and is_zink_nvk(probe_renderer.group(1)),
+        "probe_gl_vendor_is_vendor": bool(probe_vendor) and probe_vendor.group(1) == ZINK_VENDOR,
+        "readback_reported_clean": bool(rb) and (int(rb.group(1)), int(rb.group(2))) == (256, 128)
+        and int(rb.group(3)) == 0 and int(rb.group(4), 16) == 0,
+        "readback_pixels_exported": pixels is not None and len(pixels) == len(want_image),
+        "readback_pixels_match": mismatches == 0,
+        "readback_hashes_agree": bool(rb) and rb.group(5) == want_hash and rb.group(6) == want_hash
+        and pixels is not None and _fnv1a64(bytes(b for i, b in enumerate(pixels) if i % 4 != 3)) == want_hash,
+        "guest_verdicts_pass": _only(lines, r"^PROBE_RESULT PASS failures=0$") is not None
+        and _only(lines, r"^GLPROBE_RESULT PASS$") is not None
+        and all(_only(lines, rf"^SMOKE_RESULT {name}=PASS$") is not None for name in verdicts)
+        and _only(lines, r"^SMOKE_DONE mode=native$") is not None,
+        "host_accepted_gpu_submissions": host_submissions >= 2,
+        "no_forbidden_video": not nouveau_video_violations("\n".join(lines) + "\n" + "\n".join(backend)),
+        "no_other_wire1_driver": not OTHER_WIRE1_DRIVERS.search("\n".join(lines)),
+    }
+    report = {
+        "vendor": "NVIDIA",
+        "guest_dri_nodes": dri_nodes,
+        "capset_mask": f"0x{mask_value:x}" if mask_value is not None else None,
+        "mesa_driver": driver.group(1) if driver else None,
+        "gl_renderer": renderer.group(1) if renderer else None,
+        "gl_vendor": probe_vendor.group(1) if probe_vendor else None,
+        "shader_rgba": rgba.group(1) + rgba.group(2) if rgba else None,
+        "expected_shader_rgba": "ff0000ff00ff00ff",
+        "readback_bytes": len(pixels) if pixels is not None else None,
+        "readback_pixel_mismatches": mismatches,
+        "readback_fnv1a64": rb.group(6) if rb else None,
+        "expected_fnv1a64": want_hash,
+        "host_accepted_gpu_submissions": host_submissions,
+        "checks": checks,
+        "verdict": "PASS" if all(checks.values()) else "FAIL",
+    }
+    return (0 if report["verdict"] == "PASS" else 1), report, ""
+
+
 def readback(console: str) -> bytes | None:
     m = re.findall(r"^SMOKE readback_rgba_gz_b64=([A-Za-z0-9+/=]+)$", console, re.M)
     if len(m) != 1:
@@ -148,8 +240,8 @@ def readback(console: str) -> bytes | None:
 
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
-    intel = rep.vendor == "intel"
-    expected_context = INTEL_CONTEXT if intel else EXPECTED_CONTEXT
+    intel, nvidia = rep.vendor == "intel", rep.vendor == "nvidia"
+    expected_context = INTEL_CONTEXT if intel else NVIDIA_CONTEXT if nvidia else EXPECTED_CONTEXT
 
     def context(key: str) -> str:
         value = data.json("context.json").get(key)
@@ -236,6 +328,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         never ran, and so is (allgpu) every session on an Intel host: verify_native.py reads the log only to count
         amdgpu's submission line"""
         server = "".join(line + "\n" for line in in_run(session)).encode() if session != "no-window" and not intel else b""
+        if nvidia:
+            return verify_native_nvidia(bound(session, "console").stdout, server)
         return verify_native(bound(session, "console").stdout, server, "Intel" if intel else "AMD")
 
     def in_run(session: str) -> list[str]:
@@ -301,18 +395,35 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         wrong = sum(got[i:i + 4] != want[i:i + 4] for i in range(0, len(want), 4))
         return wrong == 0, f"{wrong} of 32768 RGBA pixels differ from pattern.h (marker 0x123456, alpha 0xff)"
 
+    def zink_nvk() -> Outcome:
+        console = bound("native", "console").out
+        m = re.search(r"^GL renderer: (.*)$", console, re.M)
+        probe = re.search(r"^GLPROBE egl \S+ vendor='([^']*)' renderer='([^']*)' version=", console, re.M)
+        name, (vendor, probe_name) = m.group(1) if m else "", probe.groups() if probe else ("", "")
+        hardware = is_zink_nvk(name) and is_zink_nvk(probe_name)
+        capset = NOUVEAU_CAPSET_WORDS.search(console) is not None
+        bad_video = nouveau_video_violations(console)
+        other_wire1 = OTHER_WIRE1_DRIVERS.search(console) is not None
+        return hardware and vendor == ZINK_VENDOR and capset and not bad_video and not other_wire1, (
+            f"GL renderer {name!r}; GL readback probe: vendor {vendor!r}, renderer {probe_name!r}; "
+            f"nouveau capset wire v1: {capset}; other wire-1 driver: {other_wire1}; forbidden video lines: {bad_video[:2]}")
+
     def submissions() -> Outcome:
         bound("native", "server-xid"), bound("native", "server-uuid")
         context("server_unit")
         unit = dict(l.split("=", 1) for l in bound("native", "server-unit").out.splitlines() if "=" in l)
         log = bound("native", "server-log")
         scoped = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID', '?')}" in log.argv
-        count = sum(1 for line in in_run("native") if SUBMIT.search(line))
-        earlier = sum(1 for _, line in journal_lines(log.out) if SUBMIT.search(line)) - count
+        pattern = submit_pattern(rep.vendor)
+        driver_label = "nouveau" if nvidia else "amdgpu"
+        run_lines = in_run("native")
+        count = sum(1 for line in run_lines if pattern.search(line))
+        earlier = sum(1 for _, line in journal_lines(log.out) if pattern.search(line)) - count
+        bad_video = nouveau_video_violations("\n".join(run_lines)) if nvidia else []
         app_server = server_of(data, "native/", flags.get("app"))
-        return (scoped and count >= 2 and app_server[0],
-                f"{count} accepted amdgpu submissions after the console started, {earlier} before it; log scoped to the "
-                f"instance: {scoped}; {app_server[1]}")
+        return (scoped and count >= 2 and not bad_video and app_server[0],
+                f"{count} accepted {driver_label} submissions after the console started, {earlier} before it; log scoped to the "
+                f"instance: {scoped}; forbidden video lines: {bad_video[:2]}; {app_server[1]}")
 
     def workload(session: str):
         """A control's guest run: verify_native.py's exit status, report and note, the console, whether the workload
@@ -393,9 +504,11 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         else:
             start = since_ns(bound("software", "server-log").argv[3])
             covers = start <= bound("software", "console").t0_real
-            accepted = sum(1 for line in in_run("software") if SUBMIT.search(line))
+            pattern = submit_pattern(rep.vendor)
+            accepted = sum(1 for line in in_run("software") if pattern.search(line))
+            driver_label = "nouveau" if nvidia else "amdgpu"
             log = (f"its server log read from {start} ns, {'at or before' if covers else 'after'} the console's start, "
-                   f"with {accepted} accepted amdgpu submissions")
+                   f"with {accepted} accepted {driver_label} submissions")
         software = named and own[0] and ran and covers and accepted == 0
         return software, (f", render-check's renderer {renderer.group(1) if renderer else None!r}, {own[1]}, InvocationID "
                           f"{unit.get('InvocationID')!r}, {log}")
@@ -411,6 +524,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("native-verdict", native_verdict)
     if intel:
         rep.check("native-iris", iris)
+    elif nvidia:
+        rep.check("native-zink-nvk", zink_nvk)
     else:
         rep.check("native-radeonsi", radeonsi)
     rep.check("shader-rgba", lambda: (re.search(r"^RGBA8: ff0000ff 00ff00ff$", bound("native", "console").out, re.M) is not None,

@@ -7,8 +7,8 @@ import re
 import time
 
 from ..collect import Collector, Session
-from ..common import (CGROUP, DISPLACE_MIN, I915_DROP, I915_MOVES, LENDER_SCOPE, LENDER_UNIT, RECLAIM_ATTEMPTS, RECLAIM_WAIT,
-                      RECLAIMED, WRITE, drained, reclaim_request)
+from ..common import (CGROUP, DISPLACE_MIN, I915_DROP, I915_MOVES, LENDER_SCOPE, LENDER_UNIT, NOUVEAU_MOVES,
+                      RECLAIM_ATTEMPTS, RECLAIM_WAIT, RECLAIMED, TT_SHRINK, WRITE, drained, reclaim_request)
 from .lab import (TRACEFS, Phase, PinTrace, RefTrace, borrower_facts, expected_window, guest, lend_memfd, lend_window,
                   lender_probe, page_refs, privcmd_event_switches, probe, ran, resolved_frames)
 
@@ -100,6 +100,10 @@ def s06(col: Collector) -> None:
         with PinTrace(col, "lend-path-trace.txt"):
             s06_i915(col, vm, xid, first_gfn, nr, slot, size, root)
         return
+    if col.vendor == "nvidia":
+        with PinTrace(col, "lend-path-trace.txt"):
+            s06_nouveau(col, vm, xid, first_gfn, nr, slot, size, root)
+        return
     with PinTrace(col, "lend-path-trace.txt"), RefTrace(col, "refs/linux-trace.txt"):
         s06_lend_and_evict(col, vm, xid, first_gfn, nr, slot, size, root)
 
@@ -181,7 +185,7 @@ def reclaim(col: Collector, step: str, cgroup: str) -> None:
         time.sleep(RECLAIM_WAIT)
 
 
-def fill(held: Session, size: int) -> None:
+def fill(held: Session, size: int, hold: str = "hold-i915") -> None:
     """allgpu (review 2 F2, review 3 F1): the displacement probe holds max(4 x the BO's bytes, DISPLACE_MIN) of each
     page type the BO's refault could take. The refault allocates order-0 pages with i915's mapping gfp, GFP_HIGHUSER |
     __GFP_RECLAIMABLE (Linux v7.3.7 gem/i915_gem_shmem.c:566), from the per-CPU list of that type, and a freed page joins
@@ -191,7 +195,7 @@ def fill(held: Session, size: int) -> None:
     through its mapping. Each command carries its id (numbered). A command the probe refuses stops collect."""
     pages = max(4 * size, DISPLACE_MIN) // 4096
     command = numbered(held)
-    for line, key in ((f"hold-i915 {pages}", "HOLD"), (f"memfd m {pages}", "MEMFD"), ("mmap m rw", "MMAP"),
+    for line, key in ((f"{hold} {pages}", "HOLD"), (f"memfd m {pages}", "MEMFD"), ("mmap m rw", "MMAP"),
                       ("pattern m", "PATTERN")):
         answer = command(line, key)
         if answer is None or " result=ok" not in answer:
@@ -199,7 +203,7 @@ def fill(held: Session, size: int) -> None:
 
 
 @contextlib.contextmanager
-def swapped_out(col: Collector, step: str, cgroup: str, size: int):
+def swapped_out(col: Collector, step: str, cgroup: str, size: int, *, drain=None, hold: str = "hold-i915"):
     """allgpu (review 2 F1, F2): the move's reclaim (reclaim), then the steps inside while a second lend-probe,
     displace-<step>, outside the lender's unit, holds the frames the reclaim freed (fill), so that the guest's refault gets
     other frames: the page allocator hands a CPU's most recently freed page out first. The probe starts, and the reclaim
@@ -207,8 +211,11 @@ def swapped_out(col: Collector, step: str, cgroup: str, size: int):
     with one_cpu(col, step):
         held = probe(col, f"displace-{step}")
         try:
-            reclaim(col, step, cgroup)
-            fill(held, size)
+            if drain is None:
+                reclaim(col, step, cgroup)
+            else:
+                drain(col, step)
+            fill(held, size, hold=hold)
         except BaseException:
             held.close()
             raise
@@ -254,6 +261,40 @@ def s06_i915(col: Collector, vm: str, xid: int, first_gfn: int, nr: int, slot: i
                 col.run(f"fdinfo-after-{step}", ["cat", fdinfo])
                 guest(col, f"guest-check-{step}", vm, f"check 0 {pages} {tag}")
     command("readback b", "READBACK")
+    p.close()
+
+
+def tt_shrink_move(col: Collector, step: str) -> None:
+    limit = RECLAIM_ATTEMPTS + 1
+    n = 1
+    while n <= limit:
+        res = col.run(f"tt-shrink-{step}-{n}", ["cat", TT_SHRINK])
+        if ran(res) and res.stdout.decode().strip() == "0":
+            return
+        n += 1
+
+
+def s06_nouveau(col: Collector, vm: str, xid: int, first_gfn: int, nr: int, slot: int, size: int, root: str) -> None:
+    _ = root
+    bo_pages = size // 4096
+    p = lender_probe(col, "probe")
+    send = numbered(p)
+    with Phase(col, "setup", last=False):
+        send(f"restrict {xid}", "RESTRICT")
+        send(f"open {xid} {first_gfn:#x} {nr}", "OPEN")
+        send(f"bo-nouveau b {size}", "BO")
+        gen_tag = probe_field(send("mmap b rw", "MMAP"), "tag")
+        send(f"slot-add {slot} b {first_gfn:#x} {bo_pages} rw", "SLOT")
+        send("pattern b", "PATTERN")
+        guest(col, "guest-check-setup", vm, f"check 0 {bo_pages} {gen_tag}")
+        send("memfd g 1", "MEMFD")
+        send("mmap g rw", "MMAP")
+        send("gup-control g", "GUP_CONTROL")
+    for step in NOUVEAU_MOVES:
+        with Phase(col, step, first=False, last=step == NOUVEAU_MOVES[-1]):
+            with swapped_out(col, step, "", size, drain=tt_shrink_move, hold="hold-nouveau"):
+                guest(col, f"guest-check-{step}", vm, f"check 0 {bo_pages} {gen_tag}")
+    send("readback b", "READBACK")
     p.close()
 
 

@@ -2087,6 +2087,193 @@ class S06IntelTests(unittest.TestCase):
             memory.s06(col)
         self.assertEqual(called, ["i915", "refs", "amdgpu"])
 
+    def test_pin_trace_adds_nouveau_pins_for_nvidia(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tracefs = Path(tmp) / "tracing"
+            inst = tracefs / "instances" / "lend-qa-pins"
+            (inst / "options").mkdir(parents=True)
+            (inst / "trace_clock").write_text("[global]\n")
+            col = LenderDouble(Path(tmp) / "case", "S06", {"expect": {"slot": 1}})
+            col.vendor = "nvidia"
+            with mock.patch.object(lab, "TRACEFS", tracefs):
+                pt = lab.PinTrace(col, "lend-path-trace.txt")
+                pt.start()
+            written = (inst / "set_ftrace_filter").read_text().split()
+            self.assertEqual(
+                tuple(written),
+                ("pin_user_pages*", "get_user_pages*", "__get_user_pages", "dma_buf_attach",
+                 "dma_buf_dynamic_attach", "dma_buf_pin", "memfd_pin_folios",
+                 "nouveau_bo_pin", "nouveau_bo_pin_locked", "nouveau_gem_prime_pin"),
+            )
+
+    def test_s06_probe_passes_render_flag_when_non_default(self):
+        seen = []
+        class ProbeCol(LenderDouble):
+            def session(self, obs, argv, where="dom0"):
+                seen.append((obs, list(argv)))
+                return None
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, (cfg, want) in enumerate((
+                ({"expect": {"slot": 1}}, [TOOLS["lend_probe"]]),
+                ({"expect": {"slot": 1, "render_node": "/dev/dri/renderD128"}}, [TOOLS["lend_probe"]]),
+                ({"expect": {"slot": 1, "render_node": "/dev/dri/renderD129"}}, [TOOLS["lend_probe"], "--render", "/dev/dri/renderD129"]),
+                ({"render_node": "/dev/dri/renderD130", "expect": {"slot": 1}}, [TOOLS["lend_probe"], "--render", "/dev/dri/renderD130"]),
+            )):
+                seen.clear()
+                col = ProbeCol(Path(tmp) / f"c{idx}", "S06", cfg)
+                lab.probe(col, "probe")
+                self.assertEqual(seen, [("probe", want)])
+            seen.clear()
+            col = ProbeCol(Path(tmp) / "s07", "S07", {"expect": {"render_node": "/dev/dri/renderD129"}})
+            lab.probe(col, "probe")
+            self.assertEqual(seen, [("probe", [TOOLS["lend_probe"]])])
+
+    def test_s06_verify_accepts_configured_render_node_flag(self):
+        from lendqa.ablate import judge_in_place
+        pos = Path(__file__).resolve().parents[1] / "fixtures/positive/S06/nvidia-synthetic"
+        if not pos.is_dir():
+            self.skipTest("S06/nvidia-synthetic fixture absent")
+        exp = json.loads((pos / "expect.json").read_text())
+        exp["render_node"] = "/dev/dri/renderD129"
+        overlay = {"../expect.json": (json.dumps(exp, indent=1, sort_keys=True) + "\n").encode()}
+        for obs in ("probe", "displace-swapout-1", "displace-swapout-2"):
+            rec = json.loads((pos / "private" / f"{obs}.cmd.json").read_text())
+            rec["argv"] = [*rec["argv"], "--render", "/dev/dri/renderD129"]
+            overlay[f"{obs}.cmd.json"] = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode()
+        results, _, crashed = judge_in_place("S06", pos, overlay)
+        self.assertFalse(crashed, results)
+        self.assertEqual(results["bo-mapped-before-add"][0], "pass", results["bo-mapped-before-add"])
+        bad_overlay = dict(overlay)
+        rec = json.loads((pos / "private/displace-swapout-1.cmd.json").read_text())
+        rec["argv"] = [*rec["argv"], "--render", "/dev/dri/renderD130"]
+        bad_overlay["displace-swapout-1.cmd.json"] = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode()
+        bad_results, _, _ = judge_in_place("S06", pos, bad_overlay)
+        self.assertEqual(bad_results["bo-mapped-before-add"][0], "fail", bad_results["bo-mapped-before-add"])
+
+    def test_nvidia_client_command_wires_driver_nvk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for vendor, suffix in (
+                ("amd", ""),
+                ("intel", " --driver anv"),
+                ("nvidia", " --driver nvk"),
+            ):
+                col = LenderDouble(Path(tmp) / vendor, "S04", {})
+                col.vendor = vendor
+                self.assertEqual(gpu.client_command(col), col.tool("client") + suffix)
+
+
+class S06NouveauDouble(LenderDouble):
+    """TEST DOUBLE of an NVIDIA host's dom0 for S06 (round 10c, review F2): DRM debugfs names the GPU's nouveau device,
+    and each move's TTM drain reads 2 pages swapped out, then 0"""
+
+    def __init__(self, root: Path):
+        super().__init__(root, "S06", {"borrower": "lend-borrower-a", "bo_bytes": 8192,
+                                       "expect": {"slot": 1, "gpu_pci_slot": "0000:00:05.0"}})
+        self.vendor = "nvidia"
+
+    def run(self, obs, argv, where="dom0", stdin=None, cwd=None, timeout=0):
+        if obs == "debugfs-list":
+            out = "/sys/kernel/debug/dri/0/name:nouveau dev=0000:00:05.0 unique=0000:00:05.0\n"
+        elif obs.startswith("tt-shrink-"):
+            out = "2\n" if obs.endswith("-1") else "0\n"
+        else:
+            return super().run(obs, argv, where, stdin, cwd, timeout)
+        self.argvs.append(list(argv))
+        self._record(obs, list(argv), where, 0, out.encode(), b"", (0, 0), (0, 0))
+        return subprocess.CompletedProcess(argv, 0, out.encode(), b"")
+
+
+@mock.patch.object(lab, "ftrace_start", never_trace)
+@mock.patch.object(lab, "trace_preflight", no_trace_preflight)
+@mock.patch.object(lab, "tracing", lambda col: contextlib.nullcontext())
+class S06NouveauTests(unittest.TestCase):
+    """round 10c (review F2): S06 on an NVIDIA host, collected through memory.s06's vendor dispatch"""
+
+    def setUp(self):
+        # one_cpu pins this process while a move drains; whatever a test leaves pinned, the next starts free
+        self.addCleanup(os.sched_setaffinity, 0, os.sched_getaffinity(0))
+
+    def test_s06_nvidia_moves_in_order(self):
+        order, phases, scopes, traces, guest_args = [], [], [], [], {}
+
+        class ProbeDouble:   # TEST DOUBLE of lend-probe's session: the BO's mapping has tag 3
+            def command(self, line, result_key, timeout=600):
+                order.append(line)
+                return {"MMAP": "MMAP id=4 name=b prot=rw addr=0x7f3100000000 len=8192 tag=3 result=ok"}.get(
+                    result_key, f"{result_key} result=ok")
+
+            def close(self, timeout=600):
+                return 0
+
+        class HeldDouble:   # TEST DOUBLE of the displacement's lend-probe session
+            def __init__(self, obs):
+                self.obs = obs
+
+            def command(self, line, result_key, timeout=600):
+                order.append(f"{self.obs}: {line}")
+                return f"{result_key} result=ok"
+
+            def close(self, timeout=600):
+                order.append(f"close:{self.obs}")
+                return 0
+
+        class Phases(NoTrace):   # TEST DOUBLE of lab.Phase: its name and chain flags, and when it ends
+            def __init__(self, col, phase, mask=None, inner=None, first=True, last=True):
+                self.phase = phase
+                phases.append((phase, first, last))
+
+            def __exit__(self, *exc):
+                order.append(f"end:{self.phase}")
+                return False
+
+        def lender_probe(col, obs, user=None, scope=()):
+            scopes.append(list(scope))
+            return ProbeDouble()
+
+        def displacement(col, obs, user=None, scope=()):
+            order.append(f"start:{obs}")
+            return HeldDouble(obs)
+
+        def guest(col, obs, vm, args):
+            order.append(obs)
+            guest_args[obs] = args
+
+        def trace(name):   # TEST DOUBLE of lab.PinTrace and lab.RefTrace: which of them collect started
+            return lambda col, rel: traces.append(name) or contextlib.nullcontext()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            col = S06NouveauDouble(Path(tmp))
+            run = col.run
+            col.run = lambda obs, argv, *args, **kwargs: (order.append(obs), run(obs, argv, *args, **kwargs))[1]
+            with mock.patch.object(memory, "Phase", Phases), mock.patch.object(memory, "lender_probe", lender_probe), \
+                    mock.patch.object(memory, "probe", displacement), mock.patch.object(memory, "guest", guest), \
+                    mock.patch.object(memory, "PinTrace", trace("pins")), mock.patch.object(memory, "RefTrace", trace("refs")), \
+                    mock.patch.object(memory, "borrower_facts", lambda col, vm: None), \
+                    mock.patch.object(memory, "expected_window", lambda col, obs, vm: (XID, 0x140000, 256)):
+                memory.s06(col)
+            argvs = {obs: json.loads((col.private / f"{obs}.cmd.json").read_text())["argv"]
+                     for obs in ("debugfs-name", "tt-shrink-swapout-1-1", "tt-shrink-swapout-2-2")}
+        self.assertEqual((traces, scopes), (["pins"], [[]]))
+        self.assertEqual(phases, [("setup", True, False), ("swapout-1", False, False), ("swapout-2", False, True)])
+
+        def move(step):
+            held = f"displace-{step}"
+            # the TTM drain reads until one reads 0; then fill holds DISPLACE_MIN's pages in nouveau BOs and a memfd
+            return [f"cpu-{step}", f"start:{held}", f"tt-shrink-{step}-1", f"tt-shrink-{step}-2",
+                    *(f"{held}: {line}" for line in ("id=1 hold-nouveau 4096", "id=2 memfd m 4096", "id=3 mmap m rw",
+                                                     "id=4 pattern m")),
+                    f"guest-check-{step}", f"close:{held}", f"end:{step}"]
+        self.assertEqual(order, ["debugfs-list", "debugfs-name", f"id=1 restrict {XID}", f"id=2 open {XID} 0x140000 256",
+                                 "id=3 bo-nouveau b 8192", "id=4 mmap b rw", "id=5 slot-add 1 b 0x140000 2 rw",
+                                 "id=6 pattern b", "guest-check-setup", "id=7 memfd g 1", "id=8 mmap g rw",
+                                 "id=9 gup-control g", "end:setup", *move("swapout-1"), *move("swapout-2"),
+                                 "id=10 readback b"])
+        self.assertEqual(guest_args, {obs: "check 0 2 3" for obs in ("guest-check-setup", "guest-check-swapout-1",
+                                                                      "guest-check-swapout-2")})
+        self.assertEqual(argvs, {"debugfs-name": ["cat", "/sys/kernel/debug/dri/0/name"],
+                                 "tt-shrink-swapout-1-1": ["cat", common.TT_SHRINK],
+                                 "tt-shrink-swapout-2-2": ["cat", common.TT_SHRINK]})
+
 
 S08_CFG = {"borrower": "lend-borrower-a", "slot": 1, "ram_gfn": "0x1000", "assignable_bdf": "0000:03:00.0",
            "assigned_borrower": "lend-borrower-b", "window_lender_unit": "xen-vhost-frontend@{xid}.service"}

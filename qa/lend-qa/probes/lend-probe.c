@@ -20,6 +20,7 @@ static const struct {
 	{ "rounds", cmd_rounds }, { "rounds-helper", cmd_rounds_helper }, { "sweep", cmd_sweep }, { "bo", cmd_bo },
 	{ "gup-control", cmd_gup_control }, { "gpu-use", cmd_gpu_use }, { "access", cmd_access }, { "exec", cmd_exec },
 	{ "bo-i915", cmd_bo_i915 }, { "gpu-batch", cmd_gpu_batch }, { "hold-i915", cmd_hold_i915 },
+	{ "bo-nouveau", cmd_bo_nouveau }, { "hold-nouveau", cmd_hold_nouveau },
 };
 
 void lq_probe_init(struct lq_probe *p, FILE *out, const char *privcmd_path, const char *render_path)

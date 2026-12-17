@@ -39,6 +39,7 @@ struct lq_probe {
 	int privcmd_fd;
 	int lend_fd;
 	int render_fd;
+	bool nouveau_vm_init;
 	bool have_window;
 	uint64_t window_first_gfn;
 	struct lq_buf bufs[LQ_MAX_BUFS];
@@ -90,6 +91,8 @@ int cmd_exec(struct lq_probe *p, int argc, char **argv);
 int cmd_bo_i915(struct lq_probe *p, int argc, char **argv);
 int cmd_gpu_batch(struct lq_probe *p, int argc, char **argv);
 int cmd_hold_i915(struct lq_probe *p, int argc, char **argv);
+int cmd_bo_nouveau(struct lq_probe *p, int argc, char **argv);
+int cmd_hold_nouveau(struct lq_probe *p, int argc, char **argv);
 
 /* Writes generation gen into every page of b (through its file, or its mapping for a BO). */
 int lq_pattern_write(struct lq_probe *p, struct lq_buf *b, unsigned gen);

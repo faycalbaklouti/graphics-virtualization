@@ -1,6 +1,7 @@
 /* TEST DOUBLE of lq_open_device, lq_ioctl and lq_mmap: records each ioctl's bytes; no device, hypervisor or hugetlb
  * page is touched. */
 #include <drm/i915_drm.h>
+#include <drm/nouveau_drm.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/ioctl.h>
@@ -122,6 +123,18 @@ int lq_ioctl(int fd, unsigned long request, void *arg)
 		grant_op(arg);
 	if (request == DRM_IOCTL_I915_GEM_CREATE)
 		((struct drm_i915_gem_create *)arg)->handle = lq_double.calls;
+	if (request == DRM_IOCTL_NOUVEAU_GEM_NEW) {
+		struct drm_nouveau_gem_new *n = arg;
+		n->info.handle = lq_double.calls;
+		n->info.map_handle = 0;
+		if (lq_double.nouveau_override) {
+			if (lq_double.nouveau_ret_size)
+				n->info.size = lq_double.nouveau_ret_size;
+			n->info.domain = lq_double.nouveau_ret_domain;
+			n->info.tile_mode = lq_double.nouveau_ret_tile_mode;
+			n->info.tile_flags = lq_double.nouveau_ret_tile_flags;
+		}
+	}
 	if (request == DRM_IOCTL_I915_GEM_EXECBUFFER2)
 		memcpy(lq_double.exec_object, (void *)(uintptr_t)((struct drm_i915_gem_execbuffer2 *)arg)->buffers_ptr,
 		       sizeof(struct drm_i915_gem_exec_object2));

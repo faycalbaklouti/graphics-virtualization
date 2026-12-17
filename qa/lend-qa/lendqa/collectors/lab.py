@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import ftrace, kunit
 from ..collect import Collector, Session, now
-from ..common import (HOLDERS, LENDER_PREFS, MANIFEST, PIN_FUNCTIONS, PROBE_ONLY_DROPIN, PROBE_ONLY_TEXT,
+from ..common import (HOLDERS, LENDER_PREFS, MANIFEST, NOUVEAU_PIN_FUNCTIONS, PIN_FUNCTIONS, PROBE_ONLY_DROPIN, PROBE_ONLY_TEXT,
                       QUBE_KERNELS, REF_GROUP, REF_PROBES, REFS_SCRIPT, helper_ops, holders, probe_only_path,
                       trace_setting, trace_stats, xenstore_window)
 from ..raw import Unparseable
@@ -470,7 +470,8 @@ class PinTrace:
 
     def start(self) -> None:
         fresh_instance(self.inst)
-        (self.inst / "set_ftrace_filter").write_text(" ".join(PIN_FUNCTIONS) + "\n")
+        pins = NOUVEAU_PIN_FUNCTIONS if getattr(self.col, "vendor", "amd") == "nvidia" else PIN_FUNCTIONS
+        (self.inst / "set_ftrace_filter").write_text(" ".join(pins) + "\n")
         shutil.copyfile(self.inst / "set_ftrace_filter", self.col.private / trace_setting(self.rel, "filter"))
         shutil.copyfile(self.inst / "trace_clock", self.col.private / trace_setting(self.rel, "clock"))
         (self.inst / "current_tracer").write_text("function\n")
@@ -631,7 +632,10 @@ def lender_probe(col: Collector, obs: str, user: str | None = None, scope: list[
 
 
 def probe(col: Collector, obs: str, user: str | None = None, scope: list[str] | tuple = ()) -> Session:
-    argv = [*scope, col.tool("lend_probe")]
+    cfg = getattr(col, "cfg", None) or {}
+    render = (cfg.get("render_node") or cfg.get("expect", {}).get("render_node")) if getattr(col, "case", "") == "S06" else None
+    tail = ["--render", render] if isinstance(render, str) and render and render != "/dev/dri/renderD128" else []
+    argv = [*scope, col.tool("lend_probe"), *tail]
     return col.session(obs, (["runuser", "-u", user, "--"] + argv) if user else argv)
 
 

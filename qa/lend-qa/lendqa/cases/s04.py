@@ -15,13 +15,16 @@ VK_DRIVER_ID_MESA_RADV = 3
 #: allgpu: ANV's VkDriverId and Intel's PCI vendor ID, which an Intel run's client reports
 VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA = 6
 INTEL_VENDOR_ID = 0x8086
-SOFTWARE_ICD = ("llvmpipe", "lavapipe", "venus")
+VK_DRIVER_ID_MESA_NVK = 24
+NVIDIA_VENDOR_ID = 0x10de
+SOFTWARE_ICD = ("llvmpipe", "softpipe", "swrast", "lavapipe", "venus", "swiftshader")
 #: the dom0 commands of a marker's records (collectors/gpu.py capture); xprop's last word is the window it asks about
 FRAME_COMMANDS = {"capture": ["xwd", "-root", "-silent"], "tree": ["xwininfo", "-root", "-tree"], "xprop": ["xprop", "-id"]}
 #: vk-nonce-present's refusal of every driver but RADV (qa/kvm/remote/guest), which the software ICD control must print
 REFUSAL = re.compile(r"^vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_RADV\b")
 #: allgpu: the same refusal in the client's ANV-only mode (--driver anv), which an Intel run's software control prints
 INTEL_REFUSAL = re.compile(r"^vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA\b")
+NVIDIA_REFUSAL = re.compile(r"^vk-nonce-present: no Vulkan device has driverID VK_DRIVER_ID_MESA_NVK\b")
 END_OF_TIME = 2 ** 63
 
 
@@ -33,8 +36,8 @@ class Taken(NamedTuple):
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     app, markers = flags["app"], int(flags["markers"])
-    intel = rep.vendor == "intel"
-    client_driver = desktop.I915_DRIVER if intel else None
+    intel, nvidia = rep.vendor == "intel", rep.vendor == "nvidia"
+    client_driver = desktop.I915_DRIVER if intel else desktop.NOUVEAU_DRIVER if nvidia else None
 
     def client_session(prefix: str) -> tuple[Cmd, list[Event]]:
         """A client session (the run's `client`, or `calibration/client`) bound to it (D2): `qvm-run -p <app>
@@ -126,13 +129,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         icd = data.json("context.json").get("lavapipe_icd")
         words = shlex.split(cmd.argv[-1]) if len(cmd.argv) == 4 and cmd.argv[:3] == ["qvm-run", "-p", app] else []
         if not {f"VK_DRIVER_FILES={icd}", "MESA_VK_WSI_DEBUG=sw"} <= set(words) or words[-1:] != [str(nonces()[0])] \
-                or intel and words[-3:-1] != ["--driver", client_driver] \
+                or client_driver is not None and words[-3:-1] != ["--driver", client_driver] \
                 or not isinstance(icd, str) or cmd.where != f"vm:{app}":
             raise Unbound(f"software/client: {cmd.argv} on {cmd.where}, not the client with the lavapipe ICD {icd!r} and "
                           f"nonce {nonces()[0]} in {app}")
-        refusal = INTEL_REFUSAL if intel else REFUSAL
+        refusal = INTEL_REFUSAL if intel else NVIDIA_REFUSAL if nvidia else REFUSAL
+        want_driver = "ANV" if intel else "NVK" if nvidia else "RADV"
         if not any(e.stream == "err" and refusal.search(e.text) for e in events):
-            raise Unbound(f"software/client printed no refusal of every driver but {'ANV' if intel else 'RADV'}")
+            raise Unbound(f"software/client printed no refusal of every driver but {want_driver}")
         return cmd, events
 
     def label_rgb() -> tuple[int, int, int] | None:
@@ -187,9 +191,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         driver = next(iter(session_out(session()[1], "DRIVER")), {})
         device = next(iter(session_out(session()[1], "DEVICE")), {})
         names = f"{driver.get('name', '')} {device.get('name', '')}".lower()
-        want = (VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, INTEL_VENDOR_ID) if intel else (VK_DRIVER_ID_MESA_RADV, 0x1002)
-        ok = (driver.get("id"), device.get("vendorID")) == want and not any(s in names for s in SOFTWARE_ICD)
-        return ok, f"DRIVER id={driver.get('id')} name={driver.get('name')!r}, DEVICE vendorID={device.get('vendorID')!r} name={device.get('name')!r}"
+        want = ((VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, INTEL_VENDOR_ID) if intel
+                else (VK_DRIVER_ID_MESA_NVK, NVIDIA_VENDOR_ID) if nvidia
+                else (VK_DRIVER_ID_MESA_RADV, 0x1002))
+        cmd = session()[0]
+        bad_video = desktop.nouveau_video_violations(cmd.out + "\n" + cmd.err) if nvidia else []
+        ok = (driver.get("id"), device.get("vendorID")) == want and not any(s in names for s in SOFTWARE_ICD) and not bad_video
+        return ok, (f"DRIVER id={driver.get('id')} name={driver.get('name')!r}, DEVICE vendorID={device.get('vendorID')!r} "
+                    f"name={device.get('name')!r}; forbidden video lines: {bad_video[:2]}")
 
     def order() -> Outcome:
         seq = desktop.presents_and_acks(session()[1])
@@ -213,10 +222,11 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         unit = dict(l.split("=", 1) for l in server("server-unit").out.splitlines() if "=" in l)
         log = server("server-log")
         scoped = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID', '?')}" in log.argv
-        counts = per_capture(desktop.accepted_submissions(log.out))
+        counts = per_capture(desktop.accepted_submissions(log.out, rep.vendor))
+        bad_video = desktop.nouveau_video_violations(log.out) if nvidia else []
         app_server = desktop.server_of(data, "", app)
-        return (scoped and all(c >= 1 for c in counts) and app_server[0],
-                f"accepted submissions before each capture: {counts}; scoped {scoped}; {app_server[1]}")
+        return (scoped and all(c >= 1 for c in counts) and not bad_video and app_server[0],
+                f"accepted submissions before each capture: {counts}; scoped {scoped}; forbidden video lines: {bad_video[:2]}; {app_server[1]}")
 
     def per_capture(times: list[int]) -> list[int]:
         """How many of the times (dom0 CLOCK_MONOTONIC) came before each capture, from the client's start or the end of
@@ -264,7 +274,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         return sw_cmd.rc == 3 and not presented, f"software ICD client exit {sw_cmd.rc}, {len(presented)} PRESENTED lines"
 
     per_frame = lambda attr: lambda: all_ok([getattr(frame(i), attr) for i in range(1, markers + 1)])
-    rep.check("client-native-anv" if intel else "client-native-radv", native)
+    rep.check("client-native-anv" if intel else "client-native-nvk" if nvidia else "client-native-radv", native)
     rep.check("wsi-sw", lambda: (re.search(r"MESA_VK_WSI_DEBUG=sw\b", session()[0].err) is not None, "client stderr names MESA_VK_WSI_DEBUG=sw"))
     rep.check("distinct-nonces", distinct)
     rep.check("presented-in-order", order)

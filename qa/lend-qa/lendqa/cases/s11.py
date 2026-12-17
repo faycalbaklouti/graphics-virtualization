@@ -44,6 +44,7 @@ SOCKET_CHECKS = ("sandbox-sockets", "sandbox-sockets-stdout-fds", "sandbox-socke
                  "sandbox-sockets-dom0", "sandbox-sockets-inet", "sandbox-sockets-bound", "sandbox-sockets-pair")
 AMD_VENDOR = "0x1002"   # PCI vendor ID of the one render node (GOAL.md S11)
 INTEL_VENDOR = "0x8086"   # allgpu: an Intel host's render node
+NVIDIA_VENDOR = "0x10de"
 #: the unit properties that decide what a process may open or reach, as `systemctl show` names them.
 #: sibling-probe must run with exactly the running renderer's values. RuntimeDirectory= is not among them:
 #: a sibling with it would remove the renderer's socket directory when it stops.
@@ -645,7 +646,7 @@ def run_properties(argv: list[str]) -> list[str] | None:
 
 def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     apps = csv(flags, "apps")
-    intel = rep.vendor == "intel"
+    intel, nvidia = rep.vendor == "intel", rep.vendor == "nvidia"
 
     def bound(obs: str, argv, where: str = "dom0") -> Cmd:
         """A record bound to its command (D2, qa round 5): S11's argv for it (a list, or a test of the argv), taken on
@@ -835,7 +836,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
         """render-node-amd: the render node's PCI vendor is AMD's; allgpu: render-node-intel, Intel's on an Intel host"""
         vendor, node = data.cmd("render-vendor"), expect["render_node"].rsplit("/", 1)[-1]
         asked = vendor.argv == ["cat", f"/sys/class/drm/{node}/device/vendor"]
-        want = INTEL_VENDOR if intel else AMD_VENDOR
+        want = INTEL_VENDOR if intel else NVIDIA_VENDOR if nvidia else AMD_VENDOR
         return (vendor.rc == 0 and asked and vendor.out.strip() == want,
                 f"`{' '.join(vendor.argv)}` exit {vendor.rc}: {vendor.out.strip()!r}, expected {want} for {node}")
 
@@ -933,7 +934,8 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             raise Unbound(f"{prefix}client: `{' '.join(cmd.argv[:3])}` on {cmd.where} exit {cmd.rc}, not the client run "
                           f"in {second} with exit 0")
         desktop.client_output(prefix, cmd, events)   # R6-R8: bound to its session as S04's client is (R6-A6)
-        nonce, seq = desktop.client_nonces(cmd, desktop.I915_DRIVER if intel else None)[0], desktop.presents_and_acks(events)
+        driver_arg = desktop.I915_DRIVER if intel else desktop.NOUVEAU_DRIVER if nvidia else None
+        nonce, seq = desktop.client_nonces(cmd, driver_arg)[0], desktop.presents_and_acks(events)
         shown = next((ns for kind, ns, n in seq if kind == "PRESENTED" and n == nonce), None)
         ack = next((ns for kind, ns, _ in seq if kind == "ACK" and shown is not None and ns > shown), None)
         if shown is None or ack is None:
@@ -956,7 +958,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
                  f"the server unit {unit.get('Id')} of {second} (UUID {uuid!r}) is not the killed {target}")
         scope = f"_SYSTEMD_INVOCATION_ID={unit.get('InvocationID')}"
         with data.unjudged("whether AMD S11 uses kernel amdgpu_cs_ioctl tracing instead of RUST_LOG server-log"):
-            amd_trace = not intel and any(
+            amd_trace = not intel and not nvidia and any(
                 data.exists(f"{prefix}{name}") for name in (
                     "amdgpu-trace.txt", "amdgpu-trace-clock.txt", "amdgpu-trace-stats.txt",
                     "server-pid.cmd.json", "server-pid.stdout"))
@@ -977,12 +979,14 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
             later = [ns for ns, tgid, _ in desktop.amdgpu_submissions(data, prefix, (cmd.t0, cmd.t1))
                      if tgid == pid and ns >= max(killed.t1, cmd.t0)]
         else:
-            later = [t for t in desktop.accepted_submissions(log.out) if t >= max(killed.t1, cmd.t0)]
+            later = [t for t in desktop.accepted_submissions(log.out, rep.vendor) if t >= max(killed.t1, cmd.t0)]
+        bad_video = desktop.nouveau_video_violations((log.out if log else "") + "\n" + cmd.out + "\n" + cmd.err) if nvidia else []
         kind_label = ("i915 requests of its server" if intel
                       else "amdgpu_cs_ioctl submissions of its server" if amd_trace
                       else "accepted submissions")
         return all_ok([server, alive, frame.identity, frame.pixels,
-                       (bool(later), f"{len(later)} {kind_label} after the kill")])
+                       (bool(later), f"{len(later)} {kind_label} after the kill"),
+                       (not bad_video, f"forbidden nouveau video lines: {bad_video[:2]}")])
 
     def running(obs: str, unit: str) -> tuple[Cmd, dict[str, str]]:
         """A `systemctl show -p InvocationID,MainPID` record of the unit, bound (exit 0), that shows it running: a
@@ -1113,7 +1117,7 @@ def verify(data: CaseData, rep: Report, flags: dict, expect: dict) -> None:
     rep.check("sandbox-fds", lambda: per_service(fds))
     for check in SOCKET_CHECKS:
         rep.check(check, pairs if check == "sandbox-sockets-pair" else lambda check=check: per_service(socket_check(check)))
-    rep.check("render-node-intel" if intel else "render-node-amd", node_vendor)
+    rep.check("render-node-intel" if intel else "render-node-nvidia" if nvidia else "render-node-amd", node_vendor)
     rep.check("renderer-device-policy", device_policy)
     rep.check("sibling-properties", sibling_properties)
     rep.check("sibling-denied", lambda: access("sibling-probe", "error"))

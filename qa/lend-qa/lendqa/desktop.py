@@ -14,6 +14,28 @@ from .verdict import Outcome
 
 CLIENT = "vk-nonce-present"
 SUBMIT = re.compile(r"amdgpu_ccmd_cs_submit:\d+: .* -> seqno=\{[^}]*\} r=0\s*$")
+NOUVEAU_SUBMIT = re.compile(r"nouveau_ccmd_exec:\d+: chan=\d+ pushes=[1-9]\d* -> r=0\s*$")
+#: allgpu (round 10, REVIEW-9 F1; DESIGN-v3.md 7.2-7.3): forbidden nouveau video/JPEG/OFA classes, engine selectors,
+#: Vulkan video decode/encode queues, and refused allow-list lines that must never appear in an NVIDIA session
+NOUVEAU_FORBIDDEN_VIDEO = re.compile(
+    r"(?:"
+    r"\b0x0*(?:(?:b8|c4|c6|c7|c9|cd|cf)b0|(?:c4|c7|c9|cf)b7|(?:b8|c4|c9|cd|cf)d1|(?:b8|c6|c7|c9|cd|cf)fa)\b"
+    r"|\bNV(?:B8|C4|C6|C7|C9|CD|CF)B0_VIDEO_DECODER\b"
+    r"|\bNV(?:C4|C7|C9|CF)B7_VIDEO_ENCODER\b"
+    r"|\bNV(?:B8|C4|C9|CD|CF)D1_VIDEO_NVJPG\b"
+    r"|\bNV(?:B8|C6|C7|C9|CD|CF)FA_VIDEO_OFA\b"
+    r"|\b(?:NV74_BSP|NV74_VP2|NV31_MPEG|G82_MPEG|(?:[A-Z0-9]+_)?(?:MSVLD|MSPDEC|MSPPP))\b"
+    r"|\bNOUVEAU_FIFO_ENGINE_(?:NVDEC|VP|PPP|BSP)\b"
+    r"|\b(?:selector|tt_ctxdma_handle)\s*=\s*(?:0x0*(?:300|2|4|8)|768)\b"
+    r"|\b(?:selector|engine)\s*[:=]\s*(?:NVDEC|VP|PPP|BSP)\b"
+    r"|\bNVDEC\b"
+    r"|\bVK_QUEUE_VIDEO_(?:DECODE|ENCODE)_BIT_KHR\b"
+    r"|\bVK_KHR_video_(?:decode|encode)_queue\b"
+    r"|\b(?:refused|rejected|forbidden|disallowed)\s+(?:nouveau\s+)?(?:video\s+)?(?:oclass|class|selector|engine)\b"
+    r"|\boclass\s+not\s+in\s+allow-?list\b"
+    r")",
+    re.IGNORECASE,
+)
 #: allgpu: what an Intel run counts as an accepted submission, i915's counterpart of SUBMIT: a batch that the qube's own
 #: GPU server process submitted, as Linux's i915_request_queue event shows it (ftrace.I915_EVENT). execbuffer2 traces it
 #: in the submitting task, and only in eb_submit(), once the batch passed validation and its request took its fences
@@ -28,6 +50,7 @@ I915_CLOCK = "mono"   # an i915 trace's clock: CLOCK_MONOTONIC, collect's own (c
 AMDGPU_MARK = "lend-qa-amdgpu"
 AMDGPU_CLOCK = "mono"
 I915_DRIVER = "anv"   # vk-nonce-present's --driver in an Intel run: its mode that refuses every driver but ANV
+NOUVEAU_DRIVER = "nvk"
 MONO_LINE = re.compile(r"^\[\s*(\d+)\.(\d+)\]\s+\S+\s+\S+?:\s(.*)$")
 #: a journal read's start time, CLOCK_REALTIME seconds and microseconds (S03, R6-A5)
 SINCE = re.compile(r"--since=@\d+\.\d{6}")
@@ -75,11 +98,21 @@ def window_id(events: list[Event]) -> int:
     return rec["id"]
 
 
-def accepted_submissions(text: str) -> list[int]:
+def submit_pattern(vendor: str) -> re.Pattern:
+    return NOUVEAU_SUBMIT if vendor == "nvidia" else SUBMIT
+
+
+def nouveau_video_violations(text: str) -> list[str]:
+    """allgpu (round 10, REVIEW-9 F1): lines in `text` naming a forbidden nouveau video class, selector, or queue."""
+    return [line.strip()[:160] for line in text.splitlines() if NOUVEAU_FORBIDDEN_VIDEO.search(line)]
+
+
+def accepted_submissions(text: str, vendor: str = "amd") -> list[int]:
+    pattern = submit_pattern(vendor)
     out = []
     for line in text.splitlines():
         m = MONO_LINE.match(line)
-        if m and SUBMIT.search(m.group(3)):
+        if m and pattern.search(m.group(3)):
             out.append(int(m.group(1)) * 1_000_000_000 + int(m.group(2).ljust(9, "0")[:9]))
     return out
 
