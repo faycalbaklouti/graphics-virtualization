@@ -1,6 +1,6 @@
-# Independent review records for r10 (2026-12-13 to 2026-12-15)
+# Independent review records for r10 (2026-12-13 to 2026-12-16)
 
-This directory archives the final passing independent review record for every r10 workstream and release candidate (27 records), together with the 3 documented incomplete review records where a review stopped before completion. Every file is redacted for public archival: lab host aliases, internal paths, cloud identifiers, internal workstream IDs, and reviewer tool names are replaced with placeholders, while technical findings, verification commands, and verdicts are preserved.
+This directory archives the final passing independent review record for every r10 workstream and release candidate (27 records), the two review rounds of acceptance harness Round 10c for r10.1, and the 3 documented incomplete review records where a review stopped before completion. Every file is redacted for public archival: lab host aliases, internal paths, cloud identifiers, internal workstream IDs, and reviewer tool names are replaced with placeholders, while technical findings, verification commands, and verdicts are preserved.
 
 A second review by a separate independent reviewer was not completed for every r10 change due to provider safety stops and infrastructure cutoffs; those gaps are noted alongside the incomplete records below and in [`docs/security-compliance.md`](../../docs/security-compliance.md).
 
@@ -13,6 +13,7 @@ A second review by a separate independent reviewer was not completed for every r
 | Guest `virtio-gpu` device removal (`guest-unplug`) | 1-3 FAIL; 4 PASS-WITH-FINDINGS | PASS-WITH-FINDINGS | [`guest-unplug-review-4.md`](guest-unplug-review-4.md) |
 | Acceptance harness `lend-qa` (Round 8, Intel i915 + strict unit binding) | 1-3 FAIL; 4-5 PASS-WITH-FINDINGS; 6 FAIL; 7 PASS-WITH-FINDINGS; 8 PASS | PASS | [`harness-review-8.md`](harness-review-8.md) |
 | Acceptance harness `lend-qa` (Round 10b, S07 kcompactd0 + S11 AMD tracefs + rc5 video unit) | 9 FAIL; 10 INCOMPLETE; 10b PASS-WITH-FINDINGS (4 Low test-coverage notes) | PASS-WITH-FINDINGS | [`harness-review-10b.md`](harness-review-10b.md) |
+| Acceptance harness `lend-qa` (Round 10c, NVIDIA `nouveau` support) and multi-vendor `vk-nonce-present` (`--driver anv\|nvk\|radv`, `--wayland`) | 1 PASS-WITH-FINDINGS (1 Medium, 3 Low in the harness; 0 in `vk-nonce-present`); 2 PASS (0 findings) | PASS | [`REVIEW-R10C.md`](REVIEW-R10C.md), [`REVIEW-R10C-R2.md`](REVIEW-R10C-R2.md) |
 | Intel guest Mesa virtio backend (`gpuvirtio3`/`4`) | 1 PASS-WITH-FINDINGS | PASS-WITH-FINDINGS | [`intel-review.md`](intel-review.md) |
 | NVIDIA `nouveau` native context design (v3) | 1-2 FAIL; 3 PASS-WITH-FINDINGS | PASS-WITH-FINDINGS | [`nv-design-review-3.md`](nv-design-review-3.md) |
 | NVIDIA `nouveau` native context implementation (`nv-kernel`, `nv-host`, `nv-guest`) | 1-3 FAIL; 4 PASS-WITH-FINDINGS | PASS-WITH-FINDINGS | [`nv-impl-review-4.md`](nv-impl-review-4.md) |
@@ -40,7 +41,7 @@ A second review by a separate independent reviewer was not completed for every r
 
 | Area | Reason stopped | Follow-up | Record |
 |---|---|---|---|
-| Acceptance harness `lend-qa` Round 10 (NVIDIA + S07/S11) | Secondary cloud build account lost API authentication (`HTTP 401 AuthFailure`) mid-run at ~19:56 UTC on 2026-12-15 before Python runtime suites completed | Bare-metal AMD and Intel S07/S11 fixes rebuilt and accepted as Round 10b (`harness-review-10b.md`); NVIDIA Round 10 runtime review remains incomplete | [`harness-review-10-incomplete.md`](harness-review-10-incomplete.md) |
+| Acceptance harness `lend-qa` Round 10 (NVIDIA + S07/S11) | Secondary cloud build account lost API authentication (`HTTP 401 AuthFailure`) mid-run at ~19:56 UTC on 2026-12-15 before Python runtime suites completed | Bare-metal AMD and Intel S07/S11 fixes rebuilt and accepted as Round 10b (`harness-review-10b.md`); the NVIDIA part was rebuilt on Round 10b as Round 10c and reviewed in two rounds (`REVIEW-R10C.md`, `REVIEW-R10C-R2.md`) | [`harness-review-10-incomplete.md`](harness-review-10-incomplete.md) |
 | Validated video guest driver (`video-guest`, initial attempt) | External provider content filter stopped the review on 2026-12-14 at 15:46 UTC | Completed by another independent reviewer across Rounds 1 and 2 (`video-guest-review-2.md`) | [`video-guest-review-incomplete.md`](video-guest-review-incomplete.md) |
 | Validated video host service (`video-service` Round 4, attempt 1) | Provider connection error (broken pipe) on 2026-12-14 at ~17:50 UTC | Retried and completed as Round 4 (FAIL), then fixed and passed in Rounds 5 and 6 (`video-service-review-6.md`) | [`video-service-review-4-incomplete.md`](video-service-review-4-incomplete.md) |
 
