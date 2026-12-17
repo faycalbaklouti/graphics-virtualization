@@ -23,12 +23,12 @@ Output, in order: `DEVICE ...`, `DRIVER id=3 name="radv" ...` (on ANV `id=6`, on
 | 1 | a Vulkan call failed |
 | 2 | usage error, including a nonce equal to the previous one |
 | 3 | no device of the selected native driver: its Vulkan driver ID and PCI vendor ID must both match, and lavapipe and llvmpipe are refused |
-| 4 | X11 error |
+| 4 | X11 or Wayland connection error |
 | 5 | something needed is unsupported |
 | 6 | stdin problem, including input before a `PRESENTED` line |
 | 7 | the window was closed or resized, or not exposed within 10 s of mapping it |
 | 8 | I/O error |
-| 9 | the window did not show the sentinel, or the nonce's image, within 10 s |
+| 9 | the window did not show the sentinel, or the nonce's image, within 10 s (or the Wayland compositor discarded the frame) |
 
 [`src/present_capture.py OUTDIR CLIENT NONCE...`](src/present_capture.py) is the capture harness for a single X server: it compares capture i with the i-th nonce of its own command line, never with the nonce the client printed.
 
