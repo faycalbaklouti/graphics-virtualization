@@ -1,0 +1,75 @@
+=== 1. CAPTURE LIVE GTK3 qubes-virtgpu-manager ON :0 (RUN AS user SO XFCE THEME + DBUS MATCH REAL DESKTOP!) ===
+CAPTURED_X0 /root/r102-baremetal-e2e/screens/01-gpu-manager-dom0.png 1024x768 2367 B
+=== 2. SYNC fedora-44-gpu OFFLINE (gpuvirtio4 + test-tools-10.2-2) + INSTALL DESKTOP APPS VIA /var/tmp ===
+Updating and loading repositories:
+ virtgpu-offline-vm                     100% |   0.0   B/s |   3.0 KiB |  00m00s
+ virtgpu-offline-deps                   100% |   0.0   B/s |   3.0 KiB |  00m00s
+Repositories loaded.
+Package "qubes-virtgpu-lab-vm-repo-1.0-3.fc44.noarch" is already installed.
+Package "qubes-virtgpu-test-tools-10.2-1.fc44.x86_64" is already installed.
+Package "qubes-virtgpu-video-guest-1.0-1.fc44.x86_64" is already installed.
+Package "qubes-gui-agent-wayland-0.0.1-8.allgpu.fc44.x86_64" is already installed.
+Package "mesa-dri-drivers-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-filesystem-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-libEGL-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-libGL-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-libgbm-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+
+Nothing to do.
+Updating and loading repositories:
+Repositories loaded.
+Package                               Arch   Version       Repository              Size
+Upgrading:
+ qubes-virtgpu-test-tools             x86_64 0:10.2-2.fc44 virtgpu-offline-vm 366.7 KiB
+   replacing qubes-virtgpu-test-tools x86_64 0:10.2-1.fc44 virtgpu-offline-vm 366.2 KiB
+
+Transaction Summary:
+ Upgrading:          1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 123 KiB. Need to download 123 KiB.
+After this operation, 495 B extra will be used (install 367 KiB, remove 366 KiB).
+[1/1] qubes-virtgpu-test-tools-0:10.2-2 100% |  20.0 MiB/s | 123.1 KiB |  00m00s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% |  20.0 MiB/s | 123.1 KiB |  00m00s
+Running transaction
+[1/4] Verify package files              100% |   1.0 KiB/s |   1.0   B |  00m00s
+[2/4] Prepare transaction               100% |  38.0   B/s |   2.0   B |  00m00s
+[3/4] Upgrading qubes-virtgpu-test-tool 100% |  13.3 MiB/s | 367.6 KiB |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[4/4] Removing qubes-virtgpu-test-tools 100% |   0.0   B/s |   6.0   B |  00m07s
+Complete!
+Updating and loading repositories:
+Repositories loaded.
+Nothing to do.
+Done: fedora-44-gpu is configured with virtgpu-lab-vm.repo (GitHub + Radicle).
+Shut down the template before starting AppVMs from it:
+  qvm-shutdown --wait fedora-44-gpu
+Enable GPU acceleration on a qube with the GUI (qubes-virtgpu-manager) or:
+  qubes-virtgpu-ctl enable <qube> [--video]
+  - conflicting requests
+  - problem with installed package
+Problem 54: installed package libssh-0.12.2-1.fc44.i686 requires libfido2.so.1, but none of the providers can be installed
+  - installed package libfido2-1.16.0-5.fc44.i686 requires libudev.so.1, but none of the providers can be installed
+  - installed package libfido2-1.16.0-5.fc44.i686 requires libudev.so.1(LIBUDEV_183), but none of the providers can be installed
+  - installed package libcurl-8.18.0-10.fc44.i686 requires libssh.so.4, but none of the providers can be installed
+  - installed package libcurl-8.18.0-10.fc44.i686 requires libssh.so.4(LIBSSH_4_10_0), but none of the providers can be installed
+  - installed package libcurl-8.18.0-10.fc44.i686 requires libssh.so.4(LIBSSH_4_5_0), but none of the providers can be installed
+  - installed package libcurl-8.18.0-10.fc44.i686 requires libssh.so.4(LIBSSH_4_8_1), but none of the providers can be installed
+  - installed package libcurl-8.18.0-10.fc44.i686 requires libssh(x86-32) >= 0.12.2, but none of the providers can be installed
+  - installed package systemd-libs-259.8-1.fc44.i686 conflicts with systemd-libs < 259.10-1.fc44 provided by systemd-shared-259.10-1.fc44.x86_64 from @commandline
+  - installed package librepo-1.21.0-2.fc44.i686 requires libcurl.so.4, but none of the providers can be installed
+  - installed package librepo-1.21.0-2.fc44.i686 requires libcurl(x86-32) >= 7.52.0, but none of the providers can be installed
+  - package systemd-259.10-1.fc44.x86_64 from @commandline requires libsystemd-shared-259.10-1.fc44.so()(64bit), but none of the providers can be installed
+  - package systemd-259.10-1.fc44.x86_64 from @commandline requires libsystemd-shared-259.10-1.fc44.so(SD_SHARED)(64bit), but none of the providers can be installed
+  - package systemd-259.10-1.fc44.x86_64 from @commandline requires systemd-shared(x86-64) = 259.10-1.fc44, but none of the providers can be installed
+  - installed package libdnf5-5.4.4.0-1.fc44.i686 requires librepo.so.0, but none of the providers can be installed
+  - installed package libdnf5-5.4.4.0-1.fc44.i686 requires librepo(x86-32) >= 1.20.0, but none of the providers can be installed
+  - package systemd-pam-259.10-1.fc44.x86_64 from @commandline requires systemd = 259.10-1.fc44, but none of the providers can be installed
+  - installed package libdnf5-cli-5.4.4.0-1.fc44.i686 requires libdnf5.so.2, but none of the providers can be installed
+  - installed package libdnf5-cli-5.4.4.0-1.fc44.i686 requires libdnf5(x86-32) = 5.4.4.0-1.fc44, but none of the providers can be installed
+  - conflicting requests
+  - problem with installed package
+You can try to add to command line:
+  --skip-broken to skip uninstallable packages

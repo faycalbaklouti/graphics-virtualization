@@ -1,0 +1,322 @@
+# qubes-core-dom0 4.3.53-1.virtgpulab5 unit tests, 2026-12-18T02:52:33Z
+# tree: QubesOS/qubes-core-admin v4.3.53 (16d5a7333423497c0dcfd4ced50a69e958b0743b) + the 6 r10-rc5 files + core-dom0-dispvm-optin.patch (b456fdfa4c9e7711e6e56b1ad450e2492b5dd31879f59365177373f6d9bef0ff)
+# image: localhost/oqu-f41-coredom0-test:latest (d689f8600bc8), --network=none, qrexec from QubesOS/qubes-core-qrexec af105736920a
+# command, in the container after 'cp -a /src /tmp/src && cd /tmp/src' (the egg_info step is the one upstream run-tests does):
+#   python3 setup.py -q egg_info --egg-base test-packages && PYTHONPATH=test-packages:/qrexec python3 -m qubes.tests.run qubes.tests.ext_virtio_gpu qubes.tests.vm.dispvm
+#
+b'  /dev/mapper/control: mknod failed: Operation not permitted\n  Failure to communicate with kernel device-mapper driver.\n  Check that device-mapper is available in the kernel.\n  Incompatible libdevmapper 1.02.199 (2024-07-12) and kernel driver (unknown version).\n'
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_000_units_only_where_template_adds_gpu ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_010_spawn_starts_filter_server_frontend ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_011_feature_without_device ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_012_no_feature_leaves_domain_alone ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_013_server_fails_to_start ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_014_frontend_fails_to_start ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_015_stale_instance_fails_to_stop ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_016_no_domain ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_020_stop_uses_recorded_instance ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_021_stop_after_qubesd_restart ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_022_stop_failure_keeps_record ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_023_reused_domain_id ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_024_missed_stop_of_this_qube ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_025_other_qubes_instance_untouched ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_030_guest_cannot_request_feature ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_040_any_qube_stops_units_left_on_its_domain_id ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_041_qube_without_feature_stops_its_missed_instance ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_050_refused_without_the_device_in_xenstore ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_060_only_dom0_may_change_the_feature ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_070_stop_and_reuse_of_the_domain_id_take_turns ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_071_late_stop_spares_the_next_qube_on_the_domain_id ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_080_cancelled_start_stops_the_units ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_081_cancelled_stop_of_stale_units ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_082_cancelled_while_waiting_for_the_domain_id ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_083_rollback_survives_a_second_cancel ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_084_rollback_keeps_the_domain_id_until_the_stop_is_done ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_085_failed_rollback_is_logged_and_the_cancel_goes_on ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_086_rollback_failing_as_the_start_is_cancelled_again ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_090_stop_past_the_deadline_kills_the_units ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_091_units_that_survive_sigkill_keep_their_record ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_100_only_plain_domain_ids_name_records ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_110_gpu_turns_off_software_rendering ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_111_own_software_rendering_setting_wins ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_112_feature_without_device_keeps_software_rendering ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_113_no_feature_reads_no_xml ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_114_libvirt_error_keeps_software_rendering ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_115_qdb_create_event_reaches_handler ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_120_blocked_qube_starts_without_gpu ... Blocked from GPU use (2026-12-13T16:00:00Z gpu-hang): its GPU server stops, and the qube starts without the virtio GPU until dom0 allows it again; allow it again with: qvm-features test-inst-test gpu-blocked ''
+Started without the virtio GPU: blocked from GPU use (2026-12-13T16:00:00Z gpu-hang); allow it again with: qvm-features test-inst-test gpu-blocked ''
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_121_blocked_qube_with_gpu_in_its_xml_does_not_start ... Blocked from GPU use (2026-12-13T16:00:00Z gpu-hang): its GPU server stops, and the qube starts without the virtio GPU until dom0 allows it again; allow it again with: qvm-features test-inst-test gpu-blocked ''
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_122_blocking_stops_only_the_gpu_server_of_a_running_qube ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_123_unblocked_qube_gets_the_gpu_again ... Blocked from GPU use (2026-12-13T16:00:00Z gpu-hang): its GPU server stops, and the qube starts without the virtio GPU until dom0 allows it again; allow it again with: qvm-features test-inst-test gpu-blocked ''
+Started without the virtio GPU: blocked from GPU use (2026-12-13T16:00:00Z gpu-hang); allow it again with: qvm-features test-inst-test gpu-blocked ''
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_124_only_dom0_may_block_unblock_or_change_the_alarm ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_125_guest_cannot_block_or_unblock_itself ... Blocked from GPU use (2026-12-13T16:00:00Z gpu-hang): its GPU server stops, and the qube starts without the virtio GPU until dom0 allows it again; allow it again with: qvm-features test-inst-test gpu-blocked ''
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_130_spawn_with_gpu_and_video_starts_each_unit_once_in_order ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_131_video_only_qube_starts_filter_video_and_frontend ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_132_gpu_device_number_must_be_0_with_both_devices ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_133_video_start_failure_stops_all_units ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_134_video_block_stops_only_the_video_unit ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_135_stale_video_record_is_stopped_at_spawn ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_136_only_dom0_may_change_video_features ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_137_stop_job_lists_all_four_units ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_138_video_cap_refuses_the_start_over_the_cap ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_139_video_cap_holds_for_two_concurrent_starts ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_140_video_record_carries_the_pixel_budget ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_141_stale_video_record_takes_no_slot ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_142_gpu_block_with_video_stops_only_the_gpu_server ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_143_template_writes_the_video_element ... started
+Blocked from video decoding (2026-12-13T16:00:00Z gpu-hang): its video service stops, and the qube starts without the video decoder until dom0 allows it again; allow it again with: qvm-features test-inst-test video-blocked ''
+Started without the video decoder: blocked from video decoding (2026-12-13T16:00:00Z gpu-hang); allow it again with: qvm-features test-inst-test video-blocked ''
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_144_video_decoder_number_matches_the_frontend_binds ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_145_video_service_not_installed_leaves_nothing_behind ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_146_late_block_spares_the_next_qube_on_the_domain_id ... Blocked from GPU use (2026-12-13T16:00:00Z gpu-hang): its GPU server stops, and the qube starts without the virtio GPU until dom0 allows it again; allow it again with: qvm-features test-inst-test gpu-blocked ''
+Blocked from video decoding (2026-12-13T16:00:00Z gpu-hang): its video service stops, and the qube starts without the video decoder until dom0 allows it again; allow it again with: qvm-features test-inst-test video-blocked ''
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_147_video_cap_must_be_a_number_of_qubes ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_148_block_during_the_spawn_refuses_the_start ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_149_block_after_the_records_stops_the_server_once_started ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_150_stop_after_the_video_package_was_removed ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_151_video_package_removed_during_the_spawn ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_152_block_of_a_device_the_qube_lacks_stops_nothing ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_00_VirtioGPU/test_153_empty_block_value_stops_nothing ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_000_unnamed_dispvm_rebinds_copied_values ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_001_unnamed_dispvm_without_values_inherits ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_010_default_dvm_without_dispvm_feature_gets_nothing ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_020_cloned_dvm_template_uuid_mismatch_refused ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_030_explicit_empty_override_respected ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_040_blocked_template_or_dispvm_refused ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_041_template_video_block_leaves_the_gpu ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_050_non_dom0_cannot_set_or_remove_dispvm_features ... started
+ok
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_060_non_dispvm_ignored ... started
+ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_070_named_dispvm_inherits_nothing ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_071_named_dispvm_keeps_template_bound_values ... ok
+started
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_080_non_pvh_dispvm_inherits_nothing ... ok
+ok
+qubes.tests.ext_virtio_gpu/TC_90_VirtioGPUDispVMOptIn/test_081_non_pvh_dispvm_keeps_template_bound_values ... started
+ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_000_from_appvm ... ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_001_from_appvm_preload_reject_max ... Can't create more preloaded disposable as limit has been met
+ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_002_from_appvm_preload_use ... ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_003_from_appvm_preload_fill_gap ... ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_004_get_preload_max ... ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_005_get_preload_templates ... ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_006_from_appvm_reject_not_allowed ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_007_template_change ... started
+skipped (test is broken)
+started
+skipped (test is broken)
+qubes.tests.vm.dispvm/TC_00_DispVM/test_008_dvmtemplate_template_change ... ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_009_dvmtemplate_allowed_change ... started
+('Cannot change template_for_dispvms to False while there are some disposables based on this disposable template',): test-dispvm
+ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_010_create_direct ... ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_011_create_direct_generate_name ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_011_create_direct_reject ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_020_copy_storage_pool ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_021_storage_template_change ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_022_storage_app_change ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_023_inherit_ephemeral ... started
+ok
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_024_is_preload_outdated ... started
+ok
+started
+ok
+qubes.tests.vm.dispvm/TC_00_DispVM/test_040_virtio_gpu_names_own_uuid ... ok
+ok
+
+----------------------------------------------------------------------
+Ran 99 tests in 4.699s
+
+OK (skipped=1)
+# exit status: 0

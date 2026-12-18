@@ -1,0 +1,165 @@
+#!/usr/bin/python3
+"""CLI frontend for Qubes OS opt-in virtio-GPU and hardware video decode."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+
+import qubesadmin
+import qubesadmin.exc
+
+from qubes_virtgpu_manager import backend
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="qubes-virtgpu-ctl",
+        description="Manage opt-in virtio-GPU acceleration and hardware video decoding per qube.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_stat = sub.add_parser("status", help="Show detected host GPU and video decode capability")
+    p_stat.add_argument("--json", action="store_true", dest="as_json")
+
+    p_ls = sub.add_parser("list", help="List qubes and their GPU/video acceleration state")
+    p_ls.add_argument("--all", action="store_true", help="Include sensitive qubes (sys-*, vault, default-dvm)")
+    p_ls.add_argument("--json", action="store_true", dest="as_json")
+
+    p_en = sub.add_parser("enable", help="Enable GPU acceleration (and optional video/Wayland) on a qube")
+    p_en.add_argument("qube")
+    p_en.add_argument("--video", action="store_true", help="Also enable hardware video decode")
+    p_en.add_argument("--video-only", action="store_true", help="Enable hardware video decode only")
+    p_en.add_argument("--wayland", action="store_true", help="Also enable GPU Wayland GUI agent")
+    p_en.add_argument("--allow-sensitive", action="store_true", help="Allow modifying sensitive qubes")
+
+    p_dis = sub.add_parser("disable", help="Disable GPU/video/Wayland features on a qube")
+    p_dis.add_argument("qube")
+    p_dis.add_argument("--gpu-only", action="store_true")
+    p_dis.add_argument("--video-only", action="store_true")
+    p_dis.add_argument("--wayland-only", action="store_true")
+    p_dis.add_argument("--allow-sensitive", action="store_true")
+
+    p_unb = sub.add_parser("unblock", help="Clear gpu-blocked, video-blocked, or dom0 gpu-hang-alarm")
+    p_unb.add_argument("qube")
+    p_unb.add_argument("--kind", choices=("gpu", "video", "all"), default="all")
+
+    p_ex = sub.add_parser("setup-examples", help="Create/repair fedora-44-gpu, gpu-test, and default-dvm-gpu")
+    p_ex.add_argument("--no-video", action="store_true", help="Do not enable hardware video decode")
+    p_ex_src = p_ex.add_mutually_exclusive_group()
+    p_ex_src.add_argument("--offline-first", action="store_true", help="Install template packages from the offline bundle (default)")
+    p_ex_src.add_argument("--online-only", action="store_true", help="Fetch template packages from live repo instead of offline bundle")
+
+    p_nv = sub.add_parser("nvidia-passthrough", help="Configure a dedicated HVM qube for NVIDIA PCI passthrough (3D + NVDEC)")
+    p_nv.add_argument("qube")
+    p_nv.add_argument("pci_bdf", help="PCI BDF such as 01_00.0 or 0000:01:00.0")
+    p_nv.add_argument(
+        "--allow-boot-vga",
+        action="store_true",
+        help="Allow the GPU that shows dom0's boot display (only if dom0 uses another GPU)",
+    )
+
+    args = parser.parse_args(argv)
+    app = qubesadmin.Qubes()
+
+    try:
+        if args.cmd == "status":
+            info = backend.detect_host_gpu(app)
+            if args.as_json:
+                print(json.dumps(info.to_dict(), indent=2))
+            else:
+                print(f"Host GPU:          {info.vendor_name} ({info.pci_id or 'none'}) driver={info.driver or 'none'}")
+                print(f"Render node:       {info.render_node or 'none'}")
+                print(f"3D native context: {'available' if info.gpu_3d_supported else 'unavailable'}")
+                print(f"HW video decode:   {'available' if info.video_decode_supported else 'unavailable'}")
+                print(f"Video note:        {info.video_decode_note}")
+                print(f"Video slots used:  {info.active_video_qubes}/{info.video_max_qubes}")
+                if info.gpu_hang_alarm:
+                    print(f"GPU hang alarm:    ACTIVE ({info.gpu_hang_alarm})")
+                if info.nvidia_pci_devices:
+                    print(f"NVIDIA PCI GPUs:   {', '.join(info.nvidia_pci_devices)}")
+            return 0
+
+        if args.cmd == "list":
+            rows = backend.list_qubes(app, include_sensitive=args.all)
+            if args.as_json:
+                print(json.dumps([r.to_dict() for r in rows], indent=2))
+            else:
+                print(f"{'QUBE':20s} {'CLASS':14s} {'GPU3D':7s} {'VIDEO':7s} {'WAYLAND':8s} {'STATUS'}")
+                for r in rows:
+                    role = "DispVM-Tpl" if r.is_dvm_template else r.klass
+                    gpu_s = "ON+DVM" if r.gpu_dispvm_enabled else ("ON" if r.gpu_enabled else "off")
+                    vid_s = "ON+DVM" if r.video_dispvm_enabled else ("ON" if r.video_enabled else "off")
+                    wl_s = "ON" if r.wayland_enabled else "off"
+                    flags = []
+                    if r.is_running:
+                        flags.append("running")
+                    if r.gpu_blocked:
+                        flags.append("GPU-BLOCKED")
+                    if r.video_blocked:
+                        flags.append("VIDEO-BLOCKED")
+                    if r.is_sensitive:
+                        flags.append("sensitive")
+                    print(f"{r.name:20s} {role:14s} {gpu_s:7s} {vid_s:7s} {wl_s:8s} {', '.join(flags) or 'halted'}")
+            return 0
+
+        if args.cmd == "enable":
+            if not args.video_only:
+                st = backend.set_gpu(app, args.qube, True, allow_sensitive=args.allow_sensitive)
+            if args.video or args.video_only:
+                st = backend.set_video_decode(app, args.qube, True, allow_sensitive=args.allow_sensitive)
+            if args.wayland:
+                st = backend.set_wayland_agent(app, args.qube, True, allow_sensitive=args.allow_sensitive)
+            note = " (restart qube to apply)" if st.restart_needed else ""
+            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} dispvm={st.gpu_dispvm_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
+            return 0
+
+        if args.cmd == "disable":
+            specific = args.gpu_only or args.video_only or args.wayland_only
+            st = None
+            if args.gpu_only or not specific:
+                st = backend.set_gpu(app, args.qube, False, allow_sensitive=args.allow_sensitive)
+            if args.video_only or not specific:
+                st = backend.set_video_decode(app, args.qube, False, allow_sensitive=args.allow_sensitive)
+            if args.wayland_only or not specific:
+                st = backend.set_wayland_agent(app, args.qube, False, allow_sensitive=args.allow_sensitive)
+            assert st is not None
+            note = " (restart qube to apply)" if st.restart_needed else ""
+            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
+            return 0
+
+        if args.cmd == "unblock":
+            backend.unblock(app, args.qube, kind=args.kind)
+            print(f"Cleared {args.kind} block on '{args.qube}'")
+            return 0
+
+        if args.cmd == "setup-examples":
+            res = backend.setup_example_qubes(
+                app,
+                enable_video=(False if args.no_video else None),
+                offline_first=not args.online_only,
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+
+        if args.cmd == "nvidia-passthrough":
+            backend.configure_nvidia_passthrough(app, args.qube, args.pci_bdf, allow_boot_vga=args.allow_boot_vga)
+            print(f"Configured NVIDIA PCI passthrough on '{args.qube}' ({args.pci_bdf})")
+            return 0
+
+    except (
+        ValueError,
+        OSError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+        qubesadmin.exc.QubesException,
+    ) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

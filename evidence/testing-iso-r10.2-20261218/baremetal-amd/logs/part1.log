@@ -1,0 +1,171 @@
+=== 1. OFFLINE SETUP OF fedora-44-gpu, gpu-test, AND default-dvm-gpu ===
+fedora-44-gpu: Cloning private volume
+fedora-44-gpu: Cloning root volume
+Updating and loading repositories:
+ virtgpu-offline-vm                     100% |   1.0 MiB/s |   8.2 KiB |  00m00s
+ virtgpu-offline-deps                   100% | 498.0 KiB/s |   6.0 KiB |  00m00s
+Repositories loaded.
+Package "mesa-dri-drivers-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-filesystem-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-libEGL-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-libGL-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-libgbm-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+Package "mesa-vulkan-drivers-26.2.8-1.fc44.amdvirtio2.x86_64" is already installed.
+
+Package                    Arch   Version               Repository                Size
+Installing:
+ qubes-gui-agent-wayland   x86_64 0:0.0.1-8.allgpu.fc44 virtgpu-offline-vm     1.1 MiB
+ qubes-virtgpu-lab-vm-repo noarch 0:1.0-3.fc44          virtgpu-offline-vm     4.6 KiB
+ qubes-virtgpu-test-tools  x86_64 0:10.2-1.fc44         virtgpu-offline-vm   366.2 KiB
+ qubes-virtgpu-video-guest x86_64 0:1.0-1.fc44          virtgpu-offline-vm    62.7 KiB
+Installing dependencies:
+ libei                     x86_64 0:1.6.0-2.fc44        virtgpu-offline-deps 127.4 KiB
+ libliftoff                x86_64 0:0.5.0-5.fc44        virtgpu-offline-deps  43.1 KiB
+ liboeffis                 x86_64 0:1.6.0-2.fc44        virtgpu-offline-deps  32.9 KiB
+ libseat                   x86_64 0:0.9.3-1.fc44        virtgpu-offline-deps  51.4 KiB
+ wlroots                   x86_64 0:0.20.2-1.fc44       virtgpu-offline-deps   1.4 MiB
+ xcb-util-errors           x86_64 0:1.0.1-7.fc44        virtgpu-offline-deps  40.3 KiB
+ xorg-x11-server-Xwayland  x86_64 0:24.1.15-1.fc44      virtgpu-offline-deps   2.4 MiB
+
+Transaction Summary:
+ Installing:        11 packages
+
+Total size of inbound packages is 2 MiB. Need to download 2 MiB.
+After this operation, 6 MiB extra will be used (install 6 MiB, remove 0 B).
+[ 1/11] qubes-virtgpu-lab-vm-repo-0:1.0 100% |   3.2 MiB/s |   9.9 KiB |  00m00s
+[ 2/11] qubes-virtgpu-test-tools-0:10.2 100% |  20.0 MiB/s | 122.9 KiB |  00m00s
+[ 3/11] qubes-virtgpu-video-guest-0:1.0 100% |   3.0 MiB/s |  36.9 KiB |  00m00s
+[ 4/11] qubes-gui-agent-wayland-0:0.0.1 100% |  78.9 MiB/s | 484.5 KiB |  00m00s
+[ 5/11] wlroots-0:0.20.2-1.fc44.x86_64  100% |  37.4 MiB/s | 498.2 KiB |  00m00s
+[ 6/11] xorg-x11-server-Xwayland-0:24.1 100% |  53.2 MiB/s |   1.1 MiB |  00m00s
+[ 7/11] libliftoff-0:0.5.0-5.fc44.x86_6 100% |   8.7 MiB/s |  26.8 KiB |  00m00s
+[ 8/11] libseat-0:0.9.3-1.fc44.x86_64   100% |   5.0 MiB/s |  30.8 KiB |  00m00s
+[ 9/11] xcb-util-errors-0:1.0.1-7.fc44. 100% |   1.6 MiB/s |  19.8 KiB |  00m00s
+[10/11] libei-0:1.6.0-2.fc44.x86_64     100% |  18.6 MiB/s |  57.2 KiB |  00m00s
+[11/11] liboeffis-0:1.6.0-2.fc44.x86_64 100% |   4.3 MiB/s |  22.1 KiB |  00m00s
+--------------------------------------------------------------------------------
+[11/11] Total                           100% |  45.9 MiB/s |   2.3 MiB |  00m00s
+Running transaction
+[ 1/13] Verify package files            100% |   1.8 KiB/s |  11.0   B |  00m00s
+[ 2/13] Prepare transaction             100% |  89.0   B/s |  11.0   B |  00m00s
+[ 3/13] Installing liboeffis-0:1.6.0-2. 100% |   2.1 MiB/s |  34.0 KiB |  00m00s
+[ 4/13] Installing libei-0:1.6.0-2.fc44 100% |  25.1 MiB/s | 128.5 KiB |  00m00s
+[ 5/13] Installing xorg-x11-server-Xway 100% | 114.2 MiB/s |   2.4 MiB |  00m00s
+[ 6/13] Installing xcb-util-errors-0:1. 100% |   5.1 MiB/s |  41.5 KiB |  00m00s
+[ 7/13] Installing libseat-0:0.9.3-1.fc 100% |   7.3 MiB/s |  52.7 KiB |  00m00s
+[ 8/13] Installing libliftoff-0:0.5.0-5 100% |   6.2 MiB/s |  44.5 KiB |  00m00s
+[ 9/13] Installing wlroots-0:0.20.2-1.f 100% | 136.2 MiB/s |   1.4 MiB |  00m00s
+[10/13] Installing qubes-gui-agent-wayl 100% |  39.2 MiB/s |   1.1 MiB |  00m00s
+>>> Running %post scriptlet: qubes-gui-agent-wayland-0:0.0.1-8.allgpu.fc44.x86_64
+>>> Finished %post scriptlet: qubes-gui-agent-wayland-0:0.0.1-8.allgpu.fc44.x86_64
+>>> Scriptlet output:
+>>> Created symlink '/etc/systemd/system/multi-user.target.wants/qubes-gui-agent-wayland.service' ___ '/usr/lib/systemd/system/qubes-gui-agent-wayland.service'.
+>>> 
+[11/13] Installing qubes-virtgpu-video- 100% |   4.2 MiB/s |  64.5 KiB |  00m00s
+[12/13] Installing qubes-virtgpu-test-t 100% |  25.6 MiB/s | 367.2 KiB |  00m00s
+Cache-only enabled but no cache for repository "fedora"
+[13/13] Installing qubes-virtgpu-lab-vm 100% | 735.0   B/s |   5.0 KiB |  00m07s
+Complete!
+Updating and loading repositories:
+Repositories loaded.
+Nothing to do.
+Done: fedora-44-gpu is configured with virtgpu-lab-vm.repo (GitHub + Radicle).
+Shut down the template before starting AppVMs from it:
+  qvm-shutdown --wait fedora-44-gpu
+Enable GPU acceleration on a qube with the GUI (qubes-virtgpu-manager) or:
+  qubes-virtgpu-ctl enable <qube> [--video]
+usage: qvm-appmenus [--verbose] [--quiet] [--force-root] [--help] [--version]
+                    [--init] [--create] [--remove] [--update]
+                    [--get-available] [--get-whitelist]
+                    [--set-whitelist PATH | --set-default-whitelist PATH]
+                    [--get-default-whitelist] [--source SOURCE] [--force]
+                    [--i-understand-format-is-unstable] [--file-field FIELDS]
+                    [--template TEMPLATE] [--all]
+                    [VMNAME ...]
+qvm-appmenus: error: refusing to run as root; add --force-root to override
+usage: qvm-appmenus [--verbose] [--quiet] [--force-root] [--help] [--version]
+                    [--init] [--create] [--remove] [--update]
+                    [--get-available] [--get-whitelist]
+                    [--set-whitelist PATH | --set-default-whitelist PATH]
+                    [--get-default-whitelist] [--source SOURCE] [--force]
+                    [--i-understand-format-is-unstable] [--file-field FIELDS]
+                    [--template TEMPLATE] [--all]
+                    [VMNAME ...]
+qvm-appmenus: error: refusing to run as root; add --force-root to override
+{
+  "template": "fedora-44-gpu",
+  "appvm": "gpu-test",
+  "dispvm_template": "default-dvm-gpu",
+  "video_decode_enabled": "true"
+}
+Host GPU:          AMD Radeon (1002:13c0) driver=amdgpu
+Render node:       /dev/dri/renderD128
+3D native context: available
+HW video decode:   available
+Video note:        AMD VCN validated AV1/VP9 decode ready (qubes-video-host + radeonsi)
+Video slots used:  0/2
+QUBE                 CLASS          GPU3D   VIDEO   WAYLAND  STATUS
+default-dvm-gpu      DispVM-Tpl     ON+DVM  ON+DVM  off      halted
+fe-throwaway         AppVM          off     off     off      halted
+gpu-a                AppVM          off     off     off      halted
+gpu-b                AppVM          off     off     off      halted
+gpu-dvm              DispVM-Tpl     off     off     off      halted
+gpu-nowindow         AppVM          off     off     off      halted
+gpu-off              AppVM          off     off     off      halted
+gpu-test             AppVM          ON      ON      off      halted
+gpu-test2            AppVM          off     off     off      halted
+lend-borrower-a      AppVM          off     off     off      halted
+lend-borrower-b      AppVM          off     off     off      halted
+lend-driver          AppVM          off     off     off      halted
+lend-peer-a          AppVM          off     off     off      halted
+lend-probe-a         AppVM          off     off     off      halted
+lend-t-bdeath        AppVM          off     off     off      halted
+lend-t-close         AppVM          off     off     off      halted
+lend-t-del           AppVM          off     off     off      halted
+lend-t-exec          AppVM          off     off     off      halted
+lend-t-ldeath        AppVM          off     off     off      halted
+lend-t-munmap        AppVM          off     off     off      halted
+lend-throwaway-1     AppVM          off     off     off      halted
+lend-throwaway-2     AppVM          off     off     off      halted
+lend-throwaway-3     AppVM          off     off     off      halted
+lend-throwaway-4     AppVM          off     off     off      halted
+lend-throwaway-5     AppVM          off     off     off      halted
+stock-a              AppVM          off     off     off      halted
+update-lab           AppVM          off     off     off      halted
+=== 2. CAPTURE NATIVE GTK3 qubes-virtgpu-manager GUI LIVE ON :0 ===
+CAPTURED_X0 /root/r102-baremetal-e2e/screens/01-gpu-manager-dom0.png 1024x768 38675 B
+=== 3. START gpu-test (3D GPU + HW VIDEO DECODE) AND VERIFY REAL HW RENDER + VIDEO ===
+GPU_TEST_XID=3
+active
+active
+active
+Name:	qubes-video-hos
+Uid:	65514	65514	65514	65514
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+7.4.0-rc4-next-20261127-virtgpu-guest
+crw-rw----+ 1 root video 81, 0 Dec 18 01:11 /dev/video0
+
+/dev/dri/:
+total 0
+drwxr-xr-x.  3 root root        100 Dec 18 01:11 .
+drwxr-xr-x. 19 root root       4000 Dec 18 01:11 ..
+drwxr-xr-x.  2 root root         80 Dec 18 01:11 by-path
+crw-rw----+  1 root video  226,   0 Dec 18 01:11 card0
+crw-rw-rw-.  1 root render 226, 128 Dec 18 01:11 renderD128
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+usage: vk-nonce-present [--driver anv|nvk|radv] [--wayland] NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation. --wayland presents in a Wayland window
+instead and prints PRESENTED once the compositor reports the frame presented.
+--driver selects the native Mesa Vulkan driver: radv (default, 0x1002), anv (Intel,
+0x8086), or nvk (NVIDIA, 0x10de).

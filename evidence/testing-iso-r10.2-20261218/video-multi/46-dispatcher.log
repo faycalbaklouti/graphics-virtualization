@@ -1,0 +1,19 @@
+build rc=0 warnings=0
+Usage: qubes-video-host --domid <xid>
+
+systemd runs it as qubes-video-host@<xid>.service with the descriptors gntdev, render and
+listen. It executes the video decode service of the render node's driver: amdgpu runs
+/usr/libexec/qubes-video-host/qubes-video-host-amd, i915 and xe run /usr/libexec/qubes-video-host/qubes-video-host-intel.
+Any other driver, and a missing or unreadable render descriptor, exit with status 78.
+dispatcher unit checks: 59, failed: 0
+unit rc=0
+e2e rc=0
+dispatcher end-to-end checks: 12, failed: 0
+PASS real-drm-device-of-another-driver (qubes-video-host: no video decode service for DRM driver "virtio_gpu")
+61fdade765aa6de5640e976f48a44f05273af871ab8474daf38ca55b57cf05e1  qubes-video-host
+ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-6
+MUTANT keeps-inherited-libva-name killed by e2e (FAIL i915-runs-the-intel-build: missing LIBVA_DRIVER_NAME=unset in: WORKER intel pid=140 a)
+MUTANT xe-runs-the-amd-build killed by e2e (FAIL xe-runs-the-intel-build: no intel worker: WORKER amd pid=220 args=--domid 7 LIBVA_DRI)
+MUTANT ignores-listen-pid killed by unit (FAIL tests/test_dispatch.c:70: render_fd("43", "3", "gntdev:render:listen", 42) == -1)
+MUTANT nouveau-runs-the-intel-build killed by e2e (FAIL nouveau-is-refused: status 0 out [WORKER intel pid=339 args=--domid 7 LIBVA_DRIVER_NA)
+MUTANT takes-a-name-prefix killed by unit (FAIL tests/test_dispatch.c:83: render_fd("42", "3", "gntdev:rende:listen", 42) == -1)

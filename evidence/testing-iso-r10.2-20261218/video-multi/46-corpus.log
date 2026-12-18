@@ -1,0 +1,13 @@
+malformed rc=0
+crash rc=0
+fuzzed av1 rc=0 lines=10000 differing=0
+fuzzed vp9 rc=0 lines=10000 differing=0
+out: <work>
+PASS	vp9	vp9-f2-two-units	G9	REJECT G9 at unit 1 (reader ran out of bits)	0	1/1	1	F2 pair: a valid key frame and a frame cut short, as two units
+PASS	vp9	vp9-f2-one-unit	G9	REJECT G9 at unit 0 (reader ran out of bits)	0	0/0	0	F2 pair: the same two frames as one superframe
+SUMMARY streams=53 failures=0 rules_covered=22 (A2 A3 A4 A5 A6 A7 A8 A9 G1 G2 G3 G4 G5 G6 G9 P1 P2 P3 P4 P5 P6 P7) va_calls_in_refused_units=0
+PASS	vp9	x1-vp9-01002	G5	REJECT G5 at unit 0 (the first access unit does not start with a shown key frame)	0	0/0	0	x1 input crash-fdfbd888485930915bec9816b4a8084003
+PASS	vp9	x1-vp9-01003	G9	REJECT G9 at unit 0 (Broken stream: expected frame marker, found 1)	0	0/0	0	x1 input crash-fe3b5ef023999770946eb754760e94e87f
+SUMMARY streams=1999 failures=0 rules_covered=7 (G3 G4 G5 G9 P1 P2 P5) va_calls_in_refused_units=0
+<work>
+<work>

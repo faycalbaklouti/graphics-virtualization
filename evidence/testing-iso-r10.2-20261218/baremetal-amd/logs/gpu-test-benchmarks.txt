@@ -1,0 +1,42 @@
+=== Qubes OS virtio-GPU & Hardware Video Check ===
+Kernel: 7.4.0-rc4-next-20261127-virtgpu-guest
+Render node: /dev/dri/renderD128 (present)
+
+--- OpenGL Native Context Check ---
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+
+--- Vulkan Driver Check ---
+DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+PRESENTED nonce=11223344
+Vulkan native context OK (driver=radv)
+	deviceName         = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)
+	driverName         = radv
+	driverInfo         = Mesa 26.2.8
+	deviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+	driverName         = llvmpipe
+	driverInfo         = Mesa 26.2.8 (LLVM 22.1.8)
+
+--- Hardware Video Decode Check (/dev/video0) ---
+Video device: /dev/video0 (virtio-media present)
+device /dev/video0 (virtio-media)
+av1 PASS 3 pictures bit-exact
+vp9 PASS 3 pictures bit-exact
+    glmark2 2023.01
+=======================================================
+    OpenGL Information
+    GL_VENDOR:      AMD
+    GL_RENDERER:    AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+    GL_VERSION:     4.6 (Compatibility Profile) Mesa 26.2.8
+    Surface Config: buf=32 r=8 g=8 b=8 a=8 depth=24 stencil=0 samples=0
+    Surface Size:   640x480 windowed
+=======================================================
+[build] duration=3.0:use-vbo=true: FPS: 1076 FrameTime: 0.930 ms
+[shading] duration=3.0:shading=phong: FPS: 1118 FrameTime: 0.895 ms
+[texture] duration=3.0:texture-filter=linear: FPS: 1135 FrameTime: 0.882 ms
+=======================================================
+                                  glmark2 Score: 1108 
+=======================================================

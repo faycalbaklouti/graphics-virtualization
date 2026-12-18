@@ -1,0 +1,482 @@
+#!/usr/bin/python3
+"""Native GTK3 dom0 settings GUI for Qubes OS GPU and hardware video decode."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import GLib, Gtk, Pango
+
+import qubesadmin
+
+from qubes_virtgpu_manager import backend
+
+LABEL_COLORS = {
+    "red": "#cc0000",
+    "orange": "#f57900",
+    "yellow": "#edd400",
+    "green": "#4e9a06",
+    "gray": "#888a85",
+    "blue": "#3465a4",
+    "purple": "#75507b",
+    "black": "#2e3436",
+}
+
+
+class GPUManagerWindow(Gtk.ApplicationWindow):
+    def __init__(self, app_gtk: Gtk.Application, qubes_app: qubesadmin.Qubes):
+        super().__init__(application=app_gtk, title="Qubes GPU & Video Acceleration")
+        self.set_default_size(940, 600)
+        self.set_border_width(10)
+        self.qubes_app = qubes_app
+        self.include_sensitive = False
+        self._suppress_signals = False
+        self.host_info = None
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(outer)
+
+        header_frame = Gtk.Frame(label="Host Graphics & Video Hardware")
+        header_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        header_box.set_border_width(8)
+        header_frame.add(header_box)
+        self.lbl_gpu = Gtk.Label(xalign=0.0)
+        self.lbl_video = Gtk.Label(xalign=0.0)
+        self.lbl_video.set_line_wrap(True)
+        self.alarm_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_alarm = Gtk.Label(xalign=0.0)
+        self.btn_clear_alarm = Gtk.Button(label="Clear Hang Alarm")
+        self.btn_clear_alarm.connect("clicked", self._on_clear_alarm)
+        self.alarm_box.pack_start(self.lbl_alarm, True, True, 0)
+        self.alarm_box.pack_end(self.btn_clear_alarm, False, False, 0)
+        self.alarm_box.set_no_show_all(True)
+        header_box.pack_start(self.lbl_gpu, False, False, 0)
+        header_box.pack_start(self.lbl_video, False, False, 0)
+        header_box.pack_start(self.alarm_box, False, False, 0)
+        outer.pack_start(header_frame, False, False, 0)
+
+        # Shared column widths keep every row's switches aligned
+        self.sg_name = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        self.sg_role = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        col_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        col_hdr.set_margin_start(8)
+        col_hdr.set_margin_end(8)
+        for text, width, group in (
+            ("Qube", 165, self.sg_name),
+            ("Role / Template", 185, self.sg_role),
+            ("GPU 3D", 70, None),
+            ("HW Video", 75, None),
+            ("Wayland", 70, None),
+            ("Status", 220, None),
+        ):
+            lbl = Gtk.Label(xalign=0.0)
+            lbl.set_markup(f"<b>{GLib.markup_escape_text(text)}</b>")
+            lbl.set_size_request(width, -1)
+            if group is not None:
+                group.add_widget(lbl)
+            col_hdr.pack_start(lbl, text == "Status", text == "Status", 0)
+        outer.pack_start(col_hdr, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_shadow_type(Gtk.ShadowType.IN)
+        self.listbox = Gtk.ListBox()
+        self.listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        scroll.add(self.listbox)
+        outer.pack_start(scroll, True, True, 0)
+
+        self.lbl_status = Gtk.Label(xalign=0.0)
+        self.lbl_status.set_text(
+            "GPU acceleration and hardware video decoding stay opt-in per qube. "
+            "Changes take effect the next time a qube starts."
+        )
+        outer.pack_start(self.lbl_status, False, False, 0)
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.btn_setup = Gtk.Button(label="Setup / Repair Example Qubes")
+        self.btn_setup.connect("clicked", self._on_setup_examples)
+        self.btn_launch_app = Gtk.Button(label="Open gpu-test Terminal")
+        self.btn_launch_app.connect("clicked", self._on_launch_app)
+        self.btn_launch_dvm = Gtk.Button(label="Launch GPU Disposable")
+        self.btn_launch_dvm.connect("clicked", self._on_launch_dvm)
+        self.btn_nv = Gtk.Button(label="NVIDIA Passthrough...")
+        self.btn_nv.set_no_show_all(True)
+        self.btn_nv.connect("clicked", self._on_nvidia_passthrough)
+        self.chk_sensitive = Gtk.CheckButton(label="Sensitive qubes")
+        self.chk_sensitive.connect("toggled", self._on_toggle_sensitive)
+        self.btn_refresh = Gtk.Button(label="Refresh")
+        self.btn_refresh.connect("clicked", lambda *_: self.refresh())
+
+        bar.pack_start(self.btn_setup, False, False, 0)
+        bar.pack_start(self.btn_launch_app, False, False, 0)
+        bar.pack_start(self.btn_launch_dvm, False, False, 0)
+        bar.pack_start(self.btn_nv, False, False, 0)
+        bar.pack_end(self.btn_refresh, False, False, 0)
+        bar.pack_end(self.chk_sensitive, False, False, 0)
+        outer.pack_start(bar, False, False, 0)
+
+        self.refresh()
+
+    def _confirm(self, title: str, message: str) -> bool:
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=title,
+        )
+        dlg.format_secondary_text(message)
+        resp = dlg.run()
+        dlg.destroy()
+        return resp == Gtk.ResponseType.YES
+
+    def _error(self, title: str, message: str) -> None:
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.OK,
+            text=title,
+        )
+        dlg.format_secondary_text(message)
+        dlg.run()
+        dlg.destroy()
+
+    def refresh(self) -> None:
+        self._suppress_signals = True
+        try:
+            if hasattr(self.qubes_app.domains, "refresh_cache"):
+                self.qubes_app.domains.refresh_cache(force=True)
+            info = backend.detect_host_gpu(self.qubes_app)
+            self.host_info = info
+            self.lbl_gpu.set_markup(
+                f"<b>GPU:</b> {GLib.markup_escape_text(info.vendor_name)} "
+                f"({GLib.markup_escape_text(info.pci_id or 'none')}, "
+                f"driver: {GLib.markup_escape_text(info.driver or 'none')}, "
+                f"node: {GLib.markup_escape_text(info.render_node or 'none')})  |  "
+                f"<b>Video slots:</b> {info.active_video_qubes}/{info.video_max_qubes}"
+            )
+            self.lbl_video.set_text(f"Video decode: {info.video_decode_note}")
+            if info.gpu_hang_alarm:
+                self.lbl_alarm.set_markup(
+                    f"<span foreground='#cc0000'><b>GPU hang alarm active:</b> "
+                    f"{GLib.markup_escape_text(info.gpu_hang_alarm)}</span>"
+                )
+                self.alarm_box.show_all()
+            else:
+                self.alarm_box.hide()
+
+            self.btn_nv.set_visible(bool(info.nvidia_pci_devices))
+            self.btn_launch_app.set_sensitive(backend.EXAMPLE_APPVM in self.qubes_app.domains)
+            self.btn_launch_dvm.set_sensitive(backend.EXAMPLE_DVM in self.qubes_app.domains)
+
+            for child in self.listbox.get_children():
+                self.listbox.remove(child)
+
+            for st in backend.list_qubes(self.qubes_app, include_sensitive=self.include_sensitive):
+                self.listbox.add(self._build_row(st))
+            self.listbox.show_all()
+        finally:
+            self._suppress_signals = False
+
+    def _build_row(self, st: backend.QubeGPUState) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.set_border_width(6)
+        row.add(box)
+
+        color = LABEL_COLORS.get(st.label, "#2e3436")
+        name_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        name_box.set_size_request(165, -1)
+        dot = Gtk.Label()
+        dot.set_markup(f"<span foreground='{color}'>&#9632;</span>")
+        lbl_name = Gtk.Label(xalign=0.0)
+        lbl_name.set_markup(f"<b>{GLib.markup_escape_text(st.name)}</b>")
+        lbl_name.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_name.set_max_width_chars(20)
+        lbl_name.set_tooltip_text(st.name)
+        name_box.pack_start(dot, False, False, 0)
+        name_box.pack_start(lbl_name, True, True, 0)
+        self.sg_name.add_widget(name_box)
+        box.pack_start(name_box, False, False, 0)
+
+        role = "DispVM Template" if st.is_dvm_template else st.klass
+        role_text = f"{role} ({st.template})"
+        lbl_role = Gtk.Label(xalign=0.0)
+        lbl_role.set_text(role_text)
+        lbl_role.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl_role.set_max_width_chars(24)
+        lbl_role.set_tooltip_text(role_text)
+        lbl_role.set_size_request(185, -1)
+        self.sg_role.add_widget(lbl_role)
+        box.pack_start(lbl_role, False, False, 0)
+
+        sw_gpu = Gtk.Switch()
+        sw_gpu.set_active(st.gpu_enabled)
+        sw_gpu.set_valign(Gtk.Align.CENTER)
+        sw_gpu.set_sensitive(st.virt_mode == "pvh")
+        sw_gpu.connect("state-set", self._on_switch_gpu, st)
+        w_gpu = Gtk.Box()
+        w_gpu.set_size_request(70, -1)
+        w_gpu.pack_start(sw_gpu, False, False, 0)
+        box.pack_start(w_gpu, False, False, 0)
+
+        sw_vid = Gtk.Switch()
+        sw_vid.set_active(st.video_enabled)
+        sw_vid.set_valign(Gtk.Align.CENTER)
+        can_vid = st.virt_mode == "pvh" and (
+            st.video_enabled or (self.host_info is not None and self.host_info.video_decode_supported)
+        )
+        sw_vid.set_sensitive(can_vid)
+        sw_vid.connect("state-set", self._on_switch_video, st)
+        w_vid = Gtk.Box()
+        w_vid.set_size_request(75, -1)
+        w_vid.pack_start(sw_vid, False, False, 0)
+        box.pack_start(w_vid, False, False, 0)
+
+        sw_wl = Gtk.Switch()
+        sw_wl.set_active(st.wayland_enabled)
+        sw_wl.set_valign(Gtk.Align.CENTER)
+        sw_wl.connect("state-set", self._on_switch_wayland, st)
+        w_wl = Gtk.Box()
+        w_wl.set_size_request(70, -1)
+        w_wl.pack_start(sw_wl, False, False, 0)
+        box.pack_start(w_wl, False, False, 0)
+
+        stat_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        parts = []
+        if st.is_running:
+            parts.append("Running")
+        else:
+            parts.append("Halted")
+        if st.gpu_dispvm_enabled:
+            parts.append("DispVMs inherit GPU")
+        if st.video_dispvm_enabled:
+            parts.append("DispVMs inherit Video")
+        if st.is_sensitive:
+            parts.append("Sensitive")
+        if st.gpu_blocked:
+            parts.append("GPU BLOCKED")
+        if st.video_blocked:
+            parts.append("VIDEO BLOCKED")
+        lbl_st = Gtk.Label(xalign=0.0)
+        lbl_st.set_text(" | ".join(parts))
+        stat_box.pack_start(lbl_st, True, True, 0)
+
+        if st.gpu_blocked or st.video_blocked:
+            btn_unb = Gtk.Button(label="Unblock")
+            btn_unb.connect("clicked", self._on_unblock, st.name)
+            stat_box.pack_end(btn_unb, False, False, 0)
+        box.pack_start(stat_box, True, True, 0)
+
+        return row
+
+    def _on_toggle_sensitive(self, chk: Gtk.CheckButton) -> None:
+        self.include_sensitive = chk.get_active()
+        self.refresh()
+
+    def _on_switch_gpu(self, sw: Gtk.Switch, state: bool, st: backend.QubeGPUState) -> bool:
+        if self._suppress_signals:
+            return False
+        if state and st.is_sensitive:
+            if not self._confirm(f"Enable GPU on sensitive qube '{st.name}'?", backend.TRADEOFF_GPU_SENSITIVE):
+                self.refresh()
+                return True
+        try:
+            res = backend.set_gpu(self.qubes_app, st.name, state, allow_sensitive=st.is_sensitive)
+            msg = f"{'Enabled' if state else 'Disabled'} GPU acceleration on '{st.name}'."
+            if res.restart_needed:
+                msg += " Restart the qube for changes to take effect."
+            self.lbl_status.set_text(msg)
+        except Exception as exc:
+            self._error("Could not change GPU setting", str(exc))
+        self.refresh()
+        return True
+
+    def _on_switch_video(self, sw: Gtk.Switch, state: bool, st: backend.QubeGPUState) -> bool:
+        if self._suppress_signals:
+            return False
+        if state:
+            if st.is_sensitive and not self._confirm(
+                f"Enable HW video decode on sensitive qube '{st.name}'?", backend.TRADEOFF_GPU_SENSITIVE
+            ):
+                self.refresh()
+                return True
+            if not self._confirm(f"Enable hardware video decoding on '{st.name}'?", backend.TRADEOFF_VIDEO):
+                self.refresh()
+                return True
+        try:
+            res = backend.set_video_decode(self.qubes_app, st.name, state, allow_sensitive=st.is_sensitive)
+            msg = f"{'Enabled' if state else 'Disabled'} hardware video decode on '{st.name}'."
+            if res.restart_needed:
+                msg += " Restart the qube for changes to take effect."
+            self.lbl_status.set_text(msg)
+        except Exception as exc:
+            self._error("Could not change video decode setting", str(exc))
+        self.refresh()
+        return True
+
+    def _on_switch_wayland(self, sw: Gtk.Switch, state: bool, st: backend.QubeGPUState) -> bool:
+        if self._suppress_signals:
+            return False
+        if state:
+            if st.is_sensitive and not self._confirm(
+                f"Enable GPU Wayland agent on sensitive qube '{st.name}'?", backend.TRADEOFF_WAYLAND_SENSITIVE
+            ):
+                self.refresh()
+                return True
+            if not self._confirm(f"Enable GPU Wayland agent on '{st.name}'?", backend.TRADEOFF_WAYLAND):
+                self.refresh()
+                return True
+        try:
+            res = backend.set_wayland_agent(self.qubes_app, st.name, state, allow_sensitive=st.is_sensitive)
+            msg = f"{'Enabled' if state else 'Disabled'} Wayland GUI agent on '{st.name}'."
+            if res.restart_needed:
+                msg += " Restart the qube for changes to take effect."
+            self.lbl_status.set_text(msg)
+        except Exception as exc:
+            self._error("Could not change Wayland agent setting", str(exc))
+        self.refresh()
+        return True
+
+    def _on_unblock(self, _btn: Gtk.Button, vm_name: str) -> None:
+        try:
+            backend.unblock(self.qubes_app, vm_name, kind="all")
+            self.lbl_status.set_text(f"Cleared GPU/video block on '{vm_name}'.")
+        except Exception as exc:
+            self._error("Could not unblock qube", str(exc))
+        self.refresh()
+
+    def _on_clear_alarm(self, _btn: Gtk.Button) -> None:
+        try:
+            backend.unblock(self.qubes_app, "dom0", kind="all")
+            self.lbl_status.set_text("Cleared dom0 GPU hang alarm.")
+        except Exception as exc:
+            self._error("Could not clear hang alarm", str(exc))
+        self.refresh()
+
+    def _on_setup_examples(self, _btn: Gtk.Button) -> None:
+        self.btn_setup.set_sensitive(False)
+        self.lbl_status.set_text("Setting up fedora-44-gpu, gpu-test, and default-dvm-gpu...")
+
+        def work():
+            try:
+                # qubesadmin clients are not thread-safe: this thread gets its own
+                res = backend.setup_example_qubes(qubesadmin.Qubes())
+                GLib.idle_add(self._on_setup_done, res, None)
+            except Exception as exc:
+                GLib.idle_add(self._on_setup_done, None, str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_setup_done(self, res, err):
+        self.btn_setup.set_sensitive(True)
+        if err:
+            self._error("Example qube setup failed", err)
+            self.lbl_status.set_text(f"Setup failed: {err}")
+        else:
+            self.lbl_status.set_text(
+                f"Ready: {res['template']}, {res['appvm']}, and {res['dispvm_template']} "
+                f"(video decode: {res['video_decode_enabled']})."
+            )
+        self.refresh()
+        return False
+
+    def _launch(self, cmd, what: str) -> None:
+        try:
+            subprocess.Popen(cmd, start_new_session=True)
+        except OSError as exc:
+            self._error(f"Could not launch {what}", str(exc))
+            return
+        self.lbl_status.set_text(f"Launching {what}...")
+
+    def _on_launch_app(self, _btn: Gtk.Button) -> None:
+        self._launch(
+            ["qvm-run", "--", backend.EXAMPLE_APPVM, "xfce4-terminal"],
+            f"terminal in '{backend.EXAMPLE_APPVM}'",
+        )
+
+    def _on_launch_dvm(self, _btn: Gtk.Button) -> None:
+        self._launch(
+            ["qvm-run", f"--dispvm={backend.EXAMPLE_DVM}", "--", "firefox"],
+            f"disposable Firefox from '{backend.EXAMPLE_DVM}'",
+        )
+
+    def _passthrough_candidates(self):
+        candidates = []
+        for dev in self.host_info.nvidia_pci_devices:
+            try:
+                if not backend.pci_is_boot_vga(dev):
+                    candidates.append(dev)
+            except ValueError:
+                continue
+        return candidates
+
+    def _on_nvidia_passthrough(self, _btn: Gtk.Button) -> None:
+        if not self.host_info or not self.host_info.nvidia_pci_devices:
+            return
+        candidates = self._passthrough_candidates()
+        if not candidates:
+            self._error(
+                "No NVIDIA GPU is free for passthrough",
+                "Every detected NVIDIA GPU shows dom0's boot display, and passing it "
+                "through would leave dom0 without a screen. If dom0 uses another GPU, "
+                "run: qubes-virtgpu-ctl nvidia-passthrough --allow-boot-vga QUBE BDF",
+            )
+            return
+        if not self._confirm("Configure NVIDIA Dedicated Passthrough Qube?", backend.TRADEOFF_NVIDIA_PASSTHROUGH):
+            return
+        dlg = Gtk.Dialog(title="NVIDIA PCI Passthrough Setup", transient_for=self, flags=Gtk.DialogFlags.MODAL)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_border_width(10)
+        box.set_spacing(8)
+        entry_vm = Gtk.Entry()
+        entry_vm.set_placeholder_text("Target halted HVM/AppVM name (e.g. gpu-nvidia)")
+        combo_pci = Gtk.ComboBoxText()
+        for dev in candidates:
+            combo_pci.append_text(dev)
+        combo_pci.set_active(0)
+        box.add(Gtk.Label(label="Target qube name (must be halted):", xalign=0.0))
+        box.add(entry_vm)
+        box.add(Gtk.Label(label="NVIDIA PCI device:", xalign=0.0))
+        box.add(combo_pci)
+        dlg.show_all()
+        resp = dlg.run()
+        vm_name = entry_vm.get_text().strip()
+        pci_bdf = combo_pci.get_active_text() or ""
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK and vm_name and pci_bdf:
+            try:
+                backend.configure_nvidia_passthrough(self.qubes_app, vm_name, pci_bdf, allow_boot_vga=False)
+                self.lbl_status.set_text(f"Configured NVIDIA PCI passthrough on '{vm_name}' ({pci_bdf}).")
+            except Exception as exc:
+                self._error("NVIDIA passthrough configuration failed", str(exc))
+            self.refresh()
+
+
+class GPUManagerApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="org.qubes_os.virtgpu_manager")
+
+    def do_activate(self):
+        win = self.props.active_window
+        if not win:
+            win = GPUManagerWindow(self, qubesadmin.Qubes())
+            win.show_all()
+        win.present()
+
+
+def main() -> int:
+    app = GPUManagerApp()
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

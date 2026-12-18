@@ -1,0 +1,59 @@
+=== 1. REAL VULKAN RADV + REAL /dev/video0 HW DECODE IN gpu-test ===
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: MESA_VK_WSI_DEBUG=(unset)
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+WINDOW id=0x00a00000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 11223344, 10.7 ms after the GPU finished
+PRESENTED nonce=11223344
+device /dev/video0 (virtio-media)
+av1 PASS 3 pictures bit-exact
+vp9 PASS 3 pictures bit-exact
+GPU_TEST_VK_AND_HWVIDEO_PASS=OK
+=== 2. LIVE UNNAMED DISPOSABLE FROM default-dvm-gpu (AUTO UUID-BOUND INHERITANCE) ===
+DISP_HOST=dom0
+7.4.0-rc4-next-20261127-virtgpu-guest
+crw-rw----+ 1 root video 81, 0 Dec 18 01:12 /dev/video0
+
+/dev/dri/:
+total 0
+drwxr-xr-x.  3 root root        100 Dec 18 01:12 .
+drwxr-xr-x. 19 root root       4000 Dec 18 01:12 ..
+drwxr-xr-x.  2 root root         80 Dec 18 01:12 by-path
+crw-rw----+  1 root video  226,   0 Dec 18 01:12 card0
+crw-rw-rw-.  1 root render 226, 128 Dec 18 01:12 renderD128
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+could not connect vdrm
+Error opening virtio-gpu device for Asahi native context
+vk-nonce-present: device 0: "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" driverID 3 "radv": selected
+vk-nonce-present: device 1: "llvmpipe (LLVM 22.1.8, 256 bits)" driverID 13 "llvmpipe": rejected
+DEVICE name="AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)" vendorID=0x1002 deviceID=0x13c0 apiVersion=1.4.354 driverVersion=0x06802008
+DRIVER id=3 name="radv" info="Mesa 26.2.8" conformance=1.4.5.3
+vk-nonce-present: MESA_VK_WSI_DEBUG=(unset)
+vk-nonce-present: swapchain of 4 images, VkFormat 44, FIFO
+WINDOW id=0x00200000 width=256 height=128
+vk-nonce-present: the window shows the image of nonce 55667788, 13.8 ms after the GPU finished
+PRESENTED nonce=55667788
+device /dev/video0 (virtio-media)
+av1 PASS 3 pictures bit-exact
+vp9 PASS 3 pictures bit-exact
+DISPVM_GPU_AND_VIDEO_PASS=OK
+=== 3. TOGGLE VIDEO DECODE OFF VIA qubes-virtgpu-ctl AND VERIFY /dev/video0 DISAPPEARS ===
+Updated 'gpu-test': gpu=True video=False wayland=False
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+VIDEO_TOGGLE_OFF_PASS=OK
+Updated 'gpu-test': gpu=True dispvm=False video=True wayland=False
+=== 4. NEGATIVE CONTROLS (SENSITIVE QUBE + NON-GPU stock-a) ===
+SENSITIVE_DOM0_REFUSED=OK
+CONTROL_STOCK_A_NO_GPU_NO_VIDEO=OK
+AMD2_PART1C_ALL_PASS=OK

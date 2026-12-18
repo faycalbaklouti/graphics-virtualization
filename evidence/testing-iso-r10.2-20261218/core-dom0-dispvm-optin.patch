@@ -1,0 +1,222 @@
+--- a/qubes/ext/virtio_gpu.py
++++ b/qubes/ext/virtio_gpu.py
+@@ -102,6 +102,7 @@
+ import qubes.exc
+ import qubes.ext
+ import qubes.vm.adminvm
++import qubes.vm.dispvm
+ 
+ INSTANCE_DIR = "/run/qubes-virtio-gpu"
+ #: The video record of domain <xid>, mode 0644: the video service, a dynamic
+@@ -110,11 +111,17 @@
+ #: The features that only dom0 may change through the Admin API
+ DOM0_FEATURES = (
+     "virtio-gpu",
++    "virtio-gpu-dispvm",
+     "gpu-blocked",
+     "gpu-hang-alarm",
+     "video-decode",
++    "video-decode-dispvm",
+     "video-blocked",
+ )
++DISPVM_INHERIT = (
++    ("virtio-gpu-dispvm", "virtio-gpu", "native:", "gpu-blocked"),
++    ("video-decode-dispvm", "video-decode", "hw:", "video-blocked"),
++)
+ #: Each device that the frontend serves: the feature that asks for it, the
+ #: feature that blocks it, and what messages call it and its use
+ DEVICES = {
+@@ -643,6 +650,37 @@
+                 )
+             )
+ 
++    @qubes.ext.handler("domain-pre-spawn")
++    def on_domain_pre_spawn(self, vm, event, **kwargs):
++        """Bind UUID-scoped GPU or video features onto an unnamed PVH
++        disposable spawned from an explicitly opted-in disposable template
++        (such as default-dvm-gpu).
++
++        Named disposables are left alone, so a feature turned off or unset on
++        one stays off. Cloned AppVMs, cloned disposable templates, and
++        restored backups never inherit access because the template's own
++        feature value must match the template's own UUID, and only dom0 may
++        set the *-dispvm features."""
++        if (
++            not isinstance(vm, qubes.vm.dispvm.DispVM)
++            or not getattr(vm, "auto_cleanup", False)
++            or getattr(vm, "virt_mode", None) != "pvh"
++        ):
++            return
++        tpl = getattr(vm, "template", None)
++        if tpl is None or not getattr(tpl, "template_for_dispvms", False):
++            return
++        tpl_uuid = str(tpl.uuid)
++        vm_uuid = str(vm.uuid)
++        for tpl_feat, vm_feat, prefix, blocked_feat in DISPVM_INHERIT:
++            if tpl.features.get(tpl_feat) != prefix + tpl_uuid:
++                continue
++            if tpl.features.get(blocked_feat) or vm.features.get(blocked_feat):
++                continue
++            cur = vm.features.get(vm_feat)
++            if cur is None or cur == prefix + tpl_uuid:
++                vm.features[vm_feat] = prefix + vm_uuid
++
+     @qubes.ext.handler("domain-spawn")
+     async def on_domain_spawn(self, vm, event, **kwargs):
+         xid = vm.xid
+--- a/qubes/tests/ext_virtio_gpu.py
++++ b/qubes/tests/ext_virtio_gpu.py
+@@ -35,6 +35,8 @@
+ import qubes.tests
+ import qubes.tests.vm.qubesvm
+ import qubes.vm.adminvm
++import qubes.vm.appvm
++import qubes.vm.dispvm
+ import qubes.vm.qubesvm
+ 
+ UUID = "7db78950-c467-4863-94d1-af59806384ea"
+@@ -1785,3 +1787,144 @@
+                     stop_server.assert_not_called()
+                     log.warning.assert_not_called()
+         self.fire("domain-stopped")
++
++
++class TC_90_VirtioGPUDispVMOptIn(qubes.tests.QubesTestCase):
++    """UUID-bound GPU and video opt-in of unnamed PVH disposables"""
++
++    def make_dispvm(self, auto_cleanup=True, virt_mode="pvh"):
++        tpl = unittest.mock.MagicMock(spec=qubes.vm.appvm.AppVM)
++        tpl.name = "default-dvm-gpu"
++        tpl.uuid = "11111111-1111-4111-8111-111111111111"
++        tpl.template_for_dispvms = True
++        tpl.features = {}
++        disp = unittest.mock.MagicMock(spec=qubes.vm.dispvm.DispVM)
++        disp.name = "disp1234"
++        disp.uuid = "22222222-2222-4222-8222-222222222222"
++        disp.template = tpl
++        disp.auto_cleanup = auto_cleanup
++        disp.virt_mode = virt_mode
++        disp.features = {}
++        return tpl, disp
++
++    @staticmethod
++    def opt_in(tpl):
++        tpl.features["virtio-gpu-dispvm"] = "native:" + tpl.uuid
++        tpl.features["video-decode-dispvm"] = "hw:" + tpl.uuid
++
++    @staticmethod
++    def pre_spawn(vm):
++        qubes.ext.virtio_gpu.VirtioGPU().on_domain_pre_spawn(
++            vm, "domain-pre-spawn"
++        )
++
++    def test_000_unnamed_dispvm_rebinds_copied_values(self):
++        tpl, disp = self.make_dispvm()
++        self.opt_in(tpl)
++        disp.features["virtio-gpu"] = "native:" + tpl.uuid
++        disp.features["video-decode"] = "hw:" + tpl.uuid
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "native:" + disp.uuid)
++        self.assertEqual(disp.features["video-decode"], "hw:" + disp.uuid)
++
++    def test_001_unnamed_dispvm_without_values_inherits(self):
++        tpl, disp = self.make_dispvm()
++        self.opt_in(tpl)
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "native:" + disp.uuid)
++        self.assertEqual(disp.features["video-decode"], "hw:" + disp.uuid)
++
++    def test_010_default_dvm_without_dispvm_feature_gets_nothing(self):
++        tpl, disp = self.make_dispvm()
++        tpl.features["virtio-gpu"] = "native:" + tpl.uuid
++        disp.features["virtio-gpu"] = "native:" + tpl.uuid
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "native:" + tpl.uuid)
++        self.assertNotIn("video-decode", disp.features)
++
++    def test_020_cloned_dvm_template_uuid_mismatch_refused(self):
++        tpl, disp = self.make_dispvm()
++        other = "99999999-9999-4999-8999-999999999999"
++        tpl.features["virtio-gpu-dispvm"] = "native:" + other
++        tpl.features["video-decode-dispvm"] = "hw:" + other
++        self.pre_spawn(disp)
++        self.assertNotIn("virtio-gpu", disp.features)
++        self.assertNotIn("video-decode", disp.features)
++
++    def test_030_explicit_empty_override_respected(self):
++        tpl, disp = self.make_dispvm()
++        self.opt_in(tpl)
++        disp.features["virtio-gpu"] = ""
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "")
++        self.assertEqual(disp.features["video-decode"], "hw:" + disp.uuid)
++
++    def test_040_blocked_template_or_dispvm_refused(self):
++        tpl, disp = self.make_dispvm()
++        self.opt_in(tpl)
++        tpl.features["gpu-blocked"] = "2026-12-17 hang"
++        disp.features["video-blocked"] = "2026-12-17 hang"
++        self.pre_spawn(disp)
++        self.assertNotIn("virtio-gpu", disp.features)
++        self.assertNotIn("video-decode", disp.features)
++
++    def test_041_template_video_block_leaves_the_gpu(self):
++        tpl, disp = self.make_dispvm()
++        self.opt_in(tpl)
++        tpl.features["video-blocked"] = "2026-12-18 hang"
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "native:" + disp.uuid)
++        self.assertNotIn("video-decode", disp.features)
++
++    def test_050_non_dom0_cannot_set_or_remove_dispvm_features(self):
++        ext = qubes.ext.virtio_gpu.VirtioGPU()
++        event = "admin-permission:admin.vm.feature.Set"
++        non_dom0 = unittest.mock.MagicMock(spec=qubes.vm.appvm.AppVM)
++        for feat in ("virtio-gpu-dispvm", "video-decode-dispvm"):
++            with self.assertRaises(qubes.exc.PermissionDenied):
++                ext.on_feature_set_or_remove(non_dom0, event, arg=feat)
++        admin = unittest.mock.MagicMock(spec=qubes.vm.adminvm.AdminVM)
++        for feat in ("virtio-gpu-dispvm", "video-decode-dispvm"):
++            ext.on_feature_set_or_remove(admin, event, arg=feat)
++
++    def test_060_non_dispvm_ignored(self):
++        tpl, _ = self.make_dispvm()
++        self.opt_in(tpl)
++        appvm = unittest.mock.MagicMock(spec=qubes.vm.appvm.AppVM)
++        appvm.uuid = "33333333-3333-4333-8333-333333333333"
++        appvm.template = tpl
++        appvm.features = {}
++        self.pre_spawn(appvm)
++        self.assertNotIn("virtio-gpu", appvm.features)
++        self.assertNotIn("video-decode", appvm.features)
++
++    def test_070_named_dispvm_inherits_nothing(self):
++        tpl, disp = self.make_dispvm(auto_cleanup=False)
++        self.opt_in(tpl)
++        self.pre_spawn(disp)
++        self.assertNotIn("virtio-gpu", disp.features)
++        self.assertNotIn("video-decode", disp.features)
++
++    def test_071_named_dispvm_keeps_template_bound_values(self):
++        tpl, disp = self.make_dispvm(auto_cleanup=False)
++        self.opt_in(tpl)
++        disp.features["virtio-gpu"] = "native:" + tpl.uuid
++        disp.features["video-decode"] = "hw:" + tpl.uuid
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "native:" + tpl.uuid)
++        self.assertEqual(disp.features["video-decode"], "hw:" + tpl.uuid)
++
++    def test_080_non_pvh_dispvm_inherits_nothing(self):
++        tpl, disp = self.make_dispvm(virt_mode="hvm")
++        self.opt_in(tpl)
++        self.pre_spawn(disp)
++        self.assertNotIn("virtio-gpu", disp.features)
++        self.assertNotIn("video-decode", disp.features)
++
++    def test_081_non_pvh_dispvm_keeps_template_bound_values(self):
++        tpl, disp = self.make_dispvm(virt_mode="hvm")
++        self.opt_in(tpl)
++        disp.features["virtio-gpu"] = "native:" + tpl.uuid
++        self.pre_spawn(disp)
++        self.assertEqual(disp.features["virtio-gpu"], "native:" + tpl.uuid)
++        self.assertNotIn("video-decode", disp.features)

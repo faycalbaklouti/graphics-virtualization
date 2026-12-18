@@ -1,0 +1,161 @@
+BUILD_R102_FINAL_START 2026-12-18T02:52:33Z key=30E4355C
+CORE_DOM0_TESTS Ran 99 tests in 4.699s OK (skipped=1) tc90_run=13 fail_or_error=0
+BLACK_L80 qubes/ext/virtio_gpu.py r10rc5_rc=0 lab5_rc=0
+BLACK_L80 qubes/tests/ext_virtio_gpu.py r10rc5_rc=1 lab5_rc=1
+CORE_DOM0_FILE_PARITY 631/631 identical file lists
+CORE_DOM0_CHANGED_VS_LAB4 251 files (list: final/core-dom0/changed-vs-virtgpulab4.txt on the build host)
+MANAGER_TESTS_F41 Python 3.13.9 Ran 15 tests in 0.032s OK
+MANAGER_PY_COMPILE_F41 ok 3/3
+BEFORE vulkan-fail rc=0
+BEFORE video-fail rc=0
+CHECK_SCRIPT_TESTS pass=7 fail=0
+TEST_TOOLS_PAYLOAD render-check, vk-nonce-present and qubes-virtgpu-check byte-identical to their sources
+BEFORE rc=0 dnf_calls=3 reposdir=REPOSDIR=/tmp/virtgpu-offline repo_gpgcheck_lines=0
+SETUP_TEMPLATE_TESTS pass=8 fail=0
+LAB_REPO 1.0-11 without UPDATE-CHANNEL.txt, 1.0-12 with it, both carry the new qubes-virtgpu-setup-template
+REPO_GPGCHECK signed_metadata=accepted (qubes-virtgpu-test-tools-10.2-3 listed)
+REPO_GPGCHECK tampered_metadata=rejected (Bad PGP signature)
+REPO_GPGCHECK unsigned_metadata=rejected (GPG signature is not available)
+FIRSTBOOT_TESTS pass=6 fail=0
+SYSTEMD_ANALYZE_VERIFY rc=0
+OFFLINE_VM_REPO 1.0-3: signed qubes-virtgpu-test-tools-10.2-3.fc44.x86_64.rpm and the new repomd.xml.asc inside, new first-boot unit and script, gzip source tarball
+REPO_TREE dom0-fc41=39 vm-fc44=17 deps=7 iso-extra-dom0=7 sha256sums=89
+RPMKEYS_K_OK packages=39
+RPMKEYS_K_OK packages=17
+RPMKEYS_K_OK isoextra=7
+DNF_DOM0 qubes-core-dom0-4.3.53-1.virtgpulab5.fc41
+DNF_DOM0 qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41
+DNF_DOM0 qubes-virtgpu-lab-repo-1.0-12.fc41
+DNF_DOM0 qubes-virtgpu-manager-1.0-5.fc41
+DNF_VM qubes-virtgpu-test-tools-10.2-3.fc44
+RPMKEYS_K_OK fedora-fc44-agent-deps=7 (Fedora 44 key) image=localhost/oqu-f41-coredom0-build:latest
+REPOMD_ASC_OK dom0-fc41 vm-fc44 key=30E4355C
+RPM qubes-core-dom0-4.3.53-1.virtgpulab5.fc41.noarch.rpm sha256=9f67eac7372d0d0c45cbc625d32e05fb5a990f9da4e75128b62e1480fc1af4b9
+RPM qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41.noarch.rpm sha256=9bfcc8f09d2ee76fc0111c0dbbad7ff0c39603233cb1fec0908deb7b289a57b1
+RPM qubes-virtgpu-lab-repo-1.0-11.fc41.noarch.rpm sha256=f4b102c9d46c1b0043bb137255969a3a04b4d4aa7295db4aa42ed5a78c630890
+RPM qubes-virtgpu-lab-repo-1.0-12.fc41.noarch.rpm sha256=bc15b8c4464656787dc1d53da6f8fbcc0760982de69870a0f779de88ddebb0ec
+RPM qubes-virtgpu-manager-1.0-5.fc41.noarch.rpm sha256=49c2c64d0a187203d4cb819990197ff8b5f4b5362cec6b9ac2d5fab34862e3fb
+RPM qubes-virtgpu-test-tools-10.2-3.fc44.x86_64.rpm sha256=baa109b3a8b7f49858497c1808c4af3ba93f16718fdc46036d02bc9797893366
+BUILD_R102_FINAL=OK 2026-12-18T02:53:23Z
+
+##### check-script-test
+== 10.2-2 script (before): failures that it hides ==
+BEFORE vulkan-fail rc=0
+BEFORE video-fail rc=0
+== 10.2-3 script (after) ==
+PASS all-pass rc=0
+PASS anv-without-video rc=0
+PASS opengl-fail rc=1
+PASS vulkan-fail rc=1
+PASS video-fail rc=1
+PASS two-failures rc=1
+PASS no-render-node rc=1
+CHECK_SCRIPT_TESTS pass=7 fail=0
+##### setup-template-test
+== 1.0-10 script (before) ==
+BEFORE rc=0 dnf_calls=3 reposdir=REPOSDIR=/tmp/virtgpu-offline repo_gpgcheck_lines=0
+== 1.0-12 script (after) ==
+AFTER rc=0 dnf_calls=3 REPOSDIR=/root/virtgpu-offline.8Bjaew MODE=700 repo_gpgcheck_lines=3
+PASS success exits 0
+PASS three dnf calls
+PASS private mktemp dir under /root, mode 700
+PASS vm repo has repo_gpgcheck=1, skip_if_unavailable=0 and a file:// baseurl in the dir
+PASS dir removed after success
+PASS nothing in /tmp/virtgpu-offline
+PASS failed install exits non-zero
+PASS dir removed after failure
+SETUP_TEMPLATE_TESTS pass=8 fail=0
+##### firstboot-test
+PASS sys-firewall missing: defer rc=0 ctl='' stamp=0
+PASS fedora-44-xfce missing: defer rc=0 ctl='' stamp=0
+PASS Initial Setup active: defer rc=0 ctl='' stamp=0
+PASS setup-examples fails: no stamp rc=1 ctl='setup-examples --offline-first' stamp=0
+PASS both present: create rc=0 ctl='setup-examples --offline-first' stamp=1
+PASS stamp present: nothing rc=0 ctl='' stamp=1
+FIRSTBOOT_TESTS pass=6 fail=0
+
+########## 2026-12-18T04:18Z rebuild: qubes-virtgpu-lab-repo 1.0-13 (ISO) and 1.0-14 (live repo)
+# This supersedes the lab-repo 1.0-11/1.0-12 lines above. On a real Qubes dom0,
+# their qubes-virtgpu-setup-template --offline-first failed with
+# "gzip: stdin: not in gzip format": qvm-run (qubes.VMShell) gives the
+# template's bash the command and then the bundle on one stdin, and with a
+# multi-line command tar read the rest of the command instead of the bundle.
+# The setup-template test above ran the command with bash -c, so it could not
+# see this. Its qvm-run stub now feeds bash the way qvm-run does: the command
+# with "; exit" appended, then the caller's stdin. Only lab-repo changed; the
+# other four RPMs keep the SHA-256 values listed above.
+# Build script: build-r102-labrepo-13.sh on the build host. Its summary:
+BUILD_R102_LABREPO_13_START 2026-12-18T04:18:18Z key=30E4355C
+OLD_1_0_11_AS_NEW rc=1 fail_lines=7 SETUP_TEMPLATE_TESTS pass=4 fail=7
+FIXED_AS_NEW rc=0 SETUP_TEMPLATE_TESTS pass=11 fail=0
+BEFORE rc=2 dnf_calls=0 qvm_run_calls=5 stdin_calls=3 multiline_calls=1 multiline_stdin_calls=1
+BEFORE_OUTPUT gzip: stdin: not in gzip format
+BEFORE_WITH_BASH_C_STUB rc=0 dnf_calls=3
+AFTER rc=0 dnf_calls=3 REPOSDIR=/root/virtgpu-offline.V6kKl9 MODE=700 repo_gpgcheck_lines=3 qvm_run_calls=5 stdin_calls=3 multiline_calls=0 multiline_stdin_calls=0
+ONLINE rc=0 dnf_calls=5 qvm_run_calls=7 stdin_calls=2 multiline_calls=0 multiline_stdin_calls=0
+SETUP_TEMPLATE_TESTS pass=11 fail=0
+LAB_REPO_CHANGED_FILES 1.0-11->1.0-13: /usr/bin/qubes-virtgpu-setup-template | 1.0-12->1.0-14: /usr/bin/qubes-virtgpu-setup-template /usr/share/qubes-virtgpu-lab/UPDATE-CHANNEL.txt 
+LAB_REPO 1.0-13 without UPDATE-CHANNEL.txt, 1.0-14 with it, same file lists as 1.0-11 and 1.0-12, both carry the fixed qubes-virtgpu-setup-template
+REPO_TREE dom0-fc41=39 vm-fc44=17 deps=7 iso-extra-dom0=7 sha256sums=89
+REPO_TREE_VS_PUBLISHED changed: README.md r4.3/dom0-fc41/packages/qubes-virtgpu-lab-repo-1.0-14.fc41.noarch.rpm | removed: r4.3/dom0-fc41/packages/qubes-virtgpu-lab-repo-1.0-12.fc41.noarch.rpm | plus the regenerated dom0-fc41 repodata
+RPMKEYS_K_OK packages=39
+RPMKEYS_K_OK packages=17
+RPMKEYS_K_OK isoextra=7
+DNF_DOM0 qubes-core-dom0-4.3.53-1.virtgpulab5.fc41
+DNF_DOM0 qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41
+DNF_DOM0 qubes-virtgpu-lab-repo-1.0-14.fc41
+DNF_DOM0 qubes-virtgpu-manager-1.0-5.fc41
+DNF_VM qubes-virtgpu-test-tools-10.2-3.fc44
+RPMKEYS_K_OK fedora-fc44-agent-deps=7 (Fedora 44 key) image=localhost/oqu-f41-coredom0-build:latest
+REPOMD_ASC_OK dom0-fc41 vm-fc44 key=30E4355C
+RPM qubes-core-dom0-4.3.53-1.virtgpulab5.fc41.noarch.rpm sha256=9f67eac7372d0d0c45cbc625d32e05fb5a990f9da4e75128b62e1480fc1af4b9
+RPM qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41.noarch.rpm sha256=9bfcc8f09d2ee76fc0111c0dbbad7ff0c39603233cb1fec0908deb7b289a57b1
+RPM qubes-virtgpu-lab-repo-1.0-13.fc41.noarch.rpm sha256=6b485b84336e566f8baee82d2074a0bfd397a078015ab998c7080a0a81e7002f
+RPM qubes-virtgpu-lab-repo-1.0-14.fc41.noarch.rpm sha256=b97f6be2c031703eb3b5acc9adbb54b9cf7d732bb3cebcd14bafa3d56fb90ed6
+RPM qubes-virtgpu-manager-1.0-5.fc41.noarch.rpm sha256=49c2c64d0a187203d4cb819990197ff8b5f4b5362cec6b9ac2d5fab34862e3fb
+RPM qubes-virtgpu-test-tools-10.2-3.fc44.x86_64.rpm sha256=baa109b3a8b7f49858497c1808c4af3ba93f16718fdc46036d02bc9797893366
+BUILD_R102_LABREPO_13=OK 2026-12-18T04:18:25Z
+
+##### setup-template-test: the shipped 1.0-11 script as the script under test (must fail)
+== before: /f/prev-1.0-11/qubes-virtgpu-setup-template ==
+BEFORE rc=2 dnf_calls=0 qvm_run_calls=5 stdin_calls=3 multiline_calls=1 multiline_stdin_calls=1
+BEFORE_OUTPUT gzip: stdin: not in gzip format
+BEFORE_WITH_BASH_C_STUB rc=0 dnf_calls=3
+== after: /f/prev-1.0-11/qubes-virtgpu-setup-template ==
+grep: /tmp/dnf-calls/*: No such file or directory
+cat: '/tmp/dnf-calls/*': No such file or directory
+AFTER rc=2 dnf_calls=0  repo_gpgcheck_lines=0 qvm_run_calls=5 stdin_calls=3 multiline_calls=1 multiline_stdin_calls=1
+FAIL success exits 0
+FAIL three dnf calls
+FAIL every qvm-run command is one line, the 3 that take stdin included
+FAIL same dnf calls and offline.repo as 1.0-11 under the bash -c stub
+FAIL private mktemp dir under /root, mode 700
+sed: can't read /tmp/dnf-calls/0: No such file or directory
+FAIL vm repo has repo_gpgcheck=1, skip_if_unavailable=0 and a file:// baseurl in the dir
+PASS dir removed after success
+PASS nothing in /tmp/virtgpu-offline
+FAIL failed install exits non-zero after the first dnf call
+PASS dir removed after failure
+ONLINE rc=0 dnf_calls=5 qvm_run_calls=7 stdin_calls=2 multiline_calls=0 multiline_stdin_calls=0
+PASS online path exits 0 and every qvm-run command is one line
+SETUP_TEMPLATE_TESTS pass=4 fail=7
+##### setup-template-test: the fixed script (must pass)
+== before: /f/prev-1.0-11/qubes-virtgpu-setup-template ==
+BEFORE rc=2 dnf_calls=0 qvm_run_calls=5 stdin_calls=3 multiline_calls=1 multiline_stdin_calls=1
+BEFORE_OUTPUT gzip: stdin: not in gzip format
+BEFORE_WITH_BASH_C_STUB rc=0 dnf_calls=3
+== after: /f/src/qubes-virtgpu-setup-template ==
+AFTER rc=0 dnf_calls=3 REPOSDIR=/root/virtgpu-offline.V6kKl9 MODE=700 repo_gpgcheck_lines=3 qvm_run_calls=5 stdin_calls=3 multiline_calls=0 multiline_stdin_calls=0
+PASS success exits 0
+PASS three dnf calls
+PASS every qvm-run command is one line, the 3 that take stdin included
+PASS same dnf calls and offline.repo as 1.0-11 under the bash -c stub
+PASS private mktemp dir under /root, mode 700
+PASS vm repo has repo_gpgcheck=1, skip_if_unavailable=0 and a file:// baseurl in the dir
+PASS dir removed after success
+PASS nothing in /tmp/virtgpu-offline
+PASS failed install exits non-zero after the first dnf call
+PASS dir removed after failure
+ONLINE rc=0 dnf_calls=5 qvm_run_calls=7 stdin_calls=2 multiline_calls=0 multiline_stdin_calls=0
+PASS online path exits 0 and every qvm-run command is one line
+SETUP_TEMPLATE_TESTS pass=11 fail=0

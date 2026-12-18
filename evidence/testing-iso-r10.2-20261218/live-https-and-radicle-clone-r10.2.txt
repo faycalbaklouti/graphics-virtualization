@@ -1,0 +1,158 @@
+# 2026-12-18T02:57:33Z, run on the build host (Fedora container localhost/oqu-f41-coredom0-build:latest for dnf5 and rpmkeys)
+=== 1. FULL GITHUB-FREE RADICLE GIT CLONE (https://iris.radicle.network) + STRICT SHA256SUMS CHECK ===
+RAD_CLONE_HEAD=982e2a71679656c7660422faf797be76daab92a5
+RAD_CLONE_SHA256SUMS=89/89 OK
+RAD_CLONE_RPMS dom0-fc41=39
+RAD_CLONE_RPMS vm-fc44=17
+RAD_CLONE_RPMS fedora-fc44-agent-deps=7
+RAD_CLONE_HAS qubes-core-dom0-4.3.53-1.virtgpulab5
+RAD_CLONE_HAS qubes-virtgpu-manager-1.0-5
+RAD_CLONE_HAS qubes-virtgpu-lab-repo-1.0-12
+RAD_CLONE_HAS qubes-virtgpu-lab-offline-vm-repo-1.0-3
+RAD_CLONE_HAS qubes-virtgpu-test-tools-10.2-3
+RAD_CLONE_OLD_VERSIONS_GONE=OK
+=== 2. GITHUB MAIN HEAD CHECK ===
+GITHUB_MAIN_HEAD=f07560720716f9bafa244216ca3b2f27364abdc6
+=== 3. LIVE HTTPS FAILOVER (DEAD URL -> iris.radicle.network) WITH gpgcheck=1 + repo_gpgcheck=1 ===
+baseurl=https://127.0.0.1:1/dead/r4.3/dom0-fc41/,https://iris.radicle.network/raw/z2oKbtLCdwgWpZMHynqjsjGujsjj9/head/r4.3/dom0-fc41/
+baseurl=https://127.0.0.1:1/dead/r4.3/vm-fc44/,https://iris.radicle.network/raw/z2oKbtLCdwgWpZMHynqjsjGujsjj9/head/r4.3/vm-fc44/
+Updating and loading repositories:
+ Failover test dom0-fc41                100% |  13.0 KiB/s |   3.8 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.no
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///key
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///key
+The key was successfully imported.
+ Failover test dom0-fc41                100% | 106.4 KiB/s |  53.7 KiB |  00m01s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+Repositories loaded.
+Downloading Packages:
+ qubes-virtgpu-lab-repo-0:1.0-12.fc41.n 100% | 100.0 KiB/s |  15.8 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+ qubes-virtgpu-manager-0:1.0-5.fc41.noa 100% | 200.9 KiB/s |  35.4 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+ qubes-core-dom0-0:4.3.53-1.virtgpulab5 100% |   3.5 MiB/s |   1.4 MiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+Updating and loading repositories:
+ Failover test vm-fc44                  100% |  10.4 KiB/s |   3.8 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.no
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///key
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///key
+The key was successfully imported.
+ Failover test vm-fc44                  100% |  21.5 KiB/s |   9.0 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+Repositories loaded.
+Downloading Packages:
+ qubes-virtgpu-test-tools-0:10.2-3.fc44 100% | 516.3 KiB/s | 123.4 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+/tmp/dl/qubes-core-dom0-4.3.53-1.virtgpulab5.fc41.noarch.rpm: digests signatures OK
+/tmp/dl/qubes-virtgpu-lab-repo-1.0-12.fc41.noarch.rpm: digests signatures OK
+/tmp/dl/qubes-virtgpu-manager-1.0-5.fc41.noarch.rpm: digests signatures OK
+/tmp/dl/qubes-virtgpu-test-tools-10.2-3.fc44.x86_64.rpm: digests signatures OK
+FAILOVER_TO_RADICLE_R10_2_FINAL=OK (4 signed RPMs over Radicle HTTPS after the dead first URL)
+=== 4. GITHUB HTTPS: OFFLINE BUNDLE OVER THE RADICLE 10 MB RAW LIMIT ===
+/tmp/dl/qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41.noarch.rpm: digests signatures OK
+GITHUB_OFFLINE_BUNDLE=OK (73 MB)
+LIVE_VERIFY_R102_FINAL=OK
+
+########## Rerun after qubes-virtgpu-lab-repo 1.0-13 (ISO) / 1.0-14 (live repo): GitHub ce335866, Radicle 7c61cb47
+# This supersedes the lab-repo 1.0-12 lines above. The first attempt of this
+# rerun stopped in step 1 because iris reset the HTTP/2 stream of the clone:
+#   # 2026-12-18T04:21:46Z, run on the build host (Fedora container localhost/oqu-f41-coredom0-build:latest for dnf5 and rpmkeys)
+#   error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: INTERNAL_ERROR (err 2)
+#   fatal: early EOF
+#   fatal: fetch-pack: invalid index-pack output
+# iris already served the new head and SHA256SUMS at that point, so the clone
+# now runs git over HTTP/1.1. Every check is the same as above, plus the
+# SHA-256 of qubes-virtgpu-setup-template inside the 1.0-14 fetched over Radicle.
+# 2026-12-18T04:23:05Z, run on the build host (Fedora container localhost/oqu-f41-coredom0-build:latest for dnf5 and rpmkeys)
+=== 1. FULL GITHUB-FREE RADICLE GIT CLONE (https://iris.radicle.network, git over HTTP/1.1) + STRICT SHA256SUMS CHECK ===
+RAD_CLONE_HEAD=7c61cb47c39772a1d58d4b2ddf5ab4f6e7b3305a
+RAD_CLONE_SHA256SUMS=89/89 OK
+RAD_CLONE_RPMS dom0-fc41=39
+RAD_CLONE_RPMS vm-fc44=17
+RAD_CLONE_RPMS fedora-fc44-agent-deps=7
+RAD_CLONE_HAS qubes-core-dom0-4.3.53-1.virtgpulab5
+RAD_CLONE_HAS qubes-virtgpu-manager-1.0-5
+RAD_CLONE_HAS qubes-virtgpu-lab-repo-1.0-14
+RAD_CLONE_HAS qubes-virtgpu-lab-offline-vm-repo-1.0-3
+RAD_CLONE_HAS qubes-virtgpu-test-tools-10.2-3
+RAD_CLONE_OLD_VERSIONS_GONE=OK
+=== 2. GITHUB MAIN HEAD CHECK ===
+GITHUB_MAIN_HEAD=ce3358664356c04d33e596d98a4debab0cc44dbe
+=== 3. LIVE HTTPS FAILOVER (DEAD URL -> iris.radicle.network) WITH gpgcheck=1 + repo_gpgcheck=1 ===
+baseurl=https://127.0.0.1:1/dead/r4.3/dom0-fc41/,https://iris.radicle.network/raw/z2oKbtLCdwgWpZMHynqjsjGujsjj9/head/r4.3/dom0-fc41/
+baseurl=https://127.0.0.1:1/dead/r4.3/vm-fc44/,https://iris.radicle.network/raw/z2oKbtLCdwgWpZMHynqjsjGujsjj9/head/r4.3/vm-fc44/
+Updating and loading repositories:
+ Failover test dom0-fc41                100% |  10.5 KiB/s |   3.8 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.no
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///key
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///key
+The key was successfully imported.
+ Failover test dom0-fc41                100% | 109.0 KiB/s |  53.7 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+Repositories loaded.
+Downloading Packages:
+ qubes-virtgpu-manager-0:1.0-5.fc41.noa 100% | 222.4 KiB/s |  35.4 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+ qubes-virtgpu-lab-repo-0:1.0-14.fc41.n 100% |  95.0 KiB/s |  16.4 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+ qubes-core-dom0-0:4.3.53-1.virtgpulab5 100% |   3.5 MiB/s |   1.4 MiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+Updating and loading repositories:
+ Failover test vm-fc44                  100% |  14.4 KiB/s |   3.8 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> repomd.xml GPG signature verification error: Signing key not found          
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.no
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///key
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///key
+The key was successfully imported.
+ Failover test vm-fc44                  100% |  21.8 KiB/s |   9.0 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+Repositories loaded.
+Downloading Packages:
+ qubes-virtgpu-test-tools-0:10.2-3.fc44 100% | 499.5 KiB/s | 123.4 KiB |  00m00s
+>>> Curl error (7): Could not connect to server for https://127.0.0.1:1/dead/r4.
+/tmp/dl/qubes-core-dom0-4.3.53-1.virtgpulab5.fc41.noarch.rpm: digests signatures OK
+/tmp/dl/qubes-virtgpu-lab-repo-1.0-14.fc41.noarch.rpm: digests signatures OK
+/tmp/dl/qubes-virtgpu-manager-1.0-5.fc41.noarch.rpm: digests signatures OK
+/tmp/dl/qubes-virtgpu-test-tools-10.2-3.fc44.x86_64.rpm: digests signatures OK
+FAILOVER_TO_RADICLE_R10_2_FINAL=OK (4 signed RPMs over Radicle HTTPS after the dead first URL)
+FAILOVER_LAB_REPO_1_0_14_SETUP_TEMPLATE=OK sha256=5b7850d50250f4bb737d2010befcbc624ff42ab72bd64e2d766911a85a850d14 (the tested single-line script)
+=== 4. GITHUB HTTPS: OFFLINE BUNDLE OVER THE RADICLE 10 MB RAW LIMIT ===
+/tmp/dl/qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41.noarch.rpm: digests signatures OK
+GITHUB_OFFLINE_BUNDLE=OK (73 MB)
+LIVE_VERIFY_R102_R13=OK
