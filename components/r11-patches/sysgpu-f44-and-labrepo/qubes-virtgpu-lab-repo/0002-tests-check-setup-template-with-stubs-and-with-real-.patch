@@ -1,0 +1,320 @@
+From 0f7eab5e7b694b1c1f17387628ed409b401994c8 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:06:19 +0000
+Subject: [PATCH 2/2] tests: check setup-template with stubs and with real dnf
+
+setup-template-test.sh compares the dnf calls of the new script with
+those of 1.0-16 under a qvm-run stub that feeds bash like
+qubes.VMShell. dnf-test.sh runs both paths with real dnf in a Fedora 44
+template stand-in against the signed lab repositories, and checks that
+an unsigned or tampered bundle for the Wayland agent is refused.
+---
+ tests/dnf-test.sh            | 123 ++++++++++++++++++++++++++
+ tests/setup-template-test.sh | 165 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 288 insertions(+)
+ create mode 100644 tests/dnf-test.sh
+ create mode 100644 tests/setup-template-test.sh
+
+diff --git a/tests/dnf-test.sh b/tests/dnf-test.sh
+new file mode 100644
+index 0000000..7322862
+--- /dev/null
++++ b/tests/dnf-test.sh
+@@ -0,0 +1,123 @@
++#!/usr/bin/env bash
++# Runs qubes-virtgpu-setup-template with real dnf in a Fedora 44 template
++# stand-in (official Qubes R4.3 GUI agent, Fedora Mesa) that also plays dom0.
++# The lab repositories are local copies of the signed release trees, and the
++# qvm-run stub feeds the command to bash the way qubes.VMShell does.
++# Usage: dnf-test.sh CASE SCRIPT, with /lab (r4.3 trees), /src and /out mounted
++# check() evaluates its condition strings later, so they are single-quoted:
++# shellcheck disable=SC2016,SC2034
++set -uo pipefail
++CASE=$1
++SCRIPT=$2
++LAB=/lab/r4.3
++SHARE=/usr/share/qubes-virtgpu-lab
++OUTD=/out/$CASE
++ZC=4.4.2-3.fc44.t2zc1
++mkdir -p "$OUTD" "$SHARE" /tmp/stubs
++PASS=0
++FAIL=0
++
++check() {
++    if eval "$2"; then
++        echo "PASS $CASE: $1"
++        PASS=$((PASS + 1))
++    else
++        echo "FAIL $CASE: $1"
++        FAIL=$((FAIL + 1))
++    fi
++}
++
++version() { rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$1" 2> /dev/null | tail -n 1; }
++from_repo() { dnf -q repoquery --installed --qf '%{from_repo}\n' "$1" 2> /dev/null | tail -n 1; }
++
++cp /src/RPM-GPG-KEY-virtgpu-lab /src/virtgpu-lab-vm.repo "$SHARE/"
++cat > /tmp/stubs/qvm-check <<'EOF'
++#!/usr/bin/bash
++exit 0
++EOF
++cat > /tmp/stubs/qvm-prefs <<'EOF'
++#!/usr/bin/bash
++[ "${3:-}" = klass ] && echo TemplateVM
++EOF
++cat > /tmp/stubs/qvm-run <<'EOF'
++#!/usr/bin/bash
++while [ "$1" != "--" ]; do shift; done
++cmd=$3
++while [ "${cmd%$'\n'}" != "$cmd" ]; do cmd=${cmd%$'\n'}; done
++{ printf '%s; exit\n' "$cmd"; cat; } | bash
++EOF
++chmod 0755 /tmp/stubs/*
++export PATH="/tmp/stubs:$PATH"
++
++flags=()
++case "$CASE" in
++    online*)
++        mkdir -p /etc/dnf/repos.override.d
++        printf '[virtgpu-lab-vm]\nbaseurl=file://%s/vm-fc44/\n\n[virtgpu-lab-vm-only]\nbaseurl=file://%s/vm-fc44/\n\n[virtgpu-lab-agent-deps]\nbaseurl=file://%s/fedora-fc44-agent-deps/\n' \
++            "$LAB" "$LAB" "$LAB" > /etc/dnf/repos.override.d/50-lab-local.repo
++        ;;
++    *)
++        flags+=(--offline-first)
++        mkdir -p "$SHARE/offline-vm-repo"
++        cp -a "$LAB/vm-fc44" "$LAB/fedora-fc44-agent-deps" "$SHARE/offline-vm-repo/"
++        ;;
++esac
++case "$CASE" in
++    *wayland*) flags+=(--with-wayland) ;;
++esac
++DEPS=$SHARE/offline-vm-repo/fedora-fc44-agent-deps/repodata
++case "$CASE" in
++    *unsigned*)
++        rm -f "$DEPS/repomd.xml.asc"
++        check "the bundle's agent-deps metadata has no signature" '[ ! -e "$DEPS/repomd.xml.asc" ]'
++        ;;
++    *tampered*)
++        before=$(sha256sum < "$DEPS/repomd.xml")
++        printf '<!-- changed after signing -->\n' >> "$DEPS/repomd.xml"
++        check "the bundle's agent-deps metadata no longer matches its signature" '[ "$(sha256sum < "$DEPS/repomd.xml")" != "$before" ] && [ -e "$DEPS/repomd.xml.asc" ]'
++        ;;
++esac
++
++GUI_BEFORE=$(version qubes-gui-agent)
++echo "INFO $CASE: script $(basename "$SCRIPT") flags ${flags[*]}; before: qubes-gui-agent $GUI_BEFORE"
++RC=0
++bash "$SCRIPT" "${flags[@]}" -- fedora-44-gpu < /dev/null > "$OUTD/run.log" 2>&1 || RC=$?
++echo "INFO $CASE: rc=$RC qubes-gui-agent $(version qubes-gui-agent) zc-nonce-present $(version zc-nonce-present) wayland $(version qubes-gui-agent-wayland) mesa-dri-drivers $(version mesa-dri-drivers)"
++
++case "$CASE" in
++    old-*)
++        check "1.0-16 installs the Wayland agent without --with-wayland, from unsigned agent-deps metadata" \
++            '[ "$RC" -eq 0 ] && rpm -q qubes-gui-agent-wayland > /dev/null'
++        ;;
++    *unsigned* | offline-wayland-tampered)
++        check "refused: non-zero exit" '[ "$RC" -ne 0 ]'
++        check "refused because of the metadata signature" 'grep -qiE "signature|PGP|GPG" "$OUTD/run.log"'
++        check "nothing installed: no Wayland agent, no zc-nonce-present, GUI agent unchanged" \
++            '! rpm -q qubes-gui-agent-wayland > /dev/null && ! rpm -q zc-nonce-present > /dev/null && [ "$(version qubes-gui-agent)" = "$GUI_BEFORE" ]'
++        ;;
++    *)
++        check "exits 0" '[ "$RC" -eq 0 ]'
++        check "the zero-copy GUI agent $ZC replaced $GUI_BEFORE" \
++            '[ "$(version qubes-gui-agent)" = "$ZC" ] && [ "$(version qubes-gui-agent-xfce)" = "$ZC" ] && [ "$GUI_BEFORE" != "$ZC" ]'
++        check "zc-nonce-present, the test tools and the video guest tools are installed" \
++            'rpm -q zc-nonce-present qubes-virtgpu-test-tools qubes-virtgpu-video-guest > /dev/null'
++        check "the lab Mesa is installed" '[[ "$(version mesa-dri-drivers)" == *gpuvirtio* ]] && [[ "$(version mesa-vulkan-drivers)" == *gpuvirtio* ]]'
++        case "$CASE" in
++            *wayland*) check "the Wayland agent is installed with --with-wayland" 'rpm -q qubes-gui-agent-wayland > /dev/null' ;;
++            *) check "no Wayland agent without --with-wayland" '! rpm -q qubes-gui-agent-wayland > /dev/null' ;;
++        esac
++        case "$CASE" in
++            online*)
++                check "the GUI agent came from virtgpu-lab-vm-only and Mesa from virtgpu-lab-vm" \
++                    '[ "$(from_repo qubes-gui-agent)" = virtgpu-lab-vm-only ] && [ "$(from_repo zc-nonce-present)" = virtgpu-lab-vm-only ] && [ "$(from_repo mesa-dri-drivers)" = virtgpu-lab-vm ]'
++                ;;
++            offline-wayland)
++                check "the Wayland agent dependencies came from the signed bundle" \
++                    '[ "$(from_repo wlroots)" = virtgpu-offline-deps ] && [ "$(from_repo qubes-gui-agent-wayland)" = virtgpu-offline-vm ]'
++                ;;
++        esac
++        ;;
++esac
++check "no offline bundle directory left under /root" '! ls -d /root/virtgpu-offline.* > /dev/null 2>&1'
++echo "DNF_TEST $CASE pass=$PASS fail=$FAIL"
++[ "$FAIL" -eq 0 ]
+diff --git a/tests/setup-template-test.sh b/tests/setup-template-test.sh
+new file mode 100644
+index 0000000..4e03249
+--- /dev/null
++++ b/tests/setup-template-test.sh
+@@ -0,0 +1,165 @@
++#!/usr/bin/env bash
++# Behaviour test of qubes-virtgpu-setup-template, run as root in a throwaway
++# Fedora container that plays both dom0 and the template: the qvm-* stubs run
++# the template commands locally and a dnf stub records what it was asked to
++# do. The qvm-run stub feeds the command to bash the way qvm-run does over
++# qubes.VMShell (qubesadmin prepare_input_for_vmshell): trailing newlines
++# stripped, "; exit" appended, then the caller's stdin, all on bash's stdin.
++# Usage: setup-template-test.sh NEW_SCRIPT OLD_SCRIPT
++# check() evaluates its condition strings later, so they are single-quoted:
++# shellcheck disable=SC2016,SC2034
++set -uo pipefail
++NEW=$1
++OLD=$2
++STUB=/tmp/stubs
++LOGD=/tmp/dnf-calls
++CALLS=/tmp/qvm-run-calls
++ZC_PKGS="qubes-gui-agent qubes-gui-agent-xfce zc-nonce-present"
++LAB_PKGS="qubes-virtgpu-lab-vm-repo qubes-virtgpu-test-tools qubes-virtgpu-video-guest"
++MESA_PKGS="mesa-dri-drivers mesa-filesystem mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers"
++mkdir -p "$STUB" "$LOGD" /usr/share/qubes-virtgpu-lab/offline-vm-repo/vm-fc44/repodata \
++    /usr/share/qubes-virtgpu-lab/offline-vm-repo/fedora-fc44-agent-deps/repodata
++echo '<repomd/>' > /usr/share/qubes-virtgpu-lab/offline-vm-repo/vm-fc44/repodata/repomd.xml
++echo '<repomd/>' > /usr/share/qubes-virtgpu-lab/offline-vm-repo/fedora-fc44-agent-deps/repodata/repomd.xml
++cp /key/RPM-GPG-KEY-virtgpu-lab /usr/share/qubes-virtgpu-lab/
++printf '[virtgpu-lab-vm]\nname=stub\nbaseurl=file:///nonexistent\nenabled=0\n' > /usr/share/qubes-virtgpu-lab/virtgpu-lab-vm.repo
++rm -f /etc/os-release
++printf 'ID=fedora\nVERSION_ID=44\n' > /etc/os-release
++
++cat > "$STUB/qvm-check" <<'EOF'
++#!/usr/bin/bash
++exit 0
++EOF
++cat > "$STUB/qvm-prefs" <<'EOF'
++#!/usr/bin/bash
++[ "${3:-}" = klass ] && echo TemplateVM
++EOF
++cat > "$STUB/qvm-run" <<'EOF'
++#!/usr/bin/bash
++while [ "$1" != "--" ]; do shift; done
++cmd=$3
++printf '%s\0%s\0' "$(stat -L -c %F /dev/stdin)" "$cmd" >> /tmp/qvm-run-calls
++while [ "${cmd%$'\n'}" != "$cmd" ]; do cmd=${cmd%$'\n'}; done
++{ printf '%s; exit\n' "$cmd"; cat; } | bash
++EOF
++cat > "$STUB/dnf" <<'EOF'
++#!/usr/bin/bash
++n=$(ls /tmp/dnf-calls | wc -l)
++{
++    printf '%s\n' "$*"
++    for a in "$@"; do
++        case "$a" in
++            --setopt=reposdir=*)
++                d=${a#--setopt=reposdir=}
++                echo "REPOSDIR=$d MODE=$(stat -c %a "$d")"
++                cat "$d/offline.repo"
++                ;;
++        esac
++    done
++} > "/tmp/dnf-calls/$n"
++exit "${STUB_DNF_RC:-0}"
++EOF
++chmod 0755 "$STUB"/*
++export PATH="$STUB:$PATH"
++
++PASS=0
++FAIL=0
++check() {
++    if eval "$2"; then
++        echo "${CHECK_PREFIX:-}PASS $1"
++        PASS=$((PASS + 1))
++    else
++        echo "${CHECK_PREFIX:-}FAIL $1"
++        FAIL=$((FAIL + 1))
++    fi
++}
++ncalls() { find "$LOGD" -mindepth 1 -maxdepth 1 | wc -l; }
++run() {
++    rm -rf "${LOGD:?}"/* "$CALLS" /tmp/virtgpu-offline /root/virtgpu-offline.*
++    RC=0
++    env "$@" < /dev/null > /tmp/run.log 2>&1 || RC=$?
++}
++qvm_calls() {
++    python3 - "$CALLS" <<'PY'
++import sys
++f = open(sys.argv[1], 'rb').read().split(b'\0')
++calls = list(zip(f[0::2], f[1::2]))
++stdin = [cmd for kind, cmd in calls if kind != b'character special file']
++print('qvm_run_calls=%d stdin_calls=%d multiline_calls=%d multiline_stdin_calls=%d' % (
++    len(calls), len(stdin), sum(b'\n' in cmd for _, cmd in calls), sum(b'\n' in cmd for cmd in stdin)))
++PY
++}
++dnf_call_words() { head -n 1 "$LOGD/$1" 2> /dev/null | tr ' ' '\n'; }
++has() { dnf_call_words "$1" | grep -qxF -- "$2"; }
++has_all() {
++    local call=$1 p
++    shift
++    for p in "$@"; do has "$call" "$p" || return 1; done
++}
++deps_section() { sed -n '/^\[virtgpu-offline-deps\]/,/^\[/p' "$LOGD/0"; }
++offline_checks() {
++    local who=$1
++    check "$who: the install call has the zero-copy GUI agent, the lab packages and Mesa" "has_all 0 $ZC_PKGS $LAB_PKGS $MESA_PKGS"
++    check "$who: the upgrade call has the zero-copy GUI agent and the lab packages" "has 1 upgrade && has_all 1 $ZC_PKGS $LAB_PKGS"
++    check "$who: no Wayland agent without --with-wayland" "! grep -qw qubes-gui-agent-wayland $LOGD/*"
++    check "$who: the Wayland agent dependencies stay disabled" "has 0 --enablerepo=virtgpu-offline-vm && has 1 --enablerepo=virtgpu-offline-vm"
++    check "$who: the Wayland agent dependencies are checked like virtgpu-lab-agent-deps" \
++        'deps_section | grep -qx "repo_gpgcheck=1" && deps_section | grep -qx "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab"'
++}
++
++echo "== before: $OLD =="
++run bash "$OLD" --offline-first -- fedora-44-gpu
++echo "BEFORE rc=$RC dnf_calls=$(ncalls) $(qvm_calls)"
++echo "BEFORE install call: $(head -n 1 "$LOGD/0" | cut -c1-300)"
++echo "BEFORE deps repo: $(deps_section | grep -E '^(repo_gpgcheck|gpgkey)=' | tr '\n' ' ')"
++BEFORE_PASS=$PASS
++BEFORE_FAIL=$FAIL
++CHECK_PREFIX=BEFORE_ offline_checks "1.0-16 offline"
++echo "BEFORE_CHECKS pass=$((PASS - BEFORE_PASS)) fail=$((FAIL - BEFORE_FAIL)) (the old script must fail these)"
++OLD_FAILS=$((FAIL - BEFORE_FAIL))
++PASS=$BEFORE_PASS
++FAIL=$BEFORE_FAIL
++check "1.0-16 fails the new offline checks" '[ "$OLD_FAILS" -ge 4 ]'
++
++echo "== after: $NEW =="
++run bash "$NEW" --offline-first -- fedora-44-gpu
++AFTER_DIR=$(grep -h -o 'REPOSDIR=[^ ]* MODE=[0-9]*' "$LOGD"/* | sort -u)
++AFTER_CALLS=$(qvm_calls)
++echo "AFTER rc=$RC dnf_calls=$(ncalls) ${AFTER_DIR//$'\n'/ } $AFTER_CALLS"
++check "offline: success exits 0" '[ "$RC" -eq 0 ]'
++check "offline: three dnf calls" '[ "$(ncalls)" -eq 3 ]'
++check "offline: every qvm-run command is one line, the 3 that take stdin included" \
++    '[[ "$AFTER_CALLS" =~ stdin_calls=3\ multiline_calls=0\ multiline_stdin_calls=0$ ]]'
++offline_checks "offline"
++check "offline: Mesa is distro-synced from the bundle alone" "has 2 distro-sync && has 2 --enablerepo=virtgpu-offline-vm && has_all 2 $MESA_PKGS"
++check "offline: private mktemp dir under /root, mode 700" \
++    '[[ "$AFTER_DIR" =~ ^REPOSDIR=/root/virtgpu-offline\.[A-Za-z0-9]{6}\ MODE=700$ ]]'
++check "offline: vm repo has repo_gpgcheck=1, skip_if_unavailable=0 and a file:// baseurl in the dir" \
++    'sed -n "/^\[virtgpu-offline-vm\]/,/^\[/p" "$LOGD/0" | grep -qx "repo_gpgcheck=1" && sed -n "/^\[virtgpu-offline-vm\]/,/^\[/p" "$LOGD/0" | grep -qx "skip_if_unavailable=0" && grep -qE "^baseurl=file:///root/virtgpu-offline\.[A-Za-z0-9]{6}/vm-fc44$" "$LOGD/0"'
++check "offline: dir removed after success" '! ls -d /root/virtgpu-offline.* > /dev/null 2>&1'
++
++run bash "$NEW" --offline-first --with-wayland -- fedora-44-gpu
++check "offline --with-wayland: exits 0 with three dnf calls" '[ "$RC" -eq 0 ] && [ "$(ncalls)" -eq 3 ]'
++check "offline --with-wayland: install and upgrade have the Wayland agent" "has_all 0 qubes-gui-agent-wayland $ZC_PKGS && has_all 1 qubes-gui-agent-wayland $ZC_PKGS"
++check "offline --with-wayland: install and upgrade use the Wayland agent dependencies" \
++    "has 0 --enablerepo=virtgpu-offline-vm,virtgpu-offline-deps && has 1 --enablerepo=virtgpu-offline-vm,virtgpu-offline-deps"
++
++run STUB_DNF_RC=1 bash "$NEW" --offline-first -- fedora-44-gpu
++check "offline: a failed install exits non-zero after the first dnf call" '[ "$RC" -ne 0 ] && [ "$(ncalls)" -eq 1 ]'
++check "offline: dir removed after failure" '! ls -d /root/virtgpu-offline.* > /dev/null 2>&1'
++
++run bash "$NEW" -- fedora-44-gpu
++ONLINE_CALLS=$(qvm_calls)
++echo "ONLINE rc=$RC dnf_calls=$(ncalls) $ONLINE_CALLS"
++check "online: exits 0 and every qvm-run command is one line" '[ "$RC" -eq 0 ] && [[ "$ONLINE_CALLS" =~ multiline_calls=0\ multiline_stdin_calls=0$ ]]'
++check "online: install has the zero-copy GUI agent, the lab packages and Mesa" "has 0 install && has_all 0 $ZC_PKGS $LAB_PKGS $MESA_PKGS"
++check "online: upgrade has the zero-copy GUI agent and the lab packages" "has 1 upgrade && has_all 1 $ZC_PKGS $LAB_PKGS"
++check "online: no Wayland agent without --with-wayland" '[ "$(ncalls)" -eq 3 ] && ! grep -qw qubes-gui-agent-wayland "$LOGD"/*'
++
++run bash "$NEW" --with-wayland --with-apps -- fedora-44-gpu
++ONLINE_CALLS=$(qvm_calls)
++echo "ONLINE_WAYLAND rc=$RC dnf_calls=$(ncalls) $ONLINE_CALLS"
++check "online --with-wayland --with-apps: exits 0 and every qvm-run command is one line" '[ "$RC" -eq 0 ] && [[ "$ONLINE_CALLS" =~ multiline_calls=0\ multiline_stdin_calls=0$ ]]'
++check "online --with-wayland: the Wayland agent is installed after the lab packages" "has 3 install && has 3 qubes-gui-agent-wayland"
++echo "SETUP_TEMPLATE_TESTS pass=$PASS fail=$FAIL"
++[ "$FAIL" -eq 0 ]
+-- 
+2.43.0
+

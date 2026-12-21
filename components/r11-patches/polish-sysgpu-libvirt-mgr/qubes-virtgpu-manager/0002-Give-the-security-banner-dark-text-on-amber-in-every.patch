@@ -1,0 +1,69 @@
+From 319810051860af4079cb7fcc15280bf6c5eca185 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 2/9] Give the security banner dark text on amber in every
+ theme
+
+In dom0's Xfce the theme drew the security banner as white text on light
+grey, which is hard to read. Style the banner with a class of its own
+and a CSS provider of application priority, which wins over any theme.
+The text is #1c1c1c, the background #fff3cd and the border #d39e00.
+---
+ bin/qubes-virtgpu-manager | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/bin/qubes-virtgpu-manager b/bin/qubes-virtgpu-manager
+index 7562439..de08851 100644
+--- a/bin/qubes-virtgpu-manager
++++ b/bin/qubes-virtgpu-manager
+@@ -10,8 +10,9 @@ import threading
+ import gi
+ 
+ gi.require_version("Gtk", "3.0")
++gi.require_version("Gdk", "3.0")
+ gi.require_version("Pango", "1.0")
+-from gi.repository import GLib, Gtk, Pango
++from gi.repository import Gdk, GLib, Gtk, Pango
+ 
+ import qubesadmin
+ 
+@@ -27,6 +28,24 @@ LABEL_COLORS = {
+     "purple": "#75507b",
+     "black": "#2e3436",
+ }
++#: The security banner: dark text on amber over any theme's info bar colours,
++#: which were white text on light grey in dom0's Xfce
++SECURITY_BANNER_CLASS = "virtgpu-security"
++SECURITY_BANNER_CSS = b"""
++infobar.virtgpu-security,
++infobar.virtgpu-security > revealer > box {
++    background-color: #fff3cd;
++    background-image: none;
++    color: #1c1c1c;
++    text-shadow: none;
++}
++infobar.virtgpu-security > revealer > box {
++    border: 1px solid #d39e00;
++}
++infobar.virtgpu-security label {
++    color: #1c1c1c;
++}
++"""
+ 
+ 
+ class GPUManagerWindow(Gtk.ApplicationWindow):
+@@ -45,7 +64,11 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
+         # Hidden widgets have no_show_all, so that show_all() leaves them
+         # hidden; refresh() shows and hides them with set_visible(), and their
+         # children are shown once here.
++        css = Gtk.CssProvider()
++        css.load_from_data(SECURITY_BANNER_CSS)
++        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+         self.security_bar = Gtk.InfoBar()
++        self.security_bar.get_style_context().add_class(SECURITY_BANNER_CLASS)
+         self.security_bar.set_no_show_all(True)
+         self.lbl_security = Gtk.Label(xalign=0.0)
+         self.lbl_security.set_line_wrap(True)
+-- 
+2.43.0
+

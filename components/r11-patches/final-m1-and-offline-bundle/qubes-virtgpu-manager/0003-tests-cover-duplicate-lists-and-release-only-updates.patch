@@ -1,0 +1,62 @@
+From 18ceb8681a2fcdfbf6e9dc44dcf1ed9acecea35c Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:18:19 +0000
+Subject: [PATCH 3/5] tests: cover duplicate lists and release-only updates
+
+---
+ tests/test_upstream.py | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/tests/test_upstream.py b/tests/test_upstream.py
+index 9847273..04b0f7c 100644
+--- a/tests/test_upstream.py
++++ b/tests/test_upstream.py
+@@ -39,6 +39,15 @@ qubes-gui-daemon.x86_64           4.3.22-1.fc41                 qubes-dom0-secur
+ """
+ 
+ 
++LIST_OUTPUT_TWO_REPOS = """Updating and loading repositories:
++ Repositories loaded.
++Available packages
++qubes-gui-daemon.x86_64           4.3.21-1.fc41                 qubes-dom0-current
++qubes-gui-daemon.x86_64           4.3.22-1.fc41                 qubes-dom0-security-testing
++qubes-gui-daemon.x86_64           4.3.21-3.fc41                 qubes-dom0-current-testing
++"""
++
++
+ def check_at(when, updates=(), ok=True, error=""):
+     return upstream.UpstreamCheck(
+         checked=when.strftime("%Y-%m-%dT%H:%M:%SZ"), ok=ok, error=error, updates=list(updates)
+@@ -139,6 +148,13 @@ class HeldBackTests(unittest.TestCase):
+         )
+         self.assertEqual(upstream.held_back({"qubes-gui-daemon": ["0:4.3.21-1.fc41"]}, newer[1:]), [])
+ 
++    def test_a_release_only_update_of_the_override_baseline_is_held_back(self):
++        installed = {"qubes-gui-daemon": ["0:4.4.0-2.t2zc2.qbs4.3"]}
++        release = upstream.Update("qubes-gui-daemon", "x86_64", "4.3.21-2.fc41", "qubes-dom0-security-testing")
++        baseline = upstream.Update("qubes-gui-daemon", "x86_64", "4.3.21-1.fc41", "qubes-dom0-current")
++        self.assertEqual([h.official for h in upstream.held_back(installed, [release])], ["4.3.21-2.fc41"])
++        self.assertEqual(upstream.held_back(installed, [baseline]), [])
++
+     def test_upgrade_command_names_the_pinned_families_and_security_testing(self):
+         held = upstream.held_back(INSTALLED, upstream.parse_check_output(CHECK_OUTPUT))
+         self.assertEqual(
+@@ -249,6 +265,15 @@ class CheckAndCacheTests(unittest.TestCase):
+         self.assertFalse(check.ok)
+         self.assertIn("did not finish in 20 minutes", check.error)
+ 
++    def test_the_list_shows_every_repositorys_build_and_keeps_the_newest_one(self):
++        self.assertIn("--showduplicates", upstream.LIST_COMMAND)
++        run, calls = self.runner(100, CHECK_OUTPUT, listed=(0, LIST_OUTPUT_TWO_REPOS))
++        check = upstream.run_check(run)
++        gui = [u for u in check.updates if u.name == "qubes-gui-daemon"]
++        self.assertEqual([(u.evr, u.repo) for u in gui], [("4.3.22-1.fc41", "qubes-dom0-security-testing")])
++        installed = {"qubes-gui-daemon": ["0:4.4.0-2.t2zc2.qbs4.3"]}
++        self.assertEqual(len(upstream.held_back(installed, check.updates)), 1)
++
+     def test_the_check_lists_the_newest_official_build_of_each_override(self):
+         run, calls = self.runner(100, CHECK_OUTPUT, listed=(0, LIST_OUTPUT))
+         check = upstream.run_check(run)
+-- 
+2.43.0
+

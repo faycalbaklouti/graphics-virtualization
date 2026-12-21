@@ -1,0 +1,926 @@
+From ecf11af58b12bbc6d6935355b9e6b09cbe2410b1 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:29:09 +0000
+Subject: [PATCH 03/10] Serve the DMA-BUF export socket that systemd passes
+
+qubes-guid takes the GPU buffers of the windows of a qube from its GPU
+server, read-only, through /run/qubes-virtgpu-dmabuf/<domid>.sock
+(QubesOS/qubes-issues#8973). systemd creates that socket as root and
+passes it as dmabuf-export, next to the grant device. The server now
+takes both by name. Two new options give the domain ID and the name of
+the qube, which the hello of the socket tells qubes-guid.
+
+The worker thread answers the socket from its event loop, with the
+renderer's own blobs, so the socket shares no lock with the virtqueues.
+Only a host blob that the guest created shareable or cross-device is
+exported, as the read-only DMA-BUF of the renderer. The listener and its
+connections are non-blocking, and a connection whose answer does not go
+out at once ends, so no peer can hold the worker. Only root and group
+qubes may connect. Without the socket, the server runs as before.
+---
+ Cargo.lock                         |   8 +
+ vhost-device-gpu/Cargo.toml        |   1 +
+ vhost-device-gpu/src/device.rs     |  93 ++++++++--
+ vhost-device-gpu/src/export.rs     | 275 +++++++++++++++++++++++++++++
+ vhost-device-gpu/src/lib.rs        |  49 +++++
+ vhost-device-gpu/src/listen_fds.rs |  53 ++++--
+ vhost-device-gpu/src/main.rs       |  30 +++-
+ vhost-device-gpu/src/renderer.rs   |  26 ++-
+ 8 files changed, 501 insertions(+), 34 deletions(-)
+ create mode 100644 vhost-device-gpu/src/export.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 91f47bc..27be05e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -456,6 +456,13 @@ dependencies = [
+  "unicode-ident",
+ ]
+ 
++[[package]]
++name = "qubes-dmabuf-export"
++version = "0.1.0"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "qubes-virtgpu-host"
+ version = "0.2.0"
+@@ -467,6 +474,7 @@ dependencies = [
+  "libc",
+  "log",
+  "mockall",
++ "qubes-dmabuf-export",
+  "rusty-fork",
+  "rutabaga_gfx",
+  "tempfile",
+diff --git a/vhost-device-gpu/Cargo.toml b/vhost-device-gpu/Cargo.toml
+index 9866d7c..ef7fd62 100644
+--- a/vhost-device-gpu/Cargo.toml
++++ b/vhost-device-gpu/Cargo.toml
+@@ -32,6 +32,7 @@ virtio-queue = { workspace = true }
+ vm-memory = { workspace = true }
+ vmm-sys-util = { workspace = true }
+ bitflags = "2.11.1"
++qubes-dmabuf-export = { path = "../qubes-dmabuf-export" }
+ 
+ [dev-dependencies]
+ assert_matches = "1.5"
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index dc34f12..df69a44 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -57,6 +57,7 @@ use std::{
+ use vhost::vhost_user::message::VhostUserMemoryRegion;
+ 
+ use log::{debug, error, info, trace, warn};
++use qubes_dmabuf_export::server::MAX_CONNECTIONS;
+ use rutabaga_gfx::RutabagaFence;
+ use thiserror::Error as ThisError;
+ use vhost::vhost_user::{
+@@ -86,6 +87,7 @@ use vmm_sys_util::{
+ };
+ 
+ use crate::{
++    export::Export,
+     gpu_types::{FenceState, VirtioGpuRing},
+     protocol::{
+         virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_resource_create_blob,
+@@ -109,6 +111,19 @@ const START_EVENT: u16 = POLL_EVENT + 1;
+ /// The event that makes the worker thread reset the renderer, which stays on that thread.
+ const RESET_EVENT: u16 = START_EVENT + 1;
+ 
++/// The event of the DMA-BUF export socket's listener: a peer waits.
++const EXPORT_EVENT: u16 = RESET_EVENT + 1;
++
++/// The event of the first connection of the DMA-BUF export socket, to which each connection's
++/// slot adds.
++const EXPORT_CONNECTION_EVENT: u16 = EXPORT_EVENT + 1;
++
++/// The slot of the export connection whose event `device_event` is, if it is one.
++fn export_connection(device_event: u16) -> Option<usize> {
++    let slot = usize::from(device_event.checked_sub(EXPORT_CONNECTION_EVENT)?);
++    (slot < MAX_CONNECTIONS).then_some(slot)
++}
++
+ /// How long the worker thread may spend on one guest command, or on one event without commands.
+ /// A command waits at most REPLY_DEADLINE for the frontend, a second for the GPU when the guest asks
+ /// to wait, and, at the renderer's cap of GPU jobs, until one of the server's jobs ends, which may
+@@ -209,6 +224,8 @@ pub enum Error {
+     NoMemory,
+     #[error("Failed to come back to a queue later: {0}")]
+     Requeue(io::Error),
++    #[error("Failed to serve the DMA-BUF export socket: {0}")]
++    Export(io::Error),
+ }
+ 
+ /// How a turn of the worker on a queue ended.
+@@ -258,6 +275,8 @@ struct VhostUserGpuBackendInner {
+     /// The commands that wait for fences, which the renderer shares.
+     fence_state: Arc<Mutex<FenceState>>,
+     watchdog: Arc<Watchdog>,
++    /// The DMA-BUF export socket, if systemd passed one. Only the worker thread uses it.
++    export: Option<Arc<Mutex<Export>>>,
+ }
+ 
+ /// How long the frontend may take to answer a request on the backend request channel.
+@@ -398,10 +417,15 @@ struct WorkerAnswer {
+ }
+ 
+ impl VhostUserGpuBackend {
+-    pub fn new(gpu_config: GpuConfig) -> Result<Arc<Self>> {
++    pub fn new(mut gpu_config: GpuConfig) -> Result<Arc<Self>> {
+         info!("GpuBackend using capsets: {}", gpu_config.capsets());
+         let (exit_consumer, exit_notifier) = new_event_consumer_and_notifier(EventFlag::NONBLOCK)
+             .map_err(|_| Error::EventFdFailed)?;
++        let export = gpu_config
++            .take_export()
++            .map(Export::new)
++            .transpose()
++            .map_err(Error::Export)?;
+ 
+         let inner = VhostUserGpuBackendInner {
+             event_idx_enabled: false,
+@@ -410,6 +434,7 @@ impl VhostUserGpuBackend {
+             acked_features: 0x0,
+             fence_state: Arc::default(),
+             watchdog: Arc::default(),
++            export: export.map(|export| Arc::new(Mutex::new(export))),
+         };
+ 
+         Ok(Arc::new(Self {
+@@ -474,6 +499,46 @@ impl VhostUserGpuBackend {
+         self.run_on_worker(START_EVENT)
+     }
+ 
++    /// Makes the worker thread serve the DMA-BUF export socket, if systemd passed one, once the
++    /// renderer runs. The epoll handler must be set.
++    pub fn serve_exports(&self) -> IoResult<()> {
++        let Some(export) = self.inner.lock().unwrap().export.clone() else {
++            return Ok(());
++        };
++        // Edge-triggered: each event accepts every peer that waits (Export::accept()).
++        let events = EventSet::IN | EventSet::EDGE_TRIGGERED;
++        let listener = export.lock().unwrap().listener();
++        self.epoll_handler()?
++            .register_listener(listener, events, u64::from(EXPORT_EVENT))
++            .map_err(Error::RegisterEpollListener)?;
++        Ok(())
++    }
++
++    /// Accepts the peers that wait on the DMA-BUF export socket, and watches their connections.
++    /// A connection that cannot be watched ends.
++    fn accept_exports(&self) -> IoResult<()> {
++        let export = self.inner.lock().unwrap().export.clone();
++        let export = export.ok_or(Error::HandleEventUnknown)?;
++        let epoll_handler = self.epoll_handler()?;
++        let mut export = export.lock().unwrap();
++        for (slot, fd) in export.accept() {
++            let event = u64::from(EXPORT_CONNECTION_EVENT) + slot as u64;
++            if let Err(e) = epoll_handler.register_listener(fd, EventSet::IN, event) {
++                warn!("DMA-BUF export: cannot watch a connection: {e}");
++                export.close(slot);
++            }
++        }
++        Ok(())
++    }
++
++    fn epoll_handler(&self) -> Result<Arc<VringEpollHandler<Arc<Self>>>> {
++        self.epoll_handler
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .upgrade()
++            .ok_or_else(|| Error::EpollHandler("Failed to upgrade epoll handler".to_string()))
++    }
++
+     /// Makes the worker thread handle `event`, and returns the outcome. The epoll handler must be
+     /// set.
+     fn run_on_worker(&self, event: u16) -> IoResult<()> {
+@@ -1029,8 +1094,12 @@ impl VhostUserGpuBackendInner {
+             START_EVENT => {}
+             RESET_EVENT => renderer.reset(),
+             _ => {
+-                warn!("unhandled device_event: {device_event}");
+-                return Err(Error::HandleEventUnknown.into());
++                let (Some(slot), Some(export)) = (export_connection(device_event), &self.export)
++                else {
++                    warn!("unhandled device_event: {device_event}");
++                    return Err(Error::HandleEventUnknown.into());
++                };
++                export.lock().unwrap().serve(slot, &*renderer);
+             }
+         }
+ 
+@@ -1046,7 +1115,8 @@ impl VhostUserGpuBackendInner {
+         _thread_id: usize,
+     ) -> IoResult<Option<EventFd>> {
+         debug!("Handle event called");
+-        if evset != EventSet::IN {
++        // The peer of an export connection may close it: then the event is a hangup too.
++        if evset != EventSet::IN && export_connection(device_event).is_none() {
+             return Err(Error::HandleEventNotEpollIn.into());
+         }
+ 
+@@ -1285,6 +1355,9 @@ impl VhostUserGpuBackend {
+         // Handling the event may wait for the frontend's answer to a request: hold no lock.
+         let inner = self.inner.lock().unwrap().clone();
+         let watching = inner.watchdog.watch();
++        if device_event == EXPORT_EVENT {
++            return self.accept_exports();
++        }
+         let poll_event_fd = inner.lazy_init_and_handle_event(
+             &self.gpu_config,
+             device_event,
+@@ -1295,16 +1368,7 @@ impl VhostUserGpuBackend {
+         drop(watching);
+ 
+         if let Some(poll_event_fd) = poll_event_fd {
+-            let Some(epoll_handler) = (match self.epoll_handler.lock() {
+-                Ok(h) => h,
+-                Err(poisoned) => poisoned.into_inner(),
+-            })
+-            .upgrade() else {
+-                return Err(
+-                    Error::EpollHandler("Failed to upgrade epoll handler".to_string()).into(),
+-                );
+-            };
+-            epoll_handler
++            self.epoll_handler()?
+                 .register_listener(
+                     poll_event_fd.as_raw_fd(),
+                     EventSet::IN,
+@@ -1606,6 +1670,7 @@ mod tests {
+             acked_features: 0,
+             fence_state: Arc::default(),
+             watchdog: Arc::default(),
++            export: None,
+         };
+         let fence_state = inner.fence_state.clone();
+         let renderer = Renderer::with_fence_state(vring, &config, fence_state).unwrap();
+diff --git a/vhost-device-gpu/src/export.rs b/vhost-device-gpu/src/export.rs
+new file mode 100644
+index 0000000..a3eadc8
+--- /dev/null
++++ b/vhost-device-gpu/src/export.rs
+@@ -0,0 +1,275 @@
++// Copyright 2026 Invisible Things Lab
++//
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++//! The qube's DMA-BUF export socket (QubesOS/qubes-issues#8973): qubes-guid, which shows the
++//! qube's windows, takes the GPU buffers of the windows from it, read-only, so that no pixel is
++//! copied. qubes-dmabuf-export speaks the protocol. The worker thread answers each request from its
++//! event loop, with the renderer's own resources, so the virtqueues and the socket share no lock.
++//! The listener and every connection are non-blocking: a peer cannot make the worker wait.
++
++use std::{
++    cell::OnceCell,
++    fs::{self, File},
++    io,
++    os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd, RawFd},
++};
++
++use log::{debug, warn};
++use qubes_dmabuf_export::{
++    layout::is_shareable_blob, server::MAX_CONNECTIONS, sys::check_listening_seqpacket, Buffer,
++    Connection, ExportServer, Hello, PeerPolicy, Resource, ResourceTable, Served,
++};
++use rutabaga_gfx::RutabagaError;
++use thiserror::Error as ThisError;
++
++/// The name of the export socket among the file descriptors that systemd passes, from
++/// FileDescriptorName= of qubes-virtgpu-dmabuf@.socket.
++pub const EXPORT_FD_NAME: &str = "dmabuf-export";
++
++/// The group that may connect to the export socket, SocketGroup= of qubes-virtgpu-dmabuf@.socket:
++/// qubes-guid runs in it.
++pub const EXPORT_GROUP: &str = "qubes";
++
++/// The qube's blobs, as the export socket needs them. The renderer has them.
++pub trait Blobs {
++    /// The size of the blob `resource_id` and the flags that the guest created it with, if the
++    /// qube has it.
++    fn blob(&self, resource_id: u32) -> Option<(u64, u32)>;
++
++    /// A read-only DMA-BUF of the blob `resource_id`, which the guest created shareable.
++    fn export(&self, resource_id: u32) -> Result<OwnedFd, RutabagaError>;
++}
++
++#[derive(Debug, ThisError)]
++pub enum ExportConfigError {
++    #[error("The qube name {0:?} is not 1 to 31 printable ASCII characters")]
++    QubeName(String),
++    #[error("The DMA-BUF export socket is not a listening sequential-packet Unix socket: {0}")]
++    Socket(io::Error),
++    #[error("Failed to read the users of group {EXPORT_GROUP}: {0}")]
++    Peers(io::Error),
++}
++
++/// The export socket that systemd passed, the hello that tells the peer which qube's buffers it
++/// gets, and the peers that may connect.
++#[derive(Debug)]
++pub struct ExportConfig {
++    listener: OwnedFd,
++    hello: Hello,
++    policy: PeerPolicy,
++}
++
++impl ExportConfig {
++    /// Checks the listening socket and the name of the qube, the domain `domid`. The peers that
++    /// may take buffers are those that group EXPORT_GROUP lets connect.
++    pub fn new(listener: OwnedFd, domid: u32, qube_name: &str) -> Result<Self, ExportConfigError> {
++        let groups = fs::read_to_string("/etc/group").map_err(ExportConfigError::Peers)?;
++        let users = fs::read_to_string("/etc/passwd").map_err(ExportConfigError::Peers)?;
++        let policy = peer_policy(EXPORT_GROUP, &groups, &users);
++        if policy.gids.is_empty() {
++            warn!("There is no group {EXPORT_GROUP}: only root may take GPU buffers");
++        }
++        Self::with_policy(listener, domid, qube_name, policy)
++    }
++
++    /// As new(), with the peers of `policy`.
++    pub fn with_policy(
++        listener: OwnedFd,
++        domid: u32,
++        qube_name: &str,
++        policy: PeerPolicy,
++    ) -> Result<Self, ExportConfigError> {
++        check_listening_seqpacket(listener.as_fd()).map_err(ExportConfigError::Socket)?;
++        let hello = Hello::new(domid, qube_name)
++            .ok_or_else(|| ExportConfigError::QubeName(qube_name.to_owned()))?;
++        Ok(Self {
++            listener,
++            hello,
++            policy,
++        })
++    }
++}
++
++/// The peers that the mode of the socket lets connect, given the group database `groups` and the
++/// user database `users` (group(5), passwd(5)): root, the users whose primary group is `group`,
++/// and its other members. SO_PEERCRED tells the peer's user and primary group only, so the other
++/// members are allowed by user ID.
++pub fn peer_policy(group: &str, groups: &str, users: &str) -> PeerPolicy {
++    let mut policy = PeerPolicy {
++        uids: vec![0],
++        gids: Vec::new(),
++    };
++    let Some((gid, members)) = groups.lines().find_map(|line| {
++        let mut fields = line.split(':');
++        if fields.next() != Some(group) {
++            return None;
++        }
++        let gid = fields.nth(1)?.parse::<u32>().ok()?;
++        Some((gid, fields.next().unwrap_or_default()))
++    }) else {
++        return policy;
++    };
++    policy.gids.push(gid);
++    let members: Vec<&str> = members.split(',').filter(|name| !name.is_empty()).collect();
++    for line in users.lines() {
++        let mut fields = line.split(':');
++        let (Some(name), Some(uid)) = (fields.next(), fields.nth(1)) else {
++            continue;
++        };
++        if members.contains(&name) {
++            if let Ok(uid) = uid.parse() {
++                policy.uids.push(uid);
++            }
++        }
++    }
++    policy
++}
++
++/// Sets `fd` non-blocking, so that the worker never waits on it.
++fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
++    // SAFETY: fcntl() only reads the status flags of an open descriptor.
++    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
++    if flags < 0 {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: fcntl() only sets the status flags of an open descriptor.
++    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
++
++/// Whether a failed accept failed for one peer only, which the others do not wait for: one that
++/// the policy refuses or that is one too many (errors of qubes-dmabuf-export's own), or one that
++/// went away before it got its hello.
++fn failed_for_one_peer(e: &io::Error) -> bool {
++    e.raw_os_error().is_none_or(|code| {
++        matches!(
++            code,
++            libc::ECONNABORTED
++                | libc::ECONNREFUSED
++                | libc::ECONNRESET
++                | libc::ENOTCONN
++                | libc::EPIPE
++                | libc::EPROTO
++        )
++    })
++}
++
++/// The export socket, served by the worker thread.
++pub struct Export {
++    server: ExportServer,
++    connections: [Option<Connection>; MAX_CONNECTIONS],
++    /// Where no buffer can be exported from (/dev/null): see `Table::lookup()`.
++    no_buffer: File,
++}
++
++impl Export {
++    pub fn new(config: ExportConfig) -> io::Result<Self> {
++        let server = ExportServer::from_listener(config.listener, config.hello, config.policy)?;
++        set_nonblocking(server.as_fd())?;
++        Ok(Self {
++            server,
++            connections: Default::default(),
++            no_buffer: File::open("/dev/null")?,
++        })
++    }
++
++    pub fn listener(&self) -> RawFd {
++        self.server.as_fd().as_raw_fd()
++    }
++
++    /// Accepts every peer that waits, and returns the slot and the descriptor of each new
++    /// connection, which the event loop then watches. Closing a connection ends the watch.
++    pub fn accept(&mut self) -> Vec<(usize, RawFd)> {
++        let mut accepted = Vec::new();
++        loop {
++            let connection = match self.server.accept() {
++                Ok(connection) => connection,
++                Err(e) if failed_for_one_peer(&e) => {
++                    warn!("DMA-BUF export: a peer is refused: {e}");
++                    continue;
++                }
++                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
++                Err(e) => {
++                    warn!("DMA-BUF export: cannot accept peers now: {e}");
++                    break;
++                }
++            };
++            // qubes-dmabuf-export accepts no more connections than there are slots.
++            let Some(slot) = self.connections.iter().position(Option::is_none) else {
++                warn!("DMA-BUF export: no slot for a connection");
++                continue;
++            };
++            if let Err(e) = set_nonblocking(connection.as_fd()) {
++                warn!("DMA-BUF export: a connection ends: {e}");
++                continue;
++            }
++            accepted.push((slot, connection.as_fd().as_raw_fd()));
++            self.connections[slot] = Some(connection);
++        }
++        accepted
++    }
++
++    pub fn close(&mut self, slot: usize) {
++        if let Some(connection) = self.connections.get_mut(slot) {
++            *connection = None;
++        }
++    }
++
++    /// Answers one request of the connection in `slot` with the blobs of `blobs`. A connection that
++    /// its peer closed ends, and so does one whose answer does not go out at once.
++    pub fn serve(&mut self, slot: usize, blobs: &dyn Blobs) {
++        let Some(connection) = self.connections.get(slot).and_then(Option::as_ref) else {
++            return;
++        };
++        let table = Table {
++            blobs,
++            no_buffer: self.no_buffer.as_fd(),
++            exported: OnceCell::new(),
++        };
++        match connection.serve_one(&table) {
++            Ok(Served::Answered(status)) => debug!("DMA-BUF export: answered {status:?}"),
++            Ok(Served::Closed) => self.close(slot),
++            Err(e) => {
++                warn!("DMA-BUF export: a connection ends: {e}");
++                self.close(slot);
++            }
++        }
++    }
++}
++
++/// The qube's blobs, as qubes-dmabuf-export looks them up for one request.
++struct Table<'a> {
++    blobs: &'a dyn Blobs,
++    no_buffer: BorrowedFd<'a>,
++    /// The DMA-BUF of the blob that the request names.
++    exported: OnceCell<OwnedFd>,
++}
++
++impl ResourceTable for Table<'_> {
++    fn lookup(&self, resource_id: u32) -> Option<Resource<'_>> {
++        let (size, blob_flags) = self.blobs.blob(resource_id)?;
++        // GEM handle 0 names no buffer, on a file that is no DRM device. qubes-dmabuf-export
++        // refuses a blob that is not shareable before it reads the buffer, and the export of any
++        // other blob from it fails.
++        let none = Buffer::Gem {
++            drm: self.no_buffer,
++            handle: 0,
++        };
++        let buffer = match is_shareable_blob(blob_flags).then(|| self.blobs.export(resource_id)) {
++            Some(Ok(dmabuf)) => Buffer::DmaBuf(self.exported.get_or_init(|| dmabuf).as_fd()),
++            Some(Err(e)) => {
++                warn!("DMA-BUF export: cannot export blob {resource_id}: {e}");
++                none
++            }
++            None => none,
++        };
++        Some(Resource {
++            size,
++            blob_flags,
++            buffer,
++        })
++    }
++}
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 08d2806..423e774 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -11,6 +11,7 @@
+ )]
+ 
+ pub mod device;
++pub mod export;
+ pub mod gpu_types;
+ pub mod listen_fds;
+ pub mod protocol;
+@@ -51,6 +52,7 @@ use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
+ 
+ use crate::{
+     device::{VhostUserGpuBackend, Watchdog, COMMAND_BUDGET},
++    export::{ExportConfig, ExportConfigError},
+     renderer::PAGE_SIZE,
+ };
+ 
+@@ -194,6 +196,7 @@ pub struct GpuConfig {
+     grant_device: Option<OwnedFd>,
+     host_visible_size: u64,
+     nouveau_limits: NouveauLimits,
++    export: Option<ExportConfig>,
+ }
+ 
+ #[derive(Debug)]
+@@ -206,6 +209,9 @@ pub struct GpuConfigBuilder {
+     nouveau_channels: Option<u32>,
+     /// Where the render nodes are that the renderer could open.
+     drm_dir: PathBuf,
++    export_socket: Option<OwnedFd>,
++    /// The Xen domain ID and the name of the qube, which the export socket's hello names.
++    qube: Option<(u32, String)>,
+ }
+ 
+ impl Default for GpuConfigBuilder {
+@@ -218,6 +224,8 @@ impl Default for GpuConfigBuilder {
+             nouveau_sysmem_limit_mb: None,
+             nouveau_channels: None,
+             drm_dir: PathBuf::from(render_node::DRM_DIR),
++            export_socket: None,
++            qube: None,
+         }
+     }
+ }
+@@ -258,6 +266,19 @@ impl GpuConfigBuilder {
+         self
+     }
+ 
++    /// The listening DMA-BUF export socket, open already: the qube's GUI daemon takes the GPU
++    /// buffers of the qube's windows from it (export.rs).
++    pub fn set_export_socket(mut self, export_socket: OwnedFd) -> Self {
++        self.export_socket = Some(export_socket);
++        self
++    }
++
++    /// The qube that the server serves: its Xen domain ID and its name.
++    pub fn set_qube(mut self, domid: u32, name: String) -> Self {
++        self.qube = Some((domid, name));
++        self
++    }
++
+     pub fn build(self) -> Result<GpuConfig, GpuConfigError> {
+         // There is no default: the server offers only what it is told to.
+         let capset = self
+@@ -273,6 +294,15 @@ impl GpuConfigBuilder {
+             return Err(GpuConfigError::NativeOnly);
+         }
+ 
++        // The export socket's hello tells the peer which qube's buffers it takes.
++        let export = match (self.export_socket, self.qube) {
++            (Some(listener), Some((domid, name))) => {
++                Some(ExportConfig::new(listener, domid, &name).map_err(GpuConfigError::Export)?)
++            }
++            (Some(_), None) => return Err(GpuConfigError::ExportWithoutQube),
++            (None, _) => None,
++        };
++
+         // Native contexts render on the given node and nothing else uses one.
+         let gpu_device_fd = match (capset.contains(GpuCapset::DRM), self.gpu_device) {
+             (true, Some(gpu_device)) => {
+@@ -322,6 +352,7 @@ impl GpuConfigBuilder {
+             grant_device: self.grant_device,
+             host_visible_size: self.host_visible_size,
+             nouveau_limits,
++            export,
+         })
+     }
+ }
+@@ -376,6 +407,12 @@ pub enum GpuConfigError {
+     NouveauChannels(u32),
+     #[error("Failed to read dom0's memory size: {0}")]
+     Sysinfo(io::Error),
++    #[error(
++        "The service manager passed the DMA-BUF export socket without --domid and --qube-name"
++    )]
++    ExportWithoutQube,
++    #[error("{0}")]
++    Export(ExportConfigError),
+ }
+ 
+ impl GpuConfig {
+@@ -398,6 +435,11 @@ impl GpuConfig {
+     pub const fn nouveau_limits(&self) -> NouveauLimits {
+         self.nouveau_limits
+     }
++
++    /// The DMA-BUF export socket and its hello, for the device to serve.
++    pub fn take_export(&mut self) -> Option<ExportConfig> {
++        self.export.take()
++    }
+ }
+ 
+ #[derive(Debug, ThisError)]
+@@ -408,6 +450,8 @@ pub enum StartError {
+     CouldNotCreateDaemon(vhost_user_backend::Error),
+     #[error("Could not start the renderer: {0}")]
+     CouldNotStartRenderer(io::Error),
++    #[error("Could not serve the DMA-BUF export socket: {0}")]
++    CouldNotServeExports(io::Error),
+     #[error("Could not listen on the socket: {0}")]
+     CouldNotListen(VhostUserError),
+     #[error("Could not tell the service manager that the server is ready: {0}")]
+@@ -620,6 +664,10 @@ pub fn start_backend(socket_path: &Path, config: GpuConfig) -> Result<(), StartE
+     // Last, once the threads that the server starts before it is ready run: nothing of the guest's
+     // reaches the server yet.
+     forbid_new_processes().map_err(StartError::CouldNotForbidNewProcesses)?;
++    // As the server will be for the guest: then qubes-guid may take buffers.
++    backend
++        .serve_exports()
++        .map_err(StartError::CouldNotServeExports)?;
+     // Only now can a frontend connect.
+     notify_ready().map_err(StartError::CouldNotNotify)?;
+     let result = daemon.start(&mut listener).and_then(|()| daemon.wait());
+@@ -992,6 +1040,7 @@ mod tests {
+                 sysmem_limit_mb: 64,
+                 channels: 7,
+             },
++            export: None,
+         };
+         // Without a render node the renderer cannot start, after the limits were handed on.
+         assert_matches!(
+diff --git a/vhost-device-gpu/src/listen_fds.rs b/vhost-device-gpu/src/listen_fds.rs
+index ea8524d..f697be3 100644
+--- a/vhost-device-gpu/src/listen_fds.rs
++++ b/vhost-device-gpu/src/listen_fds.rs
+@@ -6,6 +6,7 @@
+ //! sd_listen_fds_with_names(3) reads them.
+ 
+ use std::{
++    collections::BTreeMap,
+     env,
+     os::fd::{FromRawFd as _, OwnedFd, RawFd},
+     process,
+@@ -20,8 +21,10 @@ const LISTEN_FDS_START: RawFd = 3;
+ pub enum ListenFdsError {
+     #[error("{0} is not valid")]
+     Invalid(&'static str),
+-    #[error("The service manager passed file descriptors named {0:?}, not only one named {1}")]
+-    Names(Vec<String>, &'static str),
++    #[error(
++        "The service manager passed file descriptors named {0:?}, not at most one of each of {1:?}"
++    )]
++    Names(Vec<String>, Vec<&'static str>),
+     #[error("The file descriptor named {0} is not open")]
+     NotOpen(&'static str),
+ }
+@@ -58,9 +61,30 @@ fn names(
+     Ok(Some(names))
+ }
+ 
+-/// Takes the file descriptor named `name`, the only one that the service manager may pass to
+-/// this process. None if it passed none.
+-pub fn take(name: &'static str) -> Result<Option<OwnedFd>, ListenFdsError> {
++/// The names of `allowed` that `names` are, in their order, if each one is a name of `allowed` and
++/// no name comes twice.
++fn check_names(
++    names: &[String],
++    allowed: &[&'static str],
++) -> Result<Vec<&'static str>, ListenFdsError> {
++    let refused = || ListenFdsError::Names(names.to_vec(), allowed.to_vec());
++    let mut known: Vec<&'static str> = Vec::with_capacity(names.len());
++    for name in names {
++        let name = *allowed
++            .iter()
++            .find(|allowed| **allowed == name)
++            .ok_or_else(refused)?;
++        if known.contains(&name) {
++            return Err(refused());
++        }
++        known.push(name);
++    }
++    Ok(known)
++}
++
++/// Takes the file descriptors that the service manager passed to this process, by their names,
++/// each of which must be one of `allowed`, at most once. None if it passed none.
++pub fn take(allowed: &[&'static str]) -> Result<BTreeMap<&'static str, OwnedFd>, ListenFdsError> {
+     let var = |key: &'static str| match env::var(key) {
+         Ok(value) => Ok(Some(value)),
+         Err(env::VarError::NotPresent) => Ok(None),
+@@ -73,17 +97,18 @@ pub fn take(name: &'static str) -> Result<Option<OwnedFd>, ListenFdsError> {
+         var("LISTEN_FDNAMES")?.as_deref(),
+     )?
+     else {
+-        return Ok(None);
++        return Ok(BTreeMap::new());
+     };
+-    if names != [name] {
+-        return Err(ListenFdsError::Names(names, name));
+-    }
+-    // SAFETY: fcntl() only sets the close-on-exec flag of a file descriptor of this process.
+-    if unsafe { libc::fcntl(LISTEN_FDS_START, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+-        return Err(ListenFdsError::NotOpen(name));
++    let mut taken = BTreeMap::new();
++    for (fd, name) in (LISTEN_FDS_START..).zip(check_names(&names, allowed)?) {
++        // SAFETY: fcntl() only sets the close-on-exec flag of a file descriptor of this process.
++        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
++            return Err(ListenFdsError::NotOpen(name));
++        }
++        // SAFETY: the service manager passed this open file descriptor, and nothing else owns it.
++        taken.insert(name, unsafe { OwnedFd::from_raw_fd(fd) });
+     }
+-    // SAFETY: the service manager passed this open file descriptor, and nothing else owns it.
+-    Ok(Some(unsafe { OwnedFd::from_raw_fd(LISTEN_FDS_START) }))
++    Ok(taken)
+ }
+ 
+ #[cfg(test)]
+diff --git a/vhost-device-gpu/src/main.rs b/vhost-device-gpu/src/main.rs
+index fc828ae..7a615d8 100644
+--- a/vhost-device-gpu/src/main.rs
++++ b/vhost-device-gpu/src/main.rs
+@@ -15,7 +15,8 @@ use std::{
+ use clap::{Parser, ValueEnum};
+ use log::error;
+ use qubes_virtgpu_host::{
+-    listen_fds, start_backend, GpuCapset, GpuConfig, GpuConfigBuilder, GpuConfigError,
++    export::EXPORT_FD_NAME, listen_fds, start_backend, GpuCapset, GpuConfig, GpuConfigBuilder,
++    GpuConfigError,
+ };
+ 
+ #[derive(ValueEnum, Debug, Copy, Clone, Eq, PartialEq)]
+@@ -55,6 +56,14 @@ pub struct GpuArgs {
+     #[clap(short, long, value_delimiter = ',')]
+     pub capset: Option<Vec<CapsetName>>,
+ 
++    /// Xen domain ID of the qube, which the DMA-BUF export socket tells its peer
++    #[clap(long, value_name = "ID")]
++    pub domid: Option<u32>,
++
++    /// Name of the qube, which the DMA-BUF export socket tells its peer
++    #[clap(long, value_name = "NAME")]
++    pub qube_name: Option<String>,
++
+     #[clap(flatten)]
+     pub flags: GpuFlagsArgs,
+ }
+@@ -84,6 +93,7 @@ pub struct GpuFlagsArgs {
+ pub fn config_from_args(
+     args: GpuArgs,
+     grant_device: Option<OwnedFd>,
++    export_socket: Option<OwnedFd>,
+ ) -> Result<(PathBuf, GpuConfig), GpuConfigError> {
+     let gpu_device = args.flags.gpu_device.clone();
+ 
+@@ -114,6 +124,14 @@ pub fn config_from_args(
+         builder = builder.set_nouveau_channels(channels);
+     }
+ 
++    if let Some(export_socket) = export_socket {
++        builder = builder.set_export_socket(export_socket);
++    }
++
++    if let (Some(domid), Some(qube_name)) = (args.domid, args.qube_name) {
++        builder = builder.set_qube(domid, qube_name);
++    }
++
+     let config = builder.build()?;
+     Ok((args.socket_path, config))
+ }
+@@ -167,20 +185,22 @@ pub fn main() {
+     let args = GpuArgs::parse();
+ 
+     // Under systemd the grant device comes open, as LISTEN_FDNAMES=gntdev, restricted to the
+-    // qube's domain.
+-    let grant_device = match listen_fds::take("gntdev") {
+-        Ok(grant_device) => grant_device,
++    // qube's domain, and the DMA-BUF export socket listening, as dmabuf-export.
++    let mut passed = match listen_fds::take(&["gntdev", EXPORT_FD_NAME]) {
++        Ok(passed) => passed,
+         Err(e) => {
+             error!("{e}");
+             exit(1);
+         }
+     };
++    let grant_device = passed.remove("gntdev");
++    let export_socket = passed.remove(EXPORT_FD_NAME);
+     if let Some(Err(e)) = grant_device.as_ref().map(check_restricted) {
+         error!("{e}");
+         exit(1);
+     }
+ 
+-    let (socket_path, config) = match config_from_args(args, grant_device) {
++    let (socket_path, config) = match config_from_args(args, grant_device, export_socket) {
+         Ok(config) => config,
+         Err(e) => {
+             error!("{e}");
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 4ff5522..a057ad6 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -8,7 +8,7 @@
+ use std::{
+     collections::{BTreeMap, BTreeSet},
+     ffi::c_void,
+-    os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _},
++    os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd},
+     sync::{Arc, Mutex},
+ };
+ 
+@@ -87,6 +87,7 @@ const SUPPORTED_BLOB_FLAGS: u32 = VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE
+     | VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE;
+ 
+ use crate::{
++    export::Blobs,
+     gpu_types::{FenceDescriptor, FenceState, VirtioGpuRing, FENCE_ID_BITS},
+     protocol::{
+         GpuResponse::{self, *},
+@@ -260,6 +261,8 @@ struct VirtioGpuResource {
+     id: u32,
+     size: u64,
+     blob_mem: u32,
++    /// The flags that the guest created the blob with.
++    blob_flags: u32,
+     /// Whether the guest created the blob with VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE.
+     use_mappable: bool,
+     /// The guest pages that the blob counts against the device's MAX_GUEST_PAGES.
+@@ -919,6 +922,7 @@ impl Renderer {
+             id: resource_id,
+             size,
+             blob_mem,
++            blob_flags,
+             use_mappable: blob_flags & VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE != 0,
+             pages,
+             export,
+@@ -1009,6 +1013,25 @@ impl Renderer {
+     }
+ }
+ 
++impl Blobs for Renderer {
++    /// Only a host blob has a GPU buffer to share: a blob of guest memory counts as one without
++    /// flags.
++    fn blob(&self, resource_id: u32) -> Option<(u64, u32)> {
++        let resource = self.resources.get(&resource_id)?;
++        let blob_flags = if resource.blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D {
++            resource.blob_flags
++        } else {
++            0
++        };
++        Some((resource.size, blob_flags))
++    }
++
++    fn export(&self, resource_id: u32) -> Result<OwnedFd, RutabagaError> {
++        let (dmabuf, _sync_file, _meta) = self.rutabaga.export_dmabuf(resource_id)?;
++        Ok(dmabuf)
++    }
++}
++
+ /// The SHMEM_MAP request for a blob of `size` bytes at `offset` in the host-visible region of
+ /// `region_size` bytes, with the least rights its map_info allows: read-only unless the blob is
+ /// writable as well. A mapping can always be read, so a blob that cannot be read is not mapped.
+@@ -1274,6 +1297,7 @@ mod tests {
+                 sysmem_limit_mb: 64,
+                 channels: 8,
+             },
++            export: None,
+         };
+         let paths = rutabaga_paths(&config).unwrap();
+         assert_eq!(paths.len(), 1);
+-- 
+2.43.0
+

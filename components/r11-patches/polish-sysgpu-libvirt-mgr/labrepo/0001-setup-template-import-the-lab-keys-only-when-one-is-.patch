@@ -1,0 +1,38 @@
+From 819a2fed995ce5c2ee12406fa48f6ae6630da25f Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:09:46 +0000
+Subject: [PATCH 1/4] setup-template: import the lab keys only when one is
+ missing
+
+rpm 6 of Fedora 44 refuses to import a key that dnf imported already.
+Once dnf had installed a lab-signed package in the template, the import
+of the lab keyring failed with "key 1 import failed". That stopped the
+script at its first template command. Import the keyring only when the
+template lacks one of its two keys. rpm 6 names an imported key by its
+fingerprint and rpm 4 by its key ID, and both names end with the key ID,
+so the check reads that end. A missing key whose import fails still
+stops the script.
+---
+ qubes-virtgpu-setup-template | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/qubes-virtgpu-setup-template b/qubes-virtgpu-setup-template
+index f8f7ad5..16373c6 100755
+--- a/qubes-virtgpu-setup-template
++++ b/qubes-virtgpu-setup-template
+@@ -56,7 +56,11 @@ fi
+ SHARE=/usr/share/qubes-virtgpu-lab
+ OFFLINE_DIR="$SHARE/offline-vm-repo"
+ 
+-"${QVM_RUN[@]}" 'mkdir -p /etc/pki/rpm-gpg && cat > /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab && chmod 0644 /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab && rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab' < "$SHARE/RPM-GPG-KEY-virtgpu-lab"
++# The lab keys (F4520614 and 30E4355C) are imported only when one is missing:
++# rpm 6 (Fedora 44) refuses to import a key that dnf imported already. rpm 6
++# names an imported key gpg-pubkey-<fingerprint>, rpm 4 gpg-pubkey-<key ID>,
++# and both end with the key ID.
++"${QVM_RUN[@]}" 'mkdir -p /etc/pki/rpm-gpg && cat > /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab && chmod 0644 /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab && { missing=0; for id in f4520614 30e4355c; do rpm -q gpg-pubkey --qf "%{VERSION}\n" | grep -qi "${id}$" || missing=1; done; [ "$missing" = 0 ] || rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab; }' < "$SHARE/RPM-GPG-KEY-virtgpu-lab"
+ 
+ if ! "${QVM_RUN[@]}" 'rpm -q qubes-virtgpu-lab-vm-repo >/dev/null 2>&1'; then
+     "${QVM_RUN[@]}" 'cat > /etc/yum.repos.d/virtgpu-lab-vm.repo && chmod 0644 /etc/yum.repos.d/virtgpu-lab-vm.repo' < "$SHARE/virtgpu-lab-vm.repo"
+-- 
+2.43.0
+

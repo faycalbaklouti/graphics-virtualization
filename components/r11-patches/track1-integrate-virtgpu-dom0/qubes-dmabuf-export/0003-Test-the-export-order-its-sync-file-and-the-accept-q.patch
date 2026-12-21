@@ -1,0 +1,191 @@
+From dec68d7ca3db487254849c867096947dddcb356c Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 07:28:35 +0000
+Subject: [PATCH 3/3] Test the export order, its sync file and the accept quota
+
+A request that does not fit its blob now reaches no export, and a
+buffer that is smaller than its blob is still refused after its export.
+The answer carries the sync file of the export only when the request
+asks for one. accept() gives non-blocking connections and takes at most
+ACCEPTS_PER_EVENT peers per event. A flood of peers that wait before the
+server starts all get their answers through the event loop of the
+server. The test listeners get the backlog that systemd gives,
+SOMAXCONN: the backlog of listen_seqpacket() holds fewer peers than one
+event takes.
+
+The own tests of qubes-dmabuf-export check the same order, sync file and
+non-blocking connections on the crate alone.
+---
+ tests/exportd.rs | 148 ++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 145 insertions(+), 3 deletions(-)
+
+diff --git a/tests/exportd.rs b/tests/exportd.rs
+index 7a4e3ac..e6ee327 100644
+--- a/tests/exportd.rs
++++ b/tests/exportd.rs
+@@ -1,13 +1,18 @@
++use std::cell::Cell;
+ use std::io::{BufRead, BufReader};
+ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+ use std::path::{Path, PathBuf};
+ use std::process::{Child, Command, Stdio};
+ use std::sync::atomic::{AtomicU32, Ordering};
+ 
+-use qubes_dmabuf_export::layout::{FOURCC_XRGB8888, MAX_HEIGHT};
+-use qubes_dmabuf_export::protocol::{Plane, REQUEST_FLAG_SYNC_FILE, REQUEST_LEN, RESPONSE_LEN};
++use qubes_dmabuf_export::layout::{BLOB_FLAG_USE_SHAREABLE, FOURCC_XRGB8888, MAX_HEIGHT};
++use qubes_dmabuf_export::protocol::{
++    Plane, REQUEST_FLAG_SYNC_FILE, REQUEST_LEN, RESPONSE_FLAG_SYNC_FILE, RESPONSE_LEN,
++};
++use qubes_dmabuf_export::server::answer;
+ use qubes_dmabuf_export::{
+-    sys, Answer, Client, ExportServer, Hello, PeerPolicy, Request, Response, Status,
++    sys, Answer, Buffer, Client, ExportServer, Exported, Hello, PeerPolicy, Request, Resource,
++    ResourceTable, Response, Status,
+ };
+ 
+ static COUNTER: AtomicU32 = AtomicU32::new(0);
+@@ -653,3 +658,140 @@ fn third_connection_is_refused() {
+     assert!(!path.exists(), "socket not removed on drop");
+     let _ = std::fs::remove_dir_all(&dir);
+ }
++
++/// A memfd of `size` bytes, a stand-in for a buffer that the server holds.
++fn memfd(size: u64) -> OwnedFd {
++    // SAFETY: memfd_create() reads the NUL-terminated name and returns a new descriptor.
++    let fd = unsafe { libc::memfd_create(c"buffer".as_ptr(), libc::MFD_CLOEXEC) };
++    assert!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
++    // SAFETY: nothing else owns the new descriptor.
++    let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
++    file.set_len(size).unwrap();
++    file.into()
++}
++
++/// The inode of the file of `fd`.
++fn inode(fd: BorrowedFd<'_>) -> u64 {
++    // SAFETY: stat is plain data, which fstat() fills in for an open descriptor.
++    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
++    // SAFETY: stat is valid for fstat() to write.
++    assert_eq!(unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) }, 0);
++    stat.st_ino
++}
++
++/// TEST DOUBLE of a server's table with one resource, 1, whose buffer the server exports on
++/// demand, with `sync_file` if any. It counts the exports.
++struct OnDemandTable {
++    size: u64,
++    blob_flags: u32,
++    buffer: OwnedFd,
++    sync_file: Option<OwnedFd>,
++    exports: Cell<usize>,
++}
++
++impl OnDemandTable {
++    fn new(size: u64, blob_flags: u32, sync_file: Option<OwnedFd>) -> Self {
++        OnDemandTable {
++            size,
++            blob_flags,
++            buffer: memfd(size),
++            sync_file,
++            exports: Cell::new(0),
++        }
++    }
++}
++
++impl ResourceTable for OnDemandTable {
++    fn lookup(&self, resource_id: u32) -> Option<Resource<'_>> {
++        (resource_id == 1).then(|| Resource {
++            size: self.size,
++            blob_flags: self.blob_flags,
++            buffer: Buffer::OnDemand(Box::new(|| -> std::io::Result<Exported> {
++                self.exports.set(self.exports.get() + 1);
++                Ok(Exported {
++                    dmabuf: self.buffer.try_clone()?,
++                    sync_file: self
++                        .sync_file
++                        .as_ref()
++                        .map(OwnedFd::try_clone)
++                        .transpose()?,
++                })
++            })),
++        })
++    }
++}
++
++#[test]
++fn an_export_on_demand_runs_only_for_a_request_that_fits() {
++    // 16x16 pixels at a stride of 64: 1024 bytes
++    let fits = request(1, 16, 16, 64, false);
++    let private = OnDemandTable::new(4096, 0, None);
++    assert_eq!(answer(&private, &fits).0.status, Status::NotShareable);
++    let small = OnDemandTable::new(512, BLOB_FLAG_USE_SHAREABLE, None);
++    assert_eq!(answer(&small, &fits).0.status, Status::BadLayout);
++    assert_eq!((private.exports.get(), small.exports.get()), (0, 0));
++    let table = OnDemandTable::new(4096, BLOB_FLAG_USE_SHAREABLE, None);
++    let (response, fds) = answer(&table, &fits);
++    assert_eq!(
++        (response.status, fds.len(), table.exports.get()),
++        (Status::Ok, 1, 1)
++    );
++    assert_eq!(inode(fds[0].as_fd()), inode(table.buffer.as_fd()));
++}
++
++#[test]
++fn the_sync_file_of_an_export_on_demand_is_sent_when_asked() {
++    let sync_file = memfd(1);
++    let table = OnDemandTable::new(
++        4096,
++        BLOB_FLAG_USE_SHAREABLE,
++        Some(sync_file.try_clone().unwrap()),
++    );
++    let (response, fds) = answer(&table, &request(1, 16, 16, 64, true));
++    assert_eq!(
++        (
++            response.status,
++            fds.len(),
++            response.flags & RESPONSE_FLAG_SYNC_FILE
++        ),
++        (Status::Ok, 2, RESPONSE_FLAG_SYNC_FILE)
++    );
++    assert_eq!(inode(fds[1].as_fd()), inode(sync_file.as_fd()));
++    let (response, fds) = answer(&table, &request(1, 16, 16, 64, false));
++    assert_eq!(
++        (
++            response.status,
++            fds.len(),
++            response.flags & RESPONSE_FLAG_SYNC_FILE
++        ),
++        (Status::Ok, 1, 0)
++    );
++}
++
++#[test]
++fn accepted_connections_are_non_blocking() {
++    let dir = scratch_dir();
++    let path = dir.join("nonblocking.sock");
++    // SAFETY: geteuid has no failure mode.
++    let uid = unsafe { libc::geteuid() };
++    let policy = PeerPolicy {
++        uids: vec![uid],
++        gids: Vec::new(),
++    };
++    let hello = Hello::new(5, "nonblocking").unwrap();
++    let server = ExportServer::bind(&path, hello, policy, 0o600, None).unwrap();
++    let client = sys::connect_seqpacket(&path).unwrap();
++    let conn = server.accept().unwrap();
++    // SAFETY: fcntl() only reads the status flags of the connection.
++    let flags = unsafe { libc::fcntl(conn.as_fd().as_raw_fd(), libc::F_GETFL) };
++    assert!(
++        flags >= 0 && flags & libc::O_NONBLOCK != 0,
++        "flags {flags:#x}"
++    );
++    assert!(
++        sys::wait_readable(client.as_fd(), 2000).unwrap(),
++        "no hello"
++    );
++    drop((conn, client, server));
++    let _ = std::fs::remove_dir_all(&dir);
++}
+-- 
+2.43.0
+

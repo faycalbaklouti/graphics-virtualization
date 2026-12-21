@@ -1,0 +1,20 @@
+# CI only (Qubes issue 8554): the xen-vhost-frontend that served the CI virgl server's
+# frame in the private Xen lab (qa/xen-frame/lab-virgl). QubesOS/xen-vhost-frontend,
+# branch xenbus, at 3c14c57b, with components/xen-routing/0001,
+# components/xen-events/0001-0006 and components/qubes-ci/frontend/0001 (--domid)
+# applied in that order (the context names them p01-...p08-). It predates the
+# memory-lending frontend of qubes-virtgpu-dom0 and serves only the CI server of
+# qubes-virtgpu-ci-llvmpipe.
+ARG FEDORA=41
+FROM registry.fedoraproject.org/fedora:${FEDORA}
+RUN dnf -y install --setopt=install_weak_deps=False cargo gcc git-core && dnf clean all
+ARG UPSTREAM=3c14c57b16212d9c722d40b24cc9ad788ed2be03
+WORKDIR /src
+RUN git init --quiet && git remote add origin https://github.com/QubesOS/xen-vhost-frontend \
+ && git fetch --depth=1 origin "$UPSTREAM" && git checkout --quiet --detach FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "$UPSTREAM"
+COPY p0*.patch /tmp/patches/
+RUN set -eu; n=0; for p in /tmp/patches/p0*.patch; do \
+      git apply --check "$p" && git apply "$p"; n=$((n + 1)); done; test "$n" = 8
+RUN export CARGO_BUILD_JOBS=4; cargo test --locked && cargo build --release --locked \
+ && install -m 0755 target/release/xen-vhost-frontend /usr/local/bin/

@@ -1,0 +1,151 @@
+From 38fe1f9239b669f59d889467661e80c320803640 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:08:47 +0000
+Subject: [PATCH] Add --domid to serve one domain, also its devices that exist
+ at start
+
+A toolstack that starts one frontend per domain after it built the
+domain, as Qubes does, has written the domain's devices before the
+frontend sets its watch on the backend directory. The watch reports
+only devices written after it is set, so that frontend never serves
+its domain: the device stays in XenBus state Initialising.
+
+Add --domid. The frontend then watches only that domain's backend
+directory and also sets up the devices that are in it when it starts.
+It sets up each device once, also when the watch reports a listed
+device again or its directory is written again. Initialize env_logger,
+so that RUST_LOG shows the log of the vhost crates.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ src/device.rs |  9 +++++++++
+ src/main.rs   | 45 ++++++++++++++++++++++++++++++++++++++++++---
+ src/xs.rs     | 11 ++++++++++-
+ 3 files changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/src/device.rs b/src/device.rs
+index 96a3427..de8c561 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -42,6 +42,10 @@ struct DeviceArgs {
+     /// using the frontend domain and device IDs instead of discovery order.
+     #[clap(long)]
+     per_domain_sockets: bool,
++    /// Serve only the devices of this domain, also those that are already in Xen Store when
++    /// the frontend starts.
++    #[clap(long)]
++    domid: Option<u16>,
+ }
+ 
+ struct DeviceInfo {
+@@ -90,6 +94,11 @@ lazy_static! {
+     static ref DEVICE_ARGS: DeviceArgs = DeviceArgs::parse();
+ }
+ 
++/// The domain that --domid names. The first call parses the arguments.
++pub fn domid() -> Option<u16> {
++    DEVICE_ARGS.domid
++}
++
+ pub struct XenDevice {
+     pub gdev: Mutex<Generic>,
+     pub mmio: Mutex<XenMmio>,
+diff --git a/src/main.rs b/src/main.rs
+index da0f639..54cb3f7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -15,7 +15,13 @@ mod xec;
+ mod xfm;
+ mod xs;
+ 
+-use std::{io, num::ParseIntError, str, thread::Builder};
++use std::{
++    collections::{HashSet, VecDeque},
++    io,
++    num::ParseIntError,
++    str,
++    thread::Builder,
++};
+ 
+ use frontend::XenFrontend;
+ use xs::XsHandle;
+@@ -69,12 +75,45 @@ pub enum Error {
+ }
+ 
+ fn main() -> Result<()> {
++    env_logger::init();
++    let domid = device::domid();
+     let frontend = XenFrontend::new()?;
+     let mut xsh = XsHandle::new_with_epoll()?;
+-    xsh.create_watch(BACKEND_PATH.to_string(), BACKEND_PATH.to_string())?;
++    let watched = match domid {
++        Some(domid) => format!("{}/{}", BACKEND_PATH, domid),
++        None => BACKEND_PATH.to_string(),
++    };
++    xsh.create_watch(watched.clone(), watched)?;
++
++    // A watch reports only the devices written after it is set. With --domid the toolstack
++    // wrote the domain's devices before it started the frontend, so set those up too.
++    let mut pending = VecDeque::new();
++    if let Some(domid) = domid {
++        match xsh.devices(domid) {
++            Ok(ids) => pending.extend(ids.into_iter().map(|dev_id| (domid, dev_id, true))),
++            Err(err) => println!(
++                "No virtio device of domain {} in Xen Store yet: {:?}",
++                domid, err
++            ),
++        }
++    }
++    // The watch can report a listed device again, and a device whose directory is written
++    // again is the same device: set each one up once.
++    let mut known = HashSet::new();
+ 
+     loop {
+-        let (fe_domid, dev_id, new) = xsh.wait_for_device()?;
++        let (fe_domid, dev_id, new) = match pending.pop_front() {
++            Some(device) => device,
++            None => xsh.wait_for_device()?,
++        };
++        if new {
++            if !known.insert((fe_domid, dev_id)) {
++                continue;
++            }
++            println!("Setting up device {} of domain {}", dev_id, fe_domid);
++        } else {
++            known.remove(&(fe_domid, dev_id));
++        }
+ 
+         // Handle events in individual threads, in order to support multiple
+         // devices / guests.
+diff --git a/src/xs.rs b/src/xs.rs
+index a395b8a..b9b3b6f 100644
+--- a/src/xs.rs
++++ b/src/xs.rs
+@@ -3,7 +3,7 @@
+ //
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-use std::str;
++use std::{convert::TryFrom, str};
+ 
+ use xen_bindings::bindings::{
+     xenbus_state_XenbusStateConnected, xenbus_state_XenbusStateInitialised, xs_watch_type,
+@@ -44,6 +44,15 @@ impl XsHandle {
+             .map_err(Error::XenIoctlError)
+     }
+ 
++    /// The IDs of the devices in the backend directory of domain FE_DOMID.
++    pub fn devices(&self, fe_domid: u16) -> Result<Vec<u32>> {
++        let ids = self
++            .handle
++            .directory(format!("{}/{}", BACKEND_PATH, fe_domid).as_str())
++            .map_err(Error::XenIoctlError)?;
++        Ok(ids.into_iter().filter_map(|id| u32::try_from(id).ok()).collect())
++    }
++
+     fn write_str(&self, base: &str, node: &str, val: &str) -> Result<()> {
+         self.handle
+             .write_str(format!("{}/{}", base, node).as_str(), val)
+-- 
+2.43.0
+

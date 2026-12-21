@@ -1,0 +1,12 @@
+diff --git a/units/qubes-virtgpu-notify.desktop b/units/qubes-virtgpu-notify.desktop
+new file mode 100644
+index 0000000..70ed93f
+--- /dev/null
++++ b/units/qubes-virtgpu-notify.desktop
+@@ -0,0 +1,6 @@
++[Desktop Entry]
++Type=Application
++Name=GPU hang notifications
++Comment=Tell the user when dom0 turns off a qube's GPU acceleration after a GPU hang
++Exec=sh -c "dbus-update-activation-environment --systemd DISPLAY XAUTHORITY; exec systemctl --user start qubes-virtgpu-notify.service"
++NoDisplay=true

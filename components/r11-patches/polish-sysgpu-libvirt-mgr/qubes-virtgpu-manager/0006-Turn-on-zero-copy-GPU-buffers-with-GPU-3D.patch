@@ -1,0 +1,141 @@
+From 5497b751a11baf792ba78f6d5e29c5e26f7d0c66 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 6/9] Turn on zero-copy GPU buffers with GPU 3D
+
+The GUI agent of a qube hands its GPU buffers to dom0 without a copy
+only when the qube has gui-allow-gpu-buffers, and nothing set it.
+Enabling GPU 3D, from qubes-virtgpu-ctl, the window or setup-examples,
+now sets it too, and disabling GPU 3D or a switch to NVIDIA passthrough
+removes it. A disposable gets it from its disposable template, as its
+other features. The enable command of qubes-virtgpu-ctl takes a
+no-zerocopy flag that keeps the grant copy. Qubes without GPU 3D stay
+unchanged.
+---
+ bin/qubes-virtgpu-ctl            | 13 ++++++++++---
+ qubes_virtgpu_manager/backend.py | 21 ++++++++++++++++++---
+ 2 files changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/bin/qubes-virtgpu-ctl b/bin/qubes-virtgpu-ctl
+index c4ae456..b3566de 100644
+--- a/bin/qubes-virtgpu-ctl
++++ b/bin/qubes-virtgpu-ctl
+@@ -34,6 +34,11 @@ def main(argv=None) -> int:
+     p_en.add_argument("--video-only", action="store_true", help="Enable hardware video decode only")
+     p_en.add_argument("--wayland", action="store_true", help="Also enable GPU Wayland GUI agent")
+     p_en.add_argument("--allow-sensitive", action="store_true", help="Allow modifying sensitive qubes")
++    p_en.add_argument(
++        "--no-zerocopy",
++        action="store_true",
++        help="With GPU 3D, copy the qube's windows through grants instead of zero-copy GPU buffers",
++    )
+ 
+     p_dis = sub.add_parser("disable", help="Disable GPU/video/Wayland features on a qube")
+     p_dis.add_argument("qube")
+@@ -143,7 +148,9 @@ def main(argv=None) -> int:
+ 
+         if args.cmd == "enable":
+             if not args.video_only:
+-                st = backend.set_gpu(app, args.qube, True, allow_sensitive=args.allow_sensitive)
++                st = backend.set_gpu(
++                    app, args.qube, True, allow_sensitive=args.allow_sensitive, zero_copy=not args.no_zerocopy
++                )
+             if args.video or args.video_only:
+                 host = backend.detect_host_gpu(app)
+                 if not host.video_decode_supported:
+@@ -152,7 +159,7 @@ def main(argv=None) -> int:
+             if args.wayland:
+                 st = backend.set_wayland_agent(app, args.qube, True, allow_sensitive=args.allow_sensitive)
+             note = " (restart qube to apply)" if st.restart_needed else ""
+-            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} dispvm={st.gpu_dispvm_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
++            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} dispvm={st.gpu_dispvm_enabled} zerocopy={st.zero_copy_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
+             return 0
+ 
+         if args.cmd == "disable":
+@@ -166,7 +173,7 @@ def main(argv=None) -> int:
+                 st = backend.set_wayland_agent(app, args.qube, False, allow_sensitive=args.allow_sensitive)
+             assert st is not None
+             note = " (restart qube to apply)" if st.restart_needed else ""
+-            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
++            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} zerocopy={st.zero_copy_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
+             return 0
+ 
+         if args.cmd == "unblock":
+diff --git a/qubes_virtgpu_manager/backend.py b/qubes_virtgpu_manager/backend.py
+index 7bc4e64..0f216b4 100644
+--- a/qubes_virtgpu_manager/backend.py
++++ b/qubes_virtgpu_manager/backend.py
+@@ -35,6 +35,13 @@ INTEL_VIDEO_DRIVERS = ("i915", "xe")
+ #: Global properties naming the qubes that serve every other qube
+ GLOBAL_ROLE_PROPERTIES = ("default_dispvm", "updatevm", "clockvm", "management_dispvm")
+ GPU_FEATURES = ("virtio-gpu", "virtio-gpu-dispvm", "video-decode", "video-decode-dispvm")
++#: qvm-start-daemon passes it to qubes-guid as allow_gpu_buffers: the GUI
++#: agent of a qube with a virtio GPU then hands the GPU buffers of its windows
++#: to dom0 without a copy (zero-copy)
++ZERO_COPY_FEATURE = "gui-allow-gpu-buffers"
++#: What configure_nvidia_passthrough removes, and restores after a failure:
++#: a passthrough qube has no virtio GPU, so no zero-copy buffers either
++PASSTHROUGH_FEATURES = GPU_FEATURES + (ZERO_COPY_FEATURE,)
+ #: The qube that runs the GPU servers: a qube's own value, else dom0's, else dom0
+ GPU_BACKEND_FEATURE = "gpu-backend-domain"
+ PASSTHROUGH_PROPERTIES = ("virt_mode", "kernel", "memory", "maxmem")
+@@ -199,6 +206,7 @@ class QubeGPUState:
+     video_blocked: str
+     restart_needed: bool
+     gpu_backend_override: str = ""
++    zero_copy_enabled: bool = False
+ 
+     def to_dict(self) -> Dict[str, Any]:
+         return asdict(self)
+@@ -472,6 +480,7 @@ def get_qube_state(vm: Any) -> QubeGPUState:
+         video_blocked=video_blocked,
+         restart_needed=False,
+         gpu_backend_override=str(vm.features.get(GPU_BACKEND_FEATURE) or ""),
++        zero_copy_enabled=bool(vm.features.get(ZERO_COPY_FEATURE)),
+     )
+ 
+ 
+@@ -551,6 +560,7 @@ def set_gpu(
+     allow_sensitive: bool = False,
+     guest_kernel: str = GUEST_KERNEL,
+     kernel_dir: Optional[str] = None,
++    zero_copy: bool = True,
+ ) -> QubeGPUState:
+     vm = _require_target_vm(app, vm_name, allow_sensitive=allow_sensitive)
+     uuid = str(vm.uuid)
+@@ -564,8 +574,13 @@ def set_gpu(
+         vm.features["virtio-gpu"] = f"native:{uuid}"
+         if is_dvm_tpl:
+             vm.features["virtio-gpu-dispvm"] = f"native:{uuid}"
++        # A disposable gets it with the other features of its template
++        if zero_copy:
++            vm.features[ZERO_COPY_FEATURE] = "1"
++        elif ZERO_COPY_FEATURE in vm.features:
++            del vm.features[ZERO_COPY_FEATURE]
+     else:
+-        for feat in ("virtio-gpu", "virtio-gpu-dispvm"):
++        for feat in ("virtio-gpu", "virtio-gpu-dispvm", ZERO_COPY_FEATURE):
+             if feat in vm.features:
+                 del vm.features[feat]
+         _maybe_restore_kernel(vm, guest_kernel=guest_kernel)
+@@ -675,7 +690,7 @@ def _require_nvidia_display(q_bdf: str, sysfs_pci_root: str, allow_boot_vga: boo
+ 
+ def _snapshot_passthrough(vm: Any) -> Tuple[Dict[str, Tuple[bool, Any]], Dict[str, Any]]:
+     props = {p: (_property_is_default(vm, p), getattr(vm, p, None)) for p in PASSTHROUGH_PROPERTIES}
+-    feats = {f: vm.features.get(f) for f in GPU_FEATURES}
++    feats = {f: vm.features.get(f) for f in PASSTHROUGH_FEATURES}
+     return props, feats
+ 
+ 
+@@ -722,7 +737,7 @@ def configure_nvidia_passthrough(
+     _require_nvidia_display(q_bdf, sysfs_pci_root, allow_boot_vga)
+     snapshot = _snapshot_passthrough(vm)
+     try:
+-        for feat in GPU_FEATURES:
++        for feat in PASSTHROUGH_FEATURES:
+             if feat in vm.features:
+                 del vm.features[feat]
+         vm.virt_mode = "hvm"
+-- 
+2.43.0
+

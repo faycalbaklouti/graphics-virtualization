@@ -10,12 +10,13 @@ import threading
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 import qubesadmin
 
-from qubes_virtgpu_manager import backend
+from qubes_virtgpu_manager import backend, upstream
 
 LABEL_COLORS = {
     "red": "#cc0000",
@@ -27,6 +28,38 @@ LABEL_COLORS = {
     "purple": "#75507b",
     "black": "#2e3436",
 }
+#: The security banner: dark text on amber over any theme's info bar colours,
+#: which were white text on light grey in dom0's Xfce
+SECURITY_BANNER_CLASS = "virtgpu-security"
+SECURITY_BANNER_CSS = b"""
+infobar.virtgpu-security,
+infobar.virtgpu-security > revealer > box {
+    background-color: #fff3cd;
+    background-image: none;
+    color: #1c1c1c;
+    text-shadow: none;
+}
+infobar.virtgpu-security > revealer > box {
+    border: 1px solid #d39e00;
+}
+infobar.virtgpu-security label {
+    color: #1c1c1c;
+}
+"""
+
+
+#: The screens that already have the banner style: a provider added for a
+#: screen stays there for the life of the process
+_STYLED_SCREENS = set()
+
+
+def add_security_banner_style(screen) -> None:
+    if screen in _STYLED_SCREENS:
+        return
+    css = Gtk.CssProvider()
+    css.load_from_data(SECURITY_BANNER_CSS)
+    Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _STYLED_SCREENS.add(screen)
 
 
 class GPUManagerWindow(Gtk.ApplicationWindow):
@@ -42,6 +75,20 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.add(outer)
 
+        # Hidden widgets have no_show_all, so that show_all() leaves them
+        # hidden; refresh() shows and hides them with set_visible(), and their
+        # children are shown once here.
+        add_security_banner_style(Gdk.Screen.get_default())
+        self.security_bar = Gtk.InfoBar()
+        self.security_bar.get_style_context().add_class(SECURITY_BANNER_CLASS)
+        self.security_bar.set_no_show_all(True)
+        self.lbl_security = Gtk.Label(xalign=0.0)
+        self.lbl_security.set_line_wrap(True)
+        self.lbl_security.set_selectable(True)
+        self.lbl_security.show()
+        self.security_bar.get_content_area().add(self.lbl_security)
+        outer.pack_start(self.security_bar, False, False, 0)
+
         header_frame = Gtk.Frame(label="Host Graphics & Video Hardware")
         header_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         header_box.set_border_width(8)
@@ -49,6 +96,7 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
         self.lbl_gpu = Gtk.Label(xalign=0.0)
         self.lbl_video = Gtk.Label(xalign=0.0)
         self.lbl_video.set_line_wrap(True)
+        self.lbl_backend = Gtk.Label(xalign=0.0)
         self.alarm_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.lbl_alarm = Gtk.Label(xalign=0.0)
         self.btn_clear_alarm = Gtk.Button(label="Clear Hang Alarm")
@@ -56,8 +104,11 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
         self.alarm_box.pack_start(self.lbl_alarm, True, True, 0)
         self.alarm_box.pack_end(self.btn_clear_alarm, False, False, 0)
         self.alarm_box.set_no_show_all(True)
+        self.lbl_alarm.show()
+        self.btn_clear_alarm.show()
         header_box.pack_start(self.lbl_gpu, False, False, 0)
         header_box.pack_start(self.lbl_video, False, False, 0)
+        header_box.pack_start(self.lbl_backend, False, False, 0)
         header_box.pack_start(self.alarm_box, False, False, 0)
         outer.pack_start(header_frame, False, False, 0)
 
@@ -163,21 +214,31 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
                 f"<b>Video slots:</b> {info.active_video_qubes}/{info.video_max_qubes}"
             )
             self.lbl_video.set_text(f"Video decode: {info.video_decode_note}")
+            self.lbl_backend.set_text("GPU backend: " + backend.gpu_backend(self.qubes_app).describe())
             if info.gpu_hang_alarm:
                 self.lbl_alarm.set_markup(
                     f"<span foreground='#cc0000'><b>GPU hang alarm active:</b> "
                     f"{GLib.markup_escape_text(info.gpu_hang_alarm)}</span>"
                 )
-                self.alarm_box.show_all()
-            else:
-                self.alarm_box.hide()
+            self.alarm_box.set_visible(bool(info.gpu_hang_alarm))
+
+            security = upstream.security_status(upstream.installed_evrs(), upstream.load())
+            if security.level != "ok":
+                self.security_bar.set_message_type(
+                    Gtk.MessageType.ERROR if security.level == "held-back" else Gtk.MessageType.WARNING
+                )
+                self.lbl_security.set_text(security.message)
+            self.security_bar.set_visible(security.level != "ok")
 
             self.btn_nv.set_visible(bool(info.nvidia_pci_devices))
             self.btn_launch_app.set_sensitive(backend.EXAMPLE_APPVM in self.qubes_app.domains)
             self.btn_launch_dvm.set_sensitive(backend.EXAMPLE_DVM in self.qubes_app.domains)
 
+            # Destroyed, not only removed: a removed row stays in the size
+            # groups of the columns until it is destroyed.
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
+                child.destroy()
 
             for st in backend.list_qubes(self.qubes_app, include_sensitive=self.include_sensitive):
                 self.listbox.add(self._build_row(st))
@@ -261,6 +322,8 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
             parts.append("DispVMs inherit Video")
         if st.is_sensitive:
             parts.append("Sensitive")
+        if st.gpu_backend_override:
+            parts.append(f"Backend: {st.gpu_backend_override}")
         if st.gpu_blocked:
             parts.append("GPU BLOCKED")
         if st.video_blocked:

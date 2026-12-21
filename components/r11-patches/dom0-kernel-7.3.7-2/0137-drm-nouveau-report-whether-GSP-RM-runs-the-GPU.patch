@@ -1,0 +1,61 @@
+From affec94f4efbbd94a362a75617ed1e7e46040a8f Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:50:07 +0000
+Subject: [PATCH 137/139] drm/nouveau: report whether GSP-RM runs the GPU
+
+Userspace has no direct way to tell whether GSP-RM firmware runs the
+GPU. A client may rely on what only GSP-RM provides, such as the
+reports of channel errors that kill a channel after a fault. Such a
+client would rather not run at all than run without them.
+
+Add NOUVEAU_GETPARAM_GSP_RM, which is 1 when GSP-RM runs the GPU and 0
+when it doesn't.
+---
+ drivers/gpu/drm/nouveau/nouveau_abi16.c | 5 +++++
+ include/uapi/drm/nouveau_drm.h          | 7 +++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index a2bc6735e..e6b5eb268 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -29,6 +29,8 @@
+ #include <nvif/cl0002.h>
+ #include <nvif/unpack.h>
+ 
++#include <subdev/gsp.h>
++
+ #include "nouveau_drv.h"
+ #include "nouveau_dma.h"
+ #include "nouveau_exec.h"
+@@ -365,6 +367,9 @@ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ 	case NOUVEAU_GETPARAM_HAS_VMA_TILEMODE:
+ 		getparam->value = 1;
+ 		break;
++	case NOUVEAU_GETPARAM_GSP_RM:
++		getparam->value = nvkm_gsp_rm(nvkm_device->gsp);
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+diff --git a/include/uapi/drm/nouveau_drm.h b/include/uapi/drm/nouveau_drm.h
+index c4905b3e4..48687f76f 100644
+--- a/include/uapi/drm/nouveau_drm.h
++++ b/include/uapi/drm/nouveau_drm.h
+@@ -75,6 +75,13 @@ extern "C" {
+  */
+ #define NOUVEAU_GETPARAM_HAS_VMA_TILEMODE 20
+ 
++/*
++ * NOUVEAU_GETPARAM_GSP_RM
++ *
++ * Query whether GSP-RM firmware runs the GPU: 1 if it does, 0 if not.
++ */
++#define NOUVEAU_GETPARAM_GSP_RM 21
++
+ struct drm_nouveau_getparam {
+ 	__u64 param;
+ 	__u64 value;
+-- 
+2.43.0
+

@@ -1,0 +1,61 @@
+=== MANAGER CLI & DEFAULT-DVM-GPU DISPOSABLE CHECK ===
+QUBE                 CLASS          GPU3D   VIDEO   WAYLAND  STATUS
+default-dvm-gpu      DispVM-Tpl     ON+DVM  ON+DVM  off      halted
+fe-throwaway         AppVM          off     off     off      halted
+gpu-a                AppVM          ON      off     off      halted
+gpu-b                AppVM          off     off     off      halted
+gpu-dvm              DispVM-Tpl     off     off     off      halted
+gpu-nowindow         AppVM          off     off     off      halted
+gpu-off              AppVM          off     off     off      halted
+gpu-test             AppVM          ON      ON      off      halted
+gpu-test2            AppVM          off     off     off      halted
+lend-borrower-a      AppVM          off     off     off      halted
+lend-borrower-b      AppVM          off     off     off      halted
+lend-driver          AppVM          off     off     off      halted
+lend-peer-a          AppVM          off     off     off      halted
+lend-probe-a         AppVM          off     off     off      halted
+lend-t-bdeath        AppVM          off     off     off      halted
+lend-t-close         AppVM          off     off     off      halted
+lend-t-del           AppVM          off     off     off      halted
+lend-t-exec          AppVM          off     off     off      halted
+lend-t-ldeath        AppVM          off     off     off      halted
+lend-t-munmap        AppVM          off     off     off      halted
+lend-throwaway-1     AppVM          off     off     off      halted
+lend-throwaway-2     AppVM          off     off     off      halted
+lend-throwaway-3     AppVM          off     off     off      halted
+lend-throwaway-4     AppVM          off     off     off      halted
+lend-throwaway-5     AppVM          off     off     off      halted
+stock-a              AppVM          off     off     off      halted
+Host GPU:          AMD Radeon (1002:13c0) driver=amdgpu
+Render node:       /dev/dri/renderD128
+3D native context: available
+HW video decode:   available
+Video note:        AMD VCN validated AV1/VP9 decode ready (qubes-video-host + radeonsi)
+Video slots used:  0/2
+GPU backend:       dom0 (default)
+Security updates:  The check for official Qubes OS security updates has not run. Lab builds of Xen, the kernel, libvirt and qubes-core-dom0 hold such updates back. Run: sudo qubes-virtgpu-ctl check-upstream
+--- OFFLINE check-upstream ---
+No recent check for official Qubes OS security updates (qubes-dom0-update exited 1: Using update-lab as UpdateVM for Dom0 Checking for dom0 updates... ERROR: UpdateVM not running, not starting it in non-interactive mode). Lab builds hold such updates back. Run: sudo qubes-virtgpu-ctl check-upstream
+--- DISPOSABLE default-dvm-gpu PURE-RUST AMDGPU TEST ---
+menu-items              org.mozilla.firefox.desktop Alacritty.desktop xfce4-terminal.desktop thunar.desktop qubes-virtgpu-check.desktop
+appmenus-dispvm         1
+virtio-gpu              native:51ba7fa6-fcec-4297-ad58-a0f49a3f8413
+virtio-gpu-dispvm       native:51ba7fa6-fcec-4297-ad58-a0f49a3f8413
+virtio-gpu-prev-kernel  6.18.51-1.fc41
+video-decode            hw:51ba7fa6-fcec-4297-ad58-a0f49a3f8413
+video-decode-dispvm     hw:51ba7fa6-fcec-4297-ad58-a0f49a3f8413
+disp593
+total 0
+drwxr-xr-x.  3 root root        100 Dec 21 09:03 .
+drwxr-xr-x. 19 root root       4000 Dec 21 09:03 ..
+drwxr-xr-x.  2 root root         80 Dec 21 09:03 by-path
+crw-rw----.  1 root video  226,   0 Dec 21 09:03 card0
+crw-rw-rw-.  1 root render 226, 128 Dec 21 09:03 renderD128
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+	deviceName         = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)
+	driverName         = radv
+	deviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+	driverName         = llvmpipe

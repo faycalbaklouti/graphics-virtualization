@@ -1,0 +1,192 @@
+From 838fe1ff7a850eeb4dc8b21c9cf9138cabde9012 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:40:56 +0000
+Subject: [PATCH 6/6] tests: check where the qube's name is and who removes it
+
+The name file must be root's alone, mode 0600 in a directory of mode
+0700. The unit of the server must not bind that directory into the
+private /run of the server. A start rewrites the name of an earlier
+start, and a start that fails after it wrote the name removes it. The
+stop hook removes the name after every end of the unit, also when the
+rest of the hook fails. The three Python programs start with python3 -I.
+
+The fixture now gives the name a directory of its own, so that the tests
+see the launcher make it and set its mode.
+---
+ units/test_qubes_virtgpu_launch.py           |   6 +-
+ units/test_qubes_virtgpu_launch_qube_name.py | 118 ++++++++++++++++++-
+ 2 files changed, 120 insertions(+), 4 deletions(-)
+
+diff --git a/units/test_qubes_virtgpu_launch.py b/units/test_qubes_virtgpu_launch.py
+index 2e7a912..c7e3b96 100644
+--- a/units/test_qubes_virtgpu_launch.py
++++ b/units/test_qubes_virtgpu_launch.py
+@@ -155,8 +155,12 @@ class Host:  # pylint: disable=too-many-instance-attributes
+         self.listeners = []
+         monkeypatch.setattr(Xs, "read", fake_read)
+         # raising=False: the launcher before the export socket has no name
++        self.name_dir = tmp_path / "qubes-virtgpu-launch"
+         monkeypatch.setattr(
+-            launch, "QUBE_NAME_FILE", str(tmp_path / "qube-{}.env"), raising=False
++            launch,
++            "QUBE_NAME_FILE",
++            str(self.name_dir / "qube-{}.env"),
++            raising=False,
+         )
+         monkeypatch.setattr(os, "open", fake_open)
+         monkeypatch.setattr(os, "setns", fake_setns)
+diff --git a/units/test_qubes_virtgpu_launch_qube_name.py b/units/test_qubes_virtgpu_launch_qube_name.py
+index 1641e7d..705bc71 100644
+--- a/units/test_qubes_virtgpu_launch_qube_name.py
++++ b/units/test_qubes_virtgpu_launch_qube_name.py
+@@ -1,21 +1,30 @@
+ """Tests of the qube's name that the launcher writes for the hello of the GPU
+ server's DMA-BUF export socket, with the test doubles of
+ test_qubes_virtgpu_launch.py: qubes-guid takes the server's buffers only if
+-the hello names the qube that it shows.
++the hello names the qube that it shows. systemd reads the name for every
++command of the server's unit, the root hooks included, so the server must
++not be able to change it.
+ """
+ 
+ # pytest fixtures are arguments named like the fixture, and the test names
+ # say what each test checks.
+ # pylint: disable=redefined-outer-name,missing-function-docstring,unused-import
+ 
++import os
++import stat
++
+ import pytest
+ 
+-from test_qubes_virtgpu_launch import OTHER_UUID, host, launch  # noqa: F401
++from test_qubes_virtgpu_launch import HERE, OTHER_UUID, host, launch  # noqa: F401
+ 
+ 
+ def name_file(host, xid=42):
+     """Where the test points the launcher's QUBE_NAME_FILE"""
+-    return host.tmp_path / f"qube-{xid}.env"
++    return host.name_dir / f"qube-{xid}.env"
++
++
++def mode(path):
++    return stat.S_IMODE(os.lstat(path).st_mode)
+ 
+ 
+ def test_the_server_gets_the_name_of_its_qube_from_xenstore(host):
+@@ -66,6 +75,7 @@ def test_the_name_is_read_only_for_the_qube_of_the_record(host):
+ def test_a_link_in_place_of_the_file_is_not_followed(host):
+     target = host.tmp_path / "target"
+     target.write_bytes(b"kept\n")
++    host.name_dir.mkdir()
+     name_file(host).symlink_to(target)
+     host.qube(42)
+     assert launch.main(["launch", "server", "42"]) == 1
+@@ -81,3 +91,105 @@ def test_the_other_roles_write_no_name(host, kind):
+     assert launch.main(["launch", kind, "42"]) == 0
+     assert not name_file(host).exists()
+     assert host.xs_reads == []
++
++
++def test_only_root_may_read_the_name_or_enter_its_directory(host):
++    host.qube(42)
++    assert not host.name_dir.exists()
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert (mode(host.name_dir), mode(name_file(host))) == (0o700, 0o600)
++
++
++def test_a_directory_with_other_rights_gets_roots_rights_back(host):
++    host.name_dir.mkdir()
++    host.name_dir.chmod(0o755)
++    host.qube(42)
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert mode(host.name_dir) == 0o700
++
++
++def test_the_name_of_an_earlier_start_is_replaced(host):
++    host.name_dir.mkdir()
++    name_file(host).write_bytes(b"QUBE_NAME=the-longer-name-of-another\n")
++    host.qube(42, name=b"personal")
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert name_file(host).read_bytes() == b"QUBE_NAME=personal\n"
++
++
++def test_a_start_that_fails_after_the_name_leaves_no_name(host, monkeypatch):
++    host.name_dir.mkdir()
++    host.qube(42)
++    # The descriptor store comes after the name: nothing to store it in
++    monkeypatch.delenv("NOTIFY_SOCKET")
++    assert launch.main(["launch", "server", "42"]) == 1
++    assert host.xs_reads == [("/local/domain/42/name", True)]
++    assert not name_file(host).exists()
++
++
++@pytest.mark.parametrize(
++    "end",
++    [{}, {"EXIT_CODE": "killed", "EXIT_STATUS": "KILL"}],
++    ids=["failed-start", "killed"],
++)
++def test_the_stop_hook_removes_the_name(host, monkeypatch, end):
++    host.name_dir.mkdir()
++    name_file(host).write_bytes(b"QUBE_NAME=work-gpu\n")
++    monkeypatch.setattr(launch, "RUNS_DIR", str(host.tmp_path / "runs"))
++    for key, value in end.items():
++        monkeypatch.setenv(key, value)
++    assert launch.main(["launch", "server-stopped", "42"]) == 0
++    assert not name_file(host).exists()
++
++
++def test_the_stop_hook_removes_the_name_whatever_else_fails(host, monkeypatch):
++    host.name_dir.mkdir()
++    name_file(host).write_bytes(b"QUBE_NAME=work-gpu\n")
++    monkeypatch.setenv("INVOCATION_ID", "not the ID of a start")
++    assert launch.main(["launch", "server-stopped", "42"]) == 1
++    assert not name_file(host).exists()
++
++
++def test_each_start_gets_the_name_that_its_qube_has_then(host, monkeypatch):
++    monkeypatch.setattr(launch, "RUNS_DIR", str(host.tmp_path / "runs"))
++    host.qube(42, name=b"work-gpu")
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert name_file(host).read_bytes() == b"QUBE_NAME=work-gpu\n"
++    assert launch.main(["launch", "server-stopped", "42"]) == 0
++    assert not name_file(host).exists()
++    host.names["/local/domain/42/name"] = b"personal"
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert name_file(host).read_bytes() == b"QUBE_NAME=personal\n"
++
++
++def unit_settings(path):
++    """The values of each setting of a unit file, in order"""
++    settings = {}
++    for line in path.read_text().splitlines():
++        if line and not line.startswith(("#", "[")) and "=" in line:
++            key, _, value = line.partition("=")
++            settings.setdefault(key, []).append(value)
++    return settings
++
++
++def test_the_servers_unit_reads_the_name_where_the_server_cannot_see_it():
++    unit = unit_settings(HERE / "qubes-virtgpu-host@.service")
++    assert unit["EnvironmentFile"] == ["-" + launch.QUBE_NAME_FILE.format("%i")]
++    directory = os.path.dirname(launch.QUBE_NAME_FILE.format("%i"))
++    # The server's private /run has only what the unit binds into it
++    assert unit["TemporaryFileSystem"] == ["/run"]
++    seen = ["/run/" + value for value in unit["RuntimeDirectory"]]
++    for key in ("BindPaths", "BindReadOnlyPaths"):
++        for value in unit.get(key, []):
++            seen += [path.lstrip("-").split(":")[0] for path in value.split()]
++    for path in seen:
++        assert not (directory + "/").startswith(path + "/"), path
++        assert not (path + "/").startswith(directory + "/"), path
++
++
++@pytest.mark.parametrize(
++    "program",
++    ["qubes-virtgpu-launch", "qubes-virtgpu-xenstore", "qubes-virtgpu-notify"],
++)
++def test_the_python_programs_take_nothing_from_pythons_environment(program):
++    with open(HERE / program, "rb") as f:
++        assert f.readline() == b"#!/usr/bin/python3 -I\n"
+-- 
+2.43.0
+

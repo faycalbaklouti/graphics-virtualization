@@ -1,0 +1,189 @@
+From f20e673a8982e78b040c23832cae9de49245a131 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:30:52 +0000
+Subject: [PATCH 4/6] Write the qube's name where the GPU server cannot change
+ it
+
+The launcher wrote QUBE_NAME= for EnvironmentFile= into
+/run/qubes-virtgpu/XID, the runtime directory of the GPU server, which
+the server's dynamic user owns. systemd reads that file again for each
+command of the unit, including the ExecStartPost=+ and ExecStopPost=+
+hooks, which run as root. A compromised server could replace the file
+and so set the environment of those hooks, PYTHONPATH for one.
+
+Write the name to /run/qubes-virtgpu-launch/qube-XID.env instead. Only
+root may enter that directory (0700), the file is 0600, and the unit's
+private /run does not bind the directory, so the server cannot see it.
+The stop hook removes the file after every end of the unit, a failed
+start included, and a start that fails after writing the name removes
+the file at once.
+---
+ units/qubes-virtgpu-host@.service | 13 ++++---
+ units/qubes-virtgpu-launch        | 59 ++++++++++++++++++++++---------
+ 2 files changed, 50 insertions(+), 22 deletions(-)
+
+diff --git a/units/qubes-virtgpu-host@.service b/units/qubes-virtgpu-host@.service
+index 6ba7568..49c8c56 100644
+--- a/units/qubes-virtgpu-host@.service
++++ b/units/qubes-virtgpu-host@.service
+@@ -26,7 +26,7 @@ After=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-observer.service
+ Type=notify
+ # As root: check that domain %i is the qube that qubesd started this
+ # instance for, hand over the grant device, restricted to domain %i, and
+-# write the qube's name for the hello of the export socket (qube.env).
++# write the qube's name for the hello of the export socket (EnvironmentFile=).
+ # Like every process of the unit, the launcher runs in its cgroup and mount
+ # namespace: hence DeviceAllow= of the grant device and of the privileged
+ # command and hypercall buffer devices, which xen.lowlevel.xc opens for the
+@@ -38,10 +38,13 @@ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server %i
+ # a child's GPU work would still blame this qube; the filter also keeps a
+ # compromised server from starting processes at all.
+ ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-nofork /usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render --domid %i --qube-name ${QUBE_NAME}
+-# The launcher writes QUBE_NAME= before the server starts. The file is
+-# optional for the launcher's own start, which comes first; an empty name
+-# makes the server refuse to start.
+-EnvironmentFile=-/run/qubes-virtgpu/%i/qube.env
++# The launcher writes QUBE_NAME= before the server starts, and the stop hook
++# removes it. systemd reads the file for every command of the unit, the root
++# hooks included: it is in a directory that only root may enter and that the
++# private /run below does not have, never in the server's own runtime
++# directory. The file is optional for the launcher's own start, which comes
++# first; an empty name makes the server refuse to start.
++EnvironmentFile=-/run/qubes-virtgpu-launch/qube-%i.env
+ # As root, once the server is ready and before the frontend starts: record
+ # this run of the server for the observer (the ID of this unit's cgroup and
+ # the dynamic user, by which the kernel names it in hang records, its process
+diff --git a/units/qubes-virtgpu-launch b/units/qubes-virtgpu-launch
+index dad4e0e..c234b2b 100755
+--- a/units/qubes-virtgpu-launch
++++ b/units/qubes-virtgpu-launch
+@@ -42,9 +42,10 @@ them to the service with LISTEN_FDS and LISTEN_FDNAMES
+               root may enter
+     server:   gntdev, restricted to XID; in dom0 the launcher also writes
+               the domain's name, from XenStore, to
+-              /run/qubes-virtgpu/XID/qube.env (QUBE_NAME=), from which the
+-              server's unit gives the name to the hello of the server's
+-              DMA-BUF export socket
++              /run/qubes-virtgpu-launch/qube-XID.env (QUBE_NAME=), in a
++              directory that only root may enter and no sandbox has, from
++              which the server's unit gives the name to the hello of the
++              server's DMA-BUF export socket
+     video:    gntdev, restricted to XID, render, the render node, and
+               listen, a socket listening on
+               /run/qubes-video-host/XID/media.sock<devid>, in a new
+@@ -100,10 +101,12 @@ records yet, if the observer can't read the hang records of the GPU of the
+ servers' render node, if domain XID is not the qube, or if the server is not
+ the main process of this start, in the unit's cgroup, as a dynamic user.
+ 
+-server-stopped, from ExecStopPost=+ of qubes-virtgpu-host@XID.service, adds
+-the time at which systemd reaped the server (ExecMainExitTimestampMonotonic)
+-to the record, and says in the journal how the server ended. It blocks no
+-qube: no exit status, crash or timeout says whose GPU work hung.
++server-stopped, from ExecStopPost=+ of qubes-virtgpu-host@XID.service,
++removes the qube's name that the server role wrote, after every end of the
++unit, a start that failed included. It adds the time at which systemd reaped the
++server (ExecMainExitTimestampMonotonic) to the record, and says in the
++journal how the server ended. It blocks no qube: no exit status, crash or
++timeout says whose GPU work hung.
+ 
+ observe, the service qubes-virtgpu-observer.service, reads the kernel's
+ records of GPU hangs, each once, in the kernel's order: the devcoredumps of
+@@ -286,10 +289,11 @@ VIDEO_RECORD = re.compile(
+ )
+ MIN_PIXELS, MAX_PIXELS = 4096, 9437184
+ #: The name of the qube of a GPU server, which the hello of the server's
+-#: DMA-BUF export socket tells qubes-guid: QUBE_NAME= in the server's runtime
+-#: directory, which systemd empties when the unit stops, for EnvironmentFile=
+-#: of the unit
+-QUBE_NAME_FILE = "/run/qubes-virtgpu/{}/qube.env"
++#: DMA-BUF export socket tells qubes-guid: QUBE_NAME=, for EnvironmentFile= of
++#: the unit. systemd reads the file for every command of the unit, the root
++#: hooks included, so it is in a directory that only root may enter and no
++#: sandbox has, never in the runtime directory that the server owns.
++QUBE_NAME_FILE = "/run/qubes-virtgpu-launch/qube-{}.env"
+ #: Where libxl keeps the name of a domain: the name of its qube
+ DOMAIN_NAME = "/local/domain/{}/name"
+ #: A qube's name (validate_name() of qubes-core-admin), at most 31 bytes, as
+@@ -712,19 +716,31 @@ def invocation(env):
+ 
+ def write_qube_name(xid):
+     """Write the name of domain XID, the qube that check_qube() found, for
+-    the hello of its GPU server's DMA-BUF export socket. XenStore and the
+-    server's runtime directory are in the mount namespace of the service
+-    manager."""
++    the hello of its GPU server's DMA-BUF export socket, in place of the name
++    of an earlier start. XenStore and the name's directory are in the mount
++    namespace of the service manager."""
+     enter_host_namespace()
+     name = xen.lowlevel.xs.xs().read("", DOMAIN_NAME.format(xid))
+     if name is None or QUBE_NAME.fullmatch(name) is None:
+         raise LaunchError(f"domain {xid} has no name of a qube: {name!r}")
++    path = QUBE_NAME_FILE.format(xid)
++    directory = os.path.dirname(path)
++    with contextlib.suppress(FileExistsError):
++        os.mkdir(directory, 0o700)
++    os.chmod(directory, 0o700)
+     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+-    fd = os.open(QUBE_NAME_FILE.format(xid), flags | os.O_CLOEXEC, 0o644)
++    fd = os.open(path, flags | os.O_CLOEXEC, 0o600)
+     with os.fdopen(fd, "wb") as out:
+         out.write(b"QUBE_NAME=" + name + b"\n")
+ 
+ 
++def remove_qube_name(xid):
++    """Remove the name that write_qube_name() wrote for domain XID, if
++    any, from the mount namespace that the caller is in"""
++    with contextlib.suppress(FileNotFoundError):
++        os.unlink(QUBE_NAME_FILE.format(xid))
++
++
+ def mark(xid, started, qube):
+     """Mark domain XID, the qube QUBE, as the domain that the start STARTED
+     of the frontend unit serves. Only dom0 may read the mark; the guest
+@@ -1440,11 +1456,13 @@ def server_stopped(xid, env, driver_domain=False):
+     """Add the server's exit to the record of this start, and say how it
+     ended, judged from systemd's record in ENV (systemd.exec(5)) and the
+     observer's verdict. Blocks no qube: only the observer does, and in a
+-    driver domain not even the observer."""
++    driver domain not even the observer. First, whatever else fails, it
++    removes the qube's name that the start wrote."""
++    enter_host_namespace()
++    remove_qube_name(xid)
+     unit = SERVER_UNIT.format(xid)
+     started = invocation(env)
+     end = end_of(env, "server", SERVER_ENDS)
+-    enter_host_namespace()
+     run = None
+     if os.path.isdir(RUNS_DIR):
+         with runs_locked():
+@@ -2772,6 +2790,7 @@ def launch(role, xid, driver_domain):
+     if driver_domain and role in ("server", "video"):
+         check_render_node()
+     fds = open_devices(role, xid)
++    named = False
+     try:
+         # Checked after the restrictions, which hold the domain ID: libxl
+         # gives an ID to a new domain only after it has not been used for
+@@ -2780,6 +2799,7 @@ def launch(role, xid, driver_domain):
+         check_qube(xid, qube, driver_domain)
+         if role == "server" and not driver_domain:
+             write_qube_name(xid)
++            named = True
+         if role == "xenstore":
+             fds.append(("listen", filter_socket(xid)))
+         if role == "frontend":
+@@ -2787,6 +2807,11 @@ def launch(role, xid, driver_domain):
+         if role == "video":
+             fds.append(("listen", video_socket(xid, devid)))
+         store(fds)
++    except BaseException:
++        # A start that failed leaves no name behind
++        if named:
++            remove_qube_name(xid)
++        raise
+     finally:
+         for _, fd in fds:
+             os.close(fd)
+-- 
+2.43.0
+

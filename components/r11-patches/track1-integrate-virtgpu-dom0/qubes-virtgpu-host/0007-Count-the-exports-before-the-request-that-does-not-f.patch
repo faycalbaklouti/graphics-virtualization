@@ -1,0 +1,33 @@
+From 63b368e8b6ca8ea2b0507b2c994f32484c15b08c Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:53:22 +0000
+Subject: [PATCH 07/10] Count the exports before the request that does not fit
+
+only_blobs_that_the_guest_created_shareable_are_exported counted three
+exports at its end, after a request whose layout does not fit its blob:
+that request reached the renderer too. Count the two exports of the
+requests that fit, before it, so that the test also holds once a request
+that does not fit costs no export.
+---
+ vhost-device-gpu/src/export.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vhost-device-gpu/src/export.rs b/vhost-device-gpu/src/export.rs
+index e4a99a0..1a462a3 100644
+--- a/vhost-device-gpu/src/export.rs
++++ b/vhost-device-gpu/src/export.rs
+@@ -515,10 +515,10 @@ mod tests {
+             );
+             assert_eq!(inode(&fds[0]), inode(blobs.buffer(resource)));
+         }
++        assert_eq!(blobs.exports.get(), 2);
+         // The layout of the request does not fit the blob.
+         let (response, fds) = ask(&mut export, slot, &peer, &blobs, 5);
+         assert_eq!((response.status, fds.len()), (Status::BadLayout, 0));
+-        assert_eq!(blobs.exports.get(), 3);
+     }
+ 
+     /// The answer says whether the renderer's buffer is read-only, as its descriptor is.
+-- 
+2.43.0
+

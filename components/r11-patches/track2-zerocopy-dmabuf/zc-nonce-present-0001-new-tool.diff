@@ -1,0 +1,1209 @@
+diff -Nru a/zc-nonce-present/Makefile b/zc-nonce-present/Makefile
+--- /dev/null
++++ b/zc-nonce-present/Makefile
+@@ -0,0 +1,24 @@
++CFLAGS ?= -O2 -g
++CFLAGS += -std=c11 -Wall -Wextra -Werror
++PRESENT_PKGS := egl glesv2 gbm libdrm xcb xcb-dri3 xcb-present
++PREFIX ?= /usr
++BINDIR ?= $(PREFIX)/bin
++
++all: zc-nonce-present zc-nonce-capture
++
++zc-nonce-present: zc-nonce-present.c nonce_image.h
++	$(CC) $(CFLAGS) $(shell pkg-config --cflags $(PRESENT_PKGS)) $(LDFLAGS) \
++		-o $@ $< $(shell pkg-config --libs $(PRESENT_PKGS))
++
++zc-nonce-capture: zc-nonce-capture.c nonce_image.h
++	$(CC) $(CFLAGS) $(shell pkg-config --cflags xcb) $(LDFLAGS) \
++		-o $@ $< $(shell pkg-config --libs xcb)
++
++install: all
++	install -D -m 0755 zc-nonce-present $(DESTDIR)$(BINDIR)/zc-nonce-present
++	install -D -m 0755 zc-nonce-capture $(DESTDIR)$(BINDIR)/zc-nonce-capture
++
++clean:
++	rm -f zc-nonce-present zc-nonce-capture
++
++.PHONY: all install clean
+diff -Nru a/zc-nonce-present/nonce_image.h b/zc-nonce-present/nonce_image.h
+--- /dev/null
++++ b/zc-nonce-present/nonce_image.h
+@@ -0,0 +1,37 @@
++/*
++ * The test image of vk-nonce-present: WIDTH x HEIGHT pixels, row 0 at the top. Pixel (x, y) is
++ *   h = pixel_hash(x, y, nonce); R = h & 0xff, G = (h >> 8) & 0xff, B = (h >> 16) & 0xff
++ * nonce.frag computes the same integers on the GPU, and nonce_oracle.py is a separately written
++ * copy for checking captures.
++ */
++#ifndef NONCE_IMAGE_H
++#define NONCE_IMAGE_H
++
++#include <stdint.h>
++
++#define WIDTH 256u
++#define HEIGHT 128u
++
++/* The colour shown in the whole window before each frame, in pixel_hash()'s byte order: magenta,
++ * R 0xff, G 0x00, B 0xff. No nonce's image is a single colour: mix32() is a bijection (xorshifts
++ * and odd multipliers), so the WIDTH * HEIGHT pixels of one nonce get distinct 32-bit values, at
++ * most 256 of which agree in the low 24 bits that make the colour. tests/sentinel-proof.c checks
++ * the bijection over all 2^32 inputs and counts the colour in images. */
++#define SENTINEL_RGB 0xff00ffu
++
++static inline uint32_t mix32(uint32_t v)
++{
++    v ^= v >> 16;
++    v *= 0x7feb352du;
++    v ^= v >> 15;
++    v *= 0x846ca68bu;
++    v ^= v >> 16;
++    return v;
++}
++
++static inline uint32_t pixel_hash(uint32_t x, uint32_t y, uint32_t nonce)
++{
++    return mix32(mix32((y << 8) | x) ^ nonce);
++}
++
++#endif
+diff -Nru a/zc-nonce-present/zc-nonce-capture.c b/zc-nonce-present/zc-nonce-capture.c
+--- /dev/null
++++ b/zc-nonce-present/zc-nonce-capture.c
+@@ -0,0 +1,367 @@
++/*
++ * zc-nonce-capture: find a window on the X display in $DISPLAY and read it
++ * with GetImage until its 256x128 pixels equal the nonce test image of
++ * nonce_image.h, or until a time bound expires.  Meant for dom0, to see when
++ * zc-nonce-present's frame reached the screen.
++ *
++ *   zc-nonce-capture (--id WINDOW | --name TEXT) [--timeout-ms MS]
++ *                    [--interval-ms MS] [--save FILE] NONCE
++ *
++ * --name picks the one viewable window whose WM_NAME or _NET_WM_NAME
++ * contains TEXT (dom0 shows a qube's window as "[qube] title").  Until the
++ * time bound, a window that is not there, not unique, not mapped yet or too
++ * small is looked for again, after one line on stderr that says so; then it
++ * is an error.  A managed window has no Qubes frame inside it (the
++ * window manager draws the label colour outside the client window), so all
++ * 256x128 pixels from the window's top left corner are compared, as
++ * present_capture.py compares the guest window.  Prints one line,
++ *   SEEN nonce=N realtime_ns=T differ=0 of 32768 captures=K
++ * with T the CLOCK_REALTIME when the matching GetImage reply arrived, or
++ *   NOT-SEEN nonce=N realtime_ns=T differ=D of 32768 captures=K
++ * with D from the last capture.  --save writes the last capture as a PPM.
++ * Exit status as vk-nonce-present: 0 seen, 2 usage, 4 X connection,
++ * 7 window not found, not unique or smaller than 256x128, 8 I/O, 9 not seen
++ * in time.
++ */
++#define _GNU_SOURCE
++#include <errno.h>
++#include <stdarg.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <xcb/xcb.h>
++
++#include "nonce_image.h"
++
++enum {
++    RC_USAGE = 2,
++    RC_DISPLAY = 4,
++    RC_WINDOW = 7,
++    RC_IO = 8,
++    RC_NOT_SHOWN = 9,
++};
++
++static const char prog[] = "zc-nonce-capture";
++
++static _Noreturn void die(int rc, const char *fmt, ...)
++    __attribute__((format(printf, 2, 3)));
++
++static _Noreturn void die(int rc, const char *fmt, ...)
++{
++    va_list ap;
++
++    fprintf(stderr, "%s: ", prog);
++    va_start(ap, fmt);
++    vfprintf(stderr, fmt, ap);
++    va_end(ap);
++    fputc('\n', stderr);
++    exit(rc);
++}
++
++static uint64_t now_ns(clockid_t clock)
++{
++    struct timespec ts;
++
++    clock_gettime(clock, &ts);
++    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
++}
++
++static bool parse_u32(const char *s, int base, uint32_t *out)
++{
++    char *end;
++    unsigned long long v;
++
++    if (s[0] == '\0' || s[0] == '-')
++        return false;
++    errno = 0;
++    v = strtoull(s, &end, base);
++    if (errno || *end || v > UINT32_MAX)
++        return false;
++    *out = (uint32_t) v;
++    return true;
++}
++
++static xcb_atom_t intern(xcb_connection_t *c, const char *name)
++{
++    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c,
++            xcb_intern_atom(c, 0, strlen(name), name), NULL);
++    xcb_atom_t atom = r ? r->atom : XCB_ATOM_NONE;
++
++    free(r);
++    return atom;
++}
++
++static bool name_matches(xcb_connection_t *c, xcb_window_t w, xcb_atom_t prop,
++                         const char *text)
++{
++    xcb_get_property_reply_t *r = xcb_get_property_reply(c,
++            xcb_get_property(c, 0, w, prop, XCB_GET_PROPERTY_TYPE_ANY, 0,
++                             1024), NULL);
++    bool match = false;
++
++    if (r && r->format == 8) {
++        int len = xcb_get_property_value_length(r);
++
++        match = memmem(xcb_get_property_value(r), len, text,
++                       strlen(text)) != NULL;
++    }
++    free(r);
++    return match;
++}
++
++static bool viewable(xcb_connection_t *c, xcb_window_t w)
++{
++    xcb_get_window_attributes_reply_t *r = xcb_get_window_attributes_reply(c,
++            xcb_get_window_attributes(c, w), NULL);
++    bool v = r && r->map_state == XCB_MAP_STATE_VIEWABLE;
++
++    free(r);
++    return v;
++}
++
++/* How many viewable windows anywhere in the tree have a name that contains
++ * text; *found is one of them */
++static int find_by_name(xcb_connection_t *c, const char *text,
++                        xcb_window_t *found)
++{
++    xcb_atom_t net_wm_name = intern(c, "_NET_WM_NAME");
++    xcb_window_t *queue;
++    size_t head = 0, tail = 0, cap = 1024;
++    int matches = 0;
++    xcb_screen_iterator_t it;
++
++    queue = malloc(cap * sizeof(*queue));
++    if (!queue)
++        die(RC_IO, "out of memory");
++    for (it = xcb_setup_roots_iterator(xcb_get_setup(c)); it.rem;
++         xcb_screen_next(&it))
++        queue[tail++] = it.data->root;
++    while (head < tail) {
++        xcb_window_t w = queue[head++];
++        xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c,
++                xcb_query_tree(c, w), NULL);
++        xcb_window_t *children;
++        int i, n;
++
++        if ((name_matches(c, w, XCB_ATOM_WM_NAME, text) ||
++             (net_wm_name && name_matches(c, w, net_wm_name, text))) &&
++            viewable(c, w)) {
++            *found = w;
++            matches++;
++        }
++        if (!tree)
++            continue;
++        children = xcb_query_tree_children(tree);
++        n = xcb_query_tree_children_length(tree);
++        for (i = 0; i < n; i++) {
++            if (tail == cap) {
++                cap *= 2;
++                queue = realloc(queue, cap * sizeof(*queue));
++                if (!queue)
++                    die(RC_IO, "out of memory");
++            }
++            queue[tail++] = children[i];
++        }
++        free(tree);
++    }
++    free(queue);
++    return matches;
++}
++
++static xcb_visualtype_t *find_visual(xcb_connection_t *c, xcb_visualid_t id)
++{
++    xcb_screen_iterator_t s;
++
++    for (s = xcb_setup_roots_iterator(xcb_get_setup(c)); s.rem;
++         xcb_screen_next(&s)) {
++        xcb_depth_iterator_t d;
++
++        for (d = xcb_screen_allowed_depths_iterator(s.data); d.rem;
++             xcb_depth_next(&d)) {
++            xcb_visualtype_iterator_t v;
++
++            for (v = xcb_depth_visuals_iterator(d.data); v.rem;
++                 xcb_visualtype_next(&v))
++                if (v.data->visual_id == id)
++                    return v.data;
++        }
++    }
++    return NULL;
++}
++
++static int shift_of(uint32_t mask)
++{
++    int shift = 0;
++
++    if (!mask)
++        return -1;
++    while (!(mask & 1)) {
++        mask >>= 1;
++        shift++;
++    }
++    return mask == 0xff ? shift : -1;
++}
++
++/* NULL if the window can be compared, with the shifts of its colour
++ * channels, otherwise why not, in why */
++static const char *check_window(xcb_connection_t *c, xcb_window_t window,
++                                int shifts[3], char *why, size_t len)
++{
++    xcb_get_geometry_reply_t *geom = xcb_get_geometry_reply(c,
++            xcb_get_geometry(c, window), NULL);
++    xcb_get_window_attributes_reply_t *attrs =
++        xcb_get_window_attributes_reply(c,
++            xcb_get_window_attributes(c, window), NULL);
++    xcb_visualtype_t *visual = attrs ? find_visual(c, attrs->visual) : NULL;
++
++    why[0] = '\0';
++    if (!geom || !attrs)
++        snprintf(why, len, "no window 0x%x", window);
++    else if (geom->width < WIDTH || geom->height < HEIGHT)
++        snprintf(why, len, "window 0x%x is %ux%u, smaller than %ux%u",
++                 window, geom->width, geom->height, WIDTH, HEIGHT);
++    else if (!visual || (geom->depth != 24 && geom->depth != 32))
++        snprintf(why, len, "window 0x%x: depth %u, unsupported visual",
++                 window, geom->depth);
++    else if ((shifts[0] = shift_of(visual->red_mask)) < 0 ||
++             (shifts[1] = shift_of(visual->green_mask)) < 0 ||
++             (shifts[2] = shift_of(visual->blue_mask)) < 0)
++        snprintf(why, len, "window 0x%x: not an 8-bit RGB visual", window);
++    free(geom);
++    free(attrs);
++    return why[0] ? why : NULL;
++}
++
++int main(int argc, char **argv)
++{
++    const char *name = NULL, *save = NULL, *problem = NULL;
++    uint32_t window = 0, nonce, timeout_ms = 10000, interval_ms = 1;
++    xcb_connection_t *c;
++    xcb_get_image_reply_t *image = NULL;
++    uint64_t deadline, seen_at = 0;
++    int shifts[3] = { 0 }, differ = -1, captures = 0, argi = 1;
++    bool found, reported = false;
++    char why[160];
++    static uint8_t rgb[WIDTH * HEIGHT * 3];
++
++    while (argi < argc - 1 && strncmp(argv[argi], "--", 2) == 0) {
++        const char *opt = argv[argi], *val = argv[argi + 1];
++
++        if (strcmp(opt, "--id") == 0 && parse_u32(val, 0, &window))
++            ;
++        else if (strcmp(opt, "--name") == 0)
++            name = val;
++        else if (strcmp(opt, "--timeout-ms") == 0 &&
++                 parse_u32(val, 10, &timeout_ms))
++            ;
++        else if (strcmp(opt, "--interval-ms") == 0 &&
++                 parse_u32(val, 10, &interval_ms))
++            ;
++        else if (strcmp(opt, "--save") == 0)
++            save = val;
++        else
++            goto usage;
++        argi += 2;
++    }
++    if (argi != argc - 1 || !parse_u32(argv[argi], 10, &nonce) ||
++        (window == 0) == (name == NULL))
++        goto usage;
++
++    c = xcb_connect(NULL, NULL);
++    if (xcb_connection_has_error(c))
++        die(RC_DISPLAY, "cannot connect to the X server");
++    found = name == NULL;
++
++    deadline = now_ns(CLOCK_MONOTONIC) + (uint64_t) timeout_ms * 1000000;
++    for (;;) {
++        uint32_t x, y;
++        const uint8_t *data;
++        int matches;
++
++        free(image);
++        image = NULL;
++        problem = NULL;
++        if (!found) {
++            matches = find_by_name(c, name, &window);
++            found = matches == 1;
++            if (!found) {
++                snprintf(why, sizeof(why), "%d viewable windows named "
++                         "\"%s\", need exactly one", matches, name);
++                problem = why;
++            }
++        }
++        if (!problem)
++            problem = check_window(c, window, shifts, why, sizeof(why));
++        if (!problem) {
++            image = xcb_get_image_reply(c, xcb_get_image(c,
++                    XCB_IMAGE_FORMAT_Z_PIXMAP, window, 0, 0, WIDTH, HEIGHT,
++                    0xffffffff), NULL);
++            seen_at = now_ns(CLOCK_REALTIME);
++            if (!image ||
++                (size_t) xcb_get_image_data_length(image) <
++                (size_t) WIDTH * HEIGHT * 4) {
++                snprintf(why, sizeof(why), "GetImage of window 0x%x failed",
++                         window);
++                problem = why;
++            }
++        }
++        if (problem) {
++            if (!reported)
++                fprintf(stderr, "%s: %s, retrying for up to %u ms\n", prog,
++                        problem, timeout_ms);
++            reported = true;
++        } else {
++            if (captures++ == 0)
++                fprintf(stderr, "%s: window 0x%x\n", prog, window);
++            data = xcb_get_image_data(image);
++            differ = 0;
++            for (y = 0; y < HEIGHT; y++) {
++                for (x = 0; x < WIDTH; x++) {
++                    uint32_t p, h = pixel_hash(x, y, nonce);
++                    uint8_t *out = &rgb[(y * WIDTH + x) * 3];
++
++                    memcpy(&p, data + (y * WIDTH + x) * 4, 4);
++                    out[0] = p >> shifts[0];
++                    out[1] = p >> shifts[1];
++                    out[2] = p >> shifts[2];
++                    if (out[0] != (h & 0xff) || out[1] != ((h >> 8) & 0xff) ||
++                        out[2] != ((h >> 16) & 0xff))
++                        differ++;
++                }
++            }
++            if (differ == 0)
++                break;
++        }
++        if (now_ns(CLOCK_MONOTONIC) >= deadline) {
++            if (captures == 0)
++                die(RC_WINDOW, "%s", problem);
++            break;
++        }
++        if (interval_ms)
++            usleep(interval_ms * 1000);
++    }
++
++    if (save) {
++        FILE *f = fopen(save, "wb");
++
++        if (!f || fprintf(f, "P6\n%u %u\n255\n", WIDTH, HEIGHT) < 0 ||
++            fwrite(rgb, sizeof(rgb), 1, f) != 1 || fclose(f) != 0)
++            die(RC_IO, "%s: %s", save, strerror(errno));
++    }
++    printf("%s nonce=%u realtime_ns=%llu differ=%d of %u captures=%d\n",
++           differ == 0 ? "SEEN" : "NOT-SEEN", nonce,
++           (unsigned long long) seen_at, differ, WIDTH * HEIGHT, captures);
++    free(image);
++    xcb_disconnect(c);
++    return differ == 0 ? 0 : RC_NOT_SHOWN;
++
++usage:
++    fprintf(stderr, "usage: %s (--id WINDOW | --name TEXT) [--timeout-ms MS] "
++            "[--interval-ms MS] [--save FILE] NONCE\n", prog);
++    return RC_USAGE;
++}
+diff -Nru a/zc-nonce-present/zc-nonce-present.c b/zc-nonce-present/zc-nonce-present.c
+--- /dev/null
++++ b/zc-nonce-present/zc-nonce-present.c
+@@ -0,0 +1,719 @@
++/*
++ * zc-nonce-present: draw the nonce test image of vk-nonce-present (256x128,
++ * nonce_image.h) with OpenGL ES straight into linear GBM buffers of the
++ * qube's GPU device and present them with DRI3 and Present, without the CPU
++ * touching any pixel.
++ *
++ *   zc-nonce-present [--device PATH] [--no-ack] NONCE...
++ *                    for each nonce: render it into the next of two linear
++ *                    GBM buffers, wait for the GPU with an EGL fence, present
++ *                    the buffer's DRI3 pixmap into the window, wait for
++ *                    PresentCompleteNotify and print
++ *                      PRESENTED nonce=N gpu_done_realtime_ns=T1
++ *                        present_complete_realtime_ns=T2 cpu_copy_bytes=0
++ *                        gpu_done_monotonic_ns=M1 present_complete_monotonic_ns=M2
++ *                    (one line), then wait for a line "ACK" on stdin (not
++ *                    with --no-ack).  Adjacent nonces must differ.
++ *   zc-nonce-present --expect NONCE
++ *                    write the expected image as a binary PPM to stdout,
++ *                    computed on the CPU with the same formula
++ *
++ * The GPU device is the one the X server names with DRI3Open, or PATH.
++ * Times are taken when eglClientWaitSyncKHR returns and when the
++ * PresentCompleteNotify event is read.  cpu_copy_bytes counts the pixel
++ * bytes this program copied with the CPU: it never maps a buffer or reads
++ * pixels back, so the count stays 0.  It says nothing about copies after
++ * the present (X server, gui-agent, GUI daemon); in dom0 the dmabuf-stats
++ * line of qubes-guid has that figure.  Exit status as vk-nonce-present:
++ * 1 EGL/GLES error, 2 usage, 3 no usable GPU device, 4 X connection,
++ * 5 the X server lacks DRI3 or Present, 6 stdin, 7 window, 8 I/O,
++ * 9 the present did not complete in time.
++ */
++#define _GNU_SOURCE
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdarg.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES3/gl3.h>
++#include <GLES2/gl2ext.h>
++#include <drm_fourcc.h>
++#include <gbm.h>
++#include <xcb/xcb.h>
++#include <xcb/dri3.h>
++#include <xcb/present.h>
++
++#include "nonce_image.h"
++
++enum {
++    RC_GL = 1,
++    RC_USAGE = 2,
++    RC_NO_DEVICE = 3,
++    RC_DISPLAY = 4,
++    RC_UNSUPPORTED = 5,
++    RC_STDIN = 6,
++    RC_WINDOW = 7,
++    RC_IO = 8,
++    RC_NOT_SHOWN = 9,
++};
++
++#define TIMEOUT_NS (10ull * 1000 * 1000 * 1000)
++#define NBUFFERS 2
++
++static const char prog[] = "zc-nonce-present";
++
++/* pixel bytes this program copied with the CPU */
++static uint64_t cpu_copy_bytes;
++
++static _Noreturn void die(int rc, const char *fmt, ...)
++    __attribute__((format(printf, 2, 3)));
++
++static _Noreturn void die(int rc, const char *fmt, ...)
++{
++    va_list ap;
++
++    fprintf(stderr, "%s: ", prog);
++    va_start(ap, fmt);
++    vfprintf(stderr, fmt, ap);
++    va_end(ap);
++    fputc('\n', stderr);
++    exit(rc);
++}
++
++static uint64_t now_ns(clockid_t clock)
++{
++    struct timespec ts;
++
++    clock_gettime(clock, &ts);
++    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
++}
++
++static bool parse_nonce(const char *s, uint32_t *nonce)
++{
++    char *end;
++    unsigned long long v;
++
++    if (s[0] == '\0' || s[0] == '-')
++        return false;
++    errno = 0;
++    v = strtoull(s, &end, 10);
++    if (errno || *end || v > UINT32_MAX)
++        return false;
++    *nonce = (uint32_t) v;
++    return true;
++}
++
++static void write_expected(uint32_t nonce)
++{
++    static uint8_t row[WIDTH * 3];
++    uint32_t x, y;
++
++    if (printf("P6\n%u %u\n255\n", WIDTH, HEIGHT) < 0)
++        die(RC_IO, "write: %s", strerror(errno));
++    for (y = 0; y < HEIGHT; y++) {
++        for (x = 0; x < WIDTH; x++) {
++            uint32_t h = pixel_hash(x, y, nonce);
++
++            row[x * 3] = h & 0xff;
++            row[x * 3 + 1] = (h >> 8) & 0xff;
++            row[x * 3 + 2] = (h >> 16) & 0xff;
++        }
++        if (fwrite(row, sizeof(row), 1, stdout) != 1)
++            die(RC_IO, "write: %s", strerror(errno));
++    }
++    if (fflush(stdout))
++        die(RC_IO, "write: %s", strerror(errno));
++}
++
++static const char vertex_src[] =
++    "#version 300 es\n"
++    "void main()\n"
++    "{\n"
++    "    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
++    "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
++    "}\n";
++
++/* nonce_image.h's pixel_hash(); window-space y counts buffer rows from the
++ * first one, which X shows at the top */
++static const char fragment_src[] =
++    "#version 300 es\n"
++    "precision highp float;\n"
++    "precision highp int;\n"
++    "uniform highp uint nonce;\n"
++    "out vec4 color;\n"
++    "uint mix32(uint v)\n"
++    "{\n"
++    "    v ^= v >> 16u;\n"
++    "    v *= 0x7feb352du;\n"
++    "    v ^= v >> 15u;\n"
++    "    v *= 0x846ca68bu;\n"
++    "    v ^= v >> 16u;\n"
++    "    return v;\n"
++    "}\n"
++    "void main()\n"
++    "{\n"
++    "    uint x = uint(gl_FragCoord.x);\n"
++    "    uint y = uint(gl_FragCoord.y);\n"
++    "    uint h = mix32(mix32((y << 8u) | x) ^ nonce);\n"
++    "    color = vec4(float(h & 0xffu), float((h >> 8u) & 0xffu),\n"
++    "                 float((h >> 16u) & 0xffu), 255.0) / 255.0;\n"
++    "}\n";
++
++struct buffer {
++    struct gbm_bo *bo;
++    EGLImageKHR image;
++    GLuint renderbuffer;
++    GLuint framebuffer;
++    xcb_pixmap_t pixmap;
++    bool busy; /* presented, PresentIdleNotify not received yet */
++};
++
++struct app {
++    xcb_connection_t *conn;
++    xcb_screen_t *screen;
++    xcb_window_t window;
++    xcb_special_event_t *special;
++    uint32_t serial;
++    uint64_t complete_realtime, complete_monotonic;
++    int device_fd;
++    struct gbm_device *gbm;
++    EGLDisplay display;
++    EGLContext context;
++    GLint nonce_location;
++    struct buffer buffers[NBUFFERS];
++    uint32_t fourcc;
++    char in[64];
++    size_t in_len;
++};
++
++static PFNEGLCREATEIMAGEKHRPROC create_image;
++static PFNEGLDESTROYIMAGEKHRPROC destroy_image;
++static PFNEGLCREATESYNCKHRPROC create_sync;
++static PFNEGLDESTROYSYNCKHRPROC destroy_sync;
++static PFNEGLCLIENTWAITSYNCKHRPROC client_wait_sync;
++static PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC image_target_renderbuffer;
++
++static bool has_extension(const char *list, const char *name)
++{
++    size_t len = strlen(name);
++    const char *p = list;
++
++    while (p && (p = strstr(p, name))) {
++        if ((p == list || p[-1] == ' ') && (p[len] == ' ' || p[len] == '\0'))
++            return true;
++        p += len;
++    }
++    return false;
++}
++
++static void connect_x(struct app *a)
++{
++    const xcb_query_extension_reply_t *ext;
++    xcb_dri3_query_version_reply_t *dri3;
++    xcb_present_query_version_reply_t *present;
++
++    a->conn = xcb_connect(NULL, NULL);
++    if (xcb_connection_has_error(a->conn))
++        die(RC_DISPLAY, "cannot connect to the X server");
++    a->screen = xcb_setup_roots_iterator(xcb_get_setup(a->conn)).data;
++
++    ext = xcb_get_extension_data(a->conn, &xcb_dri3_id);
++    if (!ext || !ext->present)
++        die(RC_UNSUPPORTED, "the X server has no DRI3");
++    ext = xcb_get_extension_data(a->conn, &xcb_present_id);
++    if (!ext || !ext->present)
++        die(RC_UNSUPPORTED, "the X server has no Present");
++    dri3 = xcb_dri3_query_version_reply(a->conn,
++            xcb_dri3_query_version(a->conn, 1, 2), NULL);
++    present = xcb_present_query_version_reply(a->conn,
++            xcb_present_query_version(a->conn, 1, 0), NULL);
++    if (!dri3 || !present)
++        die(RC_UNSUPPORTED, "DRI3 or Present version query failed");
++    if (dri3->major_version < 1 ||
++        (dri3->major_version == 1 && dri3->minor_version < 2))
++        die(RC_UNSUPPORTED, "DRI3 %u.%u, need 1.2 for PixmapFromBuffers",
++            dri3->major_version, dri3->minor_version);
++    free(dri3);
++    free(present);
++}
++
++static void create_window(struct app *a)
++{
++    /* WM_SIZE_HINTS: flags PMinSize | PMaxSize, then min and max size */
++    uint32_t hints[18] = {
++        [0] = 1 << 4 | 1 << 5,
++        [5] = WIDTH, [6] = HEIGHT, [7] = WIDTH, [8] = HEIGHT,
++    };
++    uint32_t values[2];
++    uint32_t eid;
++
++    a->window = xcb_generate_id(a->conn);
++    values[0] = a->screen->black_pixel;
++    values[1] = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
++    xcb_create_window(a->conn, a->screen->root_depth, a->window,
++                      a->screen->root, 0, 0, WIDTH, HEIGHT, 0,
++                      XCB_WINDOW_CLASS_INPUT_OUTPUT, a->screen->root_visual,
++                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, values);
++    xcb_change_property(a->conn, XCB_PROP_MODE_REPLACE, a->window,
++                        XCB_ATOM_WM_NAME, XCB_ATOM_STRING, 8,
++                        strlen(prog), prog);
++    xcb_change_property(a->conn, XCB_PROP_MODE_REPLACE, a->window,
++                        XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 32,
++                        18, hints);
++
++    eid = xcb_generate_id(a->conn);
++    a->special = xcb_register_for_special_xge(a->conn, &xcb_present_id,
++                                              eid, NULL);
++    xcb_present_select_input(a->conn, eid, a->window,
++                             XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY |
++                             XCB_PRESENT_EVENT_MASK_IDLE_NOTIFY);
++    xcb_map_window(a->conn, a->window);
++    xcb_flush(a->conn);
++}
++
++static void wait_mapped(struct app *a)
++{
++    uint64_t deadline = now_ns(CLOCK_MONOTONIC) + TIMEOUT_NS;
++
++    for (;;) {
++        struct pollfd pfd = {
++            .fd = xcb_get_file_descriptor(a->conn), .events = POLLIN,
++        };
++        xcb_generic_event_t *ev;
++        uint64_t now;
++
++        while ((ev = xcb_poll_for_event(a->conn))) {
++            int type = ev->response_type & 0x7f;
++
++            free(ev);
++            if (type == XCB_MAP_NOTIFY)
++                return;
++        }
++        if (xcb_connection_has_error(a->conn))
++            die(RC_DISPLAY, "X connection error");
++        now = now_ns(CLOCK_MONOTONIC);
++        if (now >= deadline)
++            die(RC_WINDOW, "the window was not mapped in time");
++        poll(&pfd, 1, (int) ((deadline - now) / 1000000 + 1));
++    }
++}
++
++static void open_device(struct app *a, const char *path)
++{
++    if (path) {
++        a->device_fd = open(path, O_RDWR | O_CLOEXEC);
++        if (a->device_fd == -1)
++            die(RC_NO_DEVICE, "%s: %s", path, strerror(errno));
++        return;
++    }
++    xcb_dri3_open_reply_t *reply = xcb_dri3_open_reply(a->conn,
++            xcb_dri3_open(a->conn, a->screen->root, 0), NULL);
++    if (!reply || reply->nfd != 1)
++        die(RC_NO_DEVICE, "DRI3Open failed; name the device with --device");
++    a->device_fd = xcb_dri3_open_reply_fds(a->conn, reply)[0];
++    free(reply);
++    fcntl(a->device_fd, F_SETFD, FD_CLOEXEC);
++}
++
++static GLuint compile(GLenum type, const char *src)
++{
++    GLuint shader = glCreateShader(type);
++    GLint ok = 0;
++    char log[512];
++
++    glShaderSource(shader, 1, &src, NULL);
++    glCompileShader(shader);
++    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        glGetShaderInfoLog(shader, sizeof(log), NULL, log);
++        die(RC_GL, "shader: %s", log);
++    }
++    return shader;
++}
++
++static void init_egl(struct app *a)
++{
++    PFNEGLGETPLATFORMDISPLAYEXTPROC get_platform_display;
++    static const EGLint context_attribs[] = {
++        EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE,
++    };
++    const char *exts;
++    GLuint program;
++    GLint ok = 0;
++
++    a->gbm = gbm_create_device(a->device_fd);
++    if (!a->gbm)
++        die(RC_NO_DEVICE, "gbm_create_device failed");
++    get_platform_display = (PFNEGLGETPLATFORMDISPLAYEXTPROC)
++        eglGetProcAddress("eglGetPlatformDisplayEXT");
++    if (!get_platform_display)
++        die(RC_GL, "no eglGetPlatformDisplayEXT");
++    a->display = get_platform_display(EGL_PLATFORM_GBM_KHR, a->gbm, NULL);
++    if (a->display == EGL_NO_DISPLAY || !eglInitialize(a->display, NULL, NULL))
++        die(RC_NO_DEVICE, "eglInitialize failed on the GBM device");
++    exts = eglQueryString(a->display, EGL_EXTENSIONS);
++    if (!has_extension(exts, "EGL_KHR_surfaceless_context") ||
++        !has_extension(exts, "EGL_KHR_fence_sync") ||
++        !has_extension(exts, "EGL_EXT_image_dma_buf_import"))
++        die(RC_UNSUPPORTED, "EGL lacks surfaceless contexts, fences or "
++            "DMA-BUF import");
++    create_image = (PFNEGLCREATEIMAGEKHRPROC)
++        eglGetProcAddress("eglCreateImageKHR");
++    destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)
++        eglGetProcAddress("eglDestroyImageKHR");
++    create_sync = (PFNEGLCREATESYNCKHRPROC)
++        eglGetProcAddress("eglCreateSyncKHR");
++    destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)
++        eglGetProcAddress("eglDestroySyncKHR");
++    client_wait_sync = (PFNEGLCLIENTWAITSYNCKHRPROC)
++        eglGetProcAddress("eglClientWaitSyncKHR");
++    image_target_renderbuffer = (PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC)
++        eglGetProcAddress("glEGLImageTargetRenderbufferStorageOES");
++    if (!create_image || !destroy_image || !create_sync || !destroy_sync ||
++        !client_wait_sync || !image_target_renderbuffer)
++        die(RC_GL, "missing EGL or GLES entry points");
++
++    if (!eglBindAPI(EGL_OPENGL_ES_API))
++        die(RC_GL, "eglBindAPI failed");
++    a->context = eglCreateContext(a->display, EGL_NO_CONFIG_KHR,
++                                  EGL_NO_CONTEXT, context_attribs);
++    if (a->context == EGL_NO_CONTEXT ||
++        !eglMakeCurrent(a->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
++                        a->context))
++        die(RC_GL, "no OpenGL ES 3.0 context");
++    fprintf(stderr, "%s: GL_RENDERER %s\n", prog,
++            (const char *) glGetString(GL_RENDERER));
++
++    program = glCreateProgram();
++    glAttachShader(program, compile(GL_VERTEX_SHADER, vertex_src));
++    glAttachShader(program, compile(GL_FRAGMENT_SHADER, fragment_src));
++    glLinkProgram(program);
++    glGetProgramiv(program, GL_LINK_STATUS, &ok);
++    if (!ok)
++        die(RC_GL, "program link failed");
++    glUseProgram(program);
++    a->nonce_location = glGetUniformLocation(program, "nonce");
++}
++
++static bool dri3_pixmap(struct app *a, struct buffer *b, int fd,
++                        uint32_t stride, uint32_t offset, uint64_t modifier)
++{
++    xcb_void_cookie_t cookie;
++    xcb_generic_error_t *error;
++
++    b->pixmap = xcb_generate_id(a->conn);
++    cookie = xcb_dri3_pixmap_from_buffers_checked(a->conn, b->pixmap,
++            a->window, 1, WIDTH, HEIGHT, stride, offset, 0, 0, 0, 0, 0, 0,
++            a->screen->root_depth, 32, modifier, &fd);
++    error = xcb_request_check(a->conn, cookie);
++    free(error);
++    return error == NULL;
++}
++
++static void init_buffer(struct app *a, struct buffer *b)
++{
++    uint32_t stride, offset;
++    uint64_t modifier;
++    int fd;
++    EGLint attribs[] = {
++        EGL_WIDTH, WIDTH,
++        EGL_HEIGHT, HEIGHT,
++        EGL_LINUX_DRM_FOURCC_EXT, (EGLint) a->fourcc,
++        EGL_DMA_BUF_PLANE0_FD_EXT, -1,
++        EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
++        EGL_DMA_BUF_PLANE0_PITCH_EXT, 0,
++        EGL_NONE,
++    };
++
++    b->bo = gbm_bo_create(a->gbm, WIDTH, HEIGHT, a->fourcc,
++                          GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
++    if (!b->bo)
++        die(RC_NO_DEVICE, "cannot create a linear GBM buffer");
++    modifier = gbm_bo_get_modifier(b->bo);
++    if (gbm_bo_get_plane_count(b->bo) != 1 ||
++        (modifier != DRM_FORMAT_MOD_LINEAR && modifier != DRM_FORMAT_MOD_INVALID))
++        die(RC_UNSUPPORTED, "the GBM buffer is not linear");
++    stride = gbm_bo_get_stride_for_plane(b->bo, 0);
++    offset = gbm_bo_get_offset(b->bo, 0);
++    fd = gbm_bo_get_fd(b->bo);
++    if (fd == -1)
++        die(RC_NO_DEVICE, "cannot export the GBM buffer");
++    attribs[7] = fd;
++    attribs[9] = (EGLint) offset;
++    attribs[11] = (EGLint) stride;
++    b->image = create_image(a->display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT,
++                            NULL, attribs);
++    if (b->image == EGL_NO_IMAGE_KHR)
++        die(RC_GL, "eglCreateImageKHR failed: 0x%x", eglGetError());
++
++    glGenRenderbuffers(1, &b->renderbuffer);
++    glBindRenderbuffer(GL_RENDERBUFFER, b->renderbuffer);
++    image_target_renderbuffer(GL_RENDERBUFFER, b->image);
++    glGenFramebuffers(1, &b->framebuffer);
++    glBindFramebuffer(GL_FRAMEBUFFER, b->framebuffer);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                              GL_RENDERBUFFER, b->renderbuffer);
++    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
++        die(RC_GL, "the buffer cannot be a render target");
++
++    /* DRI3 1.2 with the linear modifier, else with implicit layout; xcb
++     * closes the descriptor it sends */
++    if (!dri3_pixmap(a, b, dup(fd), stride, offset, DRM_FORMAT_MOD_LINEAR) &&
++        !dri3_pixmap(a, b, dup(fd), stride, offset, DRM_FORMAT_MOD_INVALID))
++        die(RC_UNSUPPORTED, "DRI3 PixmapFromBuffers refused the buffer");
++    close(fd);
++}
++
++/* Handle one Present event; returns true for the CompleteNotify of serial */
++static bool present_event(struct app *a, xcb_generic_event_t *ev,
++                          uint32_t serial)
++{
++    xcb_present_generic_event_t *ge = (xcb_present_generic_event_t *) ev;
++    int i;
++
++    if (ge->evtype == XCB_PRESENT_EVENT_IDLE_NOTIFY) {
++        xcb_present_idle_notify_event_t *idle =
++            (xcb_present_idle_notify_event_t *) ev;
++
++        for (i = 0; i < NBUFFERS; i++)
++            if (a->buffers[i].pixmap == idle->pixmap)
++                a->buffers[i].busy = false;
++    } else if (ge->evtype == XCB_PRESENT_EVENT_COMPLETE_NOTIFY) {
++        xcb_present_complete_notify_event_t *complete =
++            (xcb_present_complete_notify_event_t *) ev;
++
++        if (complete->kind == XCB_PRESENT_COMPLETE_KIND_PIXMAP &&
++            complete->serial == serial) {
++            a->complete_realtime = now_ns(CLOCK_REALTIME);
++            a->complete_monotonic = now_ns(CLOCK_MONOTONIC);
++            return true;
++        }
++    }
++    return false;
++}
++
++/* Wait for the CompleteNotify of serial, or with idle_buffer >= 0 until that
++ * buffer is idle; false on timeout */
++static bool wait_present(struct app *a, uint32_t serial, int idle_buffer)
++{
++    uint64_t deadline = now_ns(CLOCK_MONOTONIC) + TIMEOUT_NS;
++    bool completed = false;
++
++    for (;;) {
++        xcb_generic_event_t *ev;
++        struct pollfd pfd = {
++            .fd = xcb_get_file_descriptor(a->conn), .events = POLLIN,
++        };
++        uint64_t now;
++
++        while ((ev = xcb_poll_for_special_event(a->conn, a->special))) {
++            completed |= present_event(a, ev, serial);
++            free(ev);
++        }
++        while ((ev = xcb_poll_for_event(a->conn))) {
++            if ((ev->response_type & 0x7f) == XCB_DESTROY_NOTIFY)
++                die(RC_WINDOW, "the window was destroyed");
++            free(ev);
++        }
++        if (xcb_connection_has_error(a->conn))
++            die(RC_DISPLAY, "X connection error");
++        if (idle_buffer >= 0 ? !a->buffers[idle_buffer].busy : completed)
++            return true;
++        now = now_ns(CLOCK_MONOTONIC);
++        if (now >= deadline)
++            return false;
++        poll(&pfd, 1, (int) ((deadline - now) / 1000000 + 1));
++    }
++}
++
++static void present_nonce(struct app *a, int index, uint32_t nonce)
++{
++    struct buffer *b = &a->buffers[index % NBUFFERS];
++    uint64_t done_realtime, done_monotonic;
++    EGLSyncKHR sync;
++
++    if (b->busy && !wait_present(a, 0, index % NBUFFERS))
++        die(RC_NOT_SHOWN, "buffer %d never became idle", index % NBUFFERS);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, b->framebuffer);
++    glViewport(0, 0, WIDTH, HEIGHT);
++    glUniform1ui(a->nonce_location, nonce);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    sync = create_sync(a->display, EGL_SYNC_FENCE_KHR, NULL);
++    if (sync == EGL_NO_SYNC_KHR)
++        die(RC_GL, "eglCreateSyncKHR failed");
++    if (client_wait_sync(a->display, sync, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
++                         EGL_FOREVER_KHR) != EGL_CONDITION_SATISFIED_KHR)
++        die(RC_GL, "eglClientWaitSyncKHR failed");
++    done_realtime = now_ns(CLOCK_REALTIME);
++    done_monotonic = now_ns(CLOCK_MONOTONIC);
++    destroy_sync(a->display, sync);
++    if (glGetError() != GL_NO_ERROR)
++        die(RC_GL, "GL error while drawing");
++
++    a->serial++;
++    b->busy = true;
++    xcb_present_pixmap(a->conn, a->window, b->pixmap, a->serial, 0, 0, 0, 0,
++                       0, 0, 0, XCB_PRESENT_OPTION_COPY, 0, 0, 0, 0, NULL);
++    xcb_flush(a->conn);
++    if (!wait_present(a, a->serial, -1))
++        die(RC_NOT_SHOWN, "no PresentCompleteNotify for nonce %u", nonce);
++
++    printf("PRESENTED nonce=%u gpu_done_realtime_ns=%llu "
++           "present_complete_realtime_ns=%llu cpu_copy_bytes=%llu "
++           "gpu_done_monotonic_ns=%llu present_complete_monotonic_ns=%llu\n",
++           nonce, (unsigned long long) done_realtime,
++           (unsigned long long) a->complete_realtime,
++           (unsigned long long) cpu_copy_bytes,
++           (unsigned long long) done_monotonic,
++           (unsigned long long) a->complete_monotonic);
++    if (fflush(stdout))
++        die(RC_IO, "write: %s", strerror(errno));
++}
++
++/* An ACK must answer a PRESENTED line; earlier input could acknowledge a
++ * frame nobody captured. */
++static void wait_ack(struct app *a, uint32_t nonce)
++{
++    for (;;) {
++        char *nl = memchr(a->in, '\n', a->in_len);
++        ssize_t n;
++
++        if (nl) {
++            size_t len = nl - a->in;
++            bool ack = len == 3 && memcmp(a->in, "ACK", 3) == 0;
++
++            memmove(a->in, nl + 1, a->in_len - len - 1);
++            a->in_len -= len + 1;
++            if (ack)
++                return;
++            fprintf(stderr, "%s: ignoring input while waiting for ACK\n",
++                    prog);
++            continue;
++        }
++        if (a->in_len == sizeof(a->in))
++            die(RC_STDIN, "input line too long");
++        n = read(STDIN_FILENO, a->in + a->in_len, sizeof(a->in) - a->in_len);
++        if (n == -1 && errno == EINTR)
++            continue;
++        if (n <= 0)
++            die(RC_STDIN, "stdin closed before the ACK for nonce %u", nonce);
++        a->in_len += n;
++    }
++}
++
++static void check_no_early_input(uint32_t nonce)
++{
++    struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
++
++    if (poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN))
++        die(RC_STDIN, "input arrived before PRESENTED nonce=%u; send one ACK "
++            "after each PRESENTED line", nonce);
++}
++
++static _Noreturn void usage(FILE *out, int rc)
++{
++    fprintf(out,
++            "usage: %s [--device PATH] [--no-ack] NONCE...\n"
++            "       %s --expect NONCE > expected.ppm\n"
++            "Renders each nonce's 256x128 test image with OpenGL ES into a "
++            "linear GBM buffer,\npresents it with DRI3 and Present, prints a "
++            "PRESENTED line once the present\ncompleted and waits for a line "
++            "\"ACK\" on stdin (not with --no-ack).\n"
++            "cpu_copy_bytes counts the pixel bytes this program copies with "
++            "the CPU (none);\ncopies later on the way to the screen are not "
++            "in it: in dom0, qubes-guid's\ndmabuf-stats line has the "
++            "system-level figure.\n", prog, prog);
++    exit(rc);
++}
++
++int main(int argc, char **argv)
++{
++    struct app a = { .device_fd = -1 };
++    const char *device = NULL;
++    bool ack = true;
++    uint32_t *nonces;
++    int argi = 1, count, i;
++
++    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")))
++        usage(stdout, 0);
++    if (argc >= 2 && strcmp(argv[1], "--expect") == 0) {
++        uint32_t nonce;
++
++        if (argc != 3 || !parse_nonce(argv[2], &nonce))
++            usage(stderr, RC_USAGE);
++        write_expected(nonce);
++        return 0;
++    }
++    while (argi < argc && strncmp(argv[argi], "--", 2) == 0) {
++        if (strcmp(argv[argi], "--device") == 0 && argi + 1 < argc) {
++            device = argv[argi + 1];
++            argi += 2;
++        } else if (strcmp(argv[argi], "--no-ack") == 0) {
++            ack = false;
++            argi++;
++        } else {
++            usage(stderr, RC_USAGE);
++        }
++    }
++    count = argc - argi;
++    if (count < 1)
++        usage(stderr, RC_USAGE);
++    nonces = calloc(count, sizeof(*nonces));
++    if (!nonces)
++        die(RC_IO, "out of memory");
++    for (i = 0; i < count; i++) {
++        if (!parse_nonce(argv[argi + i], &nonces[i]))
++            usage(stderr, RC_USAGE);
++        if (i > 0 && nonces[i] == nonces[i - 1])
++            die(RC_USAGE, "adjacent nonces must differ");
++    }
++
++    connect_x(&a);
++    if (a.screen->root_depth != 24)
++        die(RC_UNSUPPORTED, "root depth %u, need 24", a.screen->root_depth);
++    a.fourcc = GBM_FORMAT_XRGB8888;
++    create_window(&a);
++    wait_mapped(&a);
++    open_device(&a, device);
++    init_egl(&a);
++    for (i = 0; i < NBUFFERS; i++)
++        init_buffer(&a, &a.buffers[i]);
++
++    printf("WINDOW id=0x%08x width=%u height=%u\n", a.window, WIDTH, HEIGHT);
++    fflush(stdout);
++    for (i = 0; i < count; i++) {
++        if (ack)
++            check_no_early_input(nonces[i]);
++        present_nonce(&a, i, nonces[i]);
++        if (ack)
++            wait_ack(&a, nonces[i]);
++    }
++
++    for (i = 0; i < NBUFFERS; i++) {
++        xcb_free_pixmap(a.conn, a.buffers[i].pixmap);
++        glDeleteFramebuffers(1, &a.buffers[i].framebuffer);
++        glDeleteRenderbuffers(1, &a.buffers[i].renderbuffer);
++        destroy_image(a.display, a.buffers[i].image);
++        gbm_bo_destroy(a.buffers[i].bo);
++    }
++    eglMakeCurrent(a.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    eglDestroyContext(a.display, a.context);
++    eglTerminate(a.display);
++    gbm_device_destroy(a.gbm);
++    close(a.device_fd);
++    xcb_destroy_window(a.conn, a.window);
++    xcb_unregister_for_special_event(a.conn, a.special);
++    xcb_disconnect(a.conn);
++    free(nonces);
++    return 0;
++}
+diff -Nru a/zc-nonce-present/zc-nonce-present.spec b/zc-nonce-present/zc-nonce-present.spec
+--- /dev/null
++++ b/zc-nonce-present/zc-nonce-present.spec
+@@ -0,0 +1,42 @@
++Name:           zc-nonce-present
++Version:        1.0
++Release:        3%{?dist}.t2zc1
++Summary:        Zero-copy nonce frame tools for Qubes GPU windows
++License:        GPL-2.0-or-later
++URL:            https://github.com/faycalbaklouti/graphics-virtualization
++Source0:        %{name}-%{version}.tar.gz
++
++BuildRequires:  gcc
++BuildRequires:  make
++BuildRequires:  pkgconfig(libdrm)
++BuildRequires:  pkgconfig(egl)
++BuildRequires:  pkgconfig(glesv2)
++BuildRequires:  pkgconfig(gbm)
++BuildRequires:  pkgconfig(xcb)
++BuildRequires:  pkgconfig(xcb-dri3)
++BuildRequires:  pkgconfig(xcb-present)
++
++%description
++zc-nonce-present draws the nonce test image of vk-nonce-present with OpenGL ES
++into linear GBM buffers and presents them with DRI3 and Present, without the
++CPU copying any pixel, and prints when each frame finished on the GPU and when
++its present completed. zc-nonce-capture finds a window on an X display and
++reads it until it shows a nonce's image, for use in dom0.
++
++%prep
++%setup -q
++
++%build
++%{?set_build_flags}
++%make_build
++
++%install
++%make_install
++
++%files
++%{_bindir}/zc-nonce-present
++%{_bindir}/zc-nonce-capture
++
++%changelog
++* Fri Dec 18 2026 faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com> - 1.0-1.t2zc1
++- First build, for the zero-copy GPU window tests

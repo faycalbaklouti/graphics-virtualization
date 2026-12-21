@@ -1,0 +1,108 @@
+From f128f1a2429860b87118839501be82fb980ea4c3 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:29:07 +0000
+Subject: [PATCH] libxl: allow backend attribute on qubes:video-decode
+
+Qubes marks a PVH domain that may decode video in hardware with an empty
+<qubes:video-decode/> element in its metadata. When a GPU driver domain
+serves the qube's virtio GPU, qubes-core-admin names that domain in a
+backend attribute of the element, so that the same domain serves the
+virtio-media device too:
+
+  <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1"
+      backend="sys-gpu"/>
+
+Such a domain was refused, as the element could have no attribute.
+Accept that one attribute, without a namespace, and pass its value to
+libxl as the backend_domname of the virtio-media device. It must name a
+domain as the name of <backenddomain> does: not empty and without a
+newline. Any other attribute, content of the element and domains that
+are not PVH are still refused. So is a backend domain when libxl lacks
+LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN, as for the virtio GPU.
+---
+ src/libxl/libxl_conf.c | 39 ++++++++++++++++++++++++++++++++-------
+ 1 file changed, 32 insertions(+), 7 deletions(-)
+
+diff --git a/src/libxl/libxl_conf.c b/src/libxl/libxl_conf.c
+index 88eaf2a..d618619 100644
+--- a/src/libxl/libxl_conf.c
++++ b/src/libxl/libxl_conf.c
+@@ -2638,15 +2638,18 @@ libxlDriverNodeGetInfo(libxlDriverPrivate *driver, virNodeInfoPtr info)
+ /*
+  * An empty <qubes:video-decode/> element in the domain's metadata gives a PVH
+  * domain a virtio-media device, which a video decoder service in the toolstack
+- * domain backs. The device has no shared memory window: it reaches guest
+- * memory through grants only. libvirt keeps one metadata element per
+- * namespace, so the element in the Qubes namespace must be exactly this one.
+- * The device comes after the virtio GPU, which keeps device ID 0.
++ * domain backs, or in the domain that the element's only allowed attribute,
++ * backend, names, such as a GPU driver domain. The device has no shared memory
++ * window: it reaches guest memory through grants only. libvirt keeps one
++ * metadata element per namespace, so the element in the Qubes namespace must
++ * be exactly this one. The device comes after the virtio GPU, which keeps
++ * device ID 0.
+  */
+ static int
+ libxlMakeVideoDecode(virDomainDef *def, libxl_domain_config *d_config)
+ {
+     xmlNodePtr node;
++    g_autofree char *backend = NULL;
+ #ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
+     libxl_device_virtio *virtio;
+ #endif
+@@ -2662,13 +2665,25 @@ libxlMakeVideoDecode(virDomainDef *def, libxl_domain_config *d_config)
+     if (!node)
+         return 0;
+ 
+-    if (!virXMLNodeNameEqual(node, "video-decode") ||
+-        node->properties || node->children) {
++    if (!virXMLNodeNameEqual(node, "video-decode") || node->children ||
++        (node->properties &&
++         (node->properties->next || node->properties->ns ||
++          !xmlStrEqual(node->properties->name, BAD_CAST "backend")))) {
+         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+-                       _("the Qubes metadata of a domain can only be an empty video-decode element"));
++                       _("the Qubes metadata of a domain can only be an empty video-decode element with no attribute but backend"));
+         return -1;
+     }
+ 
++    /* A domain name, as the name of <backenddomain> in a device */
++    if (node->properties) {
++        backend = virXMLPropString(node, "backend");
++        if (!*backend || strchr(backend, '\n')) {
++            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                           _("the backend of video decoding must name a domain"));
++            return -1;
++        }
++    }
++
+     if (d_config->c_info.type != LIBXL_DOMAIN_TYPE_PVH) {
+         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                        _("video decoding is supported only for PVH domains"));
+@@ -2676,6 +2691,14 @@ libxlMakeVideoDecode(virDomainDef *def, libxl_domain_config *d_config)
+     }
+ 
+ #ifdef LIBXL_HAVE_PVH_VIRTIO_MMIO
++# ifndef LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN
++    if (backend) {
++        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                       _("a backend domain for video decoding of PVH domains requires libxl support for virtio backends outside the toolstack domain"));
++        return -1;
++    }
++# endif
++
+     d_config->virtios = g_renew(libxl_device_virtio, d_config->virtios,
+                                 d_config->num_virtios + 1);
+     virtio = &d_config->virtios[d_config->num_virtios++];
+@@ -2685,6 +2708,8 @@ libxlMakeVideoDecode(virDomainDef *def, libxl_domain_config *d_config)
+     virtio->transport = LIBXL_VIRTIO_TRANSPORT_MMIO;
+     /* Share guest memory only through grants, also with a dom0 backend */
+     libxl_defbool_set(&virtio->grant_usage, true);
++    /* A GPU driver domain may serve the device instead of dom0 */
++    virtio->backend_domname = g_steal_pointer(&backend);
+ 
+     return 0;
+ #else
+-- 
+2.43.0
+

@@ -1,0 +1,88 @@
+# Checks that need neither a GPU nor Xen, on every push and pull request.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: bash -n and sh -n on every tracked shell script
+        run: bash qa/ci/shell-syntax.sh
+      - name: ast.parse on every tracked Python file
+        run: python3 -B qa/ci/python-syntax.py
+
+  manager:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: qubes-virtgpu-manager unit tests
+        run: PYTHONPATH=components/qubes-virtgpu-manager python3 -B -W error -m unittest discover -s components/qubes-virtgpu-manager/tests -v
+
+  lend-qa:
+    runs-on: ubuntu-24.04
+    env:
+      IN_IMAGE: docker run --rm --network=none -e LEND_QA_PROJECT=/w -v ${{ github.workspace }}:/w -w /w/qa/lend-qa lend-qa-test:deb13
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: restore the generator inputs that ship in the receipt
+        run: |
+          git lfs pull --include=qa/lend-qa/receipt.tar.xz
+          cd qa/lend-qa && tar -xJf receipt.tar.xz && sha256sum --quiet -c receipt.SHA256SUMS
+      - name: build the Debian 13 test image
+        run: docker build -t lend-qa-test:deb13 -f qa/lend-qa/tests/Containerfile.debian13 qa/lend-qa/tests
+      - name: regenerate the fixtures
+        run: $IN_IMAGE python3 -B fixtures/gen/generate
+      - name: every positive fixture passes, every negative fails its named check
+        id: verifier
+        run: $IN_IMAGE python3 -B ./check verifier --all-cases --negative-fixtures
+      - name: unit and conformance tests
+        if: ${{ success() || steps.verifier.outcome == 'failure' }}
+        run: $IN_IMAGE python3 -B ./check unit
+
+  qubes-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: unit check script, with test doubles
+        run: bash components/qubes-ci/tests/test-ci-check.sh
+      - name: nested runner control flow, with test doubles
+        run: bash components/qubes-ci/tests/test-nested-runner.sh
+      - name: openQA module, with test doubles of testapi
+        run: bash components/qubes-ci/tests/test-openqa-module.sh
+
+  ops:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: upstream security monitor unit tests
+        run: python3 -B -W error -m unittest discover -s ops/tests -v
+
+  privacy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: the privacy scan's own tests
+        run: python3 -B -W error -m unittest discover -s qa/ci/tests -v
+      - name: no addresses, cloud IDs, keys or tokens in the tracked files
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+        run: python3 -B qa/ci/privacy-scan.py .

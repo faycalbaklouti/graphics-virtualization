@@ -1,0 +1,748 @@
+diff --git a/gui-agent/Makefile b/gui-agent/Makefile
+index 765b98d..8007aaf 100644
+--- a/gui-agent/Makefile
++++ b/gui-agent/Makefile
+@@ -22,10 +22,11 @@
+ CC ?= gcc
+ CFLAGS += -I../include/ `pkg-config --cflags vchan` \
+ 	  `pkg-config --cflags dbus-1` `pkg-config --cflags libpng` \
++	  `pkg-config --cflags libdrm` \
+ 	  -g -Wall -Wextra -Werror -fPIC \
+ 	  -Wmissing-prototypes -Wstrict-prototypes -Wold-style-declaration \
+ 	  -Wold-style-definition
+-OBJS = vmside.o txrx-vchan.o error.o list.o encoding.o clipboard-png.o
++OBJS = vmside.o txrx-vchan.o error.o list.o encoding.o clipboard-png.o dmabuf.o
+ LIBS = -lX11 -lXdamage -lXcomposite -lXcursor -lXfixes `pkg-config --libs vchan` -lqubesdb \
+ 	   -lunistring `pkg-config --libs libpng`
+ 
+diff --git a/gui-agent/dmabuf.c b/gui-agent/dmabuf.c
+new file mode 100644
+index 0000000..3f0664e
+--- /dev/null
++++ b/gui-agent/dmabuf.c
+@@ -0,0 +1,372 @@
++/*
++ * The Qubes OS Project, http://www.qubes-os.org
++ *
++ * Copyright (C) 2026  faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ */
++
++/* GPU buffers as window images: MSG_WINDOW_DMABUF names one of the qube's
++ * virtio-gpu resources, which the GUI daemon gets from the qube's GPU server
++ * in dom0. */
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++#include <sys/socket.h>
++#include <sys/uio.h>
++#include <drm.h>
++#include <virtgpu_drm.h>
++#include "dmabuf.h"
++
++static const struct {
++    uint32_t fourcc;
++    uint32_t format;
++} dmabuf_formats[] = {
++    { QUBES_DMABUF_FOURCC_XRGB8888, QUBES_DMABUF_FORMAT_XRGB8888 },
++    { QUBES_DMABUF_FOURCC_ARGB8888, QUBES_DMABUF_FORMAT_ARGB8888 },
++    { QUBES_DMABUF_FOURCC_XBGR8888, QUBES_DMABUF_FORMAT_XBGR8888 },
++    { QUBES_DMABUF_FOURCC_ABGR8888, QUBES_DMABUF_FORMAT_ABGR8888 },
++};
++
++static int drm_ioctl(int fd, unsigned long request, void *arg)
++{
++    int ret;
++
++    do
++        ret = ioctl(fd, request, arg);
++    while (ret == -1 && (errno == EINTR || errno == EAGAIN));
++    return ret;
++}
++
++static bool is_virtio_gpu(int fd)
++{
++    char name[sizeof("virtio_gpu")] = "";
++    struct drm_version version = {
++        .name_len = sizeof(name),
++        .name = name,
++    };
++
++    if (drm_ioctl(fd, DRM_IOCTL_VERSION, &version) == -1)
++        return false;
++    return version.name_len == strlen("virtio_gpu") &&
++        memcmp(name, "virtio_gpu", version.name_len) == 0;
++}
++
++static int open_virtio_gpu(const char *prefix)
++{
++    DIR *dir;
++    struct dirent *ent;
++    int fd = -1;
++
++    dir = opendir("/dev/dri");
++    if (!dir)
++        return -1;
++    while ((ent = readdir(dir))) {
++        if (strncmp(ent->d_name, prefix, strlen(prefix)) != 0)
++            continue;
++        fd = openat(dirfd(dir), ent->d_name, O_RDWR | O_CLOEXEC);
++        if (fd == -1)
++            continue;
++        if (is_virtio_gpu(fd))
++            break;
++        close(fd);
++        fd = -1;
++    }
++    closedir(dir);
++    return fd;
++}
++
++/* The virtio-gpu render node, or its card node if there is none */
++int open_virtio_gpu_node(void)
++{
++    int fd = open_virtio_gpu("renderD");
++
++    if (fd == -1) {
++        fd = open_virtio_gpu("card");
++        /* Opening a card node first makes us DRM master; the imports need
++         * no master, so let a compositor or a KMS client become one. */
++        if (fd != -1)
++            (void) drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
++    }
++    return fd;
++}
++
++void gem_handle_close(int drm_fd, uint32_t handle)
++{
++    struct drm_gem_close gem_close = { .handle = handle };
++
++    if (drm_ioctl(drm_fd, DRM_IOCTL_GEM_CLOSE, &gem_close) == -1)
++        perror("DRM_IOCTL_GEM_CLOSE");
++}
++
++/* Import a DMA-BUF exported by the same virtio-gpu device.  *handle is a GEM
++ * handle on drm_fd that keeps the resource, and so its ID, alive until
++ * gem_handle_close(); importing the same buffer again gives the same
++ * handle. */
++int dmabuf_import(int drm_fd, int dmabuf_fd, uint32_t *handle,
++                  uint32_t *resource_id)
++{
++    struct drm_prime_handle prime = { .fd = dmabuf_fd };
++    struct drm_virtgpu_resource_info info = { 0 };
++    int saved_errno;
++
++    if (drm_ioctl(drm_fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) == -1)
++        return -1;
++    info.bo_handle = prime.handle;
++    if (drm_ioctl(drm_fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info) == -1) {
++        saved_errno = errno;
++        gem_handle_close(drm_fd, prime.handle);
++        errno = saved_errno;
++        return -1;
++    }
++    *handle = prime.handle;
++    *resource_id = info.res_handle;
++    return 0;
++}
++
++/* Receive exactly len bytes and at most max_fds descriptors with them.
++ * Returns the number of descriptors, or -1 after closing all received ones
++ * (EOF, error, other control messages or more descriptors). */
++static int recv_with_fds(int fd, void *buf, size_t len, int *fds, int max_fds)
++{
++    union {
++        struct cmsghdr hdr;
++        char buf[CMSG_SPACE(2 * sizeof(int))];
++    } control;
++    size_t done = 0;
++    int nfds = 0;
++    bool bad = false;
++
++    while (done < len) {
++        struct iovec iov = {
++            .iov_base = (char *) buf + done,
++            .iov_len = len - done,
++        };
++        struct msghdr msg = {
++            .msg_iov = &iov,
++            .msg_iovlen = 1,
++            .msg_control = control.buf,
++            .msg_controllen = sizeof(control.buf),
++        };
++        struct cmsghdr *cmsg;
++        ssize_t ret;
++
++        ret = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
++        if (ret == -1 && errno == EINTR)
++            continue;
++        if (ret <= 0) {
++            if (ret == 0)
++                errno = ECONNRESET;
++            goto fail;
++        }
++        for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
++            size_t i, count;
++
++            if (cmsg->cmsg_level != SOL_SOCKET ||
++                cmsg->cmsg_type != SCM_RIGHTS) {
++                bad = true;
++                continue;
++            }
++            count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++            for (i = 0; i < count; i++) {
++                int received;
++
++                memcpy(&received, CMSG_DATA(cmsg) + i * sizeof(int),
++                       sizeof(int));
++                if (nfds < max_fds) {
++                    fds[nfds++] = received;
++                } else {
++                    close(received);
++                    bad = true;
++                }
++            }
++        }
++        if (bad || (msg.msg_flags & MSG_CTRUNC)) {
++            errno = EPROTO;
++            goto fail;
++        }
++        done += ret;
++    }
++    return nfds;
++
++fail:
++    while (nfds > 0)
++        close(fds[--nfds]);
++    return -1;
++}
++
++/* Read the answer of qubes_drv to 'W' up to the dump itself: *len is the
++ * length of the grant refs dump that follows, 0 for an error, or
++ * XDRIVER_DUMP_DMABUF with *layout and *dmabuf_fd filled in.  Returns -1
++ * if the answer is broken, without leaving any received descriptor open. */
++int recv_window_dump_reply(int fd, size_t *len, struct xdriver_dmabuf *layout,
++                           int *dmabuf_fd)
++{
++    int received;
++    int nfds;
++
++    *dmabuf_fd = -1;
++    nfds = recv_with_fds(fd, len, sizeof(*len), &received, 1);
++    if (nfds == -1)
++        return -1;
++    if (*len != XDRIVER_DUMP_DMABUF) {
++        if (nfds == 0)
++            return 0;
++        close(received);
++        errno = EPROTO;
++        return -1;
++    }
++    if (nfds != 1) {
++        errno = EPROTO;
++        return -1;
++    }
++    if (recv_with_fds(fd, layout, sizeof(*layout), NULL, 0) == -1) {
++        close(received);
++        return -1;
++    }
++    *dmabuf_fd = received;
++    return 0;
++}
++
++/* Fill in the body of MSG_WINDOW_DMABUF.  Returns false if the GUI daemon
++ * did not offer the format, or would treat the message as a protocol error
++ * and close the connection. */
++bool fill_window_dmabuf(struct msg_window_dmabuf *msg, uint32_t resource_id,
++                        const struct xdriver_dmabuf *layout, uint32_t formats)
++{
++    uint32_t format = 0;
++    uint64_t end;
++    size_t i;
++
++    for (i = 0; i < sizeof(dmabuf_formats) / sizeof(dmabuf_formats[0]); i++)
++        if (layout->fourcc == dmabuf_formats[i].fourcc)
++            format = dmabuf_formats[i].format;
++    if (!(format & formats))
++        return false;
++    if (layout->width == 0 || layout->width > MAX_WINDOW_WIDTH ||
++        layout->height == 0 || layout->height > MAX_WINDOW_HEIGHT)
++        return false;
++    if (layout->modifier_hi != 0 || layout->modifier_lo != 0)
++        return false;
++    if (layout->stride % 4 != 0 ||
++        layout->stride < (uint64_t) layout->width * 4 ||
++        layout->offset % 4 != 0)
++        return false;
++    end = (uint64_t) layout->offset +
++        (uint64_t) layout->stride * (layout->height - 1) +
++        (uint64_t) layout->width * 4;
++    if (end > UINT32_MAX)
++        return false;
++
++    memset(msg, 0, sizeof(*msg));
++    msg->resource_id = resource_id;
++    msg->width = layout->width;
++    msg->height = layout->height;
++    msg->fourcc = layout->fourcc;
++    msg->num_planes = 1;
++    msg->planes[0].offset = layout->offset;
++    msg->planes[0].stride = layout->stride;
++    return true;
++}
++
++/* MSG_WINDOW_DMABUF messages the GUI daemon has not answered yet, newest
++ * first: the key is the window, the data the GEM handle that keeps the
++ * message's buffer, and so its resource ID, until the answer.  Once it
++ * answered, dom0 holds the buffer itself if it took it.  The daemon answers
++ * each message once and in order, also for a window that is gone. */
++bool dmabuf_request_add(struct genlist *requests, uint32_t window,
++                        uint32_t handle)
++{
++    return list_insert(requests, window, (void *) (uintptr_t) handle) != NULL;
++}
++
++static struct genlist *oldest_request(struct genlist *requests,
++                                      uint32_t window)
++{
++    struct genlist *l;
++
++    for (l = requests->prev; l != requests; l = l->prev)
++        if (l->key == (long) window)
++            return l;
++    return NULL;
++}
++
++bool dmabuf_handle_queued(struct genlist *requests, uint32_t handle)
++{
++    struct genlist *l;
++
++    for (l = requests->next; l != requests; l = l->next)
++        if ((uintptr_t) l->data == handle)
++            return true;
++    return false;
++}
++
++/* Importing a buffer again gives the handle it already has, so a handle is
++ * closed when the last message using it is done with. */
++static void request_remove(int drm_fd, struct genlist *requests,
++                           struct genlist *request)
++{
++    uint32_t handle = (uintptr_t) request->data;
++
++    list_remove(request);
++    if (!dmabuf_handle_queued(requests, handle))
++        gem_handle_close(drm_fd, handle);
++}
++
++/* MSG_WINDOW_DMABUF_ACK for window answers its oldest message; false if the
++ * window has none: the daemon sent the ACK on its own */
++bool dmabuf_request_answered(int drm_fd, struct genlist *requests,
++                             uint32_t window)
++{
++    struct genlist *request = oldest_request(requests, window);
++
++    if (!request)
++        return false;
++    request_remove(drm_fd, requests, request);
++    return true;
++}
++
++bool dmabuf_request_pending(struct genlist *requests, uint32_t window)
++{
++    return oldest_request(requests, window) != NULL;
++}
++
++/* the GUI daemon went away, its answers will not come */
++void dmabuf_requests_drop(int drm_fd, struct genlist *requests)
++{
++    while (requests->next != requests)
++        request_remove(drm_fd, requests, requests->next);
++}
++
++/* After MSG_WINDOW_DMABUF_ACK: returns true if the window must go back to
++ * grant-shared memory, because the daemon refused, or stopped using, the
++ * buffer that is still the window's image (*current) and no later
++ * MSG_WINDOW_DMABUF of the window waits for an answer.  An ACK that answers
++ * nothing is the daemon dropping an attached buffer on its own
++ * (QUBES_DMABUF_ERR_WINDOW when the window becomes a docked icon). */
++bool window_dmabuf_refused(bool *current, bool more_pending,
++                           uint32_t untrusted_status)
++{
++    if (untrusted_status == QUBES_DMABUF_OK || more_pending || !*current)
++        return false;
++    *current = false;
++    return true;
++}
+diff --git a/gui-agent/vmside.c b/gui-agent/vmside.c
+index c40c604..6be1284 100644
+--- a/gui-agent/vmside.c
++++ b/gui-agent/vmside.c
+@@ -54,6 +54,7 @@
+ #include "encoding.h"
+ #include "clipboard-png.h"
+ #include "unix-addr.h"
++#include "dmabuf.h"
+ #include <libvchan.h>
+ #include <poll.h>
+ #include "unistr.h"
+@@ -77,10 +78,14 @@
+ 
+ #define STATUS_FILE_PATH  "/run/qubes/gui-agent.status"
+ 
++/* Most windows the X server may give a GPU buffer; the GUI daemon's
++ * msg_dmabuf_offer sets how many actually get one */
++#define MAX_GPU_BUFFER_WINDOWS 64
++
+ /* Supported protocol version */
+ 
+ #define PROTOCOL_VERSION_MAJOR 1
+-#define PROTOCOL_VERSION_MINOR 9
++#define PROTOCOL_VERSION_MINOR 10
+ #define PROTOCOL_VERSION (PROTOCOL_VERSION_MAJOR << 16 | PROTOCOL_VERSION_MINOR)
+ 
+ #if !(PROTOCOL_VERSION_MAJOR == QUBES_GUID_PROTOCOL_VERSION_MAJOR && \
+@@ -156,6 +161,9 @@ typedef struct {
+     pid_t x_pid;
+     uint32_t domid;
+     uint32_t protocol_version;
++    int drm_fd;            /* virtio-gpu node for MSG_WINDOW_DMABUF, or -1 */
++    uint32_t dmabuf_max_buffers; /* msg_dmabuf_offer of the GUI daemon */
++    uint32_t dmabuf_formats;
+     Time time;
+     int uinput_fd;
+     int created_input_device;
+@@ -169,6 +177,7 @@ struct window_data {
+     int support_delete_window;
+     int support_take_focus;
+     int window_dump_pending; /* send MSG_WINDOW_DUMP at next damage notification */
++    bool dmabuf_current; /* the last image sent for it was a GPU buffer */
+     int mapped;
+ };
+ 
+@@ -178,6 +187,7 @@ struct embeder_data {
+ 
+ static struct genlist *windows_list;
+ static struct genlist *embeder_list;
++static struct genlist *dmabuf_requests; /* see dmabuf_request_add() */
+ static Ghandles *ghandles_for_vchan_reinitialize;
+ 
+ static void log_unmanaged_window(Ghandles *g, const char *context, XID window) {
+@@ -625,6 +635,7 @@ static void process_xevent_createnotify(Ghandles * g, XCreateWindowEvent * ev)
+     wd->support_delete_window = False;
+     wd->support_take_focus = False;
+     wd->window_dump_pending = False;
++    wd->dmabuf_current = false;
+     wd->mapped = False;
+     list_insert(windows_list, ev->window, wd);
+ 
+@@ -674,17 +685,82 @@ static void feed_xdriver(Ghandles * g, int type, int arg1, int arg2)
+     }
+ }
+ 
++/* read the answer of qubes_drv to 'W' up to the window dump itself */
++static size_t recv_window_dump_len(Ghandles *g, struct xdriver_dmabuf *layout,
++                                   int *dmabuf_fd)
++{
++    size_t wd_msg_len;
++
++    if (recv_window_dump_reply(g->xserver_fd, &wd_msg_len, layout,
++                               dmabuf_fd) == -1)
++        err(1, "unix read window dump");
++    return wd_msg_len;
++}
++
++/* send the GPU buffer of the window as its image, if the GUI daemon may
++ * accept it; always closes dmabuf_fd */
++static bool send_window_dmabuf(Ghandles *g, XID window,
++                               struct window_data *wd,
++                               const struct xdriver_dmabuf *layout,
++                               int dmabuf_fd)
++{
++    struct msg_hdr hdr;
++    struct msg_window_dmabuf msg;
++    uint32_t resource_id = 0, handle = 0;
++    bool ok;
++
++    ok = g->protocol_version >= QUBES_GUID_MIN_WINDOW_DMABUF &&
++        g->dmabuf_max_buffers > 0 && wd && !wd->is_docked &&
++        dmabuf_import(g->drm_fd, dmabuf_fd, &handle, &resource_id) == 0;
++    close(dmabuf_fd);
++    if (ok && !(fill_window_dmabuf(&msg, resource_id, layout,
++                                   g->dmabuf_formats) &&
++                dmabuf_request_add(dmabuf_requests, window, handle))) {
++        if (!dmabuf_handle_queued(dmabuf_requests, handle))
++            gem_handle_close(g->drm_fd, handle);
++        ok = false;
++    }
++    if (!ok) {
++        if (g->log_level > 0)
++            fprintf(stderr, "Using shared memory instead of the GPU buffer "
++                    "of window 0x%lx\n", window);
++        return false;
++    }
++    hdr.type = MSG_WINDOW_DMABUF;
++    hdr.window = window;
++    write_message(g->vchan, hdr, msg);
++    wd->dmabuf_current = true;
++    return true;
++}
++
+ void send_pixmap_grant_refs(Ghandles * g, XID window)
+ {
+     struct msg_hdr hdr;
++    struct genlist *l;
++    struct window_data *wd;
++    struct xdriver_dmabuf layout;
+     uint8_t *wd_msg_buf;
+     size_t wd_msg_len;
+     size_t rcvd;
++    int dmabuf_fd;
+     int ret;
+ 
++    l = list_lookup(windows_list, window);
++    wd = l ? l->data : NULL;
++
+     feed_xdriver(g, 'W', (int) window, 0);
+-    if (read(g->xserver_fd, &wd_msg_len, sizeof(wd_msg_len)) != sizeof(wd_msg_len))
+-        err(1, "unix read wd_msg_len");
++    wd_msg_len = recv_window_dump_len(g, &layout, &dmabuf_fd);
++    if (wd_msg_len == XDRIVER_DUMP_DMABUF) {
++        if (send_window_dmabuf(g, window, wd, &layout, dmabuf_fd))
++            return;
++        feed_xdriver(g, 'G', (int) window, 0);
++        feed_xdriver(g, 'W', (int) window, 0);
++        wd_msg_len = recv_window_dump_len(g, &layout, &dmabuf_fd);
++        if (wd_msg_len == XDRIVER_DUMP_DMABUF) {
++            close(dmabuf_fd);
++            wd_msg_len = 0;
++        }
++    }
+     if (wd_msg_len == 0) {
+         fprintf(stderr, "Failed to get window dump for window 0x%lx\n",
+                 window);
+@@ -711,6 +787,8 @@ void send_pixmap_grant_refs(Ghandles * g, XID window)
+     write_struct(g->vchan, hdr);
+     write_data(g->vchan, (char *) wd_msg_buf, wd_msg_len);
+     free(wd_msg_buf);
++    if (wd)
++        wd->dmabuf_current = false;
+     if (g->protocol_version < QUBES_GUID_MIN_MSG_WINDOW_DUMP_ACK)
+         feed_xdriver(g, 'a', 0, 0);
+ }
+@@ -1083,6 +1161,7 @@ static void process_xevent_unmap(Ghandles * g, XID window)
+     if (g->log_level > 1)
+         fprintf(stderr, "UNMAP for window 0x%lx\n", window);
+     wd->mapped = False;
++    wd->dmabuf_current = false; /* the GUI daemon drops its GPU buffer */
+     hdr.type = MSG_UNMAP;
+     hdr.window = window;
+     hdr.untrusted_len = 0;
+@@ -2575,6 +2654,7 @@ static pid_t do_execute_xorg(Ghandles *g)
+     pid_t pid;
+     int fd;
+     char gui_domid_str[12];
++    char gpu_buffer_windows_str[12];
+ 
+     pid = fork();
+     switch (pid) {
+@@ -2584,6 +2664,9 @@ static pid_t do_execute_xorg(Ghandles *g)
+         case 0:
+             snprintf(gui_domid_str, sizeof(gui_domid_str), "%u", g->domid);
+             setenv("GUI_DOMID", gui_domid_str, 1);
++            snprintf(gpu_buffer_windows_str, sizeof(gpu_buffer_windows_str),
++                     "%d", g->drm_fd == -1 ? 0 : MAX_GPU_BUFFER_WINDOWS);
++            setenv("GPU_BUFFER_WINDOWS", gpu_buffer_windows_str, 1);
+             /* don't leak other FDs */
+             for (fd = 3; fd < 256; fd++)
+                 close(fd);
+@@ -2728,6 +2811,32 @@ static void handle_window_flags(Ghandles *g, XID winid)
+     XChangeProperty(g->display, winid, g->net_wm_state, XA_ATOM, 32, PropModeReplace, (unsigned char *)new_state_list, j);
+ }
+ 
++static void handle_window_dmabuf_ack(Ghandles *g, XID window)
++{
++    struct msg_window_dmabuf_ack untrusted_ack;
++    struct genlist *l;
++    struct window_data *wd;
++
++    read_struct(g->vchan, untrusted_ack);
++    /* it answers the oldest MSG_WINDOW_DMABUF of the window, which may be
++     * gone already */
++    dmabuf_request_answered(g->drm_fd, dmabuf_requests, window);
++    l = list_lookup(windows_list, window);
++    if (!l)
++        return;
++    wd = l->data;
++    if (!window_dmabuf_refused(&wd->dmabuf_current,
++                               dmabuf_request_pending(dmabuf_requests, window),
++                               untrusted_ack.status))
++        return;
++    if (g->log_level > 0)
++        fprintf(stderr, "GUI daemon refused the GPU buffer of window 0x%lx "
++                "(status %" PRIu32 "), using shared memory\n",
++                window, untrusted_ack.status);
++    feed_xdriver(g, 'G', (int) window, 0);
++    send_pixmap_grant_refs(g, window);
++}
++
+ static void handle_message(Ghandles * g)
+ {
+     struct msg_hdr hdr;
+@@ -2784,6 +2893,13 @@ static void handle_message(Ghandles * g)
+                 break;
+             }
+             __attribute__((fallthrough));
++        case MSG_WINDOW_DMABUF_ACK:
++            if (g->protocol_version >= QUBES_GUID_MIN_WINDOW_DMABUF &&
++                hdr.untrusted_len == sizeof(struct msg_window_dmabuf_ack)) {
++                handle_window_dmabuf_ack(g, hdr.window);
++                break;
++            }
++            __attribute__((fallthrough));
+         default:
+             fprintf(stderr, "got unknown msg type %d, ignoring\n", hdr.type);
+             while (hdr.untrusted_len > 0) {
+@@ -2798,6 +2914,7 @@ static void handshake(Ghandles *g)
+ {
+     uint32_t version = PROTOCOL_VERSION;
+     struct msg_xconf xconf;
++    struct msg_dmabuf_offer offer = { 0 };
+ 
+     write_struct(g->vchan, version);
+     version = 0;
+@@ -2814,6 +2931,21 @@ static void handshake(Ghandles *g)
+ 
+     /* discard */
+     read_struct(g->vchan, xconf);
++
++    if (version >= QUBES_GUID_MIN_WINDOW_DMABUF)
++        read_struct(g->vchan, offer);
++    if (g->drm_fd == -1)
++        offer.max_buffers = 0;
++    g->dmabuf_max_buffers = offer.max_buffers;
++    g->dmabuf_formats = offer.max_buffers ? offer.formats : 0;
++    if (g->log_level > 0 && g->dmabuf_max_buffers > 0)
++        fprintf(stderr, "GUI daemon accepts GPU buffers for %" PRIu32
++                " windows (formats 0x%" PRIx32 ")\n",
++                g->dmabuf_max_buffers, g->dmabuf_formats);
++    /* the X server started before the handshake, and keeps running when
++     * the GUI daemon reconnects: tell it what this daemon accepts */
++    feed_xdriver(g, 'L', (int) g->dmabuf_max_buffers,
++                 (int) g->dmabuf_formats);
+ }
+ 
+ static void write_status_file(const char *status)
+@@ -2844,6 +2976,7 @@ static void cleanup_status_file(void)
+ static void handle_guid_disconnect(void)
+ {
+     Ghandles *g = ghandles_for_vchan_reinitialize;
++    struct genlist *l;
+ 
+     if (!ghandles_for_vchan_reinitialize) {
+         fprintf(stderr, "gui-daemon disconnected before fully initialized, "
+@@ -2856,6 +2989,13 @@ static void handle_guid_disconnect(void)
+     /* wait for gui daemon */
+     while (libvchan_is_open(g->vchan) == VCHAN_WAITING)
+         libvchan_wait(g->vchan);
++    /* the old daemon's MSG_WINDOW_DMABUF_ACKs will never come */
++    dmabuf_requests_drop(g->drm_fd, dmabuf_requests);
++    for (l = windows_list->next; l != windows_list; l = l->next) {
++        struct window_data *wd = l->data;
++
++        wd->dmabuf_current = false;
++    }
+     handshake(g);
+     send_all_windows_info(g);
+     write_status_file("connected\n");
+@@ -3030,6 +3170,7 @@ int main(int argc, char **argv)
+     if (sigaction(SIGTERM, &sigterm_handler, NULL))
+         err(1, "sigaction");
+ 
++    g.drm_fd = open_virtio_gpu_node();
+     g.x_pid = do_execute_xorg(&g);
+     if (g.x_pid == (pid_t)-1) {
+         errx(1, "X server startup failed");
+@@ -3077,6 +3218,7 @@ int main(int argc, char **argv)
+     XAutoRepeatOff(g.display);
+     windows_list = list_new();
+     embeder_list = list_new();
++    dmabuf_requests = list_new();
+     XSetErrorHandler(dummy_handler);
+     XSetSelectionOwner(g.display, g.tray_selection,
+             g.stub_win, CurrentTime);
+diff --git a/include/dmabuf.h b/include/dmabuf.h
+new file mode 100644
+index 0000000..bf51f3f
+--- /dev/null
++++ b/include/dmabuf.h
+@@ -0,0 +1,50 @@
++/*
++ * The Qubes OS Project, http://www.qubes-os.org
++ *
++ * Copyright (C) 2026  faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ *
++ */
++
++#ifndef QUBES_GUI_AGENT_DMABUF_H
++#define QUBES_GUI_AGENT_DMABUF_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <qubes-gui-protocol.h>
++#include "list.h"
++#include "xdriver-shm-cmd.h"
++
++int open_virtio_gpu_node(void);
++int dmabuf_import(int drm_fd, int dmabuf_fd, uint32_t *handle,
++                  uint32_t *resource_id);
++void gem_handle_close(int drm_fd, uint32_t handle);
++int recv_window_dump_reply(int fd, size_t *len, struct xdriver_dmabuf *layout,
++                           int *dmabuf_fd);
++bool fill_window_dmabuf(struct msg_window_dmabuf *msg, uint32_t resource_id,
++                        const struct xdriver_dmabuf *layout, uint32_t formats);
++bool dmabuf_request_add(struct genlist *requests, uint32_t window,
++                        uint32_t handle);
++bool dmabuf_request_answered(int drm_fd, struct genlist *requests,
++                             uint32_t window);
++bool dmabuf_request_pending(struct genlist *requests, uint32_t window);
++bool dmabuf_handle_queued(struct genlist *requests, uint32_t handle);
++void dmabuf_requests_drop(int drm_fd, struct genlist *requests);
++bool window_dmabuf_refused(bool *current, bool more_pending,
++                           uint32_t untrusted_status);
++
++#endif /* QUBES_GUI_AGENT_DMABUF_H */

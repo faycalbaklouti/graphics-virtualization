@@ -1,0 +1,346 @@
+From cffb9160f008d72683d97541cd5bae68c3d9fb00 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:24 +0000
+Subject: [PATCH 126/128] drm/nouveau: write a devcoredump when channels are
+ killed
+
+nouveau kills a channel when the GPU reports an error on it or one of
+its jobs times out, and says so only in the kernel log.
+
+Collect the kills until none came for three seconds, at most thirty
+seconds from the first, and write one devcoredump for them. The dump
+gives the time of the first and the last kill, and of the last kill
+before them. For up to eight processes that allocated a killed channel,
+it gives the process's struct drm_task_id and how many of its channels
+had an error or a job timeout. It counts the kills of other processes.
+A recovery may kill the channels of more than one client, and the kernel
+can't tell which of them caused it.
+
+Record the owner before the channel's kill event can fire, and mark it
+shared when a task of another cgroup or user submits to the channel.
+Skip a batch that a running dump already took. Cancel the work and free
+the last dump on every teardown, the failed probe included.
+---
+ drivers/gpu/drm/nouveau/Kconfig        |   1 +
+ drivers/gpu/drm/nouveau/nouveau_chan.c | 136 ++++++++++++++++++++++++-
+ drivers/gpu/drm/nouveau/nouveau_chan.h |   8 +-
+ drivers/gpu/drm/nouveau/nouveau_drm.c  |   4 +
+ drivers/gpu/drm/nouveau/nouveau_drv.h  |  21 ++++
+ drivers/gpu/drm/nouveau/nouveau_exec.c |   3 +-
+ drivers/gpu/drm/nouveau/nouveau_gem.c  |   1 +
+ 7 files changed, 169 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/nouveau/Kconfig b/drivers/gpu/drm/nouveau/Kconfig
+index 3b5757aed..739896f12 100644
+--- a/drivers/gpu/drm/nouveau/Kconfig
++++ b/drivers/gpu/drm/nouveau/Kconfig
+@@ -15,6 +15,7 @@ config DRM_NOUVEAU
+ 	select DRM_EXEC
+ 	select DRM_GPUVM
+ 	select DRM_SCHED
++	select WANT_DEV_COREDUMP
+ 	select I2C
+ 	select I2C_ALGOBIT
+ 	select BACKLIGHT_CLASS_DEVICE if DRM_NOUVEAU_BACKLIGHT
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.c b/drivers/gpu/drm/nouveau/nouveau_chan.c
+index f142f6310..2e5a15d76 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.c
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.c
+@@ -27,6 +27,9 @@
+ #include <nvif/cl0002.h>
+ #include <nvif/if0020.h>
+ 
++#include <linux/devcoredump.h>
++#include <linux/vmalloc.h>
++
+ #include "nouveau_drv.h"
+ #include "nouveau_dma.h"
+ #include "nouveau_bo.h"
+@@ -40,10 +43,134 @@ MODULE_PARM_DESC(vram_pushbuf, "Create DMA push buffers in VRAM");
+ int nouveau_vram_pushbuf;
+ module_param_named(vram_pushbuf, nouveau_vram_pushbuf, int, 0400);
+ 
++/* Each kill delays the devcoredump by this, until a batch is this old */
++#define NOUVEAU_KILLS_QUIET (3 * HZ)
++#define NOUVEAU_KILLS_MAX (30 * HZ)
++
++/*
++ * Write one devcoredump for the channels killed until no kill came for
++ * NOUVEAU_KILLS_QUIET, with the processes that allocated them. A recovery
++ * may kill the channels of other clients too, and the kernel can't tell
++ * from a kill which client caused it.
++ */
++static void
++nouveau_channel_kills_dump(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(to_delayed_work(work),
++					       typeof(*drm), kills.work);
++	struct nouveau_chan_kills owner[ARRAY_SIZE(drm->kills.owner)];
++	struct timespec64 first, last, previous;
++	unsigned int owners, unlisted, i;
++	size_t len;
++	char *data;
++
++	spin_lock_irq(&drm->kills.lock);
++	owners = drm->kills.owners;
++	unlisted = drm->kills.unlisted;
++	/* A kill rearmed the work while it ran, and that run took the kill */
++	if (!owners && !unlisted) {
++		spin_unlock_irq(&drm->kills.lock);
++		return;
++	}
++	first = drm->kills.first;
++	last = drm->kills.last;
++	previous = drm->kills.previous;
++	memcpy(owner, drm->kills.owner, sizeof(owner));
++	drm->kills.previous = drm->kills.last;
++	drm->kills.owners = 0;
++	drm->kills.unlisted = 0;
++	spin_unlock_irq(&drm->kills.lock);
++
++	data = vmalloc(SZ_4K);
++	if (!data)
++		return;
++
++	len = scnprintf(data, SZ_4K,
++			"**** nouveau Device Coredump ****\n"
++			"first kill: %ptSp\nlast kill: %ptSp\nprevious kill: %ptSp\n"
++			"owners: %u, unlisted kills: %u\n",
++			&first, &last, &previous, owners, unlisted);
++	for (i = 0; i < owners; i++)
++		len += scnprintf(data + len, SZ_4K - len,
++				 "owner: " DRM_TASK_ID_FMT " errors %u timeouts %u\n",
++				 DRM_TASK_ID_ARGS(&owner[i].id),
++				 owner[i].errors, owner[i].timeouts);
++
++	dev_coredumpv(drm->dev->dev, data, len, GFP_KERNEL);
++}
++
++void
++nouveau_channel_kills_init(struct nouveau_drm *drm)
++{
++	spin_lock_init(&drm->kills.lock);
++	INIT_DELAYED_WORK(&drm->kills.work, nouveau_channel_kills_dump);
++}
++
++/* After the channels and their kill events are gone */
++void
++nouveau_channel_kills_fini(struct nouveau_drm *drm)
++{
++	cancel_delayed_work_sync(&drm->kills.work);
++	dev_coredump_put(drm->dev->dev);
++}
++
++static bool
++nouveau_channel_same_owner(const struct drm_task_id *a,
++			   const struct drm_task_id *b)
++{
++	return a->tgid == b->tgid && a->start_boottime == b->start_boottime &&
++	       a->uid == b->uid && a->cgroup == b->cgroup;
++}
++
++/* May run in interrupt context, from the channel's kill event */
++static void
++nouveau_channel_kill_report(struct nouveau_channel *chan, bool timeout)
++{
++	struct nouveau_drm *drm = chan->cli->drm;
++	struct nouveau_chan_kills *entry = NULL;
++	unsigned long flags, deadline;
++	unsigned int i;
++
++	spin_lock_irqsave(&drm->kills.lock, flags);
++	if (!drm->kills.owners && !drm->kills.unlisted) {
++		drm->kills.start = jiffies;
++		ktime_get_ts64(&drm->kills.first);
++	}
++	ktime_get_ts64(&drm->kills.last);
++
++	for (i = 0; i < drm->kills.owners && !entry; i++) {
++		if (nouveau_channel_same_owner(&drm->kills.owner[i].id, &chan->owner))
++			entry = &drm->kills.owner[i];
++	}
++	if (!entry && drm->kills.owners < ARRAY_SIZE(drm->kills.owner)) {
++		entry = &drm->kills.owner[drm->kills.owners++];
++		entry->errors = 0;
++		entry->timeouts = 0;
++		drm_task_id_copy(&entry->id, &chan->owner);
++	}
++	if (entry) {
++		entry->id.shared |= READ_ONCE(chan->owner.shared);
++		if (timeout)
++			entry->timeouts++;
++		else
++			entry->errors++;
++	} else {
++		drm->kills.unlisted++;
++	}
++
++	/* The earlier of the quiet time and the batch's deadline */
++	deadline = drm->kills.start + NOUVEAU_KILLS_MAX;
++	mod_delayed_work(system_wq, &drm->kills.work,
++			 time_before(jiffies, deadline) ?
++			 min_t(unsigned long, NOUVEAU_KILLS_QUIET, deadline - jiffies) : 0);
++	spin_unlock_irqrestore(&drm->kills.lock, flags);
++}
++
+ void
+-nouveau_channel_kill(struct nouveau_channel *chan)
++nouveau_channel_kill(struct nouveau_channel *chan, bool timeout)
+ {
+-	atomic_set(&chan->killed, 1);
++	if (!atomic_xchg(&chan->killed, 1))
++		nouveau_channel_kill_report(chan, timeout);
+ 	if (chan->fence)
+ 		nouveau_fence_context_kill(chan->fence, -ENODEV);
+ }
+@@ -57,7 +184,7 @@ nouveau_channel_killed(struct nvif_event *event, void *repv, u32 repc)
+ 	NV_PRINTK(warn, cli, "channel %d killed!\n", chan->chid);
+ 
+ 	if (unlikely(!atomic_read(&chan->killed)))
+-		nouveau_channel_kill(chan);
++		nouveau_channel_kill(chan, false);
+ 
+ 	return NVIF_EVENT_DROP;
+ }
+@@ -163,6 +290,9 @@ nouveau_channel_prep(struct nouveau_cli *cli,
+ 	chan->cli = cli;
+ 	chan->vmm = nouveau_cli_vmm(cli);
+ 	atomic_set(&chan->killed, 0);
++	/* Before the kill event, which may come as soon as the channel exists */
++	if (cli != &drm->client)
++		drm_task_id_init(&chan->owner, current);
+ 
+ 	/* allocate memory for dma push buffer */
+ 	target = NOUVEAU_GEM_DOMAIN_GART | NOUVEAU_GEM_DOMAIN_COHERENT;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.h b/drivers/gpu/drm/nouveau/nouveau_chan.h
+index bb34b0a60..0b7539cf9 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.h
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.h
+@@ -4,6 +4,7 @@
+ #include <nvif/object.h>
+ #include <nvif/event.h>
+ #include <nvif/chan.h>
++#include <drm/drm_device.h>
+ struct nvif_device;
+ 
+ struct nouveau_channel {
+@@ -51,16 +52,21 @@ struct nouveau_channel {
+ 
+ 	struct nvif_event kill;
+ 	atomic_t killed;
++
++	/* the process that allocated a client's channel, for devcoredumps */
++	struct drm_task_id owner;
+ };
+ 
+ int nouveau_channels_init(struct nouveau_drm *);
+ void nouveau_channels_fini(struct nouveau_drm *);
++void nouveau_channel_kills_init(struct nouveau_drm *drm);
++void nouveau_channel_kills_fini(struct nouveau_drm *drm);
+ 
+ int  nouveau_channel_new(struct nouveau_cli *, bool priv, u64 runm,
+ 			 u32 vram, u32 gart, struct nouveau_channel **);
+ void nouveau_channel_del(struct nouveau_channel **);
+ int  nouveau_channel_idle(struct nouveau_channel *);
+-void nouveau_channel_kill(struct nouveau_channel *);
++void nouveau_channel_kill(struct nouveau_channel *chan, bool timeout);
+ 
+ extern int nouveau_vram_pushbuf;
+ 
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 6424d0fa1..bd65f501f 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -628,6 +628,7 @@ nouveau_drm_device_fini(struct nouveau_drm *drm)
+ 	mutex_unlock(&drm->clients_lock);
+ 
+ 	nouveau_cli_fini(&drm->client);
++	nouveau_channel_kills_fini(drm);
+ 	destroy_workqueue(drm->sched_wq);
+ 	mutex_destroy(&drm->clients_lock);
+ }
+@@ -643,6 +644,8 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
+ 	if (!drm->sched_wq)
+ 		return -ENOMEM;
+ 
++	nouveau_channel_kills_init(drm);
++
+ 	ret = nouveau_cli_init(drm, "DRM", &drm->client);
+ 	if (ret)
+ 		goto fail_wq;
+@@ -713,6 +716,7 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
+ 	nouveau_vga_fini(drm);
+ 	nouveau_cli_fini(&drm->client);
+ fail_wq:
++	nouveau_channel_kills_fini(drm);
+ 	destroy_workqueue(drm->sched_wq);
+ 	return ret;
+ }
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drv.h b/drivers/gpu/drm/nouveau/nouveau_drv.h
+index 5fc75dc75..7d60861d5 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drv.h
++++ b/drivers/gpu/drm/nouveau/nouveau_drv.h
+@@ -272,6 +272,27 @@ struct nouveau_drm {
+ 	/* Workqueue used for channel schedulers. */
+ 	struct workqueue_struct *sched_wq;
+ 
++	/*
++	 * Channels killed until no kill came for a few seconds, by process, for
++	 * one devcoredump: a recovery may kill channels of other clients too
++	 * (nouveau_chan.c).
++	 */
++	struct {
++		/* protects the rest of kills: a kill may come in an interrupt */
++		spinlock_t lock;
++		struct delayed_work work;
++		unsigned long start;
++		struct timespec64 first, last, previous;
++		/* the processes in owner, and the kills of processes not in it */
++		unsigned int owners;
++		unsigned int unlisted;
++		struct nouveau_chan_kills {
++			struct drm_task_id id;
++			unsigned int errors;
++			unsigned int timeouts;
++		} owner[8];
++	} kills;
++
+ 	/* context for accelerated drm-internal operations */
+ 	struct nouveau_channel *cechan;
+ 	struct nouveau_channel *channel;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.c b/drivers/gpu/drm/nouveau/nouveau_exec.c
+index a08ab1cfe..acfce9509 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.c
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.c
+@@ -184,7 +184,7 @@ nouveau_exec_job_timeout(struct nouveau_job *job)
+ 	struct nouveau_channel *chan = exec_job->chan;
+ 
+ 	if (unlikely(!atomic_read(&chan->killed)))
+-		nouveau_channel_kill(chan);
++		nouveau_channel_kill(chan, true);
+ 
+ 	NV_PRINTK(warn, job->cli, "job timeout, channel %d killed!\n",
+ 		  chan->chid);
+@@ -369,6 +369,7 @@ nouveau_exec_ioctl_exec(struct drm_device *dev,
+ 	list_for_each_entry(chan16, &abi16->channels, head) {
+ 		if (chan16->chan->chid == req->channel) {
+ 			chan = chan16->chan;
++			drm_task_id_note(&chan->owner, current);
+ 			break;
+ 		}
+ 	}
+diff --git a/drivers/gpu/drm/nouveau/nouveau_gem.c b/drivers/gpu/drm/nouveau/nouveau_gem.c
+index 51188be57..7dc4d4206 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_gem.c
++++ b/drivers/gpu/drm/nouveau/nouveau_gem.c
+@@ -778,6 +778,7 @@ nouveau_gem_ioctl_pushbuf(struct drm_device *dev, void *data,
+ 	list_for_each_entry(temp, &abi16->channels, head) {
+ 		if (temp->chan->chid == req->channel) {
+ 			chan = temp->chan;
++			drm_task_id_note(&chan->owner, current);
+ 			break;
+ 		}
+ 	}
+-- 
+2.43.0
+

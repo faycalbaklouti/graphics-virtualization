@@ -1,0 +1,113 @@
+From e2d6c33b483380002613d12a2f299b6697a56dca Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 5/9] tests: cover the families that check-upstream adds
+
+The lab builds of both are held back only behind a newer official build,
+qubes-gui-daemon against its R4.3 baseline and with a downgrade command.
+The check lists the newest official build with every lab repository off,
+and fails when that list fails. The messages name every tracked family.
+---
+ tests/test_upstream.py | 58 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/tests/test_upstream.py b/tests/test_upstream.py
+index a93286e..9847273 100644
+--- a/tests/test_upstream.py
++++ b/tests/test_upstream.py
+@@ -30,6 +30,15 @@ qubes-gui-dom0.x86_64             4.3.20-1.fc41                 qubes-dom0-curre
+ """
+ 
+ 
++LIST_OUTPUT = """Using sys-firewall as UpdateVM for Dom0
++Updating package lists. This may take a while...
++Updating and loading repositories:
++ Repositories loaded.
++Available packages
++qubes-gui-daemon.x86_64           4.3.22-1.fc41                 qubes-dom0-security-testing
++"""
++
++
+ def check_at(when, updates=(), ok=True, error=""):
+     return upstream.UpstreamCheck(
+         checked=when.strftime("%Y-%m-%dT%H:%M:%SZ"), ok=ok, error=error, updates=list(updates)
+@@ -105,6 +114,31 @@ class HeldBackTests(unittest.TestCase):
+         held = upstream.held_back(installed, [newer])
+         self.assertEqual([h.installed for h in held], ["1000:7.3.7-1.qubes.virtgpulab4.fc41"])
+ 
++    def test_admin_client_and_gui_daemon_lab_builds_are_tracked(self):
++        installed = {"qubes-core-admin-client": ["0:4.3.36-1.virtgpulab1.fc41"], "qubes-gui-daemon": ["0:4.4.0-2.t2zc2.qbs4.3"]}
++        self.assertTrue(upstream.is_lab_build("0:4.4.0-2.t2zc2.qbs4.3"))
++        same = [
++            upstream.Update("qubes-core-admin-client", "noarch", "4.3.36-1.fc41", "qubes-dom0-current"),
++            upstream.Update("qubes-gui-daemon", "x86_64", "4.3.21-1.fc41", "qubes-dom0-current"),
++        ]
++        self.assertEqual(upstream.held_back(installed, same), [])
++        newer = [
++            upstream.Update("qubes-core-admin-client", "noarch", "4.3.37-1.fc41", "qubes-dom0-current"),
++            upstream.Update("qubes-gui-daemon", "x86_64", "4.3.22-1.fc41", "qubes-dom0-security-testing"),
++        ]
++        held = upstream.held_back(installed, newer)
++        self.assertEqual([(h.name, h.official, h.installed) for h in held], [
++            ("qubes-core-admin-client", "4.3.37-1.fc41", "0:4.3.36-1.virtgpulab1.fc41"),
++            ("qubes-gui-daemon", "4.3.22-1.fc41", "0:4.4.0-2.t2zc2.qbs4.3"),
++        ])
++        self.assertEqual(
++            upstream.upgrade_command(held),
++            "sudo qubes-dom0-update --disablerepo=virtgpu-lab --action=upgrade qubes-core-admin-client python3-qubesadmin"
++            " && sudo qubes-dom0-update '--disablerepo=virtgpu-lab*' --enablerepo=qubes-dom0-security-testing"
++            " --action=downgrade qubes-gui-daemon 'qubes-gui-daemon-*' qubes-gui-dom0 qubes-audio-daemon qubes-audio-dom0",
++        )
++        self.assertEqual(upstream.held_back({"qubes-gui-daemon": ["0:4.3.21-1.fc41"]}, newer[1:]), [])
++
+     def test_upgrade_command_names_the_pinned_families_and_security_testing(self):
+         held = upstream.held_back(INSTALLED, upstream.parse_check_output(CHECK_OUTPUT))
+         self.assertEqual(
+@@ -125,6 +159,12 @@ class StatusTests(unittest.TestCase):
+         self.assertIn(st.command, st.message)
+         self.assertIn("Xen 2001:4.19.6-8.fc41", st.message)
+ 
++    def test_messages_name_every_tracked_family(self):
++        for installed, check in (({}, None), (INSTALLED, None)):
++            message = upstream.security_status(installed, check, now=NOW).message
++            for label in upstream.TRACKED.values():
++                self.assertIn(label, message)
++
+     def test_unknown_without_a_recent_good_check(self):
+         for check in (
+             None,
+@@ -188,6 +228,8 @@ class CheckAndCacheTests(unittest.TestCase):
+         self.assertEqual(calls[0][1]["timeout"], upstream.CHECK_TIMEOUT)
+         self.assertTrue(check.ok)
+         self.assertEqual(len(check.updates), 5)
++        self.assertEqual(calls[1][0], list(upstream.LIST_COMMAND) + list(upstream.OVERRIDES))
++        self.assertEqual(calls[1][1]["timeout"], upstream.CHECK_TIMEOUT)
+         check = upstream.run_check(self.runner(0)[0])
+         self.assertTrue(check.ok)
+         self.assertEqual(check.updates, [])
+@@ -207,6 +249,22 @@ class CheckAndCacheTests(unittest.TestCase):
+         self.assertFalse(check.ok)
+         self.assertIn("did not finish in 20 minutes", check.error)
+ 
++    def test_the_check_lists_the_newest_official_build_of_each_override(self):
++        run, calls = self.runner(100, CHECK_OUTPUT, listed=(0, LIST_OUTPUT))
++        check = upstream.run_check(run)
++        self.assertTrue(check.ok)
++        self.assertIn("--disablerepo=virtgpu-lab*", calls[1][0])
++        self.assertEqual([(u.name, u.evr) for u in check.updates][-1], ("qubes-gui-daemon", "4.3.22-1.fc41"))
++        self.assertEqual(len(check.updates), 6)
++        for listed in ((1, "Error: No matching Packages to list"), (100, LIST_OUTPUT)):
++            with self.subTest(listed=listed[0]):
++                check = upstream.run_check(self.runner(0, listed=listed)[0])
++                self.assertFalse(check.ok)
++                self.assertIn("exited {}".format(listed[0]), check.error)
++        run, calls = self.runner(1, "", "ERROR: UpdateVM not running", listed=(0, LIST_OUTPUT))
++        self.assertFalse(upstream.run_check(run).ok)
++        self.assertEqual(len(calls), 1)
++
+     def test_store_and_load_round_trip_and_reject_bad_files(self):
+         with tempfile.TemporaryDirectory() as d:
+             path = os.path.join(d, "check.json")
+-- 
+2.43.0
+

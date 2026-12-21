@@ -1,0 +1,50 @@
+From 7b48781576b31f5d582b0a36f02848c1a56f64d4 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:18:19 +0000
+Subject: [PATCH 2/5] manager: add the security banner style once per screen
+
+Every window the manager built added another copy of the same CSS
+provider to the screen. Remember the screens that have it.
+---
+ bin/qubes-virtgpu-manager | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/bin/qubes-virtgpu-manager b/bin/qubes-virtgpu-manager
+index de08851..dfb28fe 100644
+--- a/bin/qubes-virtgpu-manager
++++ b/bin/qubes-virtgpu-manager
+@@ -48,6 +48,20 @@ infobar.virtgpu-security label {
+ """
+ 
+ 
++#: The screens that already have the banner style: a provider added for a
++#: screen stays there for the life of the process
++_STYLED_SCREENS = set()
++
++
++def add_security_banner_style(screen) -> None:
++    if screen in _STYLED_SCREENS:
++        return
++    css = Gtk.CssProvider()
++    css.load_from_data(SECURITY_BANNER_CSS)
++    Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
++    _STYLED_SCREENS.add(screen)
++
++
+ class GPUManagerWindow(Gtk.ApplicationWindow):
+     def __init__(self, app_gtk: Gtk.Application, qubes_app: qubesadmin.Qubes):
+         super().__init__(application=app_gtk, title="Qubes GPU & Video Acceleration")
+@@ -64,9 +78,7 @@ class GPUManagerWindow(Gtk.ApplicationWindow):
+         # Hidden widgets have no_show_all, so that show_all() leaves them
+         # hidden; refresh() shows and hides them with set_visible(), and their
+         # children are shown once here.
+-        css = Gtk.CssProvider()
+-        css.load_from_data(SECURITY_BANNER_CSS)
+-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
++        add_security_banner_style(Gdk.Screen.get_default())
+         self.security_bar = Gtk.InfoBar()
+         self.security_bar.get_style_context().add_class(SECURITY_BANNER_CLASS)
+         self.security_bar.set_no_show_all(True)
+-- 
+2.43.0
+

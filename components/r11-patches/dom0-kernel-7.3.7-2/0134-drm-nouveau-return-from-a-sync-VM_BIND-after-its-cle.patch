@@ -1,0 +1,84 @@
+From 89142aa106f6c5f8383375b2bb58f589412d165a Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:47:39 +0000
+Subject: [PATCH 134/139] drm/nouveau: return from a sync VM_BIND after its
+ cleanup
+
+A VM_BIND without DRM_NOUVEAU_VM_BIND_RUN_ASYNC waits for the fence of
+its job. The cleanup of the job runs later, from the free_job work of
+the scheduler. That cleanup drops the references that the operations of
+the job hold on the buffers that it unmapped. So the call can return
+while the buffers are still held. A caller that counts the memory of
+its buffers then sees them freed before they are.
+
+Take a reference to the job for a synchronous bind. Wait for the
+completion that the cleanup signals before returning. Only a fatal
+signal ends the wait. The release of the file then waits for the job in
+nouveau_sched_fini().
+---
+ drivers/gpu/drm/nouveau/nouveau_uvmm.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_uvmm.c b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+index 2026fe6b4..f34e818b0 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_uvmm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+@@ -32,6 +32,8 @@
+ #include <nvif/if000c.h>
+ #include <nvif/if900d.h>
+ 
++#include <kunit/static_stub.h>
++
+ #define NOUVEAU_VA_SPACE_BITS		47 /* FIXME */
+ #define NOUVEAU_VA_SPACE_START		0x0
+ #define NOUVEAU_VA_SPACE_END		(1ULL << NOUVEAU_VA_SPACE_BITS)
+@@ -1023,6 +1025,8 @@ nouveau_uvmm_validate_range(struct nouveau_uvmm *uvmm, u64 addr, u64 range)
+ static int
+ nouveau_uvmm_bind_job_alloc(struct nouveau_uvmm_bind_job **pjob)
+ {
++	KUNIT_STATIC_STUB_REDIRECT(nouveau_uvmm_bind_job_alloc, pjob);
++
+ 	*pjob = kzalloc_obj(**pjob);
+ 	if (!*pjob)
+ 		return -ENOMEM;
+@@ -1728,20 +1732,37 @@ static int
+ nouveau_uvmm_vm_bind(struct nouveau_uvmm_bind_job_args *args)
+ {
+ 	struct nouveau_uvmm_bind_job *job;
++	bool sync;
+ 	int ret;
+ 
+ 	ret = nouveau_uvmm_bind_job_init(&job, args);
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The job's cleanup, which drops what its operations hold, runs after
++	 * its fence signals: a synchronous bind waits for the cleanup.
++	 */
++	sync = job->base.sync;
++	if (sync)
++		nouveau_uvmm_bind_job_get(job);
++
+ 	ret = nouveau_job_submit(&job->base);
+ 	if (ret)
+ 		goto err_job_fini;
+ 
++	if (sync) {
++		/* Past a fatal signal, closing the file waits for the job */
++		wait_for_completion_killable(&job->complete);
++		nouveau_uvmm_bind_job_put(job);
++	}
++
+ 	return 0;
+ 
+ err_job_fini:
+ 	nouveau_job_fini(&job->base);
++	if (sync)
++		nouveau_uvmm_bind_job_put(job);
+ 	return ret;
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,156 @@
+From 9dbef8ab535a2a6f8e2d243d1ff38dd12eb5a8eb Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:42:06 +0000
+Subject: [PATCH 1316/1316] tools/libxl: name the backend of a PVH guest's
+ virtio devices to Xen
+
+On x86, the virtio-mmio devices of a PVH guest that another domain than
+the toolstack domain serves, as given by their backend_domid or
+backend_domname, cannot work: their backend can neither create the
+devices' IOREQ Servers nor lend memory into their shared memory windows.
+
+Before it adds the devices, make their backend domain the guest's
+lending backend with XEN_DOMCTL_set_lending_backend.  Xen allows one
+lending backend per guest, so all of a guest's devices that a domain
+other than the toolstack domain serves must name the same one, or
+creating the guest fails with ERROR_INVAL.  Guests whose devices are
+all served by the toolstack domain are unchanged.
+LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN tells callers such as libvirt
+that this is available.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/man/xl.cfg.5.pod.in          |  5 ++++
+ tools/include/libxl.h             | 11 ++++++++
+ tools/libs/light/libxl_create.c   |  3 ++
+ tools/libs/light/libxl_internal.h |  3 ++
+ tools/libs/light/libxl_virtio.c   | 46 +++++++++++++++++++++++++++++++
+ 5 files changed, 68 insertions(+)
+
+diff --git a/docs/man/xl.cfg.5.pod.in b/docs/man/xl.cfg.5.pod.in
+index f4dc446..f941faa 100644
+--- a/docs/man/xl.cfg.5.pod.in
++++ b/docs/man/xl.cfg.5.pod.in
+@@ -1634,6 +1634,11 @@ VALUE of the "type" KEY, where the VALUE is set with "virtio,device<N>".
+ 
+ Specifies the backend domain name or id, defaults to dom0.
+ 
++On x86, all of a PVH guest's devices served by a domain other than dom0 must
++name the same domain.  That domain becomes the guest's lending backend: it
++may run the devices' IOREQ Servers and lend memory into their shared memory
++windows.
++
+ =item B<type=STRING>
+ 
+ Specifies the compatible string for the specific Virtio device. The same will be
+diff --git a/tools/include/libxl.h b/tools/include/libxl.h
+index ff434c5..0742148 100644
+--- a/tools/include/libxl.h
++++ b/tools/include/libxl.h
+@@ -624,6 +624,17 @@
+  */
+ #define LIBXL_HAVE_DEVICE_VIRTIO_SHM 1
+ 
++/*
++ * LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN indicates that on x86, the virtio-mmio
++ * devices of a PVH guest can be served by a domain other than the toolstack
++ * domain.  Before it adds the devices, libxl makes their backend domain the
++ * guest's lending backend (XEN_DOMCTL_set_lending_backend), so that it may
++ * run their IOREQ Servers and lend memory into their shared memory windows.
++ * All of a guest's devices with a backend other than the toolstack domain
++ * must have the same one, or creating the guest fails with ERROR_INVAL.
++ */
++#define LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN 1
++
+ /*
+  * LIBXL_HAVE_CONSOLE_ADD_XENSTORE indicates presence of the function
+  * libxl_console_add_xenstore() in libxl.
+diff --git a/tools/libs/light/libxl_create.c b/tools/libs/light/libxl_create.c
+index 7381004..06630a2 100644
+--- a/tools/libs/light/libxl_create.c
++++ b/tools/libs/light/libxl_create.c
+@@ -1921,6 +1921,9 @@ static void domcreate_launch_dm(libxl__egc *egc, libxl__multidev *multidev,
+         libxl__device_add(gc, domid, &libxl__pvcallsif_devtype,
+                           &d_config->pvcallsifs[i]);
+ 
++    ret = libxl__virtio_set_lending_backend(gc, domid, d_config);
++    if (ret) goto error_out;
++
+     for (i = 0; i < d_config->num_virtios; i++) {
+         ret = libxl__device_add(gc, domid, &libxl__virtio_devtype,
+                                 &d_config->virtios[i]);
+diff --git a/tools/libs/light/libxl_internal.h b/tools/libs/light/libxl_internal.h
+index 81a4042..2cd7989 100644
+--- a/tools/libs/light/libxl_internal.h
++++ b/tools/libs/light/libxl_internal.h
+@@ -1553,6 +1553,9 @@ _hidden int libxl__virtio_check_config(libxl__gc *gc, uint32_t domid,
+ _hidden int libxl__virtio_check_save(libxl__gc *gc, uint32_t domid);
+ _hidden int libxl__virtio_check_restore(libxl__gc *gc, uint32_t domid,
+                                         const libxl_domain_config *d_config);
++/* Before the virtio devices are added: name their backend domain to Xen. */
++_hidden int libxl__virtio_set_lending_backend(libxl__gc *gc, uint32_t domid,
++                                        const libxl_domain_config *d_config);
+ 
+ /*
+  * For each aggregate type which can be used as an input we provide:
+diff --git a/tools/libs/light/libxl_virtio.c b/tools/libs/light/libxl_virtio.c
+index f88dd56..3fe3bab 100644
+--- a/tools/libs/light/libxl_virtio.c
++++ b/tools/libs/light/libxl_virtio.c
+@@ -125,6 +125,52 @@ int libxl__virtio_check_config(libxl__gc *gc, uint32_t domid,
+     return 0;
+ }
+ 
++/*
++ * The virtio-mmio devices of an x86 PVH guest that a domain other than the
++ * toolstack domain serves are run by IOREQ Servers of that domain, which also
++ * lends the memory of their shared memory windows.  Xen lets it do both as
++ * the guest's lending backend, of which a guest has one at most, so all such
++ * devices of a guest need the same backend.  Called before the devices are
++ * added, so before their backend sees them.
++ */
++int libxl__virtio_set_lending_backend(libxl__gc *gc, uint32_t domid,
++                                      const libxl_domain_config *d_config)
++{
++#if defined(__i386__) || defined(__x86_64__)
++    uint32_t backend = LIBXL_TOOLSTACK_DOMID;
++    int i;
++
++    if (d_config->c_info.type != LIBXL_DOMAIN_TYPE_PVH)
++        return 0;
++
++    for (i = 0; i < d_config->num_virtios; i++) {
++        const libxl_device_virtio *virtio = &d_config->virtios[i];
++
++        if (virtio->backend_domid == LIBXL_TOOLSTACK_DOMID)
++            continue;
++        if (backend != LIBXL_TOOLSTACK_DOMID &&
++            backend != virtio->backend_domid) {
++            LOGD(ERROR, domid,
++                 "virtio device %d: served by domain %u, another one by domain %u: one domain at most other than the toolstack domain can serve a PVH guest",
++                 i, virtio->backend_domid, backend);
++            return ERROR_INVAL;
++        }
++        backend = virtio->backend_domid;
++    }
++
++    if (backend == LIBXL_TOOLSTACK_DOMID)
++        return 0;
++
++    if (xc_domain_set_lending_backend(CTX->xch, domid, backend)) {
++        LOGED(ERROR, domid, "cannot make domain %u the lending backend",
++              backend);
++        return ERROR_FAIL;
++    }
++#endif
++
++    return 0;
++}
++
+ /*
+  * libxl lays out the virtio-mmio devices of an x86 PVH guest when it builds
+  * the guest, see libxl_x86.c.  Restoring a guest does not build it, and a
+-- 
+2.43.0
+

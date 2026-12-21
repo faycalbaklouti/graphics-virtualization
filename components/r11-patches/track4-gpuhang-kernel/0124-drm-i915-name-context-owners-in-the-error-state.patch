@@ -1,0 +1,262 @@
+From b75e1532ce025e187c2016b03291f2013b914cb8 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:23 +0000
+Subject: [PATCH 124/128] drm/i915: name context owners in the error state
+
+The error state names the creator of each engine's active context by its
+command name and PID, both looked up at capture time. The capture leaves
+some engines out without a trace: an engine whose context asked for
+NO_ERROR_CAPTURE, one with no GEM context, and one that could not be
+captured. With GuC submission, it knows the active context of an engine
+only if GuC reported it hung. A reader of the sysfs file may also get
+parts of two error states.
+
+Record the creator's struct drm_task_id when the context is registered.
+Mark it shared when a task of another cgroup or user submits with it,
+and print it on an owner line of each engine, before the command name.
+For the GT, print how many engines it has and how many were captured.
+Also print how many were left out with work, how many are compute
+engines, and whether GuC submits. Add the number of GTs, and the capture
+time on CLOCK_MONOTONIC, which a suspend after the capture does not
+shift. End with a line that repeats that time.
+---
+ drivers/gpu/drm/i915/gem/i915_gem_context.c   |  1 +
+ .../gpu/drm/i915/gem/i915_gem_context_types.h |  5 +++
+ .../gpu/drm/i915/gem/i915_gem_execbuffer.c    |  1 +
+ drivers/gpu/drm/i915/i915_gpu_error.c         | 40 ++++++++++++++++++-
+ drivers/gpu/drm/i915/i915_gpu_error.h         | 15 +++++++
+ 5 files changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/i915/gem/i915_gem_context.c b/drivers/gpu/drm/i915/gem/i915_gem_context.c
+index c58ffa5a8..518ef35ed 100644
+--- a/drivers/gpu/drm/i915/gem/i915_gem_context.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_context.c
+@@ -1728,6 +1728,7 @@ static void gem_context_register(struct i915_gem_context *ctx,
+ 	ctx->file_priv = fpriv;
+ 
+ 	ctx->pid = get_task_pid(current, PIDTYPE_PID);
++	drm_task_id_init(&ctx->owner, current);
+ 	ctx->client = i915_drm_client_get(fpriv->client);
+ 
+ 	snprintf(ctx->name, sizeof(ctx->name), "%s[%d]",
+diff --git a/drivers/gpu/drm/i915/gem/i915_gem_context_types.h b/drivers/gpu/drm/i915/gem/i915_gem_context_types.h
+index 0267c9246..bc1370878 100644
+--- a/drivers/gpu/drm/i915/gem/i915_gem_context_types.h
++++ b/drivers/gpu/drm/i915/gem/i915_gem_context_types.h
+@@ -16,6 +16,8 @@
+ #include <linux/rcupdate.h>
+ #include <linux/types.h>
+ 
++#include <drm/drm_device.h>
++
+ #include "gt/intel_context_types.h"
+ 
+ #include "i915_scheduler.h"
+@@ -292,6 +294,9 @@ struct i915_gem_context {
+ 	 */
+ 	struct pid *pid;
+ 
++	/** @owner: the process of the creator, for the error state */
++	struct drm_task_id owner;
++
+ 	/** @link: place with &drm_i915_private.context_list */
+ 	struct list_head link;
+ 
+diff --git a/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c b/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+index 7fdd41a19..e583f0c69 100644
+--- a/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_execbuffer.c
+@@ -829,6 +829,7 @@ static int eb_select_context(struct i915_execbuffer *eb)
+ 		return PTR_ERR(ctx);
+ 
+ 	eb->gem_context = ctx;
++	drm_task_id_note(&ctx->owner, current);
+ 	if (i915_gem_context_has_full_ppgtt(ctx))
+ 		eb->invalid_flags |= EXEC_OBJECT_NEEDS_GTT;
+ 
+diff --git a/drivers/gpu/drm/i915/i915_gpu_error.c b/drivers/gpu/drm/i915/i915_gpu_error.c
+index 5353a9c66..ad0427f4d 100644
+--- a/drivers/gpu/drm/i915/i915_gpu_error.c
++++ b/drivers/gpu/drm/i915/i915_gpu_error.c
+@@ -865,6 +865,9 @@ static void err_print_gt_engines(struct drm_i915_error_state_buf *m,
+ {
+ 	const struct intel_engine_coredump *ee;
+ 
++	err_printf(m, "GT %u: engines %u captured %u skipped %u compute %u guc %d\n",
++		   gt->info.id, gt->engines_total, gt->engines_captured,
++		   gt->engines_skipped, gt->engines_compute, gt->guc_submission);
+ 	for (ee = gt->engine; ee; ee = ee->next) {
+ 		const struct i915_vma_coredump *vma;
+ 
+@@ -880,6 +883,9 @@ static void err_print_gt_engines(struct drm_i915_error_state_buf *m,
+ 
+ 		err_printf(m, "  hung: %u\n", ee->hung);
+ 		err_printf(m, "  engine reset count: %u\n", ee->reset_count);
++		/* Before the command name, which may hold any bytes */
++		err_printf(m, "  owner: " DRM_TASK_ID_FMT "\n",
++			   DRM_TASK_ID_ARGS(&ee->context.owner));
+ 		error_print_context(m, "  Active context: ", &ee->context);
+ 
+ 		for (vma = ee->vma; vma; vma = vma->next)
+@@ -906,6 +912,10 @@ static void __err_print_to_sgl(struct drm_i915_error_state_buf *m,
+ 	ts = ktime_to_timespec64(error->boottime);
+ 	err_printf(m, "Boottime: %lld s %ld us\n",
+ 		   (s64)ts.tv_sec, ts.tv_nsec / NSEC_PER_USEC);
++	ts = ktime_to_timespec64(error->monotonic);
++	err_printf(m, "Monotonic: %lld s %ld us\n",
++		   (s64)ts.tv_sec, ts.tv_nsec / NSEC_PER_USEC);
++	err_printf(m, "GTs: %u\n", error->num_gts);
+ 	ts = ktime_to_timespec64(error->uptime);
+ 	err_printf(m, "Uptime: %lld s %ld us\n",
+ 		   (s64)ts.tv_sec, ts.tv_nsec / NSEC_PER_USEC);
+@@ -959,6 +969,14 @@ static void __err_print_to_sgl(struct drm_i915_error_state_buf *m,
+ 	err_print_params(m, &error->params);
+ 
+ 	intel_display_snapshot_print(error->display_snapshot, &p);
++
++	/*
++	 * Last: a reader of the sysfs file, which may see another error state
++	 * from one read to the next, can tell that it read all of one
++	 */
++	ts = ktime_to_timespec64(error->monotonic);
++	err_printf(m, "End of error state: monotonic %lld s %ld us\n",
++		   (s64)ts.tv_sec, ts.tv_nsec / NSEC_PER_USEC);
+ }
+ 
+ static int err_print_to_sgl(struct i915_gpu_coredump *error)
+@@ -1467,6 +1485,7 @@ static bool record_context(struct i915_gem_context_coredump *e,
+ 	}
+ 	rcu_read_unlock();
+ 
++	drm_task_id_copy(&e->owner, &ctx->owner);
+ 	e->sched_attr = ctx->sched;
+ 	e->guilty = atomic_read(&ctx->guilty_count);
+ 	e->active = atomic_read(&ctx->active_count);
+@@ -1698,7 +1717,7 @@ capture_engine(struct intel_engine_cs *engine,
+ 
+ 	ee = intel_engine_coredump_alloc(engine, ALLOW_FAIL, dump_flags);
+ 	if (!ee)
+-		return NULL;
++		return ERR_PTR(-ENOMEM);
+ 
+ 	intel_engine_get_hung_entity(engine, &ce, &rq);
+ 	if (rq && !i915_request_started(rq)) {
+@@ -1731,7 +1750,8 @@ capture_engine(struct intel_engine_cs *engine,
+ 			intel_guc_capture_get_matching_node(engine->gt, ee, ce);
+ 	} else {
+ 		kfree(ee);
+-		ee = NULL;
++		/* Unlike an idle engine, one with work that the capture leaves out */
++		ee = rq || ce ? ERR_PTR(-ENODATA) : NULL;
+ 	}
+ 
+ 	return ee;
+@@ -1749,10 +1769,18 @@ gt_record_engines(struct intel_gt_coredump *gt,
+ 	for_each_engine(engine, gt->_gt, id) {
+ 		struct intel_engine_coredump *ee;
+ 
++		gt->engines_total++;
++		if (engine->class == COMPUTE_CLASS)
++			gt->engines_compute++;
++
+ 		/* Refill our page pool before entering atomic section */
+ 		pool_refill(&compress->pool, ALLOW_FAIL);
+ 
+ 		ee = capture_engine(engine, compress, dump_flags);
++		if (IS_ERR(ee)) {
++			gt->engines_skipped++;
++			continue;
++		}
+ 		if (!ee)
+ 			continue;
+ 
+@@ -1768,6 +1796,7 @@ gt_record_engines(struct intel_gt_coredump *gt,
+ 
+ 		ee->next = gt->engine;
+ 		gt->engine = ee;
++		gt->engines_captured++;
+ 	}
+ }
+ 
+@@ -2078,6 +2107,8 @@ struct i915_gpu_coredump *
+ i915_gpu_coredump_alloc(struct drm_i915_private *i915, gfp_t gfp)
+ {
+ 	struct i915_gpu_coredump *error;
++	struct intel_gt *gt;
++	unsigned int id;
+ 
+ 	if (!i915->params.error_capture)
+ 		return NULL;
+@@ -2091,8 +2122,11 @@ i915_gpu_coredump_alloc(struct drm_i915_private *i915, gfp_t gfp)
+ 
+ 	error->time = ktime_get_real();
+ 	error->boottime = ktime_get_boottime();
++	error->monotonic = ktime_get();
+ 	error->uptime = ktime_sub(ktime_get(), to_gt(i915)->last_init_time);
+ 	error->capture = jiffies;
++	for_each_gt(gt, i915, id)
++		error->num_gts++;
+ 
+ 	capture_gen(error);
+ 
+@@ -2179,6 +2213,8 @@ __i915_gpu_coredump(struct intel_gt *gt, intel_engine_mask_t engine_mask, u32 du
+ 	if (error->gt) {
+ 		struct i915_vma_compress *compress;
+ 
++		error->gt->guc_submission = intel_uc_uses_guc_submission(&gt->uc);
++
+ 		compress = i915_vma_capture_prepare(error->gt);
+ 		if (!compress) {
+ 			kfree(error->gt);
+diff --git a/drivers/gpu/drm/i915/i915_gpu_error.h b/drivers/gpu/drm/i915/i915_gpu_error.h
+index 26970c5e2..4f8cd09ee 100644
+--- a/drivers/gpu/drm/i915/i915_gpu_error.h
++++ b/drivers/gpu/drm/i915/i915_gpu_error.h
+@@ -12,6 +12,7 @@
+ #include <linux/ktime.h>
+ #include <linux/sched.h>
+ 
++#include <drm/drm_device.h>
+ #include <drm/drm_mm.h>
+ 
+ #include "gt/intel_engine.h"
+@@ -100,6 +101,7 @@ struct intel_engine_coredump {
+ 
+ 	struct i915_gem_context_coredump {
+ 		char comm[TASK_COMM_LEN];
++		struct drm_task_id owner;
+ 
+ 		u64 total_runtime;
+ 		u64 avg_runtime;
+@@ -140,6 +142,17 @@ struct intel_gt_coredump {
+ 	const struct intel_gt *_gt;
+ 	bool awake;
+ 	bool simulated;
++	/*
++	 * Engines of the GT: in all, captured, with work but no capture (no
++	 * context, NO_ERROR_CAPTURE, no memory), and of the compute class.
++	 * With GuC submission, the active context of an engine is known only
++	 * if GuC reported it hung.
++	 */
++	unsigned int engines_total;
++	unsigned int engines_captured;
++	unsigned int engines_skipped;
++	unsigned int engines_compute;
++	bool guc_submission;
+ 
+ 	struct intel_gt_info info;
+ 
+@@ -190,8 +203,10 @@ struct i915_gpu_coredump {
+ 	struct kref ref;
+ 	ktime_t time;
+ 	ktime_t boottime;
++	ktime_t monotonic;
+ 	ktime_t uptime;
+ 	unsigned long capture;
++	unsigned int num_gts;
+ 
+ 	struct drm_i915_private *i915;
+ 
+-- 
+2.43.0
+

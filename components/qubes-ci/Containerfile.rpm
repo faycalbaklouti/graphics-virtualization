@@ -1,0 +1,6 @@
+# Fedora 41 (the Qubes R4.3 dom0 build root) with what build.sh needs to
+# package, inspect and test-install qubes-virtgpu-ci-llvmpipe.
+ARG FEDORA=41
+FROM registry.fedoraproject.org/fedora:${FEDORA}
+RUN dnf -y install --setopt=install_weak_deps=False rpm-build systemd-rpm-macros python3-rpm-macros \
+      python3 systemd acl binutils && dnf clean all

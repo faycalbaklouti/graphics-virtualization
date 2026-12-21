@@ -1,0 +1,88 @@
+From 215ee67d42df0679cb384313953c835dc0db7405 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:29:09 +0000
+Subject: [PATCH 01/10] Test a renderer that cannot start in the startup test
+
+The ignored startup test bound the GPU's render node as renderD200 and
+expected the server to exit, because libdrm opens render nodes from
+renderD128 to renderD191 only. drm_native opens the node that the
+server checked by its descriptor, so that case now starts like the
+control.
+
+The test now hides /proc from the server instead. The server's own
+checks of the render node pass, drm_native cannot open the node again
+through /proc/self/fd, and the server exits before it listens.
+---
+ vhost-device-gpu/tests/startup.rs | 32 ++++++++++++++++++++-----------
+ 1 file changed, 21 insertions(+), 11 deletions(-)
+
+diff --git a/vhost-device-gpu/tests/startup.rs b/vhost-device-gpu/tests/startup.rs
+index aeaecc2..e9aed75 100644
+--- a/vhost-device-gpu/tests/startup.rs
++++ b/vhost-device-gpu/tests/startup.rs
+@@ -55,15 +55,15 @@ fn run(command: &mut Command) -> Run {
+ const GPU: &str = "/dev/dri/renderD128";
+ 
+ /// Runs the server for native contexts in new user and mount namespaces whose /dev/dri holds only
+-/// the GPU's render node, as /dev/dri/`name`. `dir` keeps the GPU's node reachable while /dev/dri
+-/// is replaced.
++/// the GPU's render node, after the shell commands `setup`. `dir` keeps the GPU's node reachable
++/// while /dev/dri is replaced.
+ #[cfg(feature = "native-contexts")]
+-fn with_the_gpu_as(name: &str, dir: &Path, socket: &Path) -> Run {
++fn with_the_gpu(setup: &str, dir: &Path, socket: &Path) -> Run {
+     let gpu = dir.join("gpu");
+     std::fs::File::create(&gpu).unwrap();
+     let script = format!(
+         "set -e; mount --bind {GPU} \"$0\"; mount -t tmpfs none /dev/dri; \
+-         touch /dev/dri/{name}; mount --bind \"$0\" /dev/dri/{name}; exec \"$@\""
++         touch {GPU}; mount --bind \"$0\" {GPU}; {setup} exec \"$@\""
+     );
+     let mut command = Command::new("unshare");
+     command
+@@ -71,8 +71,7 @@ fn with_the_gpu_as(name: &str, dir: &Path, socket: &Path) -> Run {
+         .arg(gpu)
+         .args([SERVER, "--socket-path"])
+         .arg(socket)
+-        .args(["--capset", "drm", "--gpu-device"])
+-        .arg(format!("/dev/dri/{name}"));
++        .args(["--capset", "drm", "--gpu-device", GPU]);
+     run(&mut command)
+ }
+ 
+@@ -113,16 +112,27 @@ fn a_native_only_build_refuses_the_cross_domain_capset() {
+ #[ignore = "needs unprivileged user namespaces (unshare -Urm) and the AMD GPU's render node"]
+ fn refuses_to_start_when_native_contexts_cannot_start() {
+     let dir = tempfile::tempdir().unwrap();
+-    // Control: as renderD128, the GPU is found and the server starts.
++    // Control: the server checks the GPU's node, the renderer opens it again, and the server starts.
+     let socket = dir.path().join("control.sock");
+-    let run = with_the_gpu_as("renderD128", dir.path(), &socket);
++    let run = with_the_gpu("", dir.path(), &socket);
+     assert_eq!(run.code, None, "{}", run.stderr);
+     assert!(socket.exists());
+-    // libdrm opens render nodes from renderD128 to renderD191 only. The server's own checks pass
+-    // on renderD200, but virglrenderer finds no GPU.
++    // The renderer opens the checked node again by its descriptor, through /proc/self/fd, which an
++    // empty /proc hides: the server's own checks pass, and the native contexts cannot start.
+     let socket = dir.path().join("gpu.sock");
+-    let run = with_the_gpu_as("renderD200", dir.path(), &socket);
++    let run = with_the_gpu("mount -t tmpfs none /proc;", dir.path(), &socket);
+     assert_eq!(run.code, Some(1), "{}", run.stderr);
++    assert!(
++        run.stderr
++            .contains("drm_native: cannot open /proc/self/fd/"),
++        "{}",
++        run.stderr
++    );
++    assert!(
++        run.stderr.contains("Could not start the renderer"),
++        "{}",
++        run.stderr
++    );
+     assert!(!socket.exists());
+ }
+ 
+-- 
+2.43.0
+

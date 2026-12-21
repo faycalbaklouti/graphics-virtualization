@@ -1,0 +1,86 @@
+From a19b3aecfbe5e52b712fc1b8c2752038fa452524 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 10:32:43 +0000
+Subject: [PATCH] virtio-mmio-xenbus: grant DMA to the device's backend domain
+
+A PVH guest without a device tree grants the memory of its virtio
+devices to dom0 (xen_grant_init_backend_domid() with
+CONFIG_XEN_VIRTIO_FORCE_GRANT).  A virtio-mmio device found through
+xenbus can be served by another domain, such as a GPU driver domain:
+that domain then cannot map the grants, and the device does not work.
+
+Give the platform device that virtio_mmio_xenbus creates the property
+"xen,grant-backend-domid" with the xenbus backend's domain ID, and let
+grant-dma-ops use it before falling back to dom0.  A device served by
+dom0 gets 0 and behaves as before.
+
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ drivers/virtio/virtio_mmio_xenbus.c | 18 +++++++++++++++---
+ drivers/xen/grant-dma-ops.c         |  5 +++++
+ 2 files changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/virtio/virtio_mmio_xenbus.c b/drivers/virtio/virtio_mmio_xenbus.c
+index c48445196..fa91335a1 100644
+--- a/drivers/virtio/virtio_mmio_xenbus.c
++++ b/drivers/virtio/virtio_mmio_xenbus.c
+@@ -10,6 +10,7 @@
+ 
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ 
+ #include <xen/xen.h>
+ #include <xen/xenbus.h>
+@@ -122,11 +123,22 @@ static int virtio_mmio_xen_initwait(struct xenbus_device *dev)
+ static int virtio_mmio_xen_connect(struct xenbus_device *dev)
+ {
+ 	struct virtio_mmio_xen_info *info = dev_get_drvdata(&dev->dev);
++	/* Grant DMA to the domain that serves the device, which may not be dom0. */
++	const struct property_entry props[] = {
++		PROPERTY_ENTRY_U16("xen,grant-backend-domid", dev->otherend_id),
++		{ }
++	};
++	const struct platform_device_info pdevinfo = {
++		.parent = &dev->dev,
++		.name = "virtio-mmio",
++		.id = PLATFORM_DEVID_AUTO,
++		.res = info->resources,
++		.num_res = ARRAY_SIZE(info->resources),
++		.properties = props,
++	};
+ 	int err;
+ 
+-	info->pdev = platform_device_register_resndata(
+-		&dev->dev, "virtio-mmio", PLATFORM_DEVID_AUTO, info->resources,
+-		ARRAY_SIZE(info->resources), NULL, 0);
++	info->pdev = platform_device_register_full(&pdevinfo);
+ 
+ 	if (IS_ERR(info->pdev)) {
+ 		err = PTR_ERR(info->pdev);
+diff --git a/drivers/xen/grant-dma-ops.c b/drivers/xen/grant-dma-ops.c
+index 5fcafa4c3..d85762dd4 100644
+--- a/drivers/xen/grant-dma-ops.c
++++ b/drivers/xen/grant-dma-ops.c
+@@ -12,6 +12,7 @@
+ #include <linux/of.h>
+ #include <linux/pci.h>
+ #include <linux/pfn.h>
++#include <linux/property.h>
+ #include <linux/xarray.h>
+ #include <linux/virtio_anchor.h>
+ #include <linux/virtio.h>
+@@ -365,6 +366,10 @@ static int xen_grant_init_backend_domid(struct device *dev,
+ 	if (np) {
+ 		ret = xen_dt_grant_init_backend_domid(dev, np, backend_domid);
+ 		of_node_put(np);
++	} else if (!device_property_read_u16(dev, "xen,grant-backend-domid",
++					     backend_domid)) {
++		/* Set by the xenbus driver of a virtio-mmio device. */
++		ret = 0;
+ 	} else if (!xen_initial_domain() &&
+ 		   (IS_ENABLED(CONFIG_XEN_VIRTIO_FORCE_GRANT) || xen_pv_domain())) {
+ 		dev_info(dev, "Using dom0 as backend\n");
+-- 
+2.43.0
+

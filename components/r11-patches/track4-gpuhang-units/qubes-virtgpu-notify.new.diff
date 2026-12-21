@@ -1,0 +1,594 @@
+diff --git a/units/qubes-virtgpu-notify b/units/qubes-virtgpu-notify
+new file mode 100755
+index 0000000..7dba782
+--- /dev/null
++++ b/units/qubes-virtgpu-notify
+@@ -0,0 +1,588 @@
++#!/usr/bin/python3
++#
++# The Qubes OS Project, https://www.qubes-os.org/
++#
++# Copyright (C) 2026  faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
++#
++# This library is free software; you can redistribute it and/or
++# modify it under the terms of the GNU Lesser General Public
++# License as published by the Free Software Foundation; either
++# version 2.1 of the License, or (at your option) any later version.
++#
++# This library is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++# Lesser General Public License for more details.
++#
++# You should have received a copy of the GNU Lesser General Public
++# License along with this library; if not, see <https://www.gnu.org/licenses/>.
++
++"""Tell the user when dom0 turned off a qube's GPU acceleration after a GPU
++hang, and when GPU hangs named no qube or can't be watched.
++
++usage: qubes-virtgpu-notify
++
++Runs in the user's desktop session (qubes-virtgpu-notify.service, a user
++service), never as root. The GPU observer (qubes-virtgpu-launch observe)
++sets a qube's gpu-blocked feature, or dom0's gpu-hang-alarm, through
++qubesd; qubesd's Admin API events tell this service, which shows a desktop
++notification through the session's notification server: at most one per
++qube, by its UUID, and one per kind of alarm, every five minutes, as the
++Qubes OS issue 8963 asks, also across restarts of the service on one boot.
++A notification counts only once the notification server took it. Until
++then it waits for one of the MAX_SHOWING places, or is tried again, at most
++RETRIES times, if the feature still has its value; a cleared feature cancels
++it. At most MAX_ACTIONS notifications wait for the user to choose their
++action; others are shown without it. At start and when qubesd's events come
++back, it shows the recent blocks and alarm that it has not shown, each qube
++on its own. It reads nothing from a qube: the qube's name and UUID come from
++qubesd, and a feature's value must be in the exact form that the observer
++writes. It runs notify-send and, when the user chooses it, the GPU & Video
++Acceleration app, outside its own service, with no shell.
++"""
++
++import datetime
++import html
++import json
++import os
++import re
++import subprocess
++import sys
++import threading
++import time
++
++#: At most one notification per qube, and one per kind of alarm, this often
++RATE_LIMIT = 300
++#: How old a block, or an alarm, may be to be shown at start
++RECENT = 24 * 3600
++ALARM_RECENT = 3600
++#: How far a value's time may be ahead of this clock
++CLOCK_SKEW = 300
++#: How many qubes the rate limit and the shown values keep at most
++MAX_KEYS = 1024
++#: How often a notification that was not shown is tried again, after how
++#: long, and how long notify-send may take to show one
++RETRIES = 3
++RETRY_DELAY = 30
++SHOW_WAIT = 30
++#: Notifications being shown at once, and waiting for the user's action, and
++#: how long one waits for it
++MAX_SHOWING = 4
++MAX_ACTIONS = 4
++ACTION_WAIT = 600
++#: The names that qubesd gives qubes (qubes.vm.validate_name)
++QUBE_NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_.-]{0,30}")
++#: The observer's values: a UTC time, then what happened
++UTC = "%Y-%m-%dT%H:%M:%SZ"
++UTC_TIME = r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"
++OBSERVER_BLOCK = re.compile(UTC_TIME + r" gpu-hang")
++OBSERVER_ALARMS = {
++    "two-qubes": re.compile(
++        UTC_TIME + r" the kernel blamed GPU hangs on ([2-9]|[1-9][0-9]+) qubes within 60 s"
++    ),
++    "unattributed": re.compile(
++        UTC_TIME + r" ([3-9]|[1-9][0-9]+) GPU hang records named no qube within 10 minutes"
++    ),
++    "unreadable": re.compile(
++        UTC_TIME
++        + r" the GPU hang records of (devcoredump|drm|i915 card[0-9]+) can't be read: .+"
++    ),
++    "undelivered": re.compile(
++        UTC_TIME + r" the GPU block of uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
++        r"[0-9a-f]{4}-[0-9a-f]{12} is not confirmed: .+"
++    ),
++}
++#: The app that allows a qube to use the GPU again, and its name
++MANAGER = "/usr/bin/qubes-virtgpu-manager"
++APP_NAME = "GPU & Video Acceleration"
++DETAILS = "Details: journalctl -u qubes-virtgpu-observer"
++#: What each alarm says, and whether it offers the app
++ALARM_TEXTS = {
++    "two-qubes": (
++        "GPU hangs blamed on several qubes",
++        "Within a minute, the kernel blamed GPU hangs on more than one qube, "
++        "and dom0 turned off GPU acceleration for each of them. If that looks "
++        f"wrong, check them in {APP_NAME}. {DETAILS}",
++        True,
++    ),
++    "unattributed": (
++        "The GPU hung more than once",
++        "The GPU hung several times in a short time, and dom0 could not tell "
++        f"which qube caused it, so it turned off GPU acceleration for none. {DETAILS}",
++        False,
++    ),
++    "unreadable": (
++        "GPU hang monitoring is unavailable",
++        "Dom0 can't read the GPU's hang records, so it can't turn off GPU "
++        f"acceleration for a qube that hangs the GPU. {DETAILS}",
++        False,
++    ),
++    "undelivered": (
++        "A GPU block was not confirmed",
++        "Dom0 could not confirm that it turned off GPU acceleration for a qube "
++        f"after a GPU hang. Check the qubes in {APP_NAME}. {DETAILS}",
++        True,
++    ),
++}
++
++
++def utc_time(text):
++    """The UTC time TEXT as seconds, or None"""
++    try:
++        moment = datetime.datetime.strptime(text, UTC)
++    except ValueError:
++        return None
++    return moment.replace(tzinfo=datetime.timezone.utc).timestamp()
++
++
++def boot_id():
++    """The ID of this boot, which CLOCK_MONOTONIC times belong to"""
++    try:
++        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
++            return f.read().strip()
++    except OSError:
++        return None
++
++
++class Notifier:
++    """Decides which feature changes the user hears about, words them, and
++    has SHOW show them: show(summary, body, offer, on_shown) blocks until it
++    is done, and calls on_shown(shown) once, when the notification server
++    took the notification or not. CURRENT(qube, feature), if given, is the
++    feature's value now, checked before each retry."""
++
++    def __init__(
++        self,
++        show,
++        clock=time.monotonic,
++        wall=time.time,
++        state=None,
++        boot=None,
++        current=None,
++        start=None,
++        timer=threading.Timer,
++    ):
++        self.show = show
++        self.clock = clock
++        self.wall = wall
++        self.state = state
++        self.boot = boot
++        self.current = current
++        #: start(target, args) runs target(*args) in a thread of its own, and
++        #: timer(delay, function, args) is a threading.Timer
++        self.start = start or self.start_thread
++        self.timer_class = timer
++        self.lock = threading.RLock()
++        #: notifications wanted and not shown yet, by key; those being shown
++        #: now; notifications waiting for their action
++        self.want, self.running, self.actions = {}, set(), 0
++        #: until when each key is rate limited, on self.clock; the values
++        #: shown, by "identity value", with when
++        self.deadline, self.shown = {}, {}
++        #: the one timer of the retries
++        self.timer = None
++        self.load()
++
++    @staticmethod
++    def start_thread(target, args):
++        """Run TARGET(*ARGS) in a daemon thread"""
++        threading.Thread(target=target, args=args, daemon=True).start()
++
++    def load(self):
++        """The rate limit and the shown values that STATE keeps, if they are
++        of this boot"""
++        try:
++            with open(self.state, encoding="utf-8") as f:
++                saved = json.load(f)
++            if saved["boot"] != self.boot or self.boot is None:
++                return
++            self.deadline = {str(k): float(v) for k, v in saved["deadline"].items()}
++            self.shown = {str(k): float(v) for k, v in saved["shown"].items()}
++        except (TypeError, OSError, ValueError, KeyError, AttributeError):
++            pass
++
++    def save(self):
++        """Keep the rate limit and the shown values for a restarted service;
++        the caller holds the lock"""
++        if self.state is None:
++            return
++        try:
++            with open(self.state + ".new", "w", encoding="utf-8") as f:
++                json.dump(
++                    {"boot": self.boot, "deadline": self.deadline, "shown": self.shown}, f
++                )
++            os.replace(self.state + ".new", self.state)
++        except OSError as err:
++            print(f"qubes-virtgpu-notify: {self.state}: {err}", file=sys.stderr)
++
++    def words(self, qube, identity, feature, value):
++        """(key, exact, summary, body, offer) of FEATURE of QUBE set to
++        VALUE, if the observer set it: a block of a qube or dom0's alarm, its
++        time not ahead of this clock. None else."""
++        if feature == "gpu-blocked":
++            block = OBSERVER_BLOCK.fullmatch(value or "")
++            if (
++                not block
++                or QUBE_NAME.fullmatch(qube or "") is None
++                or qube == "dom0"
++                or not self.timely(block[1])
++            ):
++                return None
++            key = identity or f"name:{qube}"
++            body = html.escape(
++                f"GPU work of {qube} hung the GPU, so dom0 turned off GPU "
++                "acceleration for this qube. The qube keeps running, and starts "
++                f"without GPU acceleration next time. To allow it again, open "
++                f"{APP_NAME}, or run: qubes-virtgpu-ctl unblock {qube} --kind gpu",
++                quote=False,
++            )
++            return key, f"{key} {value}", f"GPU acceleration turned off for {qube}", body, True
++        if feature == "gpu-hang-alarm" and qube == "dom0":
++            for kind, form in OBSERVER_ALARMS.items():
++                alarm = form.fullmatch(value or "")
++                if alarm and self.timely(alarm[1]):
++                    summary, body, offer = ALARM_TEXTS[kind]
++                    return (
++                        f"dom0 {kind}",
++                        f"dom0 {value}",
++                        summary,
++                        html.escape(body, quote=False),
++                        offer,
++                    )
++        return None
++
++    def timely(self, text):
++        """Whether the UTC time TEXT, which matched UTC_TIME, is a time
++        not ahead of this clock"""
++        when = utc_time(text)
++        return when is not None and when <= self.wall() + CLOCK_SKEW
++
++    def feature_set(self, qube, feature, value, identity=None):
++        """Notify about FEATURE of QUBE, whose UUID is IDENTITY if known, set
++        to VALUE, if it says that the observer blocked the qube, or that
++        dom0's alarm went off: unless the key was notified less than
++        RATE_LIMIT ago, or the value was shown already. A newer value of a
++        key replaces one that waits. Whether it is to be shown."""
++        words = self.words(qube, identity, feature, value)
++        if words is None:
++            return False
++        key, exact, summary, body, offer = words
++        with self.lock:
++            now = self.clock()
++            self.deadline = {k: t for k, t in self.deadline.items() if t > now}
++            if exact in self.shown or self.deadline.get(key, 0) > now:
++                return False
++            if key not in self.want and len(self.want) >= MAX_KEYS:
++                print(f"qubes-virtgpu-notify: {summary}: too many waiting", file=sys.stderr)
++                return False
++            self.want[key] = {
++                "qube": qube,
++                "feature": feature,
++                "value": value,
++                "exact": exact,
++                "summary": summary,
++                "body": body,
++                "offer": offer,
++                "tries": 0,
++                "at": now,
++            }
++            self.pump()
++        return True
++
++    def feature_deleted(self, qube, feature, identity=None):
++        """FEATURE of QUBE was cleared: what waits to tell about it no
++        longer does"""
++        with self.lock:
++            if feature == "gpu-blocked":
++                keys = {identity or f"name:{qube}"}
++            elif qube == "dom0":
++                keys = {k for k in self.want if k.startswith("dom0 ")}
++            else:
++                keys = set()
++            for key in keys:
++                self.want.pop(key, None)
++            self.pump()
++
++    def pump(self):
++        """Start showing what waits, the earliest first, while fewer than
++        MAX_SHOWING are being shown; an entry whose retry is not due yet waits
++        for the one timer. The caller holds the lock."""
++        now = self.clock()
++        for key, entry in sorted(self.want.items(), key=lambda item: item[1]["at"]):
++            if len(self.running) >= MAX_SHOWING:
++                break
++            # Started and done meanwhile, by a pump() that it called
++            if self.want.get(key) is not entry or key in self.running or entry["at"] > now:
++                continue
++            offer = entry["offer"] and self.actions < MAX_ACTIONS
++            self.running.add(key)
++            if offer:
++                self.actions += 1
++            try:
++                self.start(self.show_one, (key, entry, offer))
++            except RuntimeError as err:
++                print(f"qubes-virtgpu-notify: no thread: {err}", file=sys.stderr)
++                self.running.discard(key)
++                if offer:
++                    self.actions -= 1
++                self.retry_later(key, entry)
++        self.arm()
++
++    def arm(self):
++        """Have the one timer run pump() when the next retry is due; the
++        caller holds the lock"""
++        now = self.clock()
++        waiting = [
++            e["at"] for k, e in self.want.items() if k not in self.running and e["at"] > now
++        ]
++        if self.timer is not None:
++            self.timer.cancel()
++            self.timer = None
++        if waiting:
++            self.timer = self.timer_class(max(0, min(waiting) - now), self.wake, ())
++            self.timer.daemon = True
++            self.timer.start()
++
++    def wake(self):
++        """The timer's call"""
++        with self.lock:
++            self.timer = None
++            self.pump()
++
++    def retry_later(self, key, entry):
++        """Try ENTRY again after RETRY_DELAY, RETRIES times at most; the caller
++        holds the lock"""
++        entry["tries"] += 1
++        if entry["tries"] > RETRIES:
++            print(f"qubes-virtgpu-notify: {entry['summary']}: not shown", file=sys.stderr)
++            self.want.pop(key, None)
++        else:
++            entry["at"] = self.clock() + RETRY_DELAY
++
++    def show_one(self, key, entry, offer):
++        """Show ENTRY, the notification of KEY, with its action if OFFER: a
++        retry only if the feature still has its value"""
++        try:
++            if entry["tries"] and self.current is not None:
++                try:
++                    still = self.current(entry["qube"], entry["feature"]) == entry["value"]
++                except Exception as err:  # pylint: disable=broad-exception-caught
++                    # qubesadmin's errors for a qube that is gone vary
++                    print(f"qubes-virtgpu-notify: {entry['qube']}: {err}", file=sys.stderr)
++                    still = False
++                if not still:
++                    self.finish(key, entry, None)
++                    return
++            self.show(
++                entry["summary"],
++                entry["body"],
++                offer,
++                lambda shown: self.finish(key, entry, shown),
++            )
++        finally:
++            if offer:
++                with self.lock:
++                    self.actions -= 1
++                    self.pump()
++
++    def finish(self, key, entry, shown):
++        """After ENTRY of KEY was shown (SHOWN true), was not (false), or is
++        no longer wanted (None): rate-limit the key, or try again later"""
++        with self.lock:
++            self.running.discard(key)
++            wanted = self.want.get(key) is entry
++            if shown:
++                self.deadline[key] = self.clock() + RATE_LIMIT
++                self.shown[entry["exact"]] = self.wall()
++                for old in sorted(self.shown, key=self.shown.get)[:-MAX_KEYS]:
++                    del self.shown[old]
++                self.want.pop(key, None)
++                self.save()
++            elif wanted and shown is None:
++                self.want.pop(key, None)
++            elif wanted:
++                self.retry_later(key, entry)
++            self.pump()
++
++    def catch_up(self, listing, tries=0):
++        """Show the recent blocks and alarm that LISTING() gives, ([(qube,
++        identity, feature, value)], complete), which were set while nothing
++        listened: each qube on its own. An incomplete listing is taken again
++        after RETRY_DELAY, RETRIES times at most."""
++        try:
++            items, complete = listing()
++        except Exception as err:  # pylint: disable=broad-exception-caught
++            # qubesd may be away: the listing is taken again
++            print(f"qubes-virtgpu-notify: can't list the qubes: {err}", file=sys.stderr)
++            items, complete = [], False
++        now = self.wall()
++        for qube, identity, feature, value in items:
++            when = utc_time((value or "").split(" ", 1)[0])
++            recent = ALARM_RECENT if feature == "gpu-hang-alarm" else RECENT
++            if when is not None and now - when < recent:
++                self.feature_set(qube, feature, value, identity)
++        if not complete and tries < RETRIES:
++            timer = self.timer_class(RETRY_DELAY, self.catch_up, (listing, tries + 1))
++            timer.daemon = True
++            timer.start()
++
++
++def notify_send(summary, body, offer, on_shown):
++    """Show a notification with notify-send and call ON_SHOWN(shown) once:
++    whether the server took it, which notify-send says by printing the ID
++    that the server gave it, 0 if none, within SHOW_WAIT. With OFFER, wait
++    for the user's action, ACTION_WAIT at most, and open the manager in a
++    transient user service, outside this service's cgroup and sandbox, if
++    the user chose it."""
++    argv = [
++        "notify-send",
++        f"--app-name={APP_NAME}",
++        "--icon=dialog-warning",
++        "--urgency=normal",
++        "--print-id",
++    ]
++    if offer:
++        argv.append(f"--action=open=Open {APP_NAME}")
++    argv += ["--", summary, body]
++    shown = None
++    try:
++        with subprocess.Popen(
++            argv,
++            stdin=subprocess.DEVNULL,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.DEVNULL,
++            text=True,
++        ) as child:
++            timer = threading.Timer(SHOW_WAIT, child.kill)
++            timer.start()
++            try:
++                given = child.stdout.readline().strip()
++            finally:
++                timer.cancel()
++            shown = given.isdigit() and int(given) > 0
++            on_shown(shown)
++            action = ""
++            if offer and shown:
++                timer = threading.Timer(ACTION_WAIT, child.kill)
++                timer.start()
++                try:
++                    action = child.stdout.readline().strip()
++                finally:
++                    timer.cancel()
++            child.kill()
++        # Read only from a notification that offered it
++        if action == "open":
++            subprocess.run(
++                ["systemd-run", "--user", "--no-block", "--collect", "--quiet", "--", MANAGER],
++                stdin=subprocess.DEVNULL,
++                stdout=subprocess.DEVNULL,
++                stderr=subprocess.DEVNULL,
++                timeout=30,
++                check=False,
++            )
++    except (OSError, subprocess.SubprocessError) as err:
++        print(f"qubes-virtgpu-notify: {err}", file=sys.stderr)
++        if shown is None:
++            on_shown(False)
++
++
++def listen(dispatcher, notifier, listing):
++    """Have DISPATCHER, a qubesadmin.events.EventsDispatcher, pass qubesd's
++    events about the two features to NOTIFIER, and, when qubesd's events
++    begin and come back, what LISTING() gives (Notifier.catch_up())"""
++
++    def identity(subject):
++        if str(subject) == "dom0":
++            return None
++        try:
++            return f"uuid:{subject.uuid}"
++        except Exception as err:  # pylint: disable=broad-exception-caught
++            # A qube that is going away; its name is the next best key
++            print(f"qubes-virtgpu-notify: {subject}: no UUID: {err}", file=sys.stderr)
++            return None
++
++    def feature_set(subject, event, feature, value, **_kwargs):
++        if subject is not None and event == f"domain-feature-set:{feature}":
++            notifier.feature_set(str(subject), feature, value, identity(subject))
++
++    def feature_deleted(subject, event, feature, **_kwargs):
++        if subject is not None and event == f"domain-feature-delete:{feature}":
++            notifier.feature_deleted(str(subject), feature, identity(subject))
++
++    def connected(_subject, _event, **_kwargs):
++        notifier.catch_up(listing)
++
++    for feature in ("gpu-blocked", "gpu-hang-alarm"):
++        dispatcher.add_handler(f"domain-feature-set:{feature}", feature_set)
++        dispatcher.add_handler(f"domain-feature-delete:{feature}", feature_deleted)
++    dispatcher.add_handler("connection-established", connected)
++
++
++def list_qubes(domains, errors):
++    """What Notifier.catch_up() needs from DOMAINS, qubesadmin's domains:
++    ([(qube, identity, feature, value)], complete). A qube whose lookup
++    raises one of ERRORS, such as a disposable that is going away, is left
++    out, and the listing is incomplete."""
++    items, complete = [], True
++    for vm in list(domains):
++        try:
++            if vm.name == "dom0":
++                items.append(("dom0", None, "gpu-hang-alarm", vm.features.get("gpu-hang-alarm")))
++            else:
++                items.append(
++                    (vm.name, f"uuid:{vm.uuid}", "gpu-blocked", vm.features.get("gpu-blocked"))
++                )
++        except errors as err:
++            print(f"qubes-virtgpu-notify: {vm}: {err}", file=sys.stderr)
++            complete = False
++    return items, complete
++
++
++def lookups(new_app, errors):
++    """The notifier's lookups outside the event loop's thread, for retries
++    and catch-ups: CURRENT(qube, feature), a feature's value now, and
++    LISTING(), for Notifier.catch_up(). Each call takes an app of its own
++    from NEW_APP(): qubesadmin's collections are not safe to share between
++    threads. ERRORS are the lookup errors that list_qubes() skips."""
++
++    def current(qube, feature):
++        return new_app().domains[qube].features.get(feature)
++
++    def listing():
++        return list_qubes(new_app().domains, errors)
++
++    return current, listing
++
++
++def main():
++    """Listen to qubesd's events until it goes away for good"""
++    if os.geteuid() == 0:
++        print("qubes-virtgpu-notify: refusing to run as root", file=sys.stderr)
++        return 1
++    # pylint: disable=import-outside-toplevel
++    import asyncio
++
++    import qubesadmin
++    import qubesadmin.events
++    import qubesadmin.exc
++
++    # An app for the event loop's thread alone, see lookups()
++    events_app = qubesadmin.Qubes()
++    runtime = os.environ.get("XDG_RUNTIME_DIR")
++    current, listing = lookups(
++        qubesadmin.Qubes, (qubesadmin.exc.QubesException, KeyError)
++    )
++    notifier = Notifier(
++        notify_send,
++        state=os.path.join(runtime, "qubes-virtgpu-notify.json") if runtime else None,
++        boot=boot_id(),
++        current=current,
++    )
++    dispatcher = qubesadmin.events.EventsDispatcher(events_app, enable_cache=False)
++    listen(dispatcher, notifier, listing)
++    asyncio.run(dispatcher.listen_for_events())
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())

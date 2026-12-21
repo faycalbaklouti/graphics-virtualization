@@ -1,0 +1,35 @@
+diff --git a/appvm-scripts/etc/X11/xorg-qubes.conf.template b/appvm-scripts/etc/X11/xorg-qubes.conf.template
+index 83339e7..5ef948c 100644
+--- a/appvm-scripts/etc/X11/xorg-qubes.conf.template
++++ b/appvm-scripts/etc/X11/xorg-qubes.conf.template
+@@ -14,6 +14,7 @@ Section "Device"
+         Driver      "dummyqbs"
+         VideoRam %MEM%
+         Option "GUIDomID" "%GUI_DOMID%"
++        Option "GPUBufferWindows" "%GPU_BUFFER_WINDOWS%"
+         # Render option requires to override default Intel device
+         # Option "Render" "/dev/dri/renderD128"
+ EndSection
+diff --git a/appvm-scripts/usrbin/qubes-run-xorg b/appvm-scripts/usrbin/qubes-run-xorg
+index cf2eab9..d721c72 100755
+--- a/appvm-scripts/usrbin/qubes-run-xorg
++++ b/appvm-scripts/usrbin/qubes-run-xorg
+@@ -33,6 +33,7 @@
+ [ -n "$H" ] || H=1080
+ [ -n "$MEM" ] || MEM=$(( W * H * 4 / 1024 ))
+ [ -n "$DEPTH" ] || DEPTH=24
++[ -n "$GPU_BUFFER_WINDOWS" ] || GPU_BUFFER_WINDOWS=0
+ 
+ DUMMY_MAX_CLOCK=300 #hardcoded in dummy_drv
+ PREFERRED_HSYNC=50
+@@ -69,7 +70,9 @@ sed -e  s/%MEM%/$MEM/ \
+         -e  s/%VREFR_START%/"$VREFR_START"/ \
+         -e  s/%VREFR_END%/"$VREFR_END"/ \
+         -e  s/%RES%/"QB$RES"/ \
+-        -e  s/%GUI_DOMID%/"$GUI_DOMID"/ < /etc/X11/xorg-qubes.conf.template \
++        -e  s/%GUI_DOMID%/"$GUI_DOMID"/ \
++        -e  s/%GPU_BUFFER_WINDOWS%/"$GPU_BUFFER_WINDOWS"/ \
++        < /etc/X11/xorg-qubes.conf.template \
+         > /etc/X11/xorg-qubes.conf
+ 
+ XSESSION="/etc/X11/xinit/xinitrc"

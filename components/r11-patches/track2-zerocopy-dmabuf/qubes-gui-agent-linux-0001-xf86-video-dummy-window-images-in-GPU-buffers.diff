@@ -1,0 +1,445 @@
+diff --git a/archlinux/PKGBUILD.in b/archlinux/PKGBUILD.in
+index 37db960..ab5d2ef 100644
+--- a/archlinux/PKGBUILD.in
++++ b/archlinux/PKGBUILD.in
+@@ -26,6 +26,7 @@ makedepends=(
+     libxdamage
+     libunistring
+     libpng
++    libdrm
+     pixman
+     lsb-release
+     'qubes-vm-gui-common>=4.4.0'
+diff --git a/debian/control b/debian/control
+index be7dd57..f060724 100644
+--- a/debian/control
++++ b/debian/control
+@@ -13,6 +13,7 @@ Build-Depends:
+     libvchan-dev,
+     libx11-dev,
+     libgbm-dev,
++    libdrm-dev,
+     libxcomposite-dev,
+     libxcursor-dev,
+     libxdamage-dev,
+diff --git a/include/xdriver-shm-cmd.h b/include/xdriver-shm-cmd.h
+index b9d3c51..b641873 100644
+--- a/include/xdriver-shm-cmd.h
++++ b/include/xdriver-shm-cmd.h
+@@ -21,6 +21,7 @@
+ 
+ #ifndef SHM_CMD_H
+ #define SHM_CMD_H
++#include <stddef.h>
+ #include <stdint.h>
+ 
+ /* Messages are described here:
+@@ -33,4 +34,32 @@ struct xdriver_cmd {
+ 	uint32_t arg1;
+ 	uint32_t arg2;
+ };
++
++/* Commands for GPU buffers as window images (MSG_WINDOW_DMABUF):
++ *  'L': arg1 is how many windows may have a GPU buffer, arg2 the mask of
++ *       QUBES_DMABUF_FORMAT_* the GUI daemon accepts; sent after every
++ *       handshake with the GUI daemon.
++ *  'G': copy the image of window arg1 from its GPU buffer into grant-shared
++ *       memory and keep it there; the agent sends 'W' for the same window
++ *       right after.
++ * qubes_drv answers "0" to 'L' and 'G' once the change took effect, so X
++ * requests handled after that see it.
++ *
++ * The answer to 'W' starts with a size_t length.  For a window with a GPU
++ * buffer the length is XDRIVER_DUMP_DMABUF and struct xdriver_dmabuf
++ * follows; the buffer's DMA-BUF fd comes in SCM_RIGHTS with the length.
++ * Otherwise the length is that of the struct msg_window_dump_hdr and the
++ * grant refs that follow, or 0 if the window can't be dumped. */
++#define XDRIVER_DUMP_DMABUF ((size_t)-1)
++
++/* A linear buffer with one plane, as in struct msg_window_dmabuf */
++struct xdriver_dmabuf {
++	uint32_t width;
++	uint32_t height;
++	uint32_t fourcc;
++	uint32_t stride;
++	uint32_t offset;
++	uint32_t modifier_hi;
++	uint32_t modifier_lo;
++};
+ #endif
+diff --git a/rpm_spec/gui-agent.spec.in b/rpm_spec/gui-agent.spec.in
+index 82a1314..442b47f 100644
+--- a/rpm_spec/gui-agent.spec.in
++++ b/rpm_spec/gui-agent.spec.in
+@@ -78,6 +78,7 @@ BuildRequires:	xen-devel
+ BuildRequires:	systemd-rpm-macros
+ BuildRequires:	libunistring-devel
+ BuildRequires:	pkgconfig(libpng)
++BuildRequires:	pkgconfig(libdrm)
+ %if 0%{?is_opensuse}
+ BuildRequires:  dbus-1-devel
+ %else
+diff --git a/xf86-qubes-common/include/xf86-qubes-common.h b/xf86-qubes-common/include/xf86-qubes-common.h
+index d5eeae0..0f1ab4a 100644
+--- a/xf86-qubes-common/include/xf86-qubes-common.h
++++ b/xf86-qubes-common/include/xf86-qubes-common.h
+@@ -31,6 +31,14 @@ _X_EXPORT void xf86_qubes_pixmap_add_to_list(struct xf86_qubes_pixmap *);
+ _X_EXPORT void xf86_qubes_pixmap_remove_list_head(void);
+ _X_EXPORT void xf86_qubes_pixmap_remove_list_all(void);
+ 
++// Window images in GPU buffers, see xdriver-shm-cmd.h
++struct xdriver_dmabuf;
++_X_EXPORT int xf86_qubes_pixmap_export_dmabuf(PixmapPtr pixmap,
++                                              struct xdriver_dmabuf *layout);
++_X_EXPORT Bool xf86_qubes_window_move_to_grant(WindowPtr window);
++_X_EXPORT void xf86_qubes_set_gpu_buffer_limit(uint32_t max_buffers,
++                                               uint32_t formats);
++
+ // xenctrl and xorg headeres are not compatible, so define the required
+ // constants here.
+ #ifndef XC_PAGE_SHIFT
+diff --git a/xf86-video-dummy/configure.ac b/xf86-video-dummy/configure.ac
+index 98b5614..50bfd16 100644
+--- a/xf86-video-dummy/configure.ac
++++ b/xf86-video-dummy/configure.ac
+@@ -57,6 +57,7 @@ XORG_DRIVER_CHECK_EXT(XV, videoproto)
+ 
+ # Obtain compiler/linker options for the driver dependencies
+ PKG_CHECK_MODULES(XORG, [xorg-server >= 1.0.99.901] xproto fontsproto $REQUIRED_MODULES)
++PKG_CHECK_MODULES(LIBDRM, libdrm)
+ 
+ # Checks for libraries.
+ AC_CHECK_LIB([xengnttab], [xengntshr_open])
+diff --git a/xf86-video-dummy/src/Makefile.am b/xf86-video-dummy/src/Makefile.am
+index fa90b38..ee0510a 100644
+--- a/xf86-video-dummy/src/Makefile.am
++++ b/xf86-video-dummy/src/Makefile.am
+@@ -25,7 +25,7 @@
+ # _ladir passes a dummy rpath to libtool so the thing will actually link
+ # TODO: -nostdlib/-Bstatic/-lgcc platform magic, not installing the .a, etc.
+ 
+-AM_CFLAGS = $(XORG_CFLAGS) $(PCIACCESS_CFLAGS) $(GBM_CFLAGS)
++AM_CFLAGS = $(XORG_CFLAGS) $(PCIACCESS_CFLAGS) $(GBM_CFLAGS) $(LIBDRM_CFLAGS)
+ 
+ dummyqbs_drv_la_LTLIBRARIES = dummyqbs_drv.la
+ dummyqbs_drv_la_LDFLAGS = -module -avoid-version
+diff --git a/xf86-video-dummy/src/dummy.h b/xf86-video-dummy/src/dummy.h
+index aa58d9d..0089fb9 100644
+--- a/xf86-video-dummy/src/dummy.h
++++ b/xf86-video-dummy/src/dummy.h
+@@ -92,6 +92,12 @@ typedef struct dummyRec
+     struct genlist queue;
+     xengntshr_handle *xgs;
+     uint32_t gui_domid;
++
++    /* window images in GPU buffers (Option "GPUBufferWindows") */
++    int gpu_buffer_windows;       /* most this X server creates */
++    int gpu_buffer_limit;         /* most the GUI daemon accepts now */
++    uint32_t gpu_buffer_formats;  /* QUBES_DMABUF_FORMAT_* it accepts */
++    int gpu_buffers;              /* window pixmaps in GPU buffers now */
+ } DUMMYRec, *DUMMYPtr;
+ 
+ /* The privates of the DUMMY driver */
+diff --git a/xf86-video-dummy/src/dummy_driver.c b/xf86-video-dummy/src/dummy_driver.c
+index d8b1a9f..6c102b2 100644
+--- a/xf86-video-dummy/src/dummy_driver.c
++++ b/xf86-video-dummy/src/dummy_driver.c
+@@ -53,9 +53,12 @@
+ #define GLAMOR_FOR_XORG
+ #include <glamor.h>
+ #include <gbm.h>
++#include <drm_fourcc.h>
+ #include <unistd.h>
+ #include <fcntl.h>
++#include <qubes-gui-protocol.h>
+ #include "../../include/list.h"
++#include "xdriver-shm-cmd.h"
+ 
+ /* Mandatory functions */
+ static const OptionInfoRec *DUMMYAvailableOptions(int chipid, int busid);
+@@ -144,13 +147,15 @@ static SymTabRec DUMMYChipsets[] = {
+ typedef enum {
+     OPTION_SW_CURSOR,
+     OPTION_RENDER,
+-    OPTION_GUI_DOMID
++    OPTION_GUI_DOMID,
++    OPTION_GPU_BUFFER_WINDOWS
+ } DUMMYOpts;
+ 
+ static const OptionInfoRec DUMMYOptions[] = {
+     { OPTION_SW_CURSOR, "SWcursor",     OPTV_BOOLEAN,   {0}, FALSE },
+     { OPTION_RENDER,    "Render",       OPTV_STRING,    {0}, FALSE },
+     { OPTION_GUI_DOMID, "GUIDomID",     OPTV_INTEGER,   {0}, FALSE },
++    { OPTION_GPU_BUFFER_WINDOWS, "GPUBufferWindows", OPTV_INTEGER, {0}, FALSE },
+     { -1,                  NULL,           OPTV_NONE,   {0}, FALSE }
+ };
+ 
+@@ -688,6 +693,8 @@ DUMMYPreInit(ScrnInfoPtr pScrn, int flags)
+ 
+     xf86GetOptValBool(dPtr->Options, OPTION_SW_CURSOR,&dPtr->swCursor);
+     xf86GetOptValInteger(dPtr->Options, OPTION_GUI_DOMID, (int*)&dPtr->gui_domid);
++    xf86GetOptValInteger(dPtr->Options, OPTION_GPU_BUFFER_WINDOWS,
++                         &dPtr->gpu_buffer_windows);
+ 
+     if (device->videoRam != 0) {
+         pScrn->videoRam = device->videoRam;
+@@ -892,6 +899,191 @@ qubes_alloc_pixmap_private(size_t size) {
+     return priv;
+ }
+ 
++/* Window images in GPU buffers: with Option "GPUBufferWindows" and glamor,
++ * window backing pixmaps are linear GBM buffers, which the gui-agent passes
++ * to the GUI daemon with MSG_WINDOW_DMABUF, for as many windows as the
++ * daemon accepts. */
++static DevPrivateKeyRec qubes_gpu_buffer_key;
++
++static struct gbm_bo *
++qubes_pixmap_gpu_buffer(PixmapPtr pixmap)
++{
++    return dixLookupPrivate(&pixmap->devPrivates, &qubes_gpu_buffer_key);
++}
++
++static Bool
++qubes_gpu_buffer_allowed(DUMMYPtr dPtr, int depth)
++{
++    uint32_t format;
++
++    switch (depth) {
++    case 24:
++        format = QUBES_DMABUF_FORMAT_XRGB8888;
++        break;
++    case 32:
++        format = QUBES_DMABUF_FORMAT_ARGB8888;
++        break;
++    default:
++        return FALSE;
++    }
++    return dPtr->gpu_buffer_limit > 0 && (dPtr->gpu_buffer_formats & format);
++}
++
++static PixmapPtr
++qubes_create_gpu_buffer_pixmap(ScreenPtr pScreen, int width, int height,
++                               int depth)
++{
++    DUMMYPtr dPtr = DUMMYPTR(xf86ScreenToScrn(pScreen));
++    struct gbm_bo *bo;
++    PixmapPtr pixmap;
++
++    if (!qubes_gpu_buffer_allowed(dPtr, depth) ||
++        dPtr->gpu_buffers >= dPtr->gpu_buffer_limit ||
++        width > MAX_WINDOW_WIDTH || height > MAX_WINDOW_HEIGHT)
++        return NULL;
++
++    bo = gbm_bo_create(dPtr->gbm, width, height,
++                       depth == 32 ? GBM_FORMAT_ARGB8888 : GBM_FORMAT_XRGB8888,
++                       GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
++    if (bo == NULL)
++        return NULL;
++
++    pixmap = fbCreatePixmap(pScreen, 0, 0, depth,
++                            CREATE_PIXMAP_USAGE_BACKING_PIXMAP);
++    if (pixmap == NULL)
++        goto err_destroy_bo;
++    if (!pScreen->ModifyPixmapHeader(pixmap, width, height, 0, 0,
++                                     gbm_bo_get_stride(bo), NULL) ||
++        !glamor_egl_create_textured_pixmap_from_gbm_bo(pixmap, bo, FALSE))
++        goto err_destroy_pixmap;
++
++    dixSetPrivate(&pixmap->devPrivates, &qubes_gpu_buffer_key, bo);
++    dPtr->gpu_buffers++;
++    return pixmap;
++
++err_destroy_pixmap:
++    pScreen->DestroyPixmap(pixmap);
++err_destroy_bo:
++    gbm_bo_destroy(bo);
++    return NULL;
++}
++
++/* A DMA-BUF of the GPU buffer of the pixmap, or -1 if it has none or the GUI
++ * daemon does not accept it now */
++int
++xf86_qubes_pixmap_export_dmabuf(PixmapPtr pixmap, struct xdriver_dmabuf *layout)
++{
++    DUMMYPtr dPtr = DUMMYPTR(xf86ScreenToScrn(pixmap->drawable.pScreen));
++    struct gbm_bo *bo = qubes_pixmap_gpu_buffer(pixmap);
++    uint64_t modifier;
++    int fd;
++
++    if (bo == NULL || !qubes_gpu_buffer_allowed(dPtr, pixmap->drawable.depth))
++        return -1;
++    modifier = gbm_bo_get_modifier(bo);
++    if (gbm_bo_get_plane_count(bo) != 1 ||
++        (modifier != DRM_FORMAT_MOD_LINEAR &&
++         modifier != DRM_FORMAT_MOD_INVALID))
++        return -1;
++    fd = gbm_bo_get_fd(bo);
++    if (fd < 0)
++        return -1;
++    layout->width = gbm_bo_get_width(bo);
++    layout->height = gbm_bo_get_height(bo);
++    layout->fourcc = gbm_bo_get_format(bo);
++    layout->stride = gbm_bo_get_stride_for_plane(bo, 0);
++    layout->offset = gbm_bo_get_offset(bo, 0);
++    /* created with GBM_BO_USE_LINEAR */
++    layout->modifier_hi = 0;
++    layout->modifier_lo = 0;
++    return fd;
++}
++
++struct qubes_pixmap_swap {
++    PixmapPtr old;
++    PixmapPtr new;
++};
++
++static int
++qubes_swap_window_pixmap(WindowPtr pWin, void *data)
++{
++    struct qubes_pixmap_swap *swap = data;
++    ScreenPtr pScreen = pWin->drawable.pScreen;
++
++    if (pScreen->GetWindowPixmap(pWin) != swap->old)
++        return WT_DONTWALKCHILDREN;
++    pScreen->SetWindowPixmap(pWin, swap->new);
++    pWin->drawable.serialNumber = NEXT_SERIAL_NUMBER;
++    return WT_WALKCHILDREN;
++}
++
++/* Give a window whose image is a GPU buffer a copy of it in grant-shared
++ * memory, the way Composite gives a resized window a new pixmap. */
++Bool
++xf86_qubes_window_move_to_grant(WindowPtr pWin)
++{
++    ScreenPtr pScreen = pWin->drawable.pScreen;
++    PixmapPtr old = pScreen->GetWindowPixmap(pWin);
++    struct qubes_pixmap_swap swap = { .old = old };
++    GCPtr gc;
++
++    if (qubes_pixmap_gpu_buffer(old) == NULL)
++        return TRUE;
++    /* A window that is not redirected itself, like a docked tray icon,
++     * draws into the pixmap of its redirected ancestor: replace the pixmap
++     * there, for the whole subtree. */
++    while (pWin->parent && pScreen->GetWindowPixmap(pWin->parent) == old)
++        pWin = pWin->parent;
++    swap.new = pScreen->CreatePixmap(pScreen, old->drawable.width,
++                                     old->drawable.height,
++                                     old->drawable.depth, 0);
++    if (swap.new == NULL)
++        return FALSE;
++    gc = GetScratchGC(old->drawable.depth, pScreen);
++    if (gc == NULL) {
++        pScreen->DestroyPixmap(swap.new);
++        return FALSE;
++    }
++    ValidateGC(&swap.new->drawable, gc);
++    gc->ops->CopyArea(&old->drawable, &swap.new->drawable, gc, 0, 0,
++                      old->drawable.width, old->drawable.height, 0, 0);
++    FreeScratchGC(gc);
++    swap.new->screen_x = old->screen_x;
++    swap.new->screen_y = old->screen_y;
++    TraverseTree(pWin, qubes_swap_window_pixmap, &swap);
++    pScreen->DestroyPixmap(old);
++
++    return TRUE;
++}
++
++void
++xf86_qubes_set_gpu_buffer_limit(uint32_t max_buffers, uint32_t formats)
++{
++    DUMMYPtr dPtr = DUMMYPTR(DUMMYScrn);
++
++    if (dPtr->gpu_buffer_windows <= 0)
++        return;
++    if (max_buffers > (uint32_t) dPtr->gpu_buffer_windows)
++        max_buffers = dPtr->gpu_buffer_windows;
++    dPtr->gpu_buffer_limit = max_buffers;
++    dPtr->gpu_buffer_formats = formats;
++    xf86DrvMsg(DUMMYScrn->scrnIndex, X_INFO,
++               "GPU buffers for up to %d windows, formats 0x%x\n",
++               dPtr->gpu_buffer_limit, dPtr->gpu_buffer_formats);
++}
++
++/* The GUI daemon reads GPU buffers directly once the gui-agent forwards a
++ * damage event, so submit glamor's drawing before any event goes out. */
++static void
++qubes_flush_callback(CallbackListPtr *list _X_UNUSED, void *user_data,
++                     void *call_data _X_UNUSED)
++{
++    ScreenPtr pScreen = user_data;
++
++    if (DUMMYPTR(xf86ScreenToScrn(pScreen))->gpu_buffers > 0)
++        glamor_block_handler(pScreen);
++}
++
+ static PixmapPtr
+ qubes_create_pixmap(ScreenPtr pScreen, int width, int height, int depth,
+                     unsigned hint)
+@@ -906,6 +1098,12 @@ qubes_create_pixmap(ScreenPtr pScreen, int width, int height, int depth,
+     if (width == 0 || height == 0 || depth == 0)
+         return fbCreatePixmap(pScreen, width, height, depth, hint);
+ 
++    if (hint == CREATE_PIXMAP_USAGE_BACKING_PIXMAP) {
++        pixmap = qubes_create_gpu_buffer_pixmap(pScreen, width, height, depth);
++        if (pixmap != NULL)
++            return pixmap;
++    }
++
+     pixmap = fbCreatePixmap(pScreen, 0, 0, depth, hint);
+     if (pixmap == NULL)
+         return NULL;
+@@ -1015,6 +1213,7 @@ qubes_destroy_pixmap(PixmapPtr pixmap) {
+     ScreenPtr pScreen = pixmap->drawable.pScreen;
+     DUMMYPtr dPtr = DUMMYPTR(xf86ScreenToScrn(pScreen));
+     struct xf86_qubes_pixmap *priv;
++    struct gbm_bo *bo;
+     Bool ret;
+ 
+     assert(pixmap->refcnt > 0);
+@@ -1022,6 +1221,11 @@ qubes_destroy_pixmap(PixmapPtr pixmap) {
+     if (priv != NULL && pixmap->refcnt == 1) {
+         xf86_qubes_free_pixmap_private(priv);
+     }
++    bo = qubes_pixmap_gpu_buffer(pixmap);
++    if (bo != NULL && pixmap->refcnt == 1) {
++        gbm_bo_destroy(bo);
++        dPtr->gpu_buffers--;
++    }
+ 
+     /* Chain to the hook saved at ScreenInit time.  With glamor active that
+      * is glamor_egl_destroy_pixmap() -> glamor_destroy_pixmap(), which
+@@ -1048,6 +1252,8 @@ DUMMYScreenInit(SCREEN_INIT_ARGS_DECL)
+ 
+     if (!xf86_qubes_pixmap_register_private())
+         return FALSE;
++    if (!dixRegisterPrivateKey(&qubes_gpu_buffer_key, PRIVATE_PIXMAP, 0))
++        return FALSE;
+ 
+     /*
+      * we need to get the ScrnInfoRec for this screen, so let's allocate
+@@ -1167,6 +1373,16 @@ DUMMYScreenInit(SCREEN_INIT_ARGS_DECL)
+        }
+     }
+ 
++    if (dPtr->glamor && dPtr->gbm && dPtr->gpu_buffer_windows > 0) {
++        if (!AddCallback(&FlushCallback, qubes_flush_callback, pScreen))
++            return FALSE;
++        xf86DrvMsg(pScrn->scrnIndex, X_INFO,
++                   "Up to %d window images in GPU buffers\n",
++                   dPtr->gpu_buffer_windows);
++    } else {
++        dPtr->gpu_buffer_windows = 0;
++    }
++
+     pScreen->CreatePixmap = qubes_create_pixmap;
+     /* Wrap DestroyPixmap, saving the hook installed by glamor_init() above
+      * (fbDestroyPixmap when glamor is disabled) so qubes_destroy_pixmap()
+@@ -1336,6 +1552,8 @@ DUMMYCloseScreen(CLOSE_SCREEN_ARGS_DECL)
+     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+     DUMMYPtr dPtr = DUMMYPTR(pScrn);
+ 
++    if (dPtr->gpu_buffer_windows > 0)
++        DeleteCallback(&FlushCallback, qubes_flush_callback, pScreen);
+     if (dPtr->front_bo) {
+         gbm_bo_destroy(dPtr->front_bo);
+         dPtr->front_bo = NULL;

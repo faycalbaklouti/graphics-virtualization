@@ -1,0 +1,22 @@
+=== TRACK 5 AMD C4(b) AV1 + VP9 DECODE CHECK ===
+/dev/video0 virtio-media av1 vp9
+device /dev/video0 (virtio-media)
+av1 PASS 3 pictures bit-exact
+vp9 PASS 3 pictures bit-exact
+=== VIDEO HOST JOURNAL ===
+Dec 18 06:40:52 dom0 qubes-video-host[9044]: [INFO  qvh_backend::va] session 0 closed: Counters { access_units_received: 3, rejected: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], rejected_access_units: 0, pictures_planned: 3, existing_frames_shown: 0 }
+Dec 18 06:40:53 dom0 qubes-video-host[9044]: [INFO  qvh_backend::va] session 0 closed: Counters { access_units_received: 3, rejected: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], rejected_access_units: 0, pictures_planned: 3, existing_frames_shown: 0 }
+Dec 18 06:41:14 dom0 qubes-video-host[9044]: [INFO  qubes_video_host::service] The connection ended (Closed): draining
+Dec 18 06:41:14 dom0 qubes-virtgpu-launch[9243]: qubes-virtgpu-launch: qubes-video-host@6.service ended (stopped): nothing to do
+Dec 18 06:41:14 dom0 systemd[1]: qubes-video-host@6.service: Deactivated successfully.
+-- Boot e98462ddb31842b59aa7df7d8afaaade --
+Dec 21 08:49:07 dom0 systemd[1]: Starting qubes-video-host@6.service - Video decoder for Xen domain 6...
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: VA-API version 1.22.0
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: User environment variable requested driver 'radeonsi'
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: Trying to open /usr/lib64/qubes-video-host/dri/radeonsi_drv_video.so
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: Found init function __vaDriverInit_1_22
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: va_openDriver() returns 0
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: [INFO  qubes_video_host::product] Gates passed on amdgpu with VA driver 25.0.7: video job timeout 2s, profiles [Av1Main, Vp9Profile0, Vp9Profile2], known-answer decodes repeated 0 times
+Dec 21 08:49:07 dom0 systemd[1]: Started qubes-video-host@6.service - Video decoder for Xen domain 6.
+Dec 21 08:50:38 dom0 qubes-video-host[5760]: [INFO  qvh_backend::va] session 0 closed: Counters { access_units_received: 3, rejected: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], rejected_access_units: 0, pictures_planned: 3, existing_frames_shown: 0 }
+Dec 21 08:50:38 dom0 qubes-video-host[5760]: [INFO  qvh_backend::va] session 0 closed: Counters { access_units_received: 3, rejected: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], rejected_access_units: 0, pictures_planned: 3, existing_frames_shown: 0 }

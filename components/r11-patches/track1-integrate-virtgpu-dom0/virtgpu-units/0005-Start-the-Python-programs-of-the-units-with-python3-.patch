@@ -1,0 +1,51 @@
+From 92b7e642780faafcd76d565c1d906d470dbf67bd Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:32:34 +0000
+Subject: [PATCH 5/6] Start the Python programs of the units with python3 -I
+
+qubes-virtgpu-launch runs as root from the ExecStartPre=+,
+ExecStartPost=+ and ExecStopPost=+ commands of the GPU server's unit.
+Start it, the XenStore filter and the hang notifier with python3 -I.
+Then PYTHONPATH, the other PYTHON* variables, the user's site directory
+and the directory of the program do not change what Python imports,
+whatever environment a command gets. The three programs import only the
+standard library and system packages (python3-xen, python3-qubesadmin).
+---
+ units/qubes-virtgpu-launch   | 2 +-
+ units/qubes-virtgpu-notify   | 2 +-
+ units/qubes-virtgpu-xenstore | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/units/qubes-virtgpu-launch b/units/qubes-virtgpu-launch
+index c234b2b..765f922 100755
+--- a/units/qubes-virtgpu-launch
++++ b/units/qubes-virtgpu-launch
+@@ -1,4 +1,4 @@
+-#!/usr/bin/python3
++#!/usr/bin/python3 -I
+ #
+ # The Qubes OS Project, https://www.qubes-os.org/
+ #
+diff --git a/units/qubes-virtgpu-notify b/units/qubes-virtgpu-notify
+index 7dba782..dd6e7c7 100755
+--- a/units/qubes-virtgpu-notify
++++ b/units/qubes-virtgpu-notify
+@@ -1,4 +1,4 @@
+-#!/usr/bin/python3
++#!/usr/bin/python3 -I
+ #
+ # The Qubes OS Project, https://www.qubes-os.org/
+ #
+diff --git a/units/qubes-virtgpu-xenstore b/units/qubes-virtgpu-xenstore
+index aae855f..94652c7 100755
+--- a/units/qubes-virtgpu-xenstore
++++ b/units/qubes-virtgpu-xenstore
+@@ -1,4 +1,4 @@
+-#!/usr/bin/python3
++#!/usr/bin/python3 -I
+ #
+ # The Qubes OS Project, https://www.qubes-os.org/
+ #
+-- 
+2.43.0
+

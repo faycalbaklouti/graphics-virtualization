@@ -1,0 +1,847 @@
+diff --git a/dispatcher/Makefile b/dispatcher/Makefile
+new file mode 100644
+index 0000000..b6f5a54
+--- /dev/null
++++ b/dispatcher/Makefile
+@@ -0,0 +1,24 @@
++CFLAGS ?= -O2 -g
++override CFLAGS += -std=c11 -Wall -Wextra -Werror
++
++all: qubes-video-host
++
++qubes-video-host: qubes-video-host.c
++	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $<
++
++tests/test_dispatch: tests/test_dispatch.c qubes-video-host.c
++	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ tests/test_dispatch.c
++
++tests/fake_drm.so: tests/fake_drm.c
++	$(CC) $(CFLAGS) $(CPPFLAGS) -fPIC -shared -o $@ $< -ldl
++
++check: tests/test_dispatch
++	./tests/test_dispatch
++
++check-e2e: qubes-video-host tests/fake_drm.so
++	sh tests/e2e.sh ./qubes-video-host ./tests/fake_drm.so
++
++clean:
++	rm -f qubes-video-host tests/test_dispatch tests/fake_drm.so
++
++.PHONY: all check check-e2e clean
+diff --git a/dispatcher/qubes-video-host.c b/dispatcher/qubes-video-host.c
+new file mode 100644
+index 0000000..99f6c1e
+--- /dev/null
++++ b/dispatcher/qubes-video-host.c
+@@ -0,0 +1,193 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * qubes-video-host: the first program of a qube's video decode unit. It asks the kernel which
++ * driver the render node that systemd passed as "render" belongs to, and executes the service
++ * build of that vendor with the environment of the vendor's private VA driver. The process, its
++ * arguments, its descriptors and the LISTEN_* variables stay the service's.
++ */
++#define _GNU_SOURCE
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#include <drm/drm.h>
++
++#define EX_CONFIG 78
++#define LISTEN_FDS_START 3
++#define MAX_FDS 16
++#define MAX_ENV 256
++#define DRIVER_NAME_MAX 64
++
++#define VA_DIR "/usr/lib64/qubes-video-host/dri"
++#define LIB_DIR "/usr/lib64/qubes-video-host/lib"
++#define WORKER_DIR "/usr/libexec/qubes-video-host"
++
++struct vendor {
++	const char *driver;
++	const char *worker;
++	const char *env[3];
++	const char *refusal;
++};
++
++static const struct vendor vendors[] = {
++	{ "amdgpu", WORKER_DIR "/qubes-video-host-amd",
++	  { "LIBVA_DRIVER_NAME=radeonsi", "LIBVA_DRIVERS_PATH=" VA_DIR, NULL }, NULL },
++	{ "i915", WORKER_DIR "/qubes-video-host-intel",
++	  { "LIBVA_DRIVERS_PATH=" VA_DIR, "LD_LIBRARY_PATH=" LIB_DIR, NULL }, NULL },
++	{ "xe", WORKER_DIR "/qubes-video-host-intel",
++	  { "LIBVA_DRIVERS_PATH=" VA_DIR, "LD_LIBRARY_PATH=" LIB_DIR, NULL }, NULL },
++	{ "nouveau", NULL, { NULL },
++	  "NVIDIA nouveau has no Turing+ NVDEC VA-API backend in dom0 (proprietary NVIDIA drivers "
++	  "are forbidden in dom0); use a dedicated NVIDIA PCI-passthrough qube for hardware video "
++	  "decode" },
++};
++
++/* The variables that the dispatcher sets for a service build: an inherited value goes. */
++static const char *const owned[] = {
++	"LIBVA_DRIVER_NAME=", "LIBVA_DRIVERS_PATH=", "LD_LIBRARY_PATH=", "LD_PRELOAD=", NULL,
++};
++
++static const char usage[] =
++	"Usage: qubes-video-host --domid <xid>\n"
++	"\n"
++	"systemd runs it as qubes-video-host@<xid>.service with the descriptors gntdev, render and\n"
++	"listen. It executes the video decode service of the render node's driver: amdgpu runs\n"
++	WORKER_DIR "/qubes-video-host-amd, i915 and xe run " WORKER_DIR "/qubes-video-host-intel.\n"
++	"Any other driver, and a missing or unreadable render descriptor, exit with status 78.\n";
++
++static const struct vendor *vendor_of(const char *driver)
++{
++	for (size_t i = 0; i < sizeof(vendors) / sizeof(vendors[0]); i++)
++		if (strcmp(vendors[i].driver, driver) == 0)
++			return &vendors[i];
++	return NULL;
++}
++
++static int parse_count(const char *text, long max, long *value)
++{
++	char *end;
++
++	if (!text || !*text)
++		return -1;
++	errno = 0;
++	*value = strtol(text, &end, 10);
++	if (errno || *end || *value < 0 || *value > max)
++		return -1;
++	return 0;
++}
++
++/* The descriptor that systemd passed to process pid under the name "render", or -1. */
++static int render_fd(const char *listen_pid, const char *listen_fds, const char *names, pid_t pid)
++{
++	long owner, count;
++
++	if (parse_count(listen_pid, 0x7fffffffL, &owner) < 0 || owner != pid)
++		return -1;
++	if (parse_count(listen_fds, MAX_FDS, &count) < 0 || !names)
++		return -1;
++	for (long i = 0; i < count; i++) {
++		const char *colon = strchr(names, ':');
++		size_t len = colon ? (size_t)(colon - names) : strlen(names);
++
++		if (len == strlen("render") && memcmp(names, "render", len) == 0)
++			return LISTEN_FDS_START + (int)i;
++		if (!colon)
++			break;
++		names = colon + 1;
++	}
++	return -1;
++}
++
++/* The name of the DRM driver of descriptor fd, into name of size bytes; -1 and errno if none. */
++static int driver_name(int fd, char *name, size_t size)
++{
++	struct drm_version version;
++
++	memset(&version, 0, sizeof(version));
++	version.name = name;
++	version.name_len = size - 1;
++	if (ioctl(fd, DRM_IOCTL_VERSION, &version) < 0)
++		return -1;
++	if (version.name_len >= size) {
++		errno = ENAMETOOLONG;
++		return -1;
++	}
++	name[version.name_len] = '\0';
++	return 0;
++}
++
++/* The environment of a service build: env without the variables of owned[], then the vendor's. */
++static int worker_env(char *const *env, const struct vendor *v, const char **out, size_t max)
++{
++	size_t n = 0;
++
++	for (; *env; env++) {
++		int drop = 0;
++
++		for (const char *const *o = owned; *o; o++)
++			if (strncmp(*env, *o, strlen(*o)) == 0)
++				drop = 1;
++		if (drop)
++			continue;
++		if (n + 1 >= max)
++			return -1;
++		out[n++] = *env;
++	}
++	for (const char *const *e = v->env; *e; e++) {
++		if (n + 1 >= max)
++			return -1;
++		out[n++] = *e;
++	}
++	out[n] = NULL;
++	return 0;
++}
++
++static int dispatch(char **argv)
++{
++	char name[DRIVER_NAME_MAX];
++	const char *env[MAX_ENV];
++	const struct vendor *v;
++	int fd;
++
++	for (char **arg = argv + 1; *arg; arg++) {
++		if (strcmp(*arg, "--help") == 0 || strcmp(*arg, "-h") == 0) {
++			fputs(usage, stdout);
++			return 0;
++		}
++	}
++	fd = render_fd(getenv("LISTEN_PID"), getenv("LISTEN_FDS"), getenv("LISTEN_FDNAMES"), getpid());
++	if (fd < 0) {
++		fputs("qubes-video-host: no render descriptor in LISTEN_FDS and LISTEN_FDNAMES\n", stderr);
++		return EX_CONFIG;
++	}
++	if (driver_name(fd, name, sizeof(name)) < 0) {
++		fprintf(stderr, "qubes-video-host: DRM_IOCTL_VERSION on descriptor %d: %s\n", fd, strerror(errno));
++		return EX_CONFIG;
++	}
++	v = vendor_of(name);
++	if (!v) {
++		fprintf(stderr, "qubes-video-host: no video decode service for DRM driver \"%s\"\n", name);
++		return EX_CONFIG;
++	}
++	if (!v->worker) {
++		fprintf(stderr, "qubes-video-host: %s\n", v->refusal);
++		return EX_CONFIG;
++	}
++	if (worker_env(environ, v, env, MAX_ENV) < 0) {
++		fputs("qubes-video-host: the environment has too many variables\n", stderr);
++		return EX_CONFIG;
++	}
++	execve(v->worker, argv, (char *const *)env);
++	fprintf(stderr, "qubes-video-host: cannot run %s: %s\n", v->worker, strerror(errno));
++	return EX_CONFIG;
++}
++
++#ifndef QVH_DISPATCH_TEST
++int main(int argc, char **argv)
++{
++	(void)argc;
++	return dispatch(argv);
++}
++#endif
+diff --git a/dispatcher/tests/e2e.sh b/dispatcher/tests/e2e.sh
+new file mode 100644
+index 0000000..88a8bc8
+--- /dev/null
++++ b/dispatcher/tests/e2e.sh
+@@ -0,0 +1,75 @@
++#!/bin/sh
++set -eu
++DISPATCHER=$1
++SHIM=$2
++DIR=/usr/libexec/qubes-video-host
++pass=0
++fail=0
++result() {
++	if [ "$1" = ok ]; then pass=$((pass + 1)); echo "PASS $2"; else fail=$((fail + 1)); echo "FAIL $2: $3"; fi
++}
++fake_worker() {
++	cat > "$DIR/$1" <<EOF
++#!/bin/sh
++echo "WORKER $2 pid=\$\$ args=\$* LIBVA_DRIVER_NAME=\${LIBVA_DRIVER_NAME-unset} LIBVA_DRIVERS_PATH=\${LIBVA_DRIVERS_PATH-unset} LD_LIBRARY_PATH=\${LD_LIBRARY_PATH-unset} LD_PRELOAD=\${LD_PRELOAD-unset} LISTEN_PID=\${LISTEN_PID-unset} LISTEN_FDS=\${LISTEN_FDS-unset} LISTEN_FDNAMES=\${LISTEN_FDNAMES-unset}"
++EOF
++	chmod 0755 "$DIR/$1"
++}
++mkdir -p "$DIR"
++fake_worker qubes-video-host-amd amd
++fake_worker qubes-video-host-intel intel
++run() {
++	driver=$1; shift
++	env LIBVA_DRIVER_NAME=inherited LD_LIBRARY_PATH=/inherited FAKE_DRM_FD=4 FAKE_DRM_NAME="$driver" \
++		LD_PRELOAD="$SHIM" DISPATCHER="$DISPATCHER" NAMES="${NAMES:-gntdev:render:listen}" sh -c \
++		'exec 3</dev/null 4</dev/null 5</dev/null; LISTEN_PID=$$ LISTEN_FDS=3 LISTEN_FDNAMES=$NAMES exec "$DISPATCHER" --domid 7' \
++		> /tmp/e2e.out 2> /tmp/e2e.err && status=0 || status=$?
++	out=$(cat /tmp/e2e.out); err=$(cat /tmp/e2e.err)
++}
++expect_worker() {
++	name=$1 driver=$2 worker=$3 libva_name=$4 ld=$5
++	run "$driver"
++	case "$out" in
++	"WORKER $worker pid="*) ;;
++	*) result fail "$name" "no $worker worker: $out $err"; return ;;
++	esac
++	pid=${out#*pid=}; pid=${pid%% *}
++	lp=${out#*LISTEN_PID=}; lp=${lp%% *}
++	for want in "args=--domid 7" "LIBVA_DRIVER_NAME=$libva_name" "LIBVA_DRIVERS_PATH=/usr/lib64/qubes-video-host/dri" \
++		"LD_LIBRARY_PATH=$ld" "LD_PRELOAD=unset" "LISTEN_FDS=3" "LISTEN_FDNAMES=gntdev:render:listen"; do
++		case "$out" in *"$want"*) ;; *) result fail "$name" "missing $want in: $out"; return ;; esac
++	done
++	[ "$status" = 0 ] && [ "$pid" = "$lp" ] && result ok "$name" || result fail "$name" "status $status pid $pid LISTEN_PID $lp"
++}
++expect_refusal() {
++	name=$1 driver=$2 message=$3
++	run "$driver"
++	if [ "$status" = 78 ] && [ -z "$out" ] && [ "$err" = "$message" ]; then result ok "$name"; else result fail "$name" "status $status out [$out] err [$err]"; fi
++}
++expect_worker amdgpu-runs-the-amd-build amdgpu amd radeonsi unset
++expect_worker i915-runs-the-intel-build i915 intel unset /usr/lib64/qubes-video-host/lib
++expect_worker xe-runs-the-intel-build xe intel unset /usr/lib64/qubes-video-host/lib
++expect_refusal nouveau-is-refused nouveau "qubes-video-host: NVIDIA nouveau has no Turing+ NVDEC VA-API backend in dom0 (proprietary NVIDIA drivers are forbidden in dom0); use a dedicated NVIDIA PCI-passthrough qube for hardware video decode"
++expect_refusal vgem-is-refused vgem 'qubes-video-host: no video decode service for DRM driver "vgem"'
++expect_refusal empty-driver-is-refused "" 'qubes-video-host: no video decode service for DRM driver ""'
++NAMES=gntdev:listen:other
++expect_refusal no-render-descriptor amdgpu "qubes-video-host: no render descriptor in LISTEN_FDS and LISTEN_FDNAMES"
++unset NAMES
++env DISPATCHER="$DISPATCHER" sh -c 'exec 3</dev/null 4</dev/null 5</dev/null; LISTEN_PID=1 LISTEN_FDS=3 LISTEN_FDNAMES=gntdev:render:listen exec "$DISPATCHER" --domid 7' > /tmp/e2e.out 2> /tmp/e2e.err && status=0 || status=$?
++[ "$status" = 78 ] && grep -q 'no render descriptor' /tmp/e2e.err && result ok listen-pid-of-another-process || result fail listen-pid-of-another-process "status $status"
++env DISPATCHER="$DISPATCHER" sh -c 'exec 3</dev/null 4</dev/null 5</dev/null; LISTEN_PID=$$ LISTEN_FDS=3 LISTEN_FDNAMES=gntdev:render:listen exec "$DISPATCHER" --domid 7' > /tmp/e2e.out 2> /tmp/e2e.err && status=0 || status=$?
++[ "$status" = 78 ] && grep -q 'DRM_IOCTL_VERSION on descriptor 4: Inappropriate ioctl for device' /tmp/e2e.err && result ok real-ioctl-on-a-file-that-is-not-drm || result fail real-ioctl-on-a-file-that-is-not-drm "status $status $(cat /tmp/e2e.err)"
++if [ -e /dev/dri/renderD128 ]; then
++	env DISPATCHER="$DISPATCHER" sh -c 'exec 3</dev/null 4</dev/dri/renderD128 5</dev/null; LISTEN_PID=$$ LISTEN_FDS=3 LISTEN_FDNAMES=gntdev:render:listen exec "$DISPATCHER" --domid 7' > /tmp/e2e.out 2> /tmp/e2e.err && status=0 || status=$?
++	real=$(cat /tmp/e2e.err)
++	case "$real" in
++	'qubes-video-host: no video decode service for DRM driver "'*) [ "$status" = 78 ] && result ok "real-drm-device-of-another-driver ($real)" || result fail real-drm-device "status $status" ;;
++	*) result fail real-drm-device-of-another-driver "status $status $real" ;;
++	esac
++fi
++rm -f "$DIR/qubes-video-host-intel"
++run i915
++[ "$status" = 78 ] && [ "$err" = "qubes-video-host: cannot run $DIR/qubes-video-host-intel: No such file or directory" ] && result ok missing-build-is-refused || result fail missing-build-is-refused "status $status $err"
++"$DISPATCHER" --help > /tmp/e2e.out && grep -q '^Usage: qubes-video-host --domid <xid>' /tmp/e2e.out && result ok help || result fail help "$(cat /tmp/e2e.out)"
++echo "dispatcher end-to-end checks: $((pass + fail)), failed: $fail"
++[ "$fail" = 0 ]
+diff --git a/dispatcher/tests/fake_drm.c b/dispatcher/tests/fake_drm.c
+new file mode 100644
+index 0000000..027ac7e
+--- /dev/null
++++ b/dispatcher/tests/fake_drm.c
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <errno.h>
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <drm/drm.h>
++
++static int is_target(int fd, const char *on)
++{
++	struct stat st;
++
++	if (strcmp(on, "drm") == 0)
++		return fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 226;
++	return fd == atoi(on);
++}
++
++int ioctl(int fd, unsigned long request, ...)
++{
++	static int (*real)(int, unsigned long, ...);
++	const char *name = getenv("FAKE_DRM_NAME");
++	const char *on = getenv("FAKE_DRM_FD");
++	va_list ap;
++	void *arg;
++
++	va_start(ap, request);
++	arg = va_arg(ap, void *);
++	va_end(ap);
++	if (request == DRM_IOCTL_VERSION && name && on && is_target(fd, on)) {
++		struct drm_version *version = arg;
++		size_t len = strlen(name);
++		size_t copy = len < version->name_len ? len : version->name_len;
++
++		memcpy(version->name, name, copy);
++		version->name_len = len;
++		return 0;
++	}
++	if (!real)
++		real = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT, "ioctl");
++	if (!real) {
++		errno = ENOSYS;
++		return -1;
++	}
++	return real(fd, request, arg);
++}
+diff --git a/dispatcher/tests/test_dispatch.c b/dispatcher/tests/test_dispatch.c
+new file mode 100644
+index 0000000..50fe785
+--- /dev/null
++++ b/dispatcher/tests/test_dispatch.c
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#define QVH_DISPATCH_TEST
++#include "../qubes-video-host.c"
++
++static int failures;
++static int checks;
++
++#define CHECK(cond)                                                                        \
++	do {                                                                               \
++		checks++;                                                                  \
++		if (!(cond)) {                                                             \
++			failures++;                                                        \
++			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
++		}                                                                          \
++	} while (0)
++
++static int has(const char *const *env, const char *entry)
++{
++	for (; *env; env++)
++		if (strcmp(*env, entry) == 0)
++			return 1;
++	return 0;
++}
++
++static int count_prefix(const char *const *env, const char *prefix)
++{
++	int n = 0;
++
++	for (; *env; env++)
++		if (strncmp(*env, prefix, strlen(prefix)) == 0)
++			n++;
++	return n;
++}
++
++static void test_vendors(void)
++{
++	const struct vendor *amd = vendor_of("amdgpu");
++	const struct vendor *i915 = vendor_of("i915");
++	const struct vendor *xe = vendor_of("xe");
++	const struct vendor *nouveau = vendor_of("nouveau");
++
++	CHECK(amd && strcmp(amd->worker, "/usr/libexec/qubes-video-host/qubes-video-host-amd") == 0);
++	CHECK(amd && has(amd->env, "LIBVA_DRIVER_NAME=radeonsi"));
++	CHECK(amd && has(amd->env, "LIBVA_DRIVERS_PATH=/usr/lib64/qubes-video-host/dri"));
++	CHECK(amd && count_prefix(amd->env, "LD_LIBRARY_PATH=") == 0);
++	CHECK(i915 && strcmp(i915->worker, "/usr/libexec/qubes-video-host/qubes-video-host-intel") == 0);
++	CHECK(xe && strcmp(xe->worker, i915->worker) == 0);
++	for (const struct vendor *v = i915; v; v = v == i915 ? xe : NULL) {
++		CHECK(has(v->env, "LIBVA_DRIVERS_PATH=/usr/lib64/qubes-video-host/dri"));
++		CHECK(has(v->env, "LD_LIBRARY_PATH=/usr/lib64/qubes-video-host/lib"));
++		CHECK(count_prefix(v->env, "LIBVA_DRIVER_NAME=") == 0);
++	}
++	CHECK(nouveau && nouveau->worker == NULL);
++	CHECK(nouveau && strcmp(nouveau->refusal,
++				"NVIDIA nouveau has no Turing+ NVDEC VA-API backend in dom0 (proprietary "
++				"NVIDIA drivers are forbidden in dom0); use a dedicated NVIDIA "
++				"PCI-passthrough qube for hardware video decode") == 0);
++	const char *unknown[] = { "vgem", "radeon", "virtio_gpu", "i915x", "xe ", "AMDGPU", "", "amdgpu\n" };
++	for (size_t i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++)
++		CHECK(vendor_of(unknown[i]) == NULL);
++}
++
++static void test_render_fd(void)
++{
++	CHECK(render_fd("42", "3", "gntdev:render:listen", 42) == 4);
++	CHECK(render_fd("42", "3", "listen:render:gntdev", 42) == 4);
++	CHECK(render_fd("42", "3", "render:gntdev:listen", 42) == 3);
++	CHECK(render_fd("42", "3", "gntdev:listen:render", 42) == 5);
++	CHECK(render_fd("42", "1", "render", 42) == 3);
++	CHECK(render_fd("43", "3", "gntdev:render:listen", 42) == -1);
++	CHECK(render_fd(NULL, "3", "gntdev:render:listen", 42) == -1);
++	CHECK(render_fd("42", NULL, "gntdev:render:listen", 42) == -1);
++	CHECK(render_fd("42", "3", NULL, 42) == -1);
++	CHECK(render_fd("42", "3", "gntdev:listen:other", 42) == -1);
++	CHECK(render_fd("42", "2", "gntdev:listen:render", 42) == -1);
++	CHECK(render_fd("42", "0", "render", 42) == -1);
++	CHECK(render_fd("42", "17", "render", 42) == -1);
++	CHECK(render_fd("42", "3x", "gntdev:render:listen", 42) == -1);
++	CHECK(render_fd("42", "-1", "render", 42) == -1);
++	CHECK(render_fd("42x", "3", "gntdev:render:listen", 42) == -1);
++	CHECK(render_fd("", "3", "gntdev:render:listen", 42) == -1);
++	CHECK(render_fd("42", "3", "gntdev:renderer:render2", 42) == -1);
++	CHECK(render_fd("42", "3", "gntdev:rende:listen", 42) == -1);
++	CHECK(render_fd("42", "3", "", 42) == -1);
++	CHECK(render_fd("42", "99999999999999999999", "render", 42) == -1);
++}
++
++static void test_worker_env(void)
++{
++	char *inherited[] = {
++		"LISTEN_PID=42", "LISTEN_FDS=3", "LISTEN_FDNAMES=gntdev:render:listen",
++		"MESA_SHADER_CACHE_DISABLE=true", "LIBVA_DRIVER_NAME=evil", "LIBVA_DRIVERS_PATH=/tmp",
++		"LD_LIBRARY_PATH=/tmp", "LD_PRELOAD=/tmp/x.so", "PATH=/usr/bin", NULL,
++	};
++	const char *out[MAX_ENV];
++
++	CHECK(worker_env(inherited, vendor_of("i915"), out, MAX_ENV) == 0);
++	CHECK(has(out, "LISTEN_PID=42") && has(out, "LISTEN_FDS=3"));
++	CHECK(has(out, "LISTEN_FDNAMES=gntdev:render:listen"));
++	CHECK(has(out, "MESA_SHADER_CACHE_DISABLE=true") && has(out, "PATH=/usr/bin"));
++	CHECK(count_prefix(out, "LIBVA_DRIVER_NAME=") == 0);
++	CHECK(count_prefix(out, "LD_PRELOAD=") == 0);
++	CHECK(count_prefix(out, "LIBVA_DRIVERS_PATH=") == 1);
++	CHECK(has(out, "LIBVA_DRIVERS_PATH=/usr/lib64/qubes-video-host/dri"));
++	CHECK(count_prefix(out, "LD_LIBRARY_PATH=") == 1);
++	CHECK(has(out, "LD_LIBRARY_PATH=/usr/lib64/qubes-video-host/lib"));
++
++	CHECK(worker_env(inherited, vendor_of("amdgpu"), out, MAX_ENV) == 0);
++	CHECK(count_prefix(out, "LIBVA_DRIVER_NAME=") == 1 && has(out, "LIBVA_DRIVER_NAME=radeonsi"));
++	CHECK(count_prefix(out, "LD_LIBRARY_PATH=") == 0);
++	CHECK(has(out, "LISTEN_FDNAMES=gntdev:render:listen"));
++
++	CHECK(worker_env(inherited, vendor_of("amdgpu"), out, 4) == -1);
++}
++
++static void test_help(void)
++{
++	char *argv[] = { "qubes-video-host", "--domid", "7", "--help", NULL };
++
++	CHECK(dispatch(argv) == 0);
++}
++
++int main(void)
++{
++	test_vendors();
++	test_render_fd();
++	test_worker_env();
++	test_help();
++	printf("dispatcher unit checks: %d, failed: %d\n", checks, failures);
++	return failures ? 1 : 0;
++}
+diff --git a/dispatcher/tests/unit/inner.sh b/dispatcher/tests/unit/inner.sh
+new file mode 100644
+index 0000000..d1421c0
+--- /dev/null
++++ b/dispatcher/tests/unit/inner.sh
+@@ -0,0 +1,71 @@
++#!/bin/bash
++set -u
++cd /d/src
++CF=$(rpm --eval '%{build_cflags}')
++LF=$(rpm --eval '%{build_ldflags}')
++mkdir -p /usr/libexec/qubes-virtgpu /usr/libexec/qubes-video-host /run/qubes-video-decode
++build() { gcc $CF -std=gnu11 -Wall -Wextra -Werror $LF "$@" || { echo "BUILD FAILED $*"; exit 1; }; }
++build -o /usr/bin/qubes-video-host qubes-video-host.c
++build -o /usr/libexec/qubes-virtgpu/qubes-virtgpu-launch tests/unit/launch-stub.c -lsystemd
++build -DWORKER='"intel"' -o /usr/libexec/qubes-video-host/qubes-video-host-intel tests/unit/worker-stub.c -lsystemd
++build -DWORKER='"amd"' -o /usr/libexec/qubes-video-host/qubes-video-host-amd tests/unit/worker-stub.c -lsystemd
++build -fPIC -shared -o /usr/lib64/qvh-fake-drm.so tests/fake_drm.c -ldl
++install -m 0644 /d/unit.service /etc/systemd/system/qubes-video-host@.service
++ln -sfn renderD128 /dev/dri/qubes-virtgpu-render
++echo "SYSTEMD $(systemctl --version | head -1)"
++echo "UNIT sha256 shipped=$(sha256sum < /d/unit.service | cut -d' ' -f1) installed=$(sha256sum < /etc/systemd/system/qubes-video-host@.service | cut -d' ' -f1)"
++sed 's#^ExecPaths=.*#ExecPaths=/usr/bin/qubes-video-host /usr/lib64#' /d/unit.service > /etc/systemd/system/control-exec-paths@.service
++echo "CONTROL control-exec-paths: lines changed $(diff /d/unit.service /etc/systemd/system/control-exec-paths@.service | grep -c '^[<>]')"
++echo "00000000-0000-0000-0000-000000000007 0 921600" > /run/qubes-video-decode/7
++systemctl daemon-reload
++systemd-analyze verify qubes-video-host@7.service > /d/verify.log 2>&1; echo "VERIFY new unit rc=$? lines=$(wc -l < /d/verify.log)"
++sed 's/^/  verify: /' /d/verify.log | head -8
++install -m 0644 /d/r10.service /etc/systemd/system/r10-video-host@.service
++systemctl daemon-reload
++systemd-analyze verify r10-video-host@7.service > /d/verify-r10.log 2>&1; echo "VERIFY r10 unit rc=$? lines=$(wc -l < /d/verify-r10.log)"
++sed 's/^/  verify r10: /' /d/verify-r10.log | head -8
++pass=0; fail=0
++check() { if [ "$1" = ok ]; then pass=$((pass + 1)); echo "PASS $2"; else fail=$((fail + 1)); echo "FAIL $2: $3"; fi; }
++start_case() {
++	unit=$1 driver=$2
++	mkdir -p "/etc/systemd/system/$unit@.service.d"
++	rm -f "/etc/systemd/system/$unit@.service.d/test.conf"
++	if [ -n "$driver" ]; then
++		printf '[Service]\nEnvironment=LD_PRELOAD=/usr/lib64/qvh-fake-drm.so FAKE_DRM_FD=drm FAKE_DRM_NAME=%s\n' "$driver" \
++			> "/etc/systemd/system/$unit@.service.d/test.conf"
++	fi
++	systemctl daemon-reload
++	systemctl reset-failed "$unit@7.service" 2>/dev/null
++	systemctl start "$unit@7.service" 2>/dev/null
++	state=$(systemctl show "$unit@7.service" -p ActiveState --value)
++	status=$(systemctl show "$unit@7.service" -p ExecMainStatus --value)
++	text=$(systemctl show "$unit@7.service" -p StatusText --value)
++	mainpid=$(systemctl show "$unit@7.service" -p MainPID --value)
++	journal=$(journalctl -u "$unit@7.service" -o cat --no-pager | grep 'qubes-video-host:' | tail -1)
++	systemctl stop "$unit@7.service" 2>/dev/null
++}
++expect_active() {
++	name=$1 unit=$2 driver=$3 worker=$4 libva=$5 ld=$6
++	start_case "$unit" "$driver"
++	want="worker=$worker pid=$mainpid LIBVA_DRIVER_NAME=$libva LIBVA_DRIVERS_PATH=/usr/lib64/qubes-video-host/dri LD_LIBRARY_PATH=$ld LD_PRELOAD=unset LISTEN_FDS=3 LISTEN_FDNAMES="
++	case "$state:$text" in
++	"active:$want"*) names=${text##*LISTEN_FDNAMES=}
++		case ":$names:" in *:gntdev:*) ;; *) check fail "$name" "names $names"; return ;; esac
++		case ":$names:" in *:render:*) ;; *) check fail "$name" "names $names"; return ;; esac
++		check ok "$name ($text)" ;;
++	*) check fail "$name" "state $state status $status text [$text] journal [$journal]" ;;
++	esac
++}
++expect_refused() {
++	name=$1 unit=$2 driver=$3 message=$4
++	start_case "$unit" "$driver"
++	if [ "$state" = failed ] && [ "$status" = 78 ] && [ "$journal" = "$message" ]; then check ok "$name (status $status)"; else check fail "$name" "state $state status $status journal [$journal]"; fi
++}
++expect_active i915-starts-the-intel-build-in-the-unit qubes-video-host i915 intel unset /usr/lib64/qubes-video-host/lib
++expect_active xe-starts-the-intel-build-in-the-unit qubes-video-host xe intel unset /usr/lib64/qubes-video-host/lib
++expect_active amdgpu-starts-the-amd-build-in-the-unit qubes-video-host amdgpu amd radeonsi unset
++expect_refused the-real-virtio-gpu-node-is-refused-in-the-unit qubes-video-host "" 'qubes-video-host: no video decode service for DRM driver "virtio_gpu"'
++expect_refused nouveau-is-refused-in-the-unit qubes-video-host nouveau "qubes-video-host: NVIDIA nouveau has no Turing+ NVDEC VA-API backend in dom0 (proprietary NVIDIA drivers are forbidden in dom0); use a dedicated NVIDIA PCI-passthrough qube for hardware video decode"
++expect_refused control-without-the-libexec-exec-path control-exec-paths i915 "qubes-video-host: cannot run /usr/libexec/qubes-video-host/qubes-video-host-intel: Permission denied"
++echo "unit sandbox checks: $((pass + fail)), failed: $fail"
++[ "$fail" = 0 ]
+diff --git a/dispatcher/tests/unit/launch-stub.c b/dispatcher/tests/unit/launch-stub.c
+new file mode 100644
+index 0000000..722e7de
+--- /dev/null
++++ b/dispatcher/tests/unit/launch-stub.c
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#define _GNU_SOURCE
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include <systemd/sd-daemon.h>
++
++static int store(int fd, const char *name)
++{
++	char state[64];
++
++	snprintf(state, sizeof(state), "FDSTORE=1\nFDNAME=%s", name);
++	return sd_pid_notify_with_fds(0, 0, state, &fd, 1) > 0 ? 0 : 1;
++}
++
++int main(int argc, char **argv)
++{
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++	int gntdev, render, listener;
++
++	if (argc < 2 || strcmp(argv[1], "video") != 0)
++		return 0;
++	gntdev = open("/dev/null", O_RDWR | O_CLOEXEC);
++	if (gntdev < 0) {
++		perror("launch-stub: /dev/null");
++		return 1;
++	}
++	render = open("/dev/dri/qubes-virtgpu-render", O_RDWR | O_CLOEXEC);
++	if (render < 0) {
++		perror("launch-stub: /dev/dri/qubes-virtgpu-render");
++		return 1;
++	}
++	listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++	snprintf(addr.sun_path, sizeof(addr.sun_path), "/run/qvh-unit-test-%s.sock", argc > 2 ? argv[2] : "x");
++	unlink(addr.sun_path);
++	if (listener < 0 || bind(listener, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(listener, 1) < 0) {
++		perror("launch-stub: the listening socket");
++		return 1;
++	}
++	return store(gntdev, "gntdev") | store(render, "render") | store(listener, "listen");
++}
+diff --git a/dispatcher/tests/unit/run.sh b/dispatcher/tests/unit/run.sh
+new file mode 100644
+index 0000000..b973763
+--- /dev/null
++++ b/dispatcher/tests/unit/run.sh
+@@ -0,0 +1,15 @@
++#!/bin/bash
++set -uo pipefail
++repo=$(cd "$(dirname "$0")/../../.." && pwd)
++image=${1:-localhost/vm-r102-build:f41}
++reference=${2:?the unit of the build that the comparison takes, for systemd-analyze verify}
++work=$(mktemp -d)
++c=qvh-unit-sandbox-$$
++trap 'podman rm -f "$c" > /dev/null 2>&1 || true; rm -rf "$work"' EXIT
++cp -a "$repo/dispatcher" "$work/src"
++cp "$repo/units/qubes-video-host@.service" "$work/unit.service"
++cp "$reference" "$work/r10.service"
++podman run -d --rm --privileged --name "$c" --systemd=always --network=none --device /dev/dri/renderD128 \
++	-v "$work:/d:Z" "$image" /usr/sbin/init > /dev/null
++echo "systemd state: $(podman exec "$c" systemctl is-system-running --wait 2>/dev/null || true)"
++podman exec "$c" bash /d/src/tests/unit/inner.sh
+diff --git a/dispatcher/tests/unit/worker-stub.c b/dispatcher/tests/unit/worker-stub.c
+new file mode 100644
+index 0000000..70522e6
+--- /dev/null
++++ b/dispatcher/tests/unit/worker-stub.c
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#define _GNU_SOURCE
++#include <stdlib.h>
++#include <unistd.h>
++#include <systemd/sd-daemon.h>
++
++#ifndef WORKER
++#error "WORKER names the service build that this stub stands in for"
++#endif
++
++static const char *var(const char *name)
++{
++	const char *value = getenv(name);
++
++	return value ? value : "unset";
++}
++
++int main(void)
++{
++	sd_notifyf(0, "READY=1\nSTATUS=worker=" WORKER " pid=%d LIBVA_DRIVER_NAME=%s LIBVA_DRIVERS_PATH=%s "
++		   "LD_LIBRARY_PATH=%s LD_PRELOAD=%s LISTEN_FDS=%s LISTEN_FDNAMES=%s",
++		   (int)getpid(), var("LIBVA_DRIVER_NAME"), var("LIBVA_DRIVERS_PATH"), var("LD_LIBRARY_PATH"),
++		   var("LD_PRELOAD"), var("LISTEN_FDS"), var("LISTEN_FDNAMES"));
++	for (;;)
++		sleep(3600);
++}
+diff --git a/seccomp/stage2-intel.list b/seccomp/stage2-intel.list
+new file mode 100644
+index 0000000..c2e7f32
+--- /dev/null
++++ b/seccomp/stage2-intel.list
+@@ -0,0 +1,98 @@
++# Seccomp stage 2 of qubes-video-host (section 8.3 of the design): what the service may call from
++# just before it accepts the frontend's connection on. Every call that is not here kills the
++# process. The format is in crates/qubes-video-host/src/seccomp.rs.
++#
++# The Intel build's list. The service's own paths are the AMD build's, which come from a trace of
++# the lab build at the unit tier. The calls of Intel's VA drivers come from their sources, not
++# from a trace: every request number that iHD 24.4.4 (Fedora's libva-intel-media-driver) and
++# libdrm 2.4.124's Intel buffer manager, which i965 uses, pass to the kernel. lseek, sysinfo and
++# uname are allowed too, as stage 1 allows them and no trace on Intel shows that the drivers never
++# call them late.
++
++# Descriptors and memory.
++read
++write
++readv
++writev
++pread64
++close
++recvmsg
++sendmsg
++mmap noexec 2
++# glibc grows the heap arena of every thread but the main one, and sets up the stack of a new
++# thread, with mprotect(PROT_READ | PROT_WRITE). Neither may make memory executable.
++mprotect noexec 2
++munmap
++mremap
++madvise
++brk
++# F_DUPFD_CLOEXEC: the duplicate of the grant device through which each region of a memory table
++# is mapped, which the frontend sends again after a device reset (the Xen build). F_GETFD: a build
++# with debug assertions checks each descriptor with it before closing it (Rust's standard
++# library); the release build does not. Both only read the descriptor table.
++fcntl arg 1 0x406 0x1
++
++# Waiting and time.
++futex
++epoll_wait
++epoll_pwait
++epoll_ctl
++poll
++ppoll
++nanosleep
++clock_nanosleep
++clock_gettime
++sched_yield
++eventfd2
++
++# Threads and signals.
++clone threads
++clone3 errno ENOSYS
++# A thread made before stage 2 may first run after it, and names itself then: PR_SET_NAME (15)
++# and no other operation. Its first allocation may make a malloc arena, for which glibc counts
++# the CPUs with sched_getaffinity, which only reads.
++prctl arg 0 0xf
++sched_getaffinity
++exit
++exit_group
++gettid
++getpid
++rt_sigprocmask
++rt_sigtimedwait
++sigaltstack
++set_robust_list
++rseq
++getrandom
++
++# Sockets of the connection. The service installs stage 2 before it accepts the frontend's
++# connection, since vhost-user-backend accepts it and starts reading it in one call: accept4 with
++# SOCK_CLOEXEC, as the standard library calls it. No call of this list makes a listening socket,
++# so the only one it can accept on is the one that the launcher passed.
++accept4 arg 3 0x80000
++shutdown
++
++# Reads that an Intel driver may make late.
++lseek
++sysinfo
++uname
++
++# Files that a library may probe late: refused, not fatal.
++openat errno EACCES
++open errno EACCES
++newfstatat errno EACCES
++statx errno EACCES
++stat errno EACCES
++lstat errno EACCES
++access errno EACCES
++faccessat errno EACCES
++faccessat2 errno EACCES
++fstat
++
++# ioctl by request number. gntdev: map and unmap grants (the vrings), and grant copy (the
++# buffers). The surfaces' dma-bufs: a driver may name each one that it exports (0x40086201), and
++# the fence reader takes a sync file of the fences on one (0xc0086202) and reads its fences
++# (0xc0383e04). The render node: DRM's core calls and i915's and xe's own, as the drivers' sources
++# have them, each in the sizes of both the drivers' own copy of the kernel headers and the system's
++# where they differ (syncobj wait and timeline wait). The kernel refuses a render node every call
++# that needs a master or an authenticated client.
++ioctl 0x00184700 0x00104701 0x00104708 0x40086201 0xc0086202 0xc0383e04 0x40046460 0x40086409 0x40086456 0x4008646e 0x400c645f 0x4010640d 0x4010647b 0x40186444 0x40186447 0x4020645c 0x4020645d 0x40386449 0x40886445 0x80106463 0xc008640a 0xc0086457 0xc0086465 0xc008646d 0xc0086470 0xc00864bf 0xc00864c0 0xc00c642d 0xc00c642e 0xc00c6466 0xc0106401 0xc0106407 0xc010640b 0xc010640c 0xc0106446 0xc010645b 0xc0106461 0xc0106462 0xc0106464 0xc010646c 0xc010646d 0xc0106471 0xc0106479 0xc010647a 0xc01064c1 0xc01064c2 0xc01064c4 0xc01064c5 0xc0186455 0xc0186472 0xc0186473 0xc0186474 0xc0186475 0xc018647c 0xc01864c1 0xc01864c2 0xc01864cb 0xc01864cd 0xc01864cf 0xc0206443 0xc0206464 0xc02064b9 0xc02064c3 0xc02064cc 0xc0286440 0xc0286442 0xc0286448 0xc028645e 0xc02864c3 0xc02864ca 0xc0306446 0xc03064ca 0xc0386441 0xc0406400 0xc0406469 0xc04064a0 0xc04064aa 0x40406469
+diff --git a/units/qubes-video-host@.service b/units/qubes-video-host@.service
+index 3149bd3..41c524b 100644
+--- a/units/qubes-video-host@.service
++++ b/units/qubes-video-host@.service
+@@ -1,5 +1,8 @@
+ # The video decoder of the Xen domain with ID %i: one process per qube whose video-decode
+ # feature is set, which serves the qube's virtio-media device (design v3.3, sections 8.2 and 9.6).
++# /usr/bin/qubes-video-host reads the render node's kernel driver and executes the service build
++# of that vendor from /usr/libexec/qubes-video-host, in the same process, with the vendor's VA
++# driver environment.
+ #
+ # qubesd starts it after qubes-virtgpu-xenstore@%i.service and before xen-vhost-frontend@%i.service
+ # while the domain is still paused, and stops it with the qube. It is not ordered against the GPU
+@@ -44,22 +47,26 @@ AmbientCapabilities=
+ NoNewPrivileges=yes
+ PrivateNetwork=yes
+ RestrictAddressFamilies=AF_UNIX
+-# The service sees no device node. The launcher opens the render node, the grant device, and the
+-# two Xen devices of its domain check.
++# PrivateDevices=yes hides /dev/xen/* and all other host device nodes from /dev;
++# BindReadOnlyPaths=/dev/dri keeps /dev/dri visible read-only so libdrm's
++# drmGetNodeTypeFromFd(fd) can identify the inherited render descriptor under
++# vaGetDisplayDRM(fd), while DevicePolicy=closed still restricts access to the listed devices.
+ PrivateDevices=yes
++BindReadOnlyPaths=/dev/dri
+ DevicePolicy=closed
+ DeviceAllow=/dev/dri/qubes-virtgpu-render rw
+ DeviceAllow=/dev/xen/gntdev rw
+ DeviceAllow=/dev/xen/privcmd rw
+ DeviceAllow=/dev/xen/hypercall rw
+ UMask=0077
+-# No program but the service runs in the unit, and it can write no file that it could map
+-# executable: every mount is noexec but the binary and the libraries that it and Mesa map, which
+-# the service cannot write, and /run, which only root can write; /tmp and /var/tmp, which
+-# PrivateTmp= would mount writable and executable, are inaccessible; and the service forbids
+-# execve as its first step (section 8.3).
++# No program but the start program and the service builds runs in the unit, and it can write no
++# file that it could map executable: every mount is noexec but those programs and the libraries
++# that they and the VA drivers map, which the service cannot write, and /run, which only root can
++# write; /tmp and /var/tmp, which PrivateTmp= would mount writable and executable, are
++# inaccessible; and the service build forbids execve as its first step (section 8.3), so the start
++# program's one execve is the last of the unit.
+ NoExecPaths=/
+-ExecPaths=/usr/bin/qubes-video-host /usr/lib64
++ExecPaths=/usr/bin/qubes-video-host /usr/libexec/qubes-video-host /usr/lib64
+ InaccessiblePaths=/tmp /var/tmp
+ ProtectSystem=strict
+ ProtectHome=yes
+@@ -100,9 +107,8 @@ LimitNOFILE=256
+ LimitCORE=0
+ MemoryMax=512M
+ 
+-# No home or runtime directory, Mesa's shader cache off, and the service's own VA driver
+-# (section 6.5): libva takes these from the environment of a process that is not set-UID.
++# No home or runtime directory, and Mesa's shader cache off. The start program sets the VA driver
++# of the vendor (section 6.5) for the service build that it executes: libva takes it from the
++# environment of a process that is not set-UID.
+ UnsetEnvironment=HOME XDG_RUNTIME_DIR
+ Environment=MESA_SHADER_CACHE_DISABLE=true
+-Environment=LIBVA_DRIVERS_PATH=/usr/lib64/qubes-video-host/dri
+-Environment=LIBVA_DRIVER_NAME=radeonsi

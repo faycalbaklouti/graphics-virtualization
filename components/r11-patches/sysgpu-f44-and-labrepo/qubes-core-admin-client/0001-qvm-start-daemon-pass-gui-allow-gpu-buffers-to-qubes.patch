@@ -1,0 +1,29 @@
+From 8dceb6af0df39b3cf37eeeba617f54eae1c7279a Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:39:50 +0000
+Subject: [PATCH 1/2] qvm-start-daemon: pass gui-allow-gpu-buffers to
+ qubes-guid
+
+The allow_gpu_buffers option of qubes-guid lets a qube present its
+windows from GPU buffers. Set it from the gui-allow-gpu-buffers feature
+of the qube, or from gui-default-allow-gpu-buffers of its GuiVM, like
+the other options of qubes-guid.
+---
+ qubesadmin/tools/qvm_start_daemon.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/qubesadmin/tools/qvm_start_daemon.py b/qubesadmin/tools/qvm_start_daemon.py
+index 7bd9120..79c52bb 100644
+--- a/qubesadmin/tools/qvm_start_daemon.py
++++ b/qubesadmin/tools/qvm_start_daemon.py
+@@ -110,6 +110,7 @@ def validator_color(color: str) -> bool:
+ 
+ GUI_DAEMON_OPTIONS = [
+     ("allow_fullscreen", "bool", (lambda x: isinstance(x, bool))),
++    ("allow_gpu_buffers", "bool", (lambda x: isinstance(x, bool))),
+     ("override_redirect_protection", "bool", (lambda x: isinstance(x, bool))),
+     ("override_redirect", "str", (lambda x: x in ["allow", "disabled"])),
+     ("allow_utf8_titles", "bool", (lambda x: isinstance(x, bool))),
+-- 
+2.43.0
+

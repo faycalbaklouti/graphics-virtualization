@@ -1,0 +1,21 @@
+Model: gemini/gemini-4-carbon (Google Gemini 4 Carbon)
+
+## Round 1 findings
+
+| ID | Status | Evidence |
+|---|---|---|
+| G1-F1 | FIXED | `xf86_qubes_window_move_to_grant()` (`dummy_driver.c:1035-1036`) walks up `pWin->parent` while `GetWindowPixmap(pWin->parent) == old` before `TraverseTree()` and `DestroyPixmap(old)`. Release-2 RPM segfaults Xorg on tray dock and resize (`agent-20261218T125720Z/release2-dock`); release-3 passes `A18`, `A18b`, `A18c` (`agent-20261218T134533Z/rpm/result.log`) and kills `mutant-swap-from-child` (`agent-r3d.log`). |
+| G1-F2 | FIXED | `dmabuf.c:294-356` and `vmside.c:190, 718-720, 2823, 2993` queue unanswered `MSG_WINDOW_DMABUF` requests in FIFO `dmabuf_requests`, closing a GEM handle only when no queued entry references it and dropping all handles on disconnect. Unit checks (`unit-20261218T133606Z/test-dmabuf-helper.log`) kill `answer-newest`, `close-despite-queued`, and `never-close`; real-agent checks `A4b` and `A11`-`A16` pass while release-2 fails `A15` and `A11`. |
+| G1-F3 | FIXED | `qubes.c:747-757, 773-780, 804-805` skips the input-thread `"0"` reply for `'L'` and `'G'`, runs `process_window_dump_request()` in `QubesWakeupHandler()` and `QubesBlockHandler()`, and writes `"0"` on the main thread after applying the change. `S1a` and `S4a` (holding Xorg's main thread via `t2zc-gntshr-double.so`) pass on release-3 and fail on release-2 (`xorg-20261218T133606Z`), and `S1`/`A4` map immediately without log polling. |
+| G1-F4 | FIXED | `gui-agent/Makefile:25` and `xf86-video-dummy/{configure.ac:60, src/Makefile.am:28}` add `libdrm` pkg-config flags with `<drm.h>`, `<virtgpu_drm.h>`, and `<drm_fourcc.h>`, and `rpm_spec/gui-agent.spec.in:81`, `debian/control:16`, and `archlinux/PKGBUILD.in:29` add `libdrm` (`debian-r3.log`: `DEBIAN-COMPILE-OK`). Deferring the `qubes-gui-common` version bound to upstream release tagging (`HANDOFF-body.md:115-118`, guarded at compile time by `vmside.c:88`) and leaving pre-existing `libgbm` metadata untouched both hold. |
+| G1-F5 | FIXED | `zc-nonce-present.c:21-25, 616-620` documents `cpu_copy_bytes` in its header and `--help` as client-process copies only, pointing to `qubes-guid` `dmabuf-stats` in dom0 (`expect-20261218T132635Z`). `zc-nonce-capture.c:280-347` retries `--name` lookup, window checks, and `GetImage` until `--timeout-ms`; `S3b` and `S3c` pass on release-3 and fail with `rc=7` on release-2 (`xorg-20261218T133606Z`). |
+| G1-F6 | FIXED | `window_dmabuf_refused()` (`dmabuf.c:370`) clears `*current` on fallback (`ack-refusal-clears-current`, killing `refusal-keeps-current`) and `process_xevent_unmap()` (`vmside.c:1164`) clears `wd->dmabuf_current` (`A17`, killing release-2 and `mutant-unmap-keeps-current`). Docking (`A18`-`A18c`), resize below/at limit (`S10`, `S11`, `S11b`, `A15`), card-only `DROP_MASTER` (`C1`, `C2`, killing `no-drop-master`), and no-`/dev/dri` (`N1`-`N4`) are tested; `FlushCallback` is scoped under untested items (`HANDOFF-GUEST.md:107`). |
+| G1-F7 | FIXED | `dummy_driver.c:1078-1079` marks unused `qubes_flush_callback()` parameters `_X_UNUSED` (`-Wall -Wextra` warnings: 64 base, 63 patched, `build-agent-r3.log`). `qubes.c:583-586, 638-640, 713, 722, 727` logs through one `log_write_error()` helper before `close(dmabuf_fd)`, verified by `S12` (`mutant-no-write-log` killed). |
+
+## New findings
+
+| ID | Severity | Location | Problem | Evidence | Suggested fix |
+|---|---|---|---|---|---|
+| G2-F1 | NIT | `xf86-input-mfndev/src/qubes.h:3`; `patches/qubes-gui-agent-linux-0002-xf86-input-mfndev-answer-W-with-a-DMA-BUF.diff:202-207` | Patch 0002 includes an unrelated hunk that corrupts a non-ASCII byte in an existing upstream copyright line into the UTF-8 replacement character U+FFFD. | Line 3 of `HEAD:xf86-input-mfndev/src/qubes.h` (`2ff799a`) has byte `0xbf` in the second copyright holder's given name, whereas the working tree and patch 0002 replace it with `0xef 0xbf 0xbd` (U+FFFD), modifying an upstream copyright comment and mixing raw 8-bit and UTF-8 bytes in one diff hunk. | Restore the original header comment bytes from git HEAD so patch 0002 only adds the new struct fields at the end of `xf86-input-mfndev/src/qubes.h`, then re-export patch 0002 and update `patches/SHA256SUMS`. |
+
+Verdict: ACCEPT WITH FIXES

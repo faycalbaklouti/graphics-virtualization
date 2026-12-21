@@ -1,0 +1,192 @@
+From 8ecf274e3b9fabfb41146c29df96d6959ae9d8b2 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 07:02:11 +0000
+Subject: [PATCH 08/10] Export a blob only for a request that fits it
+
+Table::lookup() called the renderer's export of a shareable blob before
+qubes-dmabuf-export compared the request with the size of the blob. A
+request whose layout cannot fit then still made the driver export the
+buffer, before the server answered BadLayout. The export also gave the
+sync file of the buffer's writers, which the server dropped, and then
+asked the kernel for again when the request wanted one.
+
+Give the crate the export as Buffer::OnDemand, with its sync file. The
+crate runs it only for a request that fits, and sends that sync file.
+The /dev/null placeholder of a blob that is not shareable goes, as the
+crate refuses such a blob before any export. The comments now say that
+a blob that the guest made mappable as well is exported read-write, as
+the kernel has one file per buffer.
+---
+ vhost-device-gpu/src/export.rs   | 62 +++++++++++++-------------------
+ vhost-device-gpu/src/renderer.rs |  6 ++--
+ 2 files changed, 28 insertions(+), 40 deletions(-)
+
+diff --git a/vhost-device-gpu/src/export.rs b/vhost-device-gpu/src/export.rs
+index 1a462a3..bd49f09 100644
+--- a/vhost-device-gpu/src/export.rs
++++ b/vhost-device-gpu/src/export.rs
+@@ -3,22 +3,21 @@
+ // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
+ 
+ //! The qube's DMA-BUF export socket (QubesOS/qubes-issues#8973): qubes-guid, which shows the
+-//! qube's windows, takes the GPU buffers of the windows from it, read-only, so that no pixel is
+-//! copied. qubes-dmabuf-export speaks the protocol. The worker thread answers each request from its
++//! qube's windows, takes the GPU buffers of the windows from it, so that no pixel is copied:
++//! read-only, unless the guest made a buffer mappable as well. qubes-dmabuf-export speaks the
++//! protocol. The worker thread answers each request from its
+ //! event loop, with the renderer's own resources, so the virtqueues and the socket share no lock.
+ //! The listener and every connection are non-blocking: a peer cannot make the worker wait.
+ 
+ use std::{
+-    cell::OnceCell,
+-    fs::{self, File},
+-    io,
++    fs, io,
+     os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd, RawFd},
+ };
+ 
+ use log::{debug, warn};
+ use qubes_dmabuf_export::{
+-    layout::is_shareable_blob, server::MAX_CONNECTIONS, sys::check_listening_seqpacket, Buffer,
+-    Connection, ExportServer, Hello, PeerPolicy, Resource, ResourceTable, Served,
++    server::MAX_CONNECTIONS, sys::check_listening_seqpacket, Buffer, Connection, ExportServer,
++    Exported, Hello, PeerPolicy, Resource, ResourceTable, Served,
+ };
+ use rutabaga_gfx::RutabagaError;
+ use thiserror::Error as ThisError;
+@@ -37,8 +36,10 @@ pub trait Blobs {
+     /// qube has it.
+     fn blob(&self, resource_id: u32) -> Option<(u64, u32)>;
+ 
+-    /// A read-only DMA-BUF of the blob `resource_id`, which the guest created shareable.
+-    fn export(&self, resource_id: u32) -> Result<OwnedFd, RutabagaError>;
++    /// A DMA-BUF of the blob `resource_id`, which the guest created shareable, and the sync file of
++    /// its writers if the kernel made one. The DMA-BUF is read-only, unless the guest made the blob
++    /// mappable as well: the kernel has one file per buffer, read-write for that one.
++    fn export(&self, resource_id: u32) -> Result<(OwnedFd, Option<OwnedFd>), RutabagaError>;
+ }
+ 
+ #[derive(Debug, ThisError)]
+@@ -161,8 +162,6 @@ fn failed_for_one_peer(e: &io::Error) -> bool {
+ pub struct Export {
+     server: ExportServer,
+     connections: [Option<Connection>; MAX_CONNECTIONS],
+-    /// Where no buffer can be exported from (/dev/null): see `Table::lookup()`.
+-    no_buffer: File,
+ }
+ 
+ impl Export {
+@@ -172,7 +171,6 @@ impl Export {
+         Ok(Self {
+             server,
+             connections: Default::default(),
+-            no_buffer: File::open("/dev/null")?,
+         })
+     }
+ 
+@@ -224,12 +222,7 @@ impl Export {
+         let Some(connection) = self.connections.get(slot).and_then(Option::as_ref) else {
+             return;
+         };
+-        let table = Table {
+-            blobs,
+-            no_buffer: self.no_buffer.as_fd(),
+-            exported: OnceCell::new(),
+-        };
+-        match connection.serve_one(&table) {
++        match connection.serve_one(&Table { blobs }) {
+             Ok(Served::Answered(status)) => debug!("DMA-BUF export: answered {status:?}"),
+             Ok(Served::Closed) => self.close(slot),
+             Err(e) => {
+@@ -243,33 +236,26 @@ impl Export {
+ /// The qube's blobs, as qubes-dmabuf-export looks them up for one request.
+ struct Table<'a> {
+     blobs: &'a dyn Blobs,
+-    no_buffer: BorrowedFd<'a>,
+-    /// The DMA-BUF of the blob that the request names.
+-    exported: OnceCell<OwnedFd>,
+ }
+ 
+ impl ResourceTable for Table<'_> {
++    /// The size and the flags of a blob, and its export, which qubes-dmabuf-export runs only for a
++    /// request that fits them: a request for a blob that is not shareable, or too small, costs no
++    /// export.
+     fn lookup(&self, resource_id: u32) -> Option<Resource<'_>> {
+         let (size, blob_flags) = self.blobs.blob(resource_id)?;
+-        // GEM handle 0 names no buffer, on a file that is no DRM device. qubes-dmabuf-export
+-        // refuses a blob that is not shareable before it reads the buffer, and the export of any
+-        // other blob from it fails.
+-        let none = Buffer::Gem {
+-            drm: self.no_buffer,
+-            handle: 0,
+-        };
+-        let buffer = match is_shareable_blob(blob_flags).then(|| self.blobs.export(resource_id)) {
+-            Some(Ok(dmabuf)) => Buffer::DmaBuf(self.exported.get_or_init(|| dmabuf).as_fd()),
+-            Some(Err(e)) => {
++        let blobs = self.blobs;
++        let export = move || match blobs.export(resource_id) {
++            Ok((dmabuf, sync_file)) => Ok(Exported { dmabuf, sync_file }),
++            Err(e) => {
+                 warn!("DMA-BUF export: cannot export blob {resource_id}: {e}");
+-                none
++                Err(io::Error::other(e.to_string()))
+             }
+-            None => none,
+         };
+         Some(Resource {
+             size,
+             blob_flags,
+-            buffer,
++            buffer: Buffer::OnDemand(Box::new(export)),
+         })
+     }
+ }
+@@ -279,6 +265,7 @@ mod tests {
+     use std::{
+         cell::Cell,
+         collections::BTreeMap,
++        fs::File,
+         os::{
+             fd::FromRawFd as _,
+             unix::{
+@@ -337,16 +324,17 @@ mod tests {
+             Some((*size, *flags))
+         }
+ 
+-        fn export(&self, resource_id: u32) -> Result<OwnedFd, RutabagaError> {
++        fn export(&self, resource_id: u32) -> Result<(OwnedFd, Option<OwnedFd>), RutabagaError> {
+             self.exports.set(self.exports.get() + 1);
+             let buffer = self
+                 .blobs
+                 .get(&resource_id)
+                 .and_then(|blob| blob.2.as_ref());
+-            Ok(buffer
++            let dmabuf = buffer
+                 .ok_or(RutabagaError::InvalidResourceId)?
+                 .try_clone()
+-                .unwrap())
++                .unwrap();
++            Ok((dmabuf, None))
+         }
+     }
+ 
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index 825e073..4a1b28a 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -1026,9 +1026,9 @@ impl Blobs for Renderer {
+         Some((resource.size, blob_flags))
+     }
+ 
+-    fn export(&self, resource_id: u32) -> Result<OwnedFd, RutabagaError> {
+-        let (dmabuf, _sync_file, _meta) = self.rutabaga.export_dmabuf(resource_id)?;
+-        Ok(dmabuf)
++    fn export(&self, resource_id: u32) -> Result<(OwnedFd, Option<OwnedFd>), RutabagaError> {
++        let (dmabuf, sync_file, _meta) = self.rutabaga.export_dmabuf(resource_id)?;
++        Ok((dmabuf, sync_file))
+     }
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,57 @@
+From ec0e15a14d89b4b2b17deac7cda18eb8058c69b5 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:18:19 +0000
+Subject: [PATCH 5/5] Release qubes-virtgpu-manager 1.1-4
+
+---
+ README.md                  | 4 ++--
+ qubes-virtgpu-manager.spec | 7 ++++++-
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index eaaa492..a1a09e7 100644
+--- a/README.md
++++ b/README.md
+@@ -40,13 +40,13 @@ Both also show which domain runs the GPU servers: dom0, or the qube that dom0's
+ | Unit tests under `-W error`, as a user (as dom0 runs the tool) | PASS (124/124) | `PYTHONPATH=components/qubes-virtgpu-manager:components/qubes-virtgpu-manager/tests:<qubes-core-admin-client> python3 -B -W error -m unittest discover -s components/qubes-virtgpu-manager/tests -v` |
+ | The same tests as root | PASS (123/124; 1 skipped: the read-only lock test needs a user) | the same command as root |
+ | The same tests without qubesadmin | PASS (54/124; 70 skipped: the `setup-sys-gpu` tests need python3-qubesadmin) | the same command without `<qubes-core-admin-client>` |
+-| One-site mutants of the code of 1.1-3 | 161 of 161 make their named test fail | Fedora 41 container, as a user, with qubesadmin |
++| One-site mutants of the code of 1.1-4 | 169 of 169 make their named test fail | Fedora 41 container, as a user, with qubesadmin |
+ | Real GTK 3 under Xvfb, 6 rows, 5 refreshes | size group 7 widgets after each refresh; with a GPU hang alarm set, the alarm and its label are shown, and hidden again when it clears; banner and backend label as the unit tests expect. The 1.0-5 window keeps the alarm hidden, and two mutants of the alarm fix bring that back | Fedora 41 container with PyGObject and Xvfb |
+ | The security banner in real GTK 3 under Xvfb, in the themes Adwaita, Adwaita:dark and HighContrast | `#1c1c1c` text on `#fff3cd` with a `#d39e00` border in the drawn pixels, contrast 15.38:1, for a held-back and an unknown status; with its CSS at theme priority or without its label rule it fails | Xvfb in the Fedora 41 GTK test image |
+ | Fedora 41 RPM build, `%check` | PASS (124/124 with qubesadmin in the build image; 124 run, 70 skipped without it) | offline `rpmbuild` in the Fedora 41 build image |
+ | RPM payload, scriptlets and metadata | payload byte-identical to the sources; one `%post` for the lock and the timer; requires, provides and files equal those of 1.0-6, 1.0-8 and 1.1-1 together | `rpm -qp` in Fedora 41 |
+ | Install, upgrade and removal in Fedora 41 | first install: lock 640 root:qubes, timer enabled, `systemd-analyze verify` rc 0; upgrades from 1.0-4, 1.0-5 and 1.1-2 each end with the timer enabled | `rpm -i --nodeps`, `rpm -U --nodeps` and `rpm -e --nodeps` |
+-| Live bare-metal dom0 walkthrough of 1.1-3 | Not run | `qubes-virtgpu-manager` on dom0 `:0` |
++| Live bare-metal dom0 walkthrough of 1.1-4 | Not run | `qubes-virtgpu-manager` on dom0 `:0` |
+ | `setup-sys-gpu` on a live dom0 | Not run | `qubes-virtgpu-ctl setup-sys-gpu <BDF> --dry-run`, then without `--dry-run` and a reboot |
+ | `check-upstream` against a real UpdateVM | Not run | `sudo qubes-virtgpu-ctl check-upstream` |
+ 
+diff --git a/qubes-virtgpu-manager.spec b/qubes-virtgpu-manager.spec
+index df21aa0..faee12e 100644
+--- a/qubes-virtgpu-manager.spec
++++ b/qubes-virtgpu-manager.spec
+@@ -1,6 +1,6 @@
+ Name:           qubes-virtgpu-manager
+ Version:        1.1
+-Release:        3%{?dist}
++Release:        4%{?dist}
+ Summary:        Native Qubes OS dom0 GUI and CLI for opt-in GPU and hardware video acceleration
+ License:        GPL-2.0-or-later
+ URL:            https://github.com/faycalbaklouti/graphics-virtualization
+@@ -83,6 +83,11 @@ systemctl --no-reload preset qubes-virtgpu-upstream-check.timer > /dev/null 2>&1
+ %ghost %{_sharedstatedir}/qubes-virtgpu-manager/upstream-check.json
+ 
+ %changelog
++* Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.1-4
++- check-upstream lists the official qubes-gui-daemon with --showduplicates, so dnf 4 (the UpdateVM of a Debian or Whonix template) no longer exits 1 while a newer build is installed, and keeps the highest build when several repositories list one
++- An official qubes-gui-daemon is held back when its whole EVR is newer than 4.3.21-1, so a release-only R4.3 update such as 4.3.21-2 is reported
++- The window adds the security banner style once per screen instead of once per window
++
+ * Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.1-3
+ - The security update banner shows dark text on amber in every theme
+ - check-upstream also tracks the lab builds of qubes-core-admin-client and of qubes-gui-daemon, which outranks R4.3's builds by version: an official R4.3 qubes-gui-daemon newer than 4.3.21 is reported as held back
+-- 
+2.43.0
+

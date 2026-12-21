@@ -1,0 +1,238 @@
+diff --git a/device/src/devices/v4l2_device_proxy.rs b/device/src/devices/v4l2_device_proxy.rs
+index 7e38e0d..9f4767a 100644
+--- a/device/src/devices/v4l2_device_proxy.rs
++++ b/device/src/devices/v4l2_device_proxy.rs
+@@ -870,9 +870,10 @@ where
+     fn queryctrl(
+         &mut self,
+         session: &Self::Session,
+-        id: v4l2r::ioctl::CtrlId,
++        id: u32,
+         flags: v4l2r::ioctl::QueryCtrlFlags,
+     ) -> IoctlResult<v4l2_queryctrl> {
++        let id = CtrlId::new(id).map_err(|_| libc::EINVAL)?;
+         v4l2r::ioctl::queryctrl(&session.device, id, flags).map_err(|e| e.into_errno())
+     }
+ 
+@@ -1226,9 +1227,10 @@ where
+     fn query_ext_ctrl(
+         &mut self,
+         session: &Self::Session,
+-        id: CtrlId,
++        id: u32,
+         flags: QueryCtrlFlags,
+     ) -> IoctlResult<v4l2_query_ext_ctrl> {
++        let id = CtrlId::new(id).map_err(|_| libc::EINVAL)?;
+         v4l2r::ioctl::query_ext_ctrl::<v4l2_query_ext_ctrl>(&session.device, id, flags)
+             .map_err(|e| e.into_errno())
+     }
+diff --git a/device/src/devices/video_decoder.rs b/device/src/devices/video_decoder.rs
+index 4482fbb..c9825d2 100644
+--- a/device/src/devices/video_decoder.rs
++++ b/device/src/devices/video_decoder.rs
+@@ -253,6 +253,11 @@ pub trait VideoDecoderBackendSession {
+     /// adapted its conditions for decoding to resume (e.g. CAPTURE buffers of the proper size and
+     /// format have been allocated).
+     fn resume(&mut self) {}
++
++    /// Releases what the backend holds for the stream that ended: its surfaces, its decoding state
++    /// and its share of any budget. The decoder asks for it where the stream ends, and the next
++    /// stream starts with the format that `S_FMT(OUTPUT)` set last. The default does nothing.
++    fn release_stream(&mut self) {}
+ }
+ 
+ /// Management of the crop rectangle.
+@@ -612,6 +617,9 @@ where
+     ) -> IoctlResult<()> {
+         session.state = transition.next;
+         let actions = transition.actions;
++        if actions.release_stream {
++            session.backend_session.release_stream();
++        }
+         if actions.resume {
+             session.backend_session.resume();
+         }
+diff --git a/device/src/devices/video_decoder/state.rs b/device/src/devices/video_decoder/state.rs
+index 8f5a9aa..9bb5b3c 100644
+--- a/device/src/devices/video_decoder/state.rs
++++ b/device/src/devices/video_decoder/state.rs
+@@ -104,6 +104,8 @@ pub struct Actions {
+     pub resume: bool,
+     /// A client that subscribed to it gets `V4L2_EVENT_EOS`.
+     pub eos: bool,
++    /// The backend releases what it holds for the stream, which ended.
++    pub release_stream: bool,
+ }
+ 
+ /// A transition of the table.
+diff --git a/device/src/ioctl.rs b/device/src/ioctl.rs
+index 93c0268..c8ff657 100644
+--- a/device/src/ioctl.rs
++++ b/device/src/ioctl.rs
+@@ -39,7 +39,6 @@ use v4l2r::bindings::v4l2_std_id;
+ use v4l2r::bindings::v4l2_streamparm;
+ use v4l2r::bindings::v4l2_tuner;
+ use v4l2r::ioctl::AudioMode;
+-use v4l2r::ioctl::CtrlId;
+ use v4l2r::ioctl::CtrlWhich;
+ use v4l2r::ioctl::EventType as V4l2EventType;
+ use v4l2r::ioctl::MemoryConsistency;
+@@ -391,10 +390,11 @@ pub trait VirtioMediaIoctlHandler {
+         unhandled_ioctl!()
+     }
+ 
++    /// `id` is the control ID without the query flags, which come in `flags`.
+     fn queryctrl(
+         &mut self,
+         session: &Self::Session,
+-        id: CtrlId,
++        id: u32,
+         flags: QueryCtrlFlags,
+     ) -> IoctlResult<v4l2_queryctrl> {
+         unhandled_ioctl!()
+@@ -678,10 +678,11 @@ pub trait VirtioMediaIoctlHandler {
+         unhandled_ioctl!()
+     }
+ 
++    /// `id` is the control ID without the query flags, which come in `flags`.
+     fn query_ext_ctrl(
+         &mut self,
+         session: &Self::Session,
+-        id: CtrlId,
++        id: u32,
+         flags: QueryCtrlFlags,
+     ) -> IoctlResult<v4l2_query_ext_ctrl> {
+         unhandled_ioctl!()
+@@ -949,9 +950,9 @@ where
+             handler.s_audio(session, input.index, AudioMode::n(input.mode))
+         }),
+         VIDIOC_QUERYCTRL => wr_ioctl(ioctl, reader, writer, |input: v4l2_queryctrl| {
+-            let (id, flags) = v4l2r::ioctl::parse_ctrl_id_and_flags(input.id);
++            let (_, flags) = v4l2r::ioctl::parse_ctrl_id_and_flags(input.id);
+ 
+-            handler.queryctrl(session, id, flags)
++            handler.queryctrl(session, input.id & v4l2r::bindings::V4L2_CTRL_ID_MASK, flags)
+         }),
+         VIDIOC_QUERYMENU => wr_ioctl(ioctl, reader, writer, |input: v4l2_querymenu| {
+             handler.querymenu(session, input.id, input.index)
+@@ -1191,8 +1192,8 @@ where
+         // Doesn't make sense in a virtual context.
+         VIDIOC_DBG_G_CHIP_INFO => invalid_ioctl(ioctl, writer),
+         VIDIOC_QUERY_EXT_CTRL => wr_ioctl(ioctl, reader, writer, |ctrl: v4l2_query_ext_ctrl| {
+-            let (id, flags) = v4l2r::ioctl::parse_ctrl_id_and_flags(ctrl.id);
+-            handler.query_ext_ctrl(session, id, flags)
++            let (_, flags) = v4l2r::ioctl::parse_ctrl_id_and_flags(ctrl.id);
++            handler.query_ext_ctrl(session, ctrl.id & v4l2r::bindings::V4L2_CTRL_ID_MASK, flags)
+         }),
+     }
+ }
+diff --git a/device/src/lib.rs b/device/src/lib.rs
+index c2eb07f..33bd6e7 100644
+--- a/device/src/lib.rs
++++ b/device/src/lib.rs
+@@ -77,6 +77,14 @@ pub trait VirtioMediaEventQueue {
+     fn send_error(&mut self, session_id: u32, errno: i32) {
+         self.send_event(V4l2Event::Error(ErrorEvent::new(session_id, errno)));
+     }
++
++    /// Drops the pending buffer events of queue `queue` of session `session_id`, whose buffers
++    /// the driver took back, so that the driver never reads an event of a buffer that it no
++    /// longer has queued.
++    fn queue_released(&mut self, _session_id: u32, _queue: v4l2r::QueueType) {}
++
++    /// Drops every pending event of session `session_id`, which was closed.
++    fn session_closed(&mut self, _session_id: u32) {}
+ }
+ 
+ /// Trait for representing a range of guest memory that has been mapped linearly into the host's
+@@ -127,6 +135,12 @@ pub trait VirtioMediaHostMemoryMapper {
+ 
+     /// Removes a guest mapping previously created at shared memory region offset `shm_offset`.
+     fn remove_mapping(&mut self, shm_offset: u64) -> Result<(), i32>;
++
++    /// Whether this mapper can map host memory into the guest. A device whose mapper cannot
++    /// keeps its `MMAP` buffers in guest memory instead.
++    fn has_host_memory(&self) -> bool {
++        true
++    }
+ }
+ 
+ /// No-op implementation of `VirtioMediaHostMemoryMapper`. Can be used for testing purposes or when
+@@ -139,6 +153,10 @@ impl VirtioMediaHostMemoryMapper for () {
+     fn remove_mapping(&mut self, _: u64) -> Result<(), i32> {
+         Err(libc::ENOTTY)
+     }
++
++    fn has_host_memory(&self) -> bool {
++        false
++    }
+ }
+ 
+ pub trait VirtioMediaDeviceSession {
+@@ -241,6 +259,24 @@ where
+             session_id_counter: 0,
+         }
+     }
++
++    /// Stops polling session `session_id`, whose events could not be processed. The session
++    /// stays open until the driver closes it.
++    pub fn stop_polling(&mut self, session_id: u32) {
++        if let Some(fd) = self.sessions.get(&session_id).and_then(|session| session.poll_fd()) {
++            self.poller.remove_session(fd);
++        }
++    }
++
++    /// Closes every session, as a reset of the device does.
++    pub fn close_all_sessions(&mut self) {
++        for (_, session) in self.sessions.drain() {
++            if let Some(fd) = session.poll_fd() {
++                self.poller.remove_session(fd);
++            }
++            self.device.close_session(session);
++        }
++    }
+ }
+ 
+ impl<Reader, Writer, Device, Poller> VirtioMediaDeviceRunner<Reader, Writer, Device, Poller>
+diff --git a/device/src/protocol.rs b/device/src/protocol.rs
+index 1d39c2f..a9cbb21 100644
+--- a/device/src/protocol.rs
++++ b/device/src/protocol.rs
+@@ -257,6 +257,10 @@ impl EventHeader {
+     pub fn new(event: u32, session_id: u32) -> Self {
+         Self { event, session_id }
+     }
++
++    pub fn session_id(&self) -> u32 {
++        self.session_id
++    }
+ }
+ 
+ #[repr(C)]
+@@ -292,6 +296,11 @@ impl DequeueBufferEvent {
+         }
+     }
+ 
++    /// The queue of the buffer that the event gives back.
++    pub fn queue(&self) -> v4l2r::QueueType {
++        self.v4l2_buffer.queue()
++    }
++
+     pub fn as_bytes(&self) -> &[u8] {
+         // SAFETY: `DequeueBufferEvent` is a C-compatible struct with no padding and fully initialized bytes.
+         unsafe {
+@@ -334,3 +343,14 @@ pub enum V4l2Event {
+     DequeueBuffer(DequeueBufferEvent),
+     Event(SessionEvent),
+ }
++
++impl V4l2Event {
++    /// The session that the event belongs to.
++    pub fn session_id(&self) -> u32 {
++        match self {
++            V4l2Event::Error(event) => event.hdr.session_id(),
++            V4l2Event::DequeueBuffer(event) => event.hdr.session_id(),
++            V4l2Event::Event(event) => event.hdr.session_id(),
++        }
++    }
++}

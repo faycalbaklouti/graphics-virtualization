@@ -1,0 +1,119 @@
+From 570cbe2b4887ce6a15e1aca5e060fbb4a119df02 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:24 +0000
+Subject: [PATCH 125/128] drm/xe: name the owner of the file in the coredump
+
+The coredump names the process that opened the file of the hung queue's
+VM by its command name and PID. Record the process's struct drm_task_id
+when the file is opened. Mark it shared when a task of another cgroup or
+user submits with the file, and print it on an Owner line before the
+Process line.
+
+The process name is missing when it could not be copied at open, so keep
+the coredump's fallback name then instead of copying a NULL pointer.
+---
+ drivers/gpu/drm/xe/xe_devcoredump.c       | 7 ++++++-
+ drivers/gpu/drm/xe/xe_devcoredump_types.h | 4 ++++
+ drivers/gpu/drm/xe/xe_device.c            | 1 +
+ drivers/gpu/drm/xe/xe_device_types.h      | 3 +++
+ drivers/gpu/drm/xe/xe_exec.c              | 3 +++
+ 5 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/xe/xe_devcoredump.c b/drivers/gpu/drm/xe/xe_devcoredump.c
+index 5f2b90b18..d88318285 100644
+--- a/drivers/gpu/drm/xe/xe_devcoredump.c
++++ b/drivers/gpu/drm/xe/xe_devcoredump.c
+@@ -108,6 +108,8 @@ static ssize_t __xe_devcoredump_read(char *buffer, ssize_t count,
+ 	drm_printf(&p, "Snapshot time: %ptSp\n", &ts);
+ 	ts = ktime_to_timespec64(ss->boot_time);
+ 	drm_printf(&p, "Uptime: %ptSp\n", &ts);
++	/* Before the process name, which may hold any bytes */
++	drm_printf(&p, "Owner: " DRM_TASK_ID_FMT "\n", DRM_TASK_ID_ARGS(&ss->owner));
+ 	drm_printf(&p, "Process: %s [%d]\n", ss->process_name, ss->pid);
+ 	xe_device_snapshot_print(xe, &p);
+ 
+@@ -335,8 +337,11 @@ static void devcoredump_snapshot(struct xe_devcoredump *coredump,
+ 	ss->boot_time = ktime_get_boottime();
+ 
+ 	if (q->vm && q->vm->xef) {
+-		process_name = q->vm->xef->process_name;
++		/* The name is missing if it could not be copied at open */
++		if (q->vm->xef->process_name)
++			process_name = q->vm->xef->process_name;
+ 		ss->pid = q->vm->xef->pid;
++		drm_task_id_copy(&ss->owner, &q->vm->xef->owner);
+ 	}
+ 
+ 	strscpy(ss->process_name, process_name);
+diff --git a/drivers/gpu/drm/xe/xe_devcoredump_types.h b/drivers/gpu/drm/xe/xe_devcoredump_types.h
+index a174385a6..bb093ccae 100644
+--- a/drivers/gpu/drm/xe/xe_devcoredump_types.h
++++ b/drivers/gpu/drm/xe/xe_devcoredump_types.h
+@@ -9,6 +9,8 @@
+ #include <linux/ktime.h>
+ #include <linux/mutex.h>
+ 
++#include <drm/drm_device.h>
++
+ #include "xe_hw_engine_types.h"
+ 
+ struct xe_device;
+@@ -30,6 +32,8 @@ struct xe_devcoredump_snapshot {
+ 	char process_name[TASK_COMM_LEN];
+ 	/** @pid: Process id of process that triggered this gpu hang */
+ 	pid_t pid;
++	/** @owner: Identity of the process that triggered this gpu hang */
++	struct drm_task_id owner;
+ 	/** @reason: The reason the coredump was triggered */
+ 	char *reason;
+ 
+diff --git a/drivers/gpu/drm/xe/xe_device.c b/drivers/gpu/drm/xe/xe_device.c
+index 7ec5d301f..e9a7652fa 100644
+--- a/drivers/gpu/drm/xe/xe_device.c
++++ b/drivers/gpu/drm/xe/xe_device.c
+@@ -117,6 +117,7 @@ static int xe_file_open(struct drm_device *dev, struct drm_file *file)
+ 	if (task) {
+ 		xef->process_name = kstrdup(task->comm, GFP_KERNEL);
+ 		xef->pid = task->pid;
++		drm_task_id_init(&xef->owner, task);
+ 		put_task_struct(task);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/xe/xe_device_types.h b/drivers/gpu/drm/xe/xe_device_types.h
+index 8daccb82d..51bdc3d6e 100644
+--- a/drivers/gpu/drm/xe/xe_device_types.h
++++ b/drivers/gpu/drm/xe/xe_device_types.h
+@@ -678,6 +678,9 @@ struct xe_file {
+ 	 */
+ 	pid_t pid;
+ 
++	/** @owner: the process that opened the file, for coredumps */
++	struct drm_task_id owner;
++
+ 	/** @refcount: ref count of this xe file */
+ 	struct kref refcount;
+ };
+diff --git a/drivers/gpu/drm/xe/xe_exec.c b/drivers/gpu/drm/xe/xe_exec.c
+index 7dc9a0a1f..0cd8d1bba 100644
+--- a/drivers/gpu/drm/xe/xe_exec.c
++++ b/drivers/gpu/drm/xe/xe_exec.c
+@@ -6,6 +6,7 @@
+ #include "xe_exec.h"
+ 
+ #include <drm/drm_device.h>
++#include <drm/drm_drv.h>
+ #include <drm/drm_exec.h>
+ #include <drm/drm_file.h>
+ #include <uapi/drm/xe_drm.h>
+@@ -139,6 +140,8 @@ int xe_exec_ioctl(struct drm_device *dev, void *data, struct drm_file *file)
+ 	if (XE_IOCTL_DBG(xe, !q))
+ 		return -ENOENT;
+ 
++	drm_task_id_note(&xef->owner, current);
++
+ 	if (XE_IOCTL_DBG(xe, q->flags & EXEC_QUEUE_FLAG_VM)) {
+ 		err = -EINVAL;
+ 		goto err_exec_queue;
+-- 
+2.43.0
+

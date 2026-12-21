@@ -1,0 +1,43 @@
+diff --git a/baseline-rc5/systemd/qubes-virtgpu-observer.service b/units/qubes-virtgpu-observer.service
+index f8a8a5b..5c5ecad 100644
+--- a/baseline-rc5/systemd/qubes-virtgpu-observer.service
++++ b/units/qubes-virtgpu-observer.service
+@@ -1,23 +1,32 @@
+ # Blocks the qube whose GPU server the kernel names in a record of a GPU hang:
+-# an amdgpu or nouveau devcoredump or an i915 error state
+-# (qubes-virtgpu-launch, "observe"). Each qubes-virtgpu-host@.service wants it, and its launcher
+-# refuses to start a server while this does not run.
++# an amdgpu devcoredump or an i915 error state, by the owner line of
++# kernel-latest's patches 0122 to 0128, which names the server's unit by its
++# cgroup and dynamic user, and only where the kernel shows that nothing else
++# could have held the GPU up (qubes-virtgpu-launch, "observe"). xe and
++# nouveau dumps, and records that name no run, only inform and count toward
++# dom0's gpu-hang-alarm. Each qubes-virtgpu-host@.service wants it, and its
++# launcher refuses to start a server until this has looked at the records.
++# qubes-virtgpu-notify, a user service, tells the user.
+ [Unit]
+ Description=Blocks the qube whose GPU server hung the GPU
+ # Restarted however often it fails: no server starts without it.
+ StartLimitIntervalSec=0
+ 
+ [Service]
+-# Ready once it handled the records that the kernel took before it ran.
++# Ready once it looked at the kernel's records, before it sends anything to
++# qubesd.
+ Type=notify
+ ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch observe
+ Restart=always
+ RestartSec=1
+-# The run records, which the launcher's hooks of the servers write too. They
+-# outlive the observer and stay until dom0 shuts down.
++# The run records, which the launcher's hooks of the servers write too, with
++# the requests to qubesd. They outlive the observer; a record goes 300 s
++# after its run ends, once its request is answered.
+ RuntimeDirectory=qubes-virtgpu-runs
+ RuntimeDirectoryMode=0700
+ RuntimeDirectoryPreserve=yes
++# The run records, requests and alarm history are root's only
++UMask=0077
+ 
+ # As root, for the dumps and error states, which only root may read and
+ # free, and qubesd's socket. CAP_KILL: SIGKILL to a server, whose dynamic

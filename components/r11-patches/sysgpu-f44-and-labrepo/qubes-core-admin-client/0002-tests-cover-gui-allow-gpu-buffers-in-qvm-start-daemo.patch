@@ -1,0 +1,45 @@
+From 08008414cbaf755a03b21a0f767f8514032a5c2b Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:39:50 +0000
+Subject: [PATCH 2/2] tests: cover gui-allow-gpu-buffers in qvm-start-daemon
+
+Check that the feature of the qube becomes allow_gpu_buffers in the
+configuration of qubes-guid, and that the GuiVM is then not asked for
+its default.
+---
+ qubesadmin/tests/tools/qvm_start_daemon.py | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/qubesadmin/tests/tools/qvm_start_daemon.py b/qubesadmin/tests/tools/qvm_start_daemon.py
+index 666175d..6f2e7a5 100644
+--- a/qubesadmin/tests/tools/qvm_start_daemon.py
++++ b/qubesadmin/tests/tools/qvm_start_daemon.py
+@@ -211,6 +211,25 @@ global: {
+   allow_fullscreen = true;
+   secure_copy_sequence = "Ctrl-Alt-Shift-c";
+ }
++''')
++
++    def test_014_common_args_gpu_buffers(self):
++        self.setup_common_args()
++
++        self.app.expected_calls[
++            ('test-vm', 'admin.vm.feature.Get',
++             'gui-allow-gpu-buffers', None)] = \
++                 b'0\x001'
++        # The GuiVM will not be asked for this feature
++        del self.app.expected_calls[
++            ('gui-vm', 'admin.vm.feature.Get',
++             'gui-default-allow-gpu-buffers', None)]
++
++        _args, config = self.run_common_args()
++        self.assertEqual(config, '''\
++global: {
++  allow_gpu_buffers = true;
++}
+ ''')
+ 
+     @unittest.mock.patch('asyncio.create_subprocess_exec')
+-- 
+2.43.0
+

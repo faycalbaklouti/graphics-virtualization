@@ -1,0 +1,531 @@
+From e5a645ee4d9e694c0f421dacc3d4353dc16916a8 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 02:01:13 +0000
+Subject: [PATCH 3/3] drm_native: test the page access and every layout row
+
+The tests no longer build if ShmemAccess is Sync again. The layout
+test compares the offsets that the previous commit named with the C
+headers. A new test requires that a check reads every row of the C
+fixture, or that the row is listed with the reason why the engine
+does not use it. Of the 931 rows, 54 are listed.
+---
+ src/drm_native/tests/amdgpu.rs |  12 +-
+ src/drm_native/tests/layout.rs | 289 ++++++++++++++++++++++++++++++++-
+ src/drm_native/tests/mock.rs   |   8 +-
+ src/drm_native/tests/sys.rs    |  19 ++-
+ 4 files changed, 312 insertions(+), 16 deletions(-)
+
+diff --git a/src/drm_native/tests/amdgpu.rs b/src/drm_native/tests/amdgpu.rs
+index 5e3abf7..7ddeb0a 100644
+--- a/src/drm_native/tests/amdgpu.rs
++++ b/src/drm_native/tests/amdgpu.rs
+@@ -147,8 +147,8 @@ fn deps(ip_types: &[u32]) -> Chunk {
+     let mut data = Vec::new();
+     for &ip_type in ip_types {
+         let mut dep = vec![0u8; AMDGPU_CS_CHUNK_DEP_SIZE];
+-        ip_type.write(&mut dep, 0);
+-        7u64.write(&mut dep, 16);
++        ip_type.write(&mut dep, AMDGPU_CS_CHUNK_DEP_IP_TYPE);
++        7u64.write(&mut dep, AMDGPU_CS_CHUNK_DEP_HANDLE);
+         data.extend(dep);
+     }
+     Chunk {
+@@ -1482,10 +1482,10 @@ fn submit_ret(guest: &mut Guest, ctx: u32, chunks: &[Chunk]) -> i32 {
+ /// A dependency on the fence `handle` of a ring of the GPU context `ctx`.
+ fn dep(ctx: u32, ip_type: u32, ring: u32, handle: u64) -> Vec<u8> {
+     let mut dep = vec![0u8; AMDGPU_CS_CHUNK_DEP_SIZE];
+-    ip_type.write(&mut dep, 0);
+-    ring.write(&mut dep, 8);
+-    ctx.write(&mut dep, 12);
+-    handle.write(&mut dep, 16);
++    ip_type.write(&mut dep, AMDGPU_CS_CHUNK_DEP_IP_TYPE);
++    ring.write(&mut dep, AMDGPU_CS_CHUNK_DEP_RING);
++    ctx.write(&mut dep, AMDGPU_CS_CHUNK_DEP_CTX_ID);
++    handle.write(&mut dep, AMDGPU_CS_CHUNK_DEP_HANDLE);
+     dep
+ }
+ 
+diff --git a/src/drm_native/tests/layout.rs b/src/drm_native/tests/layout.rs
+index 178df3b..b9386be 100644
+--- a/src/drm_native/tests/layout.rs
++++ b/src/drm_native/tests/layout.rs
+@@ -5,7 +5,8 @@
+ //! virglrenderer's protocol and drm-uapi headers, libdrm 2.4.124's amdgpu.h and Linux's
+ //! dma-buf.h and sync_file.h: `testdata/layout-c.txt`, the output of `testdata/layout.c`.
+ 
+-use std::collections::BTreeMap;
++use std::cell::RefCell;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::mem::{align_of, offset_of, size_of, size_of_val};
+ 
+ use super::super::uapi::*;
+@@ -22,6 +23,20 @@ struct Fixture {
+     records: BTreeMap<String, Vec<u8>>,
+ }
+ 
++thread_local! {
++    /// The fixture's rows that the checks of this thread read, as `S`, `F`, `K` or `R` lines
++    /// without their values, while `every_row_of_the_fixture_is_checked()` records them.
++    static READ: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
++}
++
++fn note(row: String) {
++    READ.with(|read| {
++        if let Some(read) = read.borrow_mut().as_mut() {
++            read.insert(row);
++        }
++    });
++}
++
+ fn fixture() -> Fixture {
+     let mut fixture = Fixture {
+         structs: BTreeMap::new(),
+@@ -67,7 +82,20 @@ fn fixture() -> Fixture {
+ }
+ 
+ impl Fixture {
++    /// Every row, as `note()` names it.
++    fn rows(&self) -> BTreeSet<String> {
++        let structs = self.structs.keys().map(|name| format!("S {name}"));
++        let fields = self
++            .fields
++            .keys()
++            .map(|(name, field)| format!("F {name} {field}"));
++        let consts = self.consts.keys().map(|name| format!("K {name}"));
++        let records = self.records.keys().map(|name| format!("R {name}"));
++        structs.chain(fields).chain(consts).chain(records).collect()
++    }
++
+     fn struct_layout(&self, name: &str) -> (usize, usize) {
++        note(format!("S {name}"));
+         *self
+             .structs
+             .get(name)
+@@ -83,6 +111,7 @@ impl Fixture {
+     }
+ 
+     fn field_layout(&self, name: &str, field: &str) -> (usize, usize, bool) {
++        note(format!("F {name} {field}"));
+         *self
+             .fields
+             .get(&(name.to_string(), field.to_string()))
+@@ -100,6 +129,7 @@ impl Fixture {
+ 
+     /// The record of `name`, as long as the C structure.
+     fn record(&self, name: &str) -> &[u8] {
++        note(format!("R {name}"));
+         let record = self
+             .records
+             .get(name)
+@@ -109,6 +139,7 @@ impl Fixture {
+     }
+ 
+     fn value(&self, name: &str) -> u64 {
++        note(format!("K {name}"));
+         *self
+             .consts
+             .get(name)
+@@ -182,6 +213,16 @@ fn wire_structures_match_the_protocol_headers() {
+     check_wire::<nouveau::ExecReq>(&fixture, &mut checked, &mut differences);
+     assert!(checked > 0);
+     assert!(differences.is_empty(), "{differences:#?}");
++    // `priority_or_id` is C's union of `int32_t priority` and `uint32_t id`, and the engine reads
++    // a priority as an `i32`: both members are the same bytes, and the priority is signed.
++    let id = amdgpu::CreateCtxReq::LAYOUT
++        .iter()
++        .find(|entry| entry.0 == "id")
++        .unwrap();
++    assert_eq!(
++        (id.1, id.2, true),
++        fixture.field_layout("amdgpu_ccmd_create_ctx_req", "priority")
++    );
+ }
+ 
+ #[test]
+@@ -201,6 +242,39 @@ fn payload_and_shared_page_offsets_match_the_protocol_headers() {
+     );
+     assert_eq!(8, f.offset("i915_ccmd_ioctl_simple_rsp", "payload"));
+     assert_eq!(16, f.offset("i915_ccmd_queryparam_rsp", "payload"));
++    // The answers that i915.rs writes without a wire structure: `ret` after the length, and for
++    // QUERYPARAM `ret` and `length` before the payload.
++    for (rsp, size) in [
++        ("i915_ccmd_ioctl_simple_rsp", 8),
++        ("i915_ccmd_gem_execbuffer2_rsp", 8),
++        ("i915_ccmd_queryparam_rsp", 16),
++    ] {
++        assert_eq!(size, f.size(rsp), "size of {rsp}");
++    }
++    assert_eq!(
++        (4, 4, true),
++        f.field_layout("i915_ccmd_ioctl_simple_rsp", "ret")
++    );
++    assert_eq!(
++        (4, 4, true),
++        f.field_layout("i915_ccmd_gem_execbuffer2_rsp", "ret")
++    );
++    assert_eq!(
++        (8, 4, true),
++        f.field_layout("i915_ccmd_queryparam_rsp", "ret")
++    );
++    assert_eq!(
++        (12, 4, true),
++        f.field_layout("i915_ccmd_queryparam_rsp", "length")
++    );
++    // amdgpu's query_info() answers with the kernel's data right after the answer's head.
++    assert_eq!(amdgpu::Rsp::SIZE, f.size("amdgpu_ccmd_query_info_rsp"));
++    assert_eq!(
++        amdgpu::Rsp::SIZE,
++        f.offset("amdgpu_ccmd_query_info_rsp", "payload")
++    );
++    // `Response::new()` writes the length as one word, and the drivers' fields follow it.
++    assert_eq!(4, f.size("vdrm_ccmd_rsp"));
+     assert_eq!(
+         i915::GemContextCreateReq::SIZE,
+         f.offset("i915_ccmd_gem_context_create_req", "payload")
+@@ -242,6 +316,14 @@ fn payload_and_shared_page_offsets_match_the_protocol_headers() {
+         ["heap_size", "heap_usage", "max_allocation"]
+             .map(|field| f.offset("amdgpu_heap_info", field))
+     );
++    assert_eq!(
++        amdgpu::SHMEM_VRAM - amdgpu::SHMEM_GTT,
++        f.size("amdgpu_heap_info")
++    );
++    assert_eq!(
++        amdgpu::SHMEM_VIS_VRAM - amdgpu::SHMEM_VRAM,
++        f.size("amdgpu_heap_info")
++    );
+     assert_eq!(i915::SHMEM_SIZE, f.size("i915_shmem"));
+     assert_eq!(
+         i915::SHMEM_BANNED_CTX_MASK,
+@@ -353,6 +435,10 @@ fn capset_matches_drm_hw_h() {
+         (8, 8),
+         f.field("amdgpu_buffer_size_alignments", "size_remote")
+     );
++    assert_eq!(
++        capset::amdgpu::GPU_INFO - capset::amdgpu::ALIGNMENTS,
++        f.size("amdgpu_buffer_size_alignments")
++    );
+     assert_eq!(amdgpu::GPU_INFO_SIZE, f.size("amdgpu_gpu_info"));
+     assert_eq!(amdgpu::GPU_INFO_SIZE, f.field(cap, "u.amdgpu.gpu_info").1);
+ }
+@@ -463,8 +549,17 @@ fn kernel_offsets_match_the_uapi_headers() {
+         AMDGPU_INFO_VRAM_GTT_GTT_SIZE,
+         f.offset("drm_amdgpu_info_vram_gtt", "gtt_size")
+     );
+-    assert_eq!(AMDGPU_CS_CHUNK_DEP_SIZE, f.size("drm_amdgpu_cs_chunk_dep"));
+-    assert_eq!(0, f.offset("drm_amdgpu_cs_chunk_dep", "ip_type"));
++    let dep = "drm_amdgpu_cs_chunk_dep";
++    assert_eq!(AMDGPU_CS_CHUNK_DEP_SIZE, f.size(dep));
++    for (field, offset, size) in [
++        ("ip_type", AMDGPU_CS_CHUNK_DEP_IP_TYPE, 4),
++        ("ip_instance", AMDGPU_CS_CHUNK_DEP_IP_INSTANCE, 4),
++        ("ring", AMDGPU_CS_CHUNK_DEP_RING, 4),
++        ("ctx_id", AMDGPU_CS_CHUNK_DEP_CTX_ID, 4),
++        ("handle", AMDGPU_CS_CHUNK_DEP_HANDLE, 8),
++    ] {
++        assert_eq!((offset, size), f.field(dep, field), "{dep}.{field}");
++    }
+ 
+     assert_eq!(I915_USER_EXTENSION_SIZE, f.size("i915_user_extension"));
+     assert_eq!(0, f.offset("i915_user_extension", "next_extension"));
+@@ -472,6 +567,19 @@ fn kernel_offsets_match_the_uapi_headers() {
+         I915_USER_EXTENSION_NAME,
+         f.offset("i915_user_extension", "name")
+     );
++    // The words that the engine requires to be zero in every extension: `flags`, then `rsvd`
++    // to the end of the head.
++    assert_eq!(
++        (I915_USER_EXTENSION_FLAGS, 4),
++        f.field("i915_user_extension", "flags")
++    );
++    assert_eq!(
++        (
++            I915_USER_EXTENSION_FLAGS + 4,
++            I915_USER_EXTENSION_SIZE - I915_USER_EXTENSION_FLAGS - 4
++        ),
++        f.field("i915_user_extension", "rsvd")
++    );
+     let regions = "drm_i915_gem_create_ext_memory_regions";
+     assert_eq!(I915_MEMORY_REGIONS_SIZE, f.size(regions));
+     assert_eq!(
+@@ -498,7 +606,16 @@ fn kernel_offsets_match_the_uapi_headers() {
+     );
+     let setparam = "drm_i915_gem_context_create_ext_setparam";
+     assert_eq!(I915_SETPARAM_SIZE, f.size(setparam));
++    assert_eq!((0, I915_USER_EXTENSION_SIZE), f.field(setparam, "base"));
+     let param = f.offset(setparam, "param");
++    assert_eq!(
++        I915_SETPARAM_SIZE - I915_USER_EXTENSION_SIZE,
++        f.size("drm_i915_gem_context_param")
++    );
++    // A SETPARAM's zero words run from the head's `flags` to the parameter's `size`: they end
++    // with the parameter's context ID.
++    let ctx_id = f.field("drm_i915_gem_context_param", "ctx_id");
++    assert_eq!(I915_SETPARAM_PARAM_SIZE, param + ctx_id.0 + ctx_id.1);
+     assert_eq!(
+         I915_SETPARAM_PARAM_SIZE,
+         param + f.offset("drm_i915_gem_context_param", "size")
+@@ -519,10 +636,21 @@ fn kernel_offsets_match_the_uapi_headers() {
+         I915_CONTEXT_PARAM_VALUE,
+         f.offset("drm_i915_gem_context_param", "value")
+     );
++    let vm = "drm_i915_gem_vm_control";
++    assert_eq!(I915_VM_CONTROL_SIZE, f.size(vm));
++    assert_eq!((I915_VM_CONTROL_EXTENSIONS, 8), f.field(vm, "extensions"));
++    assert_eq!((I915_VM_CONTROL_FLAGS, 4), f.field(vm, "flags"));
++    assert_eq!(I915_VM_CONTROL_VM_ID, f.offset(vm, "vm_id"));
++    let sseu = "drm_i915_gem_context_param_sseu";
++    assert_eq!(I915_CONTEXT_PARAM_SSEU_SIZE, f.size(sseu));
+     assert_eq!(
+-        I915_VM_CONTROL_VM_ID,
+-        f.offset("drm_i915_gem_vm_control", "vm_id")
++        (
++            I915_CONTEXT_PARAM_SSEU_ENGINE,
++            I915_ENGINE_CLASS_INSTANCE_SIZE
++        ),
++        f.field(sseu, "engine")
+     );
++    assert_eq!((I915_CONTEXT_PARAM_SSEU_FLAGS, 4), f.field(sseu, "flags"));
+     assert_eq!(
+         I915_ENGINE_CLASS_INSTANCE_SIZE,
+         f.size("i915_engine_class_instance")
+@@ -532,6 +660,10 @@ fn kernel_offsets_match_the_uapi_headers() {
+         I915_QUERY_ENGINE_INFO_HEADER,
+         f.offset("drm_i915_query_engine_info", "engines")
+     );
++    assert_eq!(
++        I915_QUERY_ENGINE_INFO_HEADER,
++        f.size("drm_i915_query_engine_info")
++    );
+     assert_eq!(0, f.offset("drm_i915_query_engine_info", "num_engines"));
+     assert_eq!(I915_ENGINE_INFO_SIZE, f.size("drm_i915_engine_info"));
+     assert_eq!(0, f.offset("drm_i915_engine_info", "engine"));
+@@ -1043,6 +1175,10 @@ fn constants_match_the_headers() {
+             "AMDGPU_CTX_OP_SET_STABLE_PSTATE",
+             AMDGPU_CTX_OP_SET_STABLE_PSTATE,
+         ),
++        (
++            "AMDGPU_CTX_OP_GET_STABLE_PSTATE",
++            AMDGPU_CTX_OP_GET_STABLE_PSTATE,
++        ),
+         ("AMDGPU_CHUNK_ID_IB", AMDGPU_CHUNK_ID_IB),
+         ("AMDGPU_CHUNK_ID_FENCE", AMDGPU_CHUNK_ID_FENCE),
+         ("AMDGPU_CHUNK_ID_DEPENDENCIES", AMDGPU_CHUNK_ID_DEPENDENCIES),
+@@ -1078,6 +1214,10 @@ fn constants_match_the_headers() {
+             "I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS",
+             I915_CONTEXT_CREATE_FLAGS_USE_EXTENSIONS,
+         ),
++        (
++            "I915_CONTEXT_CREATE_FLAGS_SINGLE_TIMELINE",
++            I915_CONTEXT_CREATE_FLAGS_SINGLE_TIMELINE,
++        ),
+         (
+             "I915_CONTEXT_CREATE_EXT_SETPARAM",
+             I915_CONTEXT_CREATE_EXT_SETPARAM,
+@@ -1136,6 +1276,7 @@ fn constants_match_the_headers() {
+         ("I915_EXEC_RENDER", I915_EXEC_RENDER),
+         ("I915_EXEC_BLT", I915_EXEC_BLT),
+         ("I915_EXEC_FENCE_OUT", I915_EXEC_FENCE_OUT),
++        ("I915_EXEC_FENCE_IN", I915_EXEC_FENCE_IN),
+         ("I915_CONTEXT_PARAM_GTT_SIZE", I915_CONTEXT_PARAM_GTT_SIZE),
+         (
+             "I915_CONTEXT_PARAM_NO_ERROR_CAPTURE",
+@@ -1379,3 +1520,141 @@ fn records_built_in_c_read_back_field_by_field() {
+         }
+     );
+ }
++
++const MEMBERS: &str = "a whole structure or union: its members that the engine uses are checked";
++const REFUSED: &str = "a value that an allow-list of the engine refuses without naming it";
++const NOT_CALLED: &str = "a call that the engine never makes";
++const NOT_READ: &str = "neither read nor written by the engine";
++const PASSED: &str = "passed to the kernel as the guest gives it";
++const KERNEL_REFUSES: &str = "passed to the kernel, which refuses it if it is not zero \
++                              (Linux 7.3.7, i915_gem_create.c)";
++const LIBDRM_UNSET: &str = "libdrm 2.4.124 never sets it (amdgpu_gpu_info.c): zero in the capset";
++
++/// Rows that `layout.c` prints with the declarations it reads but that the engine does not use,
++/// each with the reason. A check that reads one of them must take it off this list.
++const UNUSED: &[(&str, &str)] = &[
++    ("F amdgpu_ccmd_query_info_req info", MEMBERS),
++    ("F virgl_renderer_capset_drm u", MEMBERS),
++    ("S vdrm_shmem", MEMBERS),
++    ("F amdgpu_gpu_info avail_quad_shader_pipes", LIBDRM_UNSET),
++    (
++        "F amdgpu_gpu_info cache_entries_per_quad_pipe",
++        LIBDRM_UNSET,
++    ),
++    ("F amdgpu_gpu_info max_quad_shader_pipes", LIBDRM_UNSET),
++    (
++        "F drm_amdgpu_info_device virtual_address_alignment",
++        NOT_READ,
++    ),
++    ("F drm_amdgpu_info_device virtual_address_offset", NOT_READ),
++    (
++        "F drm_i915_gem_create_ext_memory_regions pad",
++        KERNEL_REFUSES,
++    ),
++    (
++        "F drm_i915_gem_create_ext_protected_content flags",
++        KERNEL_REFUSES,
++    ),
++    (
++        "F drm_i915_gem_create_ext_set_pat rsvd",
++        "passed to the kernel, which ignores it (Linux 7.3.7, ext_set_pat())",
++    ),
++    (
++        "F i915_ccmd_getparam_req value",
++        "the guest's word in the request: the answer carries the kernel's value",
++    ),
++    (
++        "F i915_engine_class_instance engine_instance",
++        "the engine checks the class of an engine only",
++    ),
++    ("F nv_device_info_v0 family", NOT_READ),
++    ("F nv_device_info_v0 platform", NOT_READ),
++    ("F nv_device_info_v0 ram_size", NOT_READ),
++    ("F nv_device_info_v0 ram_user", NOT_READ),
++    ("F nv_device_info_v0 revision", NOT_READ),
++    ("F nvif_ioctl_sclass_oclass_v0 maxver", NOT_READ),
++    ("F nvif_ioctl_sclass_oclass_v0 minver", NOT_READ),
++    (
++        "F nvif_ioctl_v0 version",
++        "nvif_head() zeroes the head, which makes it version 0",
++    ),
++    (
++        "F virgl_renderer_capset_drm u.nouveau.vram_size",
++        "system memory only: has_vram is 0, and the size stays zero",
++    ),
++    ("S drm_syncobj_wait", NOT_CALLED),
++    ("F drm_syncobj_wait count_handles", NOT_CALLED),
++    ("F drm_syncobj_wait first_signaled", NOT_CALLED),
++    ("F drm_syncobj_wait flags", NOT_CALLED),
++    ("F drm_syncobj_wait handles", NOT_CALLED),
++    ("F drm_syncobj_wait timeout_nsec", NOT_CALLED),
++    ("K DRM_IOCTL_SYNCOBJ_WAIT", NOT_CALLED),
++    ("K DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL", NOT_CALLED),
++    ("K DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT", NOT_CALLED),
++    ("K DRM_IOCTL_AMDGPU_GEM_MMAP", NOT_CALLED),
++    (
++        "K DRM_SYNCOBJ_CREATE_SIGNALED",
++        "the engine creates every syncobj with flags 0",
++    ),
++    ("K AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED", PASSED),
++    ("K AMDGPU_GEM_DOMAIN_VRAM", PASSED),
++    ("K AMDGPU_CHUNK_ID_SYNCOBJ_IN", REFUSED),
++    ("K AMDGPU_HW_IP_COMPUTE", REFUSED),
++    ("K AMDGPU_HW_IP_UVD_ENC", REFUSED),
++    ("K AMDGPU_HW_IP_VCN_JPEG", REFUSED),
++    ("K AMDGPU_HW_IP_VPE", REFUSED),
++    ("K AMDGPU_INFO_GDS_CONFIG", REFUSED),
++    ("K AMDGPU_INFO_NUM_HANDLES", REFUSED),
++    ("K AMDGPU_INFO_RAS_ENABLED_FEATURES", REFUSED),
++    ("K AMDGPU_INFO_VBIOS", REFUSED),
++    ("K AMDGPU_INFO_VCE_CLOCK_TABLE", REFUSED),
++    ("K AMDGPU_INFO_VRAM_LOST_COUNTER", REFUSED),
++    ("K I915_CONTEXT_PARAM_BAN_PERIOD", REFUSED),
++    ("K I915_CONTEXT_PARAM_NO_ZEROMAP", REFUSED),
++    ("K I915_ENGINE_CLASS_COMPUTE", REFUSED),
++    ("K I915_ENGINE_CLASS_VIDEO", REFUSED),
++    ("K I915_ENGINE_CLASS_VIDEO_ENHANCE", REFUSED),
++    ("K I915_EXEC_BSD", REFUSED),
++    ("K I915_EXEC_VEBOX", REFUSED),
++    (
++        "K NOUVEAU_EXEC_INFLIGHT_LIMIT",
++        "the engine sets its own limit, NOUVEAU_EXEC_INFLIGHT_DEFAULT",
++    ),
++];
++
++/// GPT R3 LOW (evidence): a row that matches C is a check only if a test compares it with the
++/// engine. Every row of the fixture is read by one of the checks above, or is listed in `UNUSED`.
++#[test]
++fn every_row_of_the_fixture_is_checked() {
++    READ.with(|read| *read.borrow_mut() = Some(BTreeSet::new()));
++    for check in [
++        wire_structures_match_the_protocol_headers as fn(),
++        payload_and_shared_page_offsets_match_the_protocol_headers,
++        capset_matches_drm_hw_h,
++        libdrm_gpu_info_matches_amdgpu_h,
++        kernel_offsets_match_the_uapi_headers,
++        kernel_structures_match_the_uapi_headers,
++        ioctl_numbers_match_the_uapi_headers,
++        constants_match_the_headers,
++        records_built_in_c_read_back_field_by_field,
++    ] {
++        check();
++    }
++    let read = READ.with(|read| read.borrow_mut().take()).unwrap();
++    let rows = fixture().rows();
++    let unused: BTreeSet<String> = UNUSED.iter().map(|(row, _)| row.to_string()).collect();
++    let unread: Vec<&String> = rows
++        .iter()
++        .filter(|row| !read.contains(*row) && !unused.contains(*row))
++        .collect();
++    assert!(unread.is_empty(), "rows that no check reads: {unread:#?}");
++    let listed: Vec<&String> = unused
++        .iter()
++        .filter(|row| read.contains(*row) || !rows.contains(*row))
++        .collect();
++    assert!(
++        listed.is_empty(),
++        "rows in UNUSED that a check reads or the fixture lacks: {listed:#?}"
++    );
++    assert_eq!(rows.len(), 931);
++}
+diff --git a/src/drm_native/tests/mock.rs b/src/drm_native/tests/mock.rs
+index 43986c4..05ed861 100644
+--- a/src/drm_native/tests/mock.rs
++++ b/src/drm_native/tests/mock.rs
+@@ -638,11 +638,11 @@ impl AmdgpuDrm for Mock {
+                     for entry in
+                         data[..*length_dw as usize * 4].chunks_exact(AMDGPU_CS_CHUNK_DEP_SIZE)
+                     {
+-                        deps.push(u32::read(entry, 0));
++                        deps.push(u32::read(entry, AMDGPU_CS_CHUNK_DEP_IP_TYPE));
+                         dep_rings.push((
+-                            u32::read(entry, 12),
+-                            u32::read(entry, 0),
+-                            u32::read(entry, 8),
++                            u32::read(entry, AMDGPU_CS_CHUNK_DEP_CTX_ID),
++                            u32::read(entry, AMDGPU_CS_CHUNK_DEP_IP_TYPE),
++                            u32::read(entry, AMDGPU_CS_CHUNK_DEP_RING),
+                         ));
+                     }
+                 }
+diff --git a/src/drm_native/tests/sys.rs b/src/drm_native/tests/sys.rs
+index f268b1c..3401728 100644
+--- a/src/drm_native/tests/sys.rs
++++ b/src/drm_native/tests/sys.rs
+@@ -9,7 +9,7 @@ use std::sync::Arc;
+ use std::thread;
+ 
+ use super::super::kernel::{I915CreateExt, I915Drm, I915Exec, I915SetParam};
+-use super::super::sys::{DrmFile, Errno, SharedMemory};
++use super::super::sys::{DrmFile, Errno, SharedMemory, ShmemAccess};
+ use super::super::uapi::*;
+ use super::super::wire::Field;
+ 
+@@ -252,3 +252,20 @@ fn shared_memory_is_reached_one_thread_at_a_time() {
+     drop(held);
+     assert!(shmem.try_lock().is_some());
+ }
++
++/// Compiles only for a type that is not `Sync`: for a `Sync` type both implementations apply, and
++/// the call in `an_access_stays_on_the_thread_that_took_the_lock()` is ambiguous (E0283).
++trait AmbiguousIfSync<A> {
++    fn check() {}
++}
++
++impl<T: ?Sized> AmbiguousIfSync<()> for T {}
++
++impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
++
++/// GPT R3 #4 (F-10): a thread cannot lend its access to another thread either, since the
++/// accessors take `&self`. The tests do not build if `ShmemAccess` is `Sync`.
++#[test]
++fn an_access_stays_on_the_thread_that_took_the_lock() {
++    <ShmemAccess<'static> as AmbiguousIfSync<_>>::check();
++}
+-- 
+2.43.0
+

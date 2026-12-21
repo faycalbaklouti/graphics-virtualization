@@ -1,0 +1,43 @@
+--- /srv/qubes-lab/runs/virtgpu-r10.2/final/src/qubes-virtgpu-lab-offline-vm-repo.spec	2026-12-18 02:35:45.000000000 +0000
++++ /srv/qubes-lab/runs/r11/final-m1-and-offline-bundle/work/offline/qubes-virtgpu-lab-offline-vm-repo.spec	2026-12-21 14:12:53.527001529 +0000
+@@ -1,6 +1,6 @@
+ Name:           qubes-virtgpu-lab-offline-vm-repo
+ Version:        1.0
+-Release:        3%{?dist}
++Release:        4%{?dist}
+ Summary:        Offline signed Fedora 44 GPU template repo and first-boot example qube setup
+ License:        MIT
+ URL:            https://github.com/faycalbaklouti/graphics-virtualization
+@@ -13,11 +13,17 @@
+ Requires(preun): systemd
+ 
+ %description
+-Bundles the GPG-signed Fedora 44 virtio-GPU native-context Mesa, Wayland agent,
+-guest video decode, and check-tool packages under /usr/share/qubes-virtgpu-lab/
+-for offline template creation, plus a one-shot preset-enabled first-boot unit
+-that creates fedora-44-gpu, gpu-test, and default-dvm-gpu once Initial Setup
+-has created fedora-44-xfce and sys-firewall.
++Bundles the r11 release candidate's signed Fedora 44 template packages under
++/usr/share/qubes-virtgpu-lab/offline-vm-repo for offline template creation
++with qubes-virtgpu-setup-template --offline-first: vm-fc44 holds the lab
++signed packages (Mesa with the pure-Rust native-context drivers, the zero-copy
++X11 GUI agent and its xfce, audio and VNC parts, the optional Wayland GUI agent,
++the guest video decode tools, the driver-domain packages and the test tools)
++and fedora-fc44-agent-deps holds the Fedora signed packages that the Wayland
++agent needs. The metadata of both repositories is signed with the lab key. The
++package also installs a one-shot preset-enabled first-boot unit that creates
++fedora-44-gpu, gpu-test, and default-dvm-gpu once Initial Setup has created
++fedora-44-xfce and sys-firewall.
+ 
+ %prep
+ %autosetup -n qubes-virtgpu-lab-offline-vm-repo-1.0
+@@ -46,6 +52,9 @@
+ %ghost %{_sharedstatedir}/qubes-virtgpu-lab/.examples-created
+ 
+ %changelog
++* Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-4
++- Bundle the signed r11 vm-fc44 repository (25 packages: Mesa with the pure-Rust native-context drivers, the zero-copy X11 GUI agent, the optional Wayland GUI agent, the driver-domain packages, the video guest tools and the test tools) and the fedora-fc44-agent-deps repository (7 Fedora-signed packages), each with its lab-signed repomd.xml.asc, unchanged from the r11 repository
++- Leave out the CI llvmpipe package and any unsigned metadata
+ * Fri Dec 18 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-3
+ - Bundle qubes-virtgpu-test-tools 10.2-3 with freshly signed vm-fc44 repodata, and gzip the source tarball
+ - Start the first-boot unit after Initial Setup, drop RemainAfterExit, wait up to 180 s for fedora-44-xfce and sys-firewall, and defer without the stamp until both exist

@@ -1,0 +1,94 @@
+From f25eb9441efa0c07bb1438d78730b0536a1e60aa Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:06:19 +0000
+Subject: [PATCH 1/2] setup-template: install the zero-copy GUI agent
+
+The GUI agent of the lab hands the GPU buffers of windows to dom0
+without a copy. Install and upgrade it, with its XFCE part and
+zc-nonce-present, together with the other lab packages in both paths.
+
+With `--offline-first` the template also got the Wayland GUI agent
+without `--with-wayland`, and dnf did not check the metadata of the
+Wayland agent dependencies in the bundle. Install that agent only with
+`--with-wayland`, as online, use the dependencies only then, and check
+their metadata signature against the lab key and Fedora's, as
+virtgpu-lab-vm.repo does online.
+---
+ qubes-virtgpu-lab-repo.spec  |  7 ++++++-
+ qubes-virtgpu-setup-template | 22 +++++++++++++++-------
+ 2 files changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/qubes-virtgpu-lab-repo.spec b/qubes-virtgpu-lab-repo.spec
+index 359cbe8..2bd3783 100644
+--- a/qubes-virtgpu-lab-repo.spec
++++ b/qubes-virtgpu-lab-repo.spec
+@@ -1,4 +1,4 @@
+-%{!?rel:%global rel 16}
++%{!?rel:%global rel 18}
+ # The testing ISO's build of a release (--define "iso 1") has no UPDATE-CHANNEL.txt
+ %{!?iso:%global iso 0}
+ Name:           qubes-virtgpu-lab-repo
+@@ -70,6 +70,11 @@ fi
+ %ghost %{_sharedstatedir}/qubes-virtgpu-lab/.keys-imported
+ 
+ %changelog
++* Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-18
++- qubes-virtgpu-setup-template: install and upgrade the GUI agent that hands GPU buffers to dom0 without a copy (qubes-gui-agent and qubes-gui-agent-xfce of the lab) and zc-nonce-present with the other lab packages, online and with --offline-first
++- qubes-virtgpu-setup-template --offline-first: install qubes-gui-agent-wayland only with --with-wayland, as online, and use the bundle's Wayland agent dependencies only then
++- qubes-virtgpu-setup-template --offline-first: check the signed metadata of the bundle's Wayland agent dependencies (repo_gpgcheck=1 with the lab key beside Fedora's), as virtgpu-lab-vm.repo does for virtgpu-lab-agent-deps
++- 1.0-17 is the same package without UPDATE-CHANNEL.txt, for the testing ISO
+ * Fri Dec 18 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-16
+ - Pin with priority=10 only the packages that Qubes OS or Fedora also ship (Xen, the kernel, libvirt, qubes-core-dom0): virtgpu-lab lists them in includepkgs, and the new virtgpu-lab-only repository carries the lab's own packages without a pin
+ - virtgpu-lab-vm.repo: pin only Mesa, add virtgpu-lab-vm-only, and check the signed metadata of virtgpu-lab-agent-deps (repo_gpgcheck=1 with the lab key beside Fedora's)
+diff --git a/qubes-virtgpu-setup-template b/qubes-virtgpu-setup-template
+index 4b32260..f8f7ad5 100755
+--- a/qubes-virtgpu-setup-template
++++ b/qubes-virtgpu-setup-template
+@@ -7,9 +7,10 @@ Usage: qubes-virtgpu-setup-template [--offline-first] [--with-wayland] [--with-a
+ 
+ Opt-in helper for Qubes OS R4.3 dom0. Verifies TEMPLATE_NAME is a Fedora 44
+ TemplateVM or StandaloneVM, configures virtgpu-lab-vm.repo (GitHub + Radicle),
+-and installs or upgrades the lab Mesa native-context packages, test tools, and
+-guest video decode tools inside that template. Does not enable virtio-gpu on
+-any qube.
++and installs or upgrades the lab Mesa native-context packages, the GUI agent
++that hands GPU buffers to dom0 without a copy, test tools, and guest video
++decode tools inside that template, and the Wayland GUI agent with
++--with-wayland. Does not enable virtio-gpu on any qube.
+ USAGE
+ }
+ 
+@@ -62,9 +63,16 @@ if ! "${QVM_RUN[@]}" 'rpm -q qubes-virtgpu-lab-vm-repo >/dev/null 2>&1'; then
+ fi
+ 
+ MESA_PKGS="mesa-dri-drivers mesa-filesystem mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers"
+-LAB_PKGS="qubes-virtgpu-lab-vm-repo qubes-virtgpu-test-tools qubes-virtgpu-video-guest"
++LAB_PKGS="qubes-virtgpu-lab-vm-repo qubes-virtgpu-test-tools qubes-virtgpu-video-guest qubes-gui-agent qubes-gui-agent-xfce zc-nonce-present"
+ 
+ if [ "$OFFLINE_FIRST" -eq 1 ] && [ -d "$OFFLINE_DIR/vm-fc44" ]; then
++    OFFLINE_PKGS=$LAB_PKGS
++    OFFLINE_REPOS=virtgpu-offline-vm
++    if [ "$WITH_WAYLAND" -eq 1 ]; then
++        # The Wayland agent needs the Fedora packages of fedora-fc44-agent-deps
++        OFFLINE_PKGS="$LAB_PKGS qubes-gui-agent-wayland"
++        OFFLINE_REPOS=virtgpu-offline-vm,virtgpu-offline-deps
++    fi
+     # One qvm-run call: the bundle goes into a private directory that is
+     # removed however the installation ends. qubes.VMShell gives the
+     # template's bash this command and then the bundle on the same stdin,
+@@ -77,9 +85,9 @@ if [ "$OFFLINE_FIRST" -eq 1 ] && [ -d "$OFFLINE_DIR/vm-fc44" ]; then
+         'D=$(mktemp -d /root/virtgpu-offline.XXXXXX)'
+         'trap "rm -rf -- \"\$D\"" EXIT'
+         'tar --no-overwrite-dir -xzf - -C "$D"'
+-        'printf "[virtgpu-offline-vm]\nname=virtgpu-offline-vm\nbaseurl=file://%s/vm-fc44\nenabled=1\npriority=5\ngpgcheck=1\nrepo_gpgcheck=1\nskip_if_unavailable=0\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab\n\n[virtgpu-offline-deps]\nname=virtgpu-offline-deps\nbaseurl=file://%s/fedora-fc44-agent-deps\nenabled=1\ngpgcheck=1\nskip_if_unavailable=0\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary\n" "$D" "$D" > "$D/offline.repo"'
+-        "$OFFLINE_DNF --enablerepo=virtgpu-offline-vm,virtgpu-offline-deps install --allowerasing $LAB_PKGS qubes-gui-agent-wayland $MESA_PKGS"
+-        "$OFFLINE_DNF --enablerepo=virtgpu-offline-vm upgrade --allowerasing $LAB_PKGS qubes-gui-agent-wayland"
++        'printf "[virtgpu-offline-vm]\nname=virtgpu-offline-vm\nbaseurl=file://%s/vm-fc44\nenabled=1\npriority=5\ngpgcheck=1\nrepo_gpgcheck=1\nskip_if_unavailable=0\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab\n\n[virtgpu-offline-deps]\nname=virtgpu-offline-deps\nbaseurl=file://%s/fedora-fc44-agent-deps\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\nskip_if_unavailable=0\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary file:///etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab\n" "$D" "$D" > "$D/offline.repo"'
++        "$OFFLINE_DNF --enablerepo=$OFFLINE_REPOS install --allowerasing $OFFLINE_PKGS $MESA_PKGS"
++        "$OFFLINE_DNF --enablerepo=$OFFLINE_REPOS upgrade --allowerasing $OFFLINE_PKGS"
+         "$OFFLINE_DNF --enablerepo=virtgpu-offline-vm distro-sync --allowerasing $MESA_PKGS"
+     )
+     "${QVM_RUN[@]}" "$(IFS=';'; printf '%s' "${OFFLINE_CMD[*]}")" < <(tar -C "$OFFLINE_DIR" -czf - .)
+-- 
+2.43.0
+

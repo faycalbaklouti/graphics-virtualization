@@ -1,0 +1,80 @@
+From 34abea193a4492d741ba5a91eb02277f0c7f3a9b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:14:31 +0000
+Subject: [PATCH 24/25] libxl: let a backend domain serve a PVH virtio GPU
+
+Pass the backend domain of a PVH domain's virtio video device to libxl
+as the backend_domname of its virtio GPU, so that a GPU driver domain
+can serve the device.  libxl then makes that domain the guest's lending
+backend in Xen before it adds the device.
+
+A libxl without LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN would add the
+device without that, and its backend could not serve it, so a backend
+domain is refused there.  So is a backend domain on any other video
+device, which the driver would otherwise ignore.
+---
+ src/libxl/libxl_conf.c | 27 +++++++++++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/src/libxl/libxl_conf.c b/src/libxl/libxl_conf.c
+index a0629a8..ca1d43f 100644
+--- a/src/libxl/libxl_conf.c
++++ b/src/libxl/libxl_conf.c
+@@ -2392,8 +2392,9 @@ libxlMakePCIList(virDomainDef *def, libxl_domain_config *d_config)
+ /*
+  * A PVH domain has no emulated display adapter. A virtio video device becomes
+  * a virtio GPU on the virtio-mmio transport, served by a vhost-user backend
+- * through the toolstack domain. Only libxl can place the device in the guest
+- * physical address space, so without that support the device is refused
++ * through the toolstack domain, or through the domain that <backenddomain>
++ * names, such as a GPU driver domain. Only libxl can place the device in the
++ * guest physical address space, so without that support the device is refused
+  * instead of being dropped.
+  */
+ static int
+@@ -2450,6 +2451,14 @@ libxlMakeVideoPVH(virDomainDef *def,
+ # endif
+     }
+ 
++# ifndef LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN
++    if (video->domain_name) {
++        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                       _("a backend domain for virtio video of PVH domains requires libxl support for virtio backends outside the toolstack domain"));
++        return -1;
++    }
++# endif
++
+     d_config->virtios = g_renew(libxl_device_virtio, d_config->virtios,
+                                 d_config->num_virtios + 1);
+     virtio = &d_config->virtios[d_config->num_virtios++];
+@@ -2459,6 +2468,8 @@ libxlMakeVideoPVH(virDomainDef *def,
+     virtio->transport = LIBXL_VIRTIO_TRANSPORT_MMIO;
+     /* Share guest memory only through grants, also with a dom0 backend */
+     libxl_defbool_set(&virtio->grant_usage, true);
++    /* A GPU driver domain may serve the device instead of dom0 */
++    virtio->backend_domname = g_strdup(video->domain_name);
+ # ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
+     /* A fixed size, 1 GiB, not one the configuration chooses */
+     if (video->blob == VIR_TRISTATE_SWITCH_ON)
+@@ -2479,6 +2490,18 @@ libxlMakeVideo(virDomainDef *def, libxl_domain_config *d_config)
+ {
+     libxl_domain_build_info *b_info = &d_config->b_info;
+     int dm_type = libxlDomainGetEmulatorType(def);
++    size_t i;
++
++    /* Only the virtio GPU of a PVH domain can be served by another domain */
++    for (i = 0; i < def->nvideos; i++) {
++        if (def->videos[i]->domain_name &&
++            (d_config->c_info.type != LIBXL_DOMAIN_TYPE_PVH ||
++             def->videos[i]->type != VIR_DOMAIN_VIDEO_TYPE_VIRTIO)) {
++            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
++                           _("only the virtio video device of a PVH domain can have a backend domain"));
++            return -1;
++        }
++    }
+ 
+     if (d_config->c_info.type == LIBXL_DOMAIN_TYPE_PVH)
+         return libxlMakeVideoPVH(def, d_config);
+-- 
+2.43.0
+

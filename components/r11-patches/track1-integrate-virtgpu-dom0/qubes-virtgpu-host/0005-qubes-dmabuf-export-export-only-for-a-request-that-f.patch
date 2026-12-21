@@ -1,0 +1,189 @@
+From 2234f97758b94ce97095960beeb45d8e84f70981 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:51:15 +0000
+Subject: [PATCH 05/10] qubes-dmabuf-export: export only for a request that
+ fits
+
+A server that makes the DMA-BUF of a resource only on request had to
+make it in lookup(), before the crate compared the request with the
+recorded size of the resource. A request that cannot fit still cost an
+export then, and its answer was BadLayout all the same.
+
+Add Buffer::OnDemand, an export that the crate runs only once the
+request fits the recorded size and flags. It gives the DMA-BUF and the
+sync file of its writers, if the export made one. An answer with a sync
+file sends that one, rather than asking the kernel for another. The
+crate is now 0.2.0, as Buffer has a new variant.
+---
+ Cargo.lock                                    |  2 +-
+ qubes-dmabuf-export/Cargo.lock                |  2 +-
+ qubes-dmabuf-export/Cargo.toml                |  2 +-
+ qubes-dmabuf-export/README.md                 | 10 +++--
+ .../src/bin/qubes-dmabuf-exportd.rs           |  1 +
+ qubes-dmabuf-export/src/lib.rs                |  4 +-
+ qubes-dmabuf-export/src/server.rs             | 38 ++++++++++++++++---
+ 7 files changed, 47 insertions(+), 12 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 27be05e..814ead6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -458,7 +458,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "qubes-dmabuf-export"
+-version = "0.1.0"
++version = "0.2.0"
+ dependencies = [
+  "libc",
+ ]
+diff --git a/qubes-dmabuf-export/Cargo.lock b/qubes-dmabuf-export/Cargo.lock
+index 60ab2d5..b5a2ea2 100644
+--- a/qubes-dmabuf-export/Cargo.lock
++++ b/qubes-dmabuf-export/Cargo.lock
+@@ -10,7 +10,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+ 
+ [[package]]
+ name = "qubes-dmabuf-export"
+-version = "0.1.0"
++version = "0.2.0"
+ dependencies = [
+  "libc",
+ ]
+diff --git a/qubes-dmabuf-export/Cargo.toml b/qubes-dmabuf-export/Cargo.toml
+index 9269c8f..3dfae92 100644
+--- a/qubes-dmabuf-export/Cargo.toml
++++ b/qubes-dmabuf-export/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "qubes-dmabuf-export"
+-version = "0.1.0"
++version = "0.2.0"
+ edition = "2021"
+ license = "Apache-2.0 OR BSD-3-Clause"
+ description = "Per-qube socket that exports a qube's own shareable GPU buffers as DMA-BUFs to its Qubes GUI daemon"
+diff --git a/qubes-dmabuf-export/README.md b/qubes-dmabuf-export/README.md
+index b0ccf13..4e25819 100644
+--- a/qubes-dmabuf-export/README.md
++++ b/qubes-dmabuf-export/README.md
+@@ -16,8 +16,10 @@ compositor socket stay in different processes (#8552, rule 8). The contract is
+ | Format one of XRGB8888, ARGB8888, XBGR8888, ABGR8888; modifier `DRM_FORMAT_MOD_LINEAR`; one plane | `Unsupported` |
+ | The resource is in this qube's table | `NoSuchResource` |
+ | The qube created it with `VIRTGPU_BLOB_FLAG_USE_SHAREABLE` or `USE_CROSS_DEVICE` | `NotShareable` |
+-| `offset + stride * (height - 1) + width * 4` fits the recorded size and the real DMA-BUF size (checked arithmetic) | `BadLayout` |
+-| Export: `DRM_IOCTL_PRIME_HANDLE_TO_FD` with `DRM_CLOEXEC` and no `DRM_RDWR`, then `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (`DMA_BUF_SYNC_READ`) if asked | `ExportFailed` |
++| `offset + stride * (height - 1) + width * 4` fits the recorded size (checked arithmetic), before any export | `BadLayout` |
++| Export: `DRM_IOCTL_PRIME_HANDLE_TO_FD` with `DRM_CLOEXEC` and no `DRM_RDWR`, a copy of the DMA-BUF the server holds, or the server's own export (`Buffer::OnDemand`) | `ExportFailed` |
++| The layout fits the real DMA-BUF size | `BadLayout` |
++| `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (`DMA_BUF_SYNC_READ`) if asked, unless the server's own export made that sync file | `ExportFailed` |
+ 
+ Peers are accepted only if their `SO_PEERCRED` uid or gid is in the policy,
+ and at most two connections are served at once. The response says whether the
+@@ -28,7 +30,9 @@ of the same buffer, so a buffer exported read-write before stays read-write.
+ 
+ 1. Keep, for every resource of the qube, the size you allocated, the
+    `blob_flags` of its `RESOURCE_CREATE_BLOB`, and either the GEM handle on
+-   your DRM device or a DMA-BUF you hold, and implement `ResourceTable`:
++   your DRM device or a DMA-BUF you hold, or give an export that runs only
++   for a request that fits (`Buffer::OnDemand`), and implement
++   `ResourceTable`:
+ 
+    ```rust
+    impl qubes_dmabuf_export::ResourceTable for Resources {
+diff --git a/qubes-dmabuf-export/src/bin/qubes-dmabuf-exportd.rs b/qubes-dmabuf-export/src/bin/qubes-dmabuf-exportd.rs
+index cff1fc1..c8d208f 100644
+--- a/qubes-dmabuf-export/src/bin/qubes-dmabuf-exportd.rs
++++ b/qubes-dmabuf-export/src/bin/qubes-dmabuf-exportd.rs
+@@ -322,6 +322,7 @@ fn make_busy(table: &Table, id: u32, timeline: BorrowedFd<'_>) -> io::Result<()>
+     let dmabuf = match res.buffer {
+         Buffer::DmaBuf(fd) => sys::dup_cloexec(fd)?,
+         Buffer::Gem { drm, handle } => sys::prime_handle_to_fd(drm, handle)?,
++        Buffer::OnDemand(export) => export()?.dmabuf,
+     };
+     let mut create = SwSyncCreateFence {
+         value: 1,
+diff --git a/qubes-dmabuf-export/src/lib.rs b/qubes-dmabuf-export/src/lib.rs
+index fa34fcc..69e751d 100644
+--- a/qubes-dmabuf-export/src/lib.rs
++++ b/qubes-dmabuf-export/src/lib.rs
+@@ -12,4 +12,6 @@ pub mod sys;
+ 
+ pub use client::{Answer, Client};
+ pub use protocol::{Hello, Plane, Request, Response, Status};
+-pub use server::{Buffer, Connection, ExportServer, PeerPolicy, Resource, ResourceTable, Served};
++pub use server::{
++    Buffer, Connection, ExportServer, Exported, PeerPolicy, Resource, ResourceTable, Served,
++};
+diff --git a/qubes-dmabuf-export/src/server.rs b/qubes-dmabuf-export/src/server.rs
+index 922e636..e2a5bd9 100644
+--- a/qubes-dmabuf-export/src/server.rs
++++ b/qubes-dmabuf-export/src/server.rs
+@@ -23,6 +23,28 @@ pub enum Buffer<'a> {
+     Gem { drm: BorrowedFd<'a>, handle: u32 },
+     /// A DMA-BUF the server already holds: duplicated as is.
+     DmaBuf(BorrowedFd<'a>),
++    /// An export that the server makes only for a request that fits the
++    /// resource's recorded size and flags, so that no other request costs
++    /// one.
++    OnDemand(Box<dyn FnOnce() -> io::Result<Exported> + 'a>),
++}
++
++/// What an export on demand gives: the DMA-BUF, and the sync file of its
++/// writers (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE` with `DMA_BUF_SYNC_READ`) if the
++/// export made one. An answer with a sync file sends that one rather than
++/// making another.
++pub struct Exported {
++    pub dmabuf: OwnedFd,
++    pub sync_file: Option<OwnedFd>,
++}
++
++impl From<OwnedFd> for Exported {
++    fn from(dmabuf: OwnedFd) -> Self {
++        Exported {
++            dmabuf,
++            sync_file: None,
++        }
++    }
+ }
+ 
+ pub struct Resource<'a> {
+@@ -34,6 +56,8 @@ pub struct Resource<'a> {
+ }
+ 
+ /// The GPU server's table of the resources of the one qube it serves.
++/// `lookup()` gives the recorded size and flags; a `Buffer::OnDemand` export
++/// runs only after a request fits them.
+ pub trait ResourceTable {
+     fn lookup(&self, resource_id: u32) -> Option<Resource<'_>>;
+ }
+@@ -221,9 +245,10 @@ fn export(table: &dyn ResourceTable, req: &Request) -> Result<(u64, Vec<OwnedFd>
+         return Err(Status::NotShareable);
+     }
+     validate_layout(req, resource.size)?;
+-    let dmabuf = match resource.buffer {
+-        Buffer::Gem { drm, handle } => sys::prime_handle_to_fd(drm, handle),
+-        Buffer::DmaBuf(fd) => sys::dup_cloexec(fd),
++    let Exported { dmabuf, sync_file } = match resource.buffer {
++        Buffer::Gem { drm, handle } => sys::prime_handle_to_fd(drm, handle).map(Exported::from),
++        Buffer::DmaBuf(fd) => sys::dup_cloexec(fd).map(Exported::from),
++        Buffer::OnDemand(export) => export(),
+     }
+     .map_err(|_| Status::ExportFailed)?;
+     let size = sys::file_size(dmabuf.as_fd()).map_err(|_| Status::ExportFailed)?;
+@@ -234,8 +259,11 @@ fn export(table: &dyn ResourceTable, req: &Request) -> Result<(u64, Vec<OwnedFd>
+     }
+     let mut fds = vec![dmabuf];
+     if req.flags & REQUEST_FLAG_SYNC_FILE != 0 {
+-        let sync = sys::export_sync_file(fds[0].as_fd(), sys::DMA_BUF_SYNC_READ)
+-            .map_err(|_| Status::ExportFailed)?;
++        let sync = match sync_file {
++            Some(sync) => sync,
++            None => sys::export_sync_file(fds[0].as_fd(), sys::DMA_BUF_SYNC_READ)
++                .map_err(|_| Status::ExportFailed)?,
++        };
+         fds.push(sync);
+         flags |= RESPONSE_FLAG_SYNC_FILE;
+     }
+-- 
+2.43.0
+

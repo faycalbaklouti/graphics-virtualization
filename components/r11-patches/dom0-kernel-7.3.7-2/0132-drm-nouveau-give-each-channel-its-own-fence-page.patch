@@ -1,0 +1,317 @@
+From 35541101ab2b44e6a5d9fb1a2e2859e83f85e543 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:45:47 +0000
+Subject: [PATCH 132/139] drm/nouveau: give each channel its own fence page
+
+Channels of G84 and later signal their fences with a semaphore release
+into one buffer of the device. The buffer holds 16 bytes for each
+channel ID. Every channel has the whole buffer mapped in its address
+space. The work of one client can therefore write the fence sequence of
+any other channel, and complete or stall the fences of other clients.
+
+Give each channel a page of its own in system memory, mapped in its own
+address space only. The channels of a channel ID still share one fence
+context. So keep the last sequence of each channel ID in memory, and
+start the page of the next channel from it. Nothing needs to be saved
+across a suspend without the shared buffer.
+
+A channel can still write its own page. A sequence past the last fence
+emitted can only come from its own work. Reading it completes nothing
+more, and the next fence kills the channel with -ENODEV. The work of a
+channel may also write a sequence ahead of time for the GPU to check,
+but that affects nothing beyond its own work. dma_fence_is_signaled()
+reads the page without the fence lock. So the reads keep the highest
+sequence that wasn't past the last fence emitted, and an older one read
+at the same time doesn't replace it.
+
+A channel can no longer wait on the GPU for a fence of a client's
+channel. The page of a channel in another address space isn't mapped.
+A client can also free one of its channels, and the page, before
+another of its channels reads it. Such waits now run on the CPU. The
+driver's own channels live as long as the device, and still wait for
+each other on the GPU.
+---
+ drivers/gpu/drm/nouveau/nouveau_fence.c |   6 +-
+ drivers/gpu/drm/nouveau/nouveau_fence.h |  11 +-
+ drivers/gpu/drm/nouveau/nv84_fence.c    | 144 +++++++++++++-----------
+ 3 files changed, 93 insertions(+), 68 deletions(-)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_fence.c b/drivers/gpu/drm/nouveau/nouveau_fence.c
+index 11e95c37c..3caaa40e6 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_fence.c
++++ b/drivers/gpu/drm/nouveau/nouveau_fence.c
+@@ -214,12 +214,14 @@ nouveau_fence_emit(struct nouveau_fence *fence)
+ 
+ 	fence->timeout  = jiffies + (15 * HZ);
+ 
++	/* nv84_fence_read() reads it without the fence lock */
++	WRITE_ONCE(fctx->sequence, fctx->sequence + 1);
+ 	if (priv->uevent)
+ 		dma_fence_init(&fence->base, &nouveau_fence_ops_uevent,
+-			       &fctx->lock, fctx->context, ++fctx->sequence);
++			       &fctx->lock, fctx->context, fctx->sequence);
+ 	else
+ 		dma_fence_init(&fence->base, &nouveau_fence_ops_legacy,
+-			       &fctx->lock, fctx->context, ++fctx->sequence);
++			       &fctx->lock, fctx->context, fctx->sequence);
+ 	kref_get(&fctx->fence_ref);
+ 
+ 	ret = fctx->emit(fence);
+diff --git a/drivers/gpu/drm/nouveau/nouveau_fence.h b/drivers/gpu/drm/nouveau/nouveau_fence.h
+index 183dd43ec..4dce4ab3a 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_fence.h
++++ b/drivers/gpu/drm/nouveau/nouveau_fence.h
+@@ -93,14 +93,19 @@ int gv100_fence_create(struct nouveau_drm *);
+ 
+ struct nv84_fence_chan {
+ 	struct nouveau_fence_chan base;
++	/* the channel's fence page, mapped in its own address space only */
++	struct nouveau_bo *bo;
+ 	struct nouveau_vma *vma;
++	/* the highest sequence read that wasn't past the last fence emitted */
++	u32 seen;
++	/* a sequence read was past the last fence emitted */
++	bool forged;
+ };
+ 
+ struct nv84_fence_priv {
+ 	struct nouveau_fence_priv base;
+-	struct nouveau_bo *bo;
+-	u32 *suspend;
+-	struct mutex mutex;
++	/* by channel ID, the last sequence of its last channel */
++	u32 *sequence;
+ };
+ 
+ int  nv84_fence_context_new(struct nouveau_channel *);
+diff --git a/drivers/gpu/drm/nouveau/nv84_fence.c b/drivers/gpu/drm/nouveau/nv84_fence.c
+index 6e5eb279b..078506b80 100644
+--- a/drivers/gpu/drm/nouveau/nv84_fence.c
++++ b/drivers/gpu/drm/nouveau/nv84_fence.c
+@@ -21,6 +21,8 @@
+  *
+  * Authors: Ben Skeggs
+  */
++#include <kunit/static_stub.h>
++
+ #include "nouveau_drv.h"
+ #include "nouveau_dma.h"
+ #include "nouveau_fence.h"
+@@ -82,14 +84,25 @@ nv84_fence_chid(struct nouveau_channel *chan)
+ 	return chan->cli->drm->runl[chan->runlist].chan_id_base + chan->chid;
+ }
+ 
++/*
++ * A channel's fence page is in its own address space, so the channel's own
++ * work can write it: a sequence past the last fence emitted can only be one
++ * that the work wrote, and completes nothing.
++ */
+ static int
+ nv84_fence_emit(struct nouveau_fence *fence)
+ {
+ 	struct nouveau_channel *chan = fence->channel;
+ 	struct nv84_fence_chan *fctx = chan->fence;
+-	u64 addr = fctx->vma->addr + nv84_fence_chid(chan) * 16;
++	u32 seq = nouveau_bo_rd32(fctx->bo, 0);
++
++	if (READ_ONCE(fctx->forged) ||
++	    (s32)(seq - (fence->base.seqno - 1)) > 0) {
++		nouveau_channel_kill(chan, false);
++		return -ENODEV;
++	}
+ 
+-	return fctx->base.emit32(chan, addr, fence->base.seqno);
++	return fctx->base.emit32(chan, fctx->vma->addr, fence->base.seqno);
+ }
+ 
+ static int
+@@ -97,16 +110,47 @@ nv84_fence_sync(struct nouveau_fence *fence,
+ 		struct nouveau_channel *prev, struct nouveau_channel *chan)
+ {
+ 	struct nv84_fence_chan *fctx = chan->fence;
+-	u64 addr = fctx->vma->addr + nv84_fence_chid(prev) * 16;
++	struct nv84_fence_chan *pfctx = prev->fence;
+ 
+-	return fctx->base.sync32(chan, addr, fence->base.seqno);
++	/* The fence page of another client's channel isn't mapped here */
++	if (prev->vmm != chan->vmm)
++		return -EOPNOTSUPP;
++
++	/*
++	 * A client can free its channel, and the page, before this channel
++	 * reads it. Only the driver's own channels live as long as the device.
++	 */
++	if (prev->cli != &prev->cli->drm->client)
++		return -EOPNOTSUPP;
++
++	return fctx->base.sync32(chan, pfctx->vma->addr, fence->base.seqno);
+ }
+ 
+ static u32
+ nv84_fence_read(struct nouveau_channel *chan)
+ {
+-	struct nv84_fence_priv *priv = chan->cli->drm->fence;
+-	return nouveau_bo_rd32(priv->bo, nv84_fence_chid(chan) * 16/4);
++	struct nv84_fence_chan *fctx = chan->fence;
++	u32 seq = nouveau_bo_rd32(fctx->bo, 0);
++	u32 seen;
++
++	/* The page before the sequence that it can't be ahead of */
++	smp_rmb();
++	if ((s32)(seq - READ_ONCE(fctx->base.sequence)) > 0) {
++		/* The next fence emitted kills the channel */
++		WRITE_ONCE(fctx->forged, true);
++		return READ_ONCE(fctx->seen);
++	}
++
++	/*
++	 * Also called without the fence lock, by dma_fence_is_signaled(): a
++	 * reader that read an older sequence must not move seen back.
++	 */
++	seen = READ_ONCE(fctx->seen);
++	while ((s32)(seq - seen) > 0) {
++		if (try_cmpxchg(&fctx->seen, &seen, seq))
++			break;
++	}
++	return seq;
+ }
+ 
+ static void
+@@ -115,15 +159,26 @@ nv84_fence_context_del(struct nouveau_channel *chan)
+ 	struct nv84_fence_priv *priv = chan->cli->drm->fence;
+ 	struct nv84_fence_chan *fctx = chan->fence;
+ 
+-	nouveau_bo_wr32(priv->bo, nv84_fence_chid(chan) * 16 / 4, fctx->base.sequence);
+-	mutex_lock(&priv->mutex);
+-	nouveau_vma_del(&fctx->vma);
+-	mutex_unlock(&priv->mutex);
++	priv->sequence[nv84_fence_chid(chan)] = fctx->base.sequence;
++	/* After the fences: nv84_fence_sync() reads their channel's page */
+ 	nouveau_fence_context_del(&fctx->base);
++	nouveau_vma_del(&fctx->vma);
++	nouveau_bo_unpin_del(&fctx->bo);
+ 	chan->fence = NULL;
+ 	nouveau_fence_context_free(&fctx->base);
+ }
+ 
++static int
++nv84_fence_page_new(struct nouveau_channel *chan, struct nv84_fence_chan *fctx)
++{
++	KUNIT_STATIC_STUB_REDIRECT(nv84_fence_page_new, chan, fctx);
++
++	/* Uncached system memory, which suspend keeps */
++	return nouveau_bo_new_map_gpu(chan->cli, NOUVEAU_GEM_DOMAIN_GART |
++				      NOUVEAU_GEM_DOMAIN_COHERENT, PAGE_SIZE,
++				      &fctx->bo, &fctx->vma);
++}
++
+ int
+ nv84_fence_context_new(struct nouveau_channel *chan)
+ {
+@@ -141,44 +196,19 @@ nv84_fence_context_new(struct nouveau_channel *chan)
+ 	fctx->base.read = nv84_fence_read;
+ 	fctx->base.emit32 = nv84_fence_emit32;
+ 	fctx->base.sync32 = nv84_fence_sync32;
+-	fctx->base.sequence = nv84_fence_read(chan);
+-
+-	mutex_lock(&priv->mutex);
+-	ret = nouveau_vma_new(priv->bo, chan->vmm, &fctx->vma);
+-	mutex_unlock(&priv->mutex);
++	/* The channels of a channel ID share a fence context */
++	fctx->base.sequence = priv->sequence[nv84_fence_chid(chan)];
++	fctx->seen = fctx->base.sequence;
+ 
+-	if (ret)
++	ret = nv84_fence_page_new(chan, fctx);
++	if (ret) {
+ 		nv84_fence_context_del(chan);
+-	return ret;
+-}
+-
+-static bool
+-nv84_fence_suspend(struct nouveau_drm *drm)
+-{
+-	struct nv84_fence_priv *priv = drm->fence;
+-	int i;
+-
+-	priv->suspend = vmalloc(array_size(sizeof(u32), drm->chan_total));
+-	if (priv->suspend) {
+-		for (i = 0; i < drm->chan_total; i++)
+-			priv->suspend[i] = nouveau_bo_rd32(priv->bo, i*4);
++		return ret;
+ 	}
+ 
+-	return priv->suspend != NULL;
+-}
+-
+-static void
+-nv84_fence_resume(struct nouveau_drm *drm)
+-{
+-	struct nv84_fence_priv *priv = drm->fence;
+-	int i;
+-
+-	if (priv->suspend) {
+-		for (i = 0; i < drm->chan_total; i++)
+-			nouveau_bo_wr32(priv->bo, i*4, priv->suspend[i]);
+-		vfree(priv->suspend);
+-		priv->suspend = NULL;
+-	}
++	/* Not 0, which can be ahead of a sequence past 2^31 */
++	nouveau_bo_wr32(fctx->bo, 0, fctx->base.sequence);
++	return 0;
+ }
+ 
+ static void
+@@ -186,7 +216,7 @@ nv84_fence_destroy(struct nouveau_drm *drm)
+ {
+ 	struct nv84_fence_priv *priv = drm->fence;
+ 
+-	nouveau_bo_unpin_del(&priv->bo);
++	kfree(priv->sequence);
+ 	drm->fence = NULL;
+ 	kfree(priv);
+ }
+@@ -195,34 +225,22 @@ int
+ nv84_fence_create(struct nouveau_drm *drm)
+ {
+ 	struct nv84_fence_priv *priv;
+-	u32 domain;
+-	int ret;
+ 
+ 	priv = drm->fence = kzalloc_obj(*priv);
+ 	if (!priv)
+ 		return -ENOMEM;
+ 
+ 	priv->base.dtor = nv84_fence_destroy;
+-	priv->base.suspend = nv84_fence_suspend;
+-	priv->base.resume = nv84_fence_resume;
+ 	priv->base.context_new = nv84_fence_context_new;
+ 	priv->base.context_del = nv84_fence_context_del;
+ 
+ 	priv->base.uevent = true;
+ 
+-	mutex_init(&priv->mutex);
+-
+-	/* Use VRAM if there is any ; otherwise fallback to system memory */
+-	domain = drm->client.device.info.ram_size != 0 ?
+-		NOUVEAU_GEM_DOMAIN_VRAM :
+-		 /*
+-		  * fences created in sysmem must be non-cached or we
+-		  * will lose CPU/GPU coherency!
+-		  */
+-		NOUVEAU_GEM_DOMAIN_GART | NOUVEAU_GEM_DOMAIN_COHERENT;
+-
+-	ret = nouveau_bo_new_map(&drm->client, domain, 16 * drm->chan_total, &priv->bo);
+-	if (ret)
++	priv->sequence = kzalloc_objs(*priv->sequence, drm->chan_total);
++	if (!priv->sequence) {
+ 		nv84_fence_destroy(drm);
+-	return ret;
++		return -ENOMEM;
++	}
++
++	return 0;
+ }
+-- 
+2.43.0
+

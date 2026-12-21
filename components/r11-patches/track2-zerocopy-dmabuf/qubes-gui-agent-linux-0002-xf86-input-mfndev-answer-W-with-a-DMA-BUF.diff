@@ -1,0 +1,215 @@
+diff --git a/xf86-input-mfndev/src/qubes.c b/xf86-input-mfndev/src/qubes.c
+index dfa2130..53e7e21 100644
+--- a/xf86-input-mfndev/src/qubes.c
++++ b/xf86-input-mfndev/src/qubes.c
+@@ -580,6 +580,11 @@ static int write_exact(int fd, const void *data, size_t size)
+     return 0;
+ }
+ 
++static void log_write_error(void)
++{
++    xf86Msg(X_ERROR, "failed write to gui-agent: %s\n", strerror(errno));
++}
++
+ static WindowPtr id2winptr(unsigned int xid)
+ {
+     int ret;
+@@ -591,6 +596,51 @@ static WindowPtr id2winptr(unsigned int xid)
+         return NULL;
+ }
+ 
++/* Answer 'W' for a window whose image is a GPU buffer (see
++ * xdriver-shm-cmd.h); FALSE if the pixmap has no GPU buffer (any more) */
++static Bool send_window_dmabuf(PixmapPtr pixmap, int fd)
++{
++    size_t len = XDRIVER_DUMP_DMABUF;
++    struct xdriver_dmabuf layout;
++    char buf[sizeof(len) + sizeof(layout)];
++    union {
++        struct cmsghdr hdr;
++        char buf[CMSG_SPACE(sizeof(int))];
++    } control;
++    struct iovec iov = { .iov_base = buf, .iov_len = sizeof(buf) };
++    struct msghdr msg = {
++        .msg_iov = &iov,
++        .msg_iovlen = 1,
++        .msg_control = control.buf,
++        .msg_controllen = sizeof(control.buf),
++    };
++    struct cmsghdr *cmsg;
++    ssize_t sent;
++    int dmabuf_fd;
++
++    dmabuf_fd = xf86_qubes_pixmap_export_dmabuf(pixmap, &layout);
++    if (dmabuf_fd < 0)
++        return FALSE;
++
++    memcpy(buf, &len, sizeof(len));
++    memcpy(buf + sizeof(len), &layout, sizeof(layout));
++    memset(&control, 0, sizeof(control));
++    cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_SOCKET;
++    cmsg->cmsg_type = SCM_RIGHTS;
++    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++    memcpy(CMSG_DATA(cmsg), &dmabuf_fd, sizeof(int));
++
++    do
++        sent = sendmsg(fd, &msg, MSG_NOSIGNAL);
++    while (sent == -1 && errno == EINTR);
++    /* the fd went with the first bytes, a short send leaves only data */
++    if (sent == -1 || write_exact(fd, buf + sent, sizeof(buf) - sent) == -1)
++        log_write_error();
++    close(dmabuf_fd);
++    return TRUE;
++}
++
+ static void dump_window_grant_refs(int window_id, int fd)
+ {
+     ScreenPtr screen;
+@@ -620,6 +670,14 @@ static void dump_window_grant_refs(int window_id, int fd)
+     screen = x_window->drawable.pScreen;
+     pixmap = (*screen->GetWindowPixmap) (x_window);
+ 
++    if (send_window_dmabuf(pixmap, fd))
++        return;
++    /* a GPU buffer the GUI daemon does not take now goes to grant pages */
++    if (!xf86_qubes_window_move_to_grant(x_window))
++        xf86Msg(X_ERROR, "can't move window 0x%x to grant pages\n",
++                window_id);
++    pixmap = (*screen->GetWindowPixmap) (x_window);
++
+     priv = xf86_qubes_pixmap_get_private(pixmap);
+     if (priv == NULL) {
+         xf86Msg(X_ERROR, "can't dump window without grant table allocation\n");
+@@ -652,10 +710,7 @@ static void dump_window_grant_refs(int window_id, int fd)
+ 
+ send_response:
+     if (write_exact(fd, &wd_msg_len, sizeof(wd_msg_len)) == -1) {
+-        char errbuf[128];
+-        if (strerror_r(errno, errbuf, sizeof(errbuf)) == 0)
+-            xf86Msg(X_ERROR,
+-                    "failed write to gui-agent: %s\n", errbuf);
++        log_write_error();
+         return;
+     }
+ 
+@@ -664,25 +719,42 @@ send_response:
+         return;
+ 
+     if (write_exact(fd, &wd_hdr, sizeof(wd_hdr)) == -1) {
+-        char errbuf[128];
+-        if (strerror_r(errno, errbuf, sizeof(errbuf)) == 0)
+-            xf86Msg(X_ERROR,
+-                    "failed write to gui-agent: %s\n", errbuf);
++        log_write_error();
+         return;
+     }
+ 
+     if (write_exact(fd, &priv->refs[0], priv->pages * SIZEOF_GRANT_REF) == -1) {
+-        char errbuf[128];
+-        if (strerror_r(errno, errbuf, sizeof(errbuf)) == 0)
+-            xf86Msg(X_ERROR,
+-                    "failed write to gui-agent: %s\n", errbuf);
++        log_write_error();
+         return;
+     }
+ }
+ 
++static void move_window_to_grant(unsigned int window_id)
++{
++    WindowPtr x_window = id2winptr(window_id);
++
++    if (x_window == NULL || !x_window->realized)
++        return;
++    if (!xf86_qubes_window_move_to_grant(x_window))
++        xf86Msg(X_ERROR, "can't move window 0x%x to grant pages\n",
++                window_id);
++}
++
+ static void process_window_dump_request(InputInfoPtr pInfo) {
+     QubesDevicePtr pQubes = pInfo->private;
+ 
++    /* 'L' and 'G' are answered once they took effect */
++    if (pQubes->gpu_buffer_limit_set) {
++        xf86_qubes_set_gpu_buffer_limit(pQubes->gpu_buffer_limit,
++                                        pQubes->gpu_buffer_formats);
++        pQubes->gpu_buffer_limit_set = FALSE;
++        write_exact(pInfo->fd, "0", 1);
++    }
++    if (pQubes->grant_window_id != 0) {
++        move_window_to_grant(pQubes->grant_window_id);
++        pQubes->grant_window_id = 0;
++        write_exact(pInfo->fd, "0", 1);
++    }
+     if (pQubes->window_id != 0) {
+         dump_window_grant_refs(pQubes->window_id, pInfo->fd);
+         pQubes->window_id = 0;
+@@ -699,7 +771,12 @@ static void QubesBlockHandler(void *arg, void *timeout) {
+ }
+ 
+ static void QubesWakeupHandler(void *arg, int result) {
+-    // Nothing to do.
++    InputInfoPtr pInfo = arg;
++
++    // The input thread wakes us up after it got a request.
++    input_lock();
++    process_window_dump_request(pInfo);
++    input_unlock();
+ }
+ #endif
+ 
+@@ -722,14 +799,17 @@ static void process_request(int fd, InputInfoPtr pInfo)
+         return;
+     }
+ 
+-    write_exact(fd, "0", 1); // acknowledge the request has been received
++    // acknowledge the request has been received; 'L' and 'G' are answered
++    // in process_window_dump_request(), once done
++    if (cmd.type != 'L' && cmd.type != 'G')
++        write_exact(fd, "0", 1);
+ 
+     switch (cmd.type) {
+     case 'W':
+         pQubes->window_id = cmd.arg1;
+ #if HAVE_THREADED_INPUT
+         // We need to handle the window in the main thread, see
+-        // QubesBlockHandler(). The mutex is already locked when QubesReadInput
++        // QubesWakeupHandler() and QubesBlockHandler(). The mutex is already locked when QubesReadInput
+         // is called. The input thread loop will also wake up the main thread
+         // for us. qubes-gui will wait for our answer, therefore there's no
+         // risk that we will get other events from it before we have send the
+@@ -737,6 +817,21 @@ static void process_request(int fd, InputInfoPtr pInfo)
+ #else
+         // In the classical case we can process the window directly.
+         process_window_dump_request(pInfo);
++#endif
++        break;
++    case 'G':
++        /* in the main thread too, before a following 'W' */
++        pQubes->grant_window_id = cmd.arg1;
++#if !HAVE_THREADED_INPUT
++        process_window_dump_request(pInfo);
++#endif
++        break;
++    case 'L':
++        pQubes->gpu_buffer_limit = cmd.arg1;
++        pQubes->gpu_buffer_formats = cmd.arg2;
++        pQubes->gpu_buffer_limit_set = TRUE;
++#if !HAVE_THREADED_INPUT
++        process_window_dump_request(pInfo);
+ #endif
+         break;
+     case 'B':
+diff --git a/xf86-input-mfndev/src/qubes.h b/xf86-input-mfndev/src/qubes.h
+index a7dfcc5..d7e2bc4 100644
+--- a/xf86-input-mfndev/src/qubes.h
++++ b/xf86-input-mfndev/src/qubes.h
+@@ -32,4 +32,8 @@ typedef struct _QubesDeviceRec
+     int num_vals;
+     int axes;
+     unsigned int window_id; /* X Window ID for send_mfns callback */
++    unsigned int grant_window_id; /* X Window ID for 'G' */
++    Bool gpu_buffer_limit_set; /* 'L' received, not applied yet */
++    uint32_t gpu_buffer_limit;
++    uint32_t gpu_buffer_formats;
+ } QubesDeviceRec, *QubesDevicePtr ;

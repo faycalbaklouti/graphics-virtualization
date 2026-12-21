@@ -1,0 +1,13 @@
+[Unit]
+Description=Queue a lab rebuild when Qubes OS R4.3 publishes a newer dom0 security update
+Documentation=file://%h/graphics-virtualization/ops/upstream-security-sync.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# REPO (a checkout of this repository), LAB_KEY (the lab's armored public
+# key), QUEUE (the rebuild queue directory) and optionally ON_NEW_ITEM.
+EnvironmentFile=%E/qubes-virtgpu/upstream-security-sync.env
+ExecStart=/usr/bin/python3 -B ${REPO}/ops/upstream-security-sync.py --lab-key ${LAB_KEY} --queue ${QUEUE} --report ${QUEUE}/last-report.json --on-new-item $ON_NEW_ITEM
+TimeoutStartSec=15min

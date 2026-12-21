@@ -1,0 +1,82 @@
+From 8cff8544dc846de43e03876b061c16a923b8c442 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:14:30 +0000
+Subject: [PATCH 23/25] conf: allow a backend domain for video devices
+
+Xen can run the backend of a device in a driver domain instead of dom0.
+Disks and network interfaces already name such a domain with
+<backenddomain name='...'/>; a virtio GPU served from a GPU driver
+domain needs the same.
+
+Parse, format and validate an optional <backenddomain> element in
+<video>, stored in the new domain_name field of virDomainVideoDef, as
+for disks and interfaces.  Only the libxl driver uses it.
+---
+ src/conf/domain_conf.c            | 4 ++++
+ src/conf/domain_conf.h            | 1 +
+ src/conf/schemas/domaincommon.rng | 8 ++++++++
+ 3 files changed, 13 insertions(+)
+
+diff --git a/src/conf/domain_conf.c b/src/conf/domain_conf.c
+index 2e7cfb1..aa44019 100644
+--- a/src/conf/domain_conf.c
++++ b/src/conf/domain_conf.c
+@@ -3408,6 +3408,7 @@ virDomainVideoDefClear(virDomainVideoDef *def)
+     if (def->driver)
+         VIR_FREE(def->driver->vhost_user_binary);
+     VIR_FREE(def->driver);
++    g_free(def->domain_name);
+     virObjectUnref(def->privateData);
+ 
+     memset(def, 0, sizeof(*def));
+@@ -13178,6 +13179,8 @@ virDomainVideoDefParseXML(virDomainXMLOption *xmlopt,
+ 
+     def->driver = virDomainVideoDriverDefParseXML(node, ctxt);
+ 
++    def->domain_name = virXPathString("string(./backenddomain/@name)", ctxt);
++
+     return g_steal_pointer(&def);
+ }
+ 
+@@ -25811,6 +25814,7 @@ virDomainVideoDefFormat(virBuffer *buf,
+         virBufferAddLit(buf, "/>\n");
+     }
+ 
++    virBufferEscapeString(buf, "<backenddomain name='%s'/>\n", def->domain_name);
+     virDomainDeviceInfoFormat(buf, &def->info, flags);
+ 
+     virBufferAdjustIndent(buf, -2);
+diff --git a/src/conf/domain_conf.h b/src/conf/domain_conf.h
+index 2ea41bd..5e1bc00 100644
+--- a/src/conf/domain_conf.h
++++ b/src/conf/domain_conf.h
+@@ -1847,6 +1847,7 @@ struct _virDomainVideoDef {
+     virDomainDeviceInfo info;
+     virDomainVirtioOptions *virtio;
+     virDomainVideoBackendType backend;
++    char *domain_name; /* backend domain name */
+ };
+ 
+ /* graphics console modes */
+diff --git a/src/conf/schemas/domaincommon.rng b/src/conf/schemas/domaincommon.rng
+index e8c5f9e..97330bf 100644
+--- a/src/conf/schemas/domaincommon.rng
++++ b/src/conf/schemas/domaincommon.rng
+@@ -4809,6 +4809,14 @@
+             </optional>
+           </element>
+         </optional>
++        <optional>
++          <element name="backenddomain">
++            <attribute name="name">
++              <ref name="objectNameWithSlash"/>
++            </attribute>
++            <empty/>
++          </element>
++        </optional>
+         <optional>
+           <ref name="alias"/>
+         </optional>
+-- 
+2.43.0
+

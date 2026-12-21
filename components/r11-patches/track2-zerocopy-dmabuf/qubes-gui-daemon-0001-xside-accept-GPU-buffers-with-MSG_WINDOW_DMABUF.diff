@@ -1,0 +1,1022 @@
+diff --git a/debian/control b/debian/control
+index 1a3b75f..44b754e 100644
+--- a/debian/control
++++ b/debian/control
+@@ -14,6 +14,7 @@ Build-Depends:
+  libxcb1-dev,
+  libxcb-util0-dev,
+  libxcb-shm0-dev,
++ libxcb-dri3-dev,
+  libx11-xcb-dev,
+  libconfig-dev,
+  libpng-dev,
+diff --git a/gui-daemon/Makefile b/gui-daemon/Makefile
+index b79b76b..047c80c 100644
+--- a/gui-daemon/Makefile
++++ b/gui-daemon/Makefile
+@@ -22,8 +22,8 @@
+ MAKEFLAGS := -rR
+ VCHAN_PKG = $(if $(BACKEND_VMM),vchan-$(BACKEND_VMM),vchan)
+ CC=gcc
+-pkgs := x11 x11-xcb xcb xcb-shm xcb-aux glib-2.0 $(VCHAN_PKG) libpng libnotify libconfig
+-objs := xside.o png.o trayicon.o ../gui-common/double-buffer.o ../gui-common/txrx-vchan.o \
++pkgs := x11 x11-xcb xcb xcb-shm xcb-aux xcb-dri3 glib-2.0 $(VCHAN_PKG) libpng libnotify libconfig
++objs := xside.o dmabuf.o png.o trayicon.o ../gui-common/double-buffer.o ../gui-common/txrx-vchan.o \
+ 	../gui-common/error.o list.o
+ extra_cflags := -I../include/ -g -O2 -Wall -Wextra -Werror -pie -fPIC \
+ 		$(shell pkg-config --cflags $(pkgs)) \
+diff --git a/gui-daemon/dmabuf.c b/gui-daemon/dmabuf.c
+new file mode 100644
+index 0000000..fd8139a
+--- /dev/null
++++ b/gui-daemon/dmabuf.c
+@@ -0,0 +1,371 @@
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "dmabuf.h"
++
++/* Export socket protocol, version 1: fixed-size little-endian messages on a
++ * SOCK_SEQPACKET socket. The server's answer is untrusted: the server runs
++ * the qube's GPU commands, so a qube that takes it over controls it. */
++#define EXPORT_VERSION 1
++#define HELLO_MAGIC 0x48424451u    /* "QDBH" */
++#define REQUEST_MAGIC 0x51424451u  /* "QDBQ" */
++#define RESPONSE_MAGIC 0x52424451u /* "QDBR" */
++#define HELLO_LEN 48
++#define HELLO_NAME_LEN 32
++#define REQUEST_LEN 80
++#define RESPONSE_LEN 32
++#define REQUEST_FLAG_SYNC_FILE 1u
++#define RESPONSE_FLAG_SYNC_FILE 1u
++#define RESPONSE_FLAG_READ_ONLY 2u
++#define RESPONSE_MAX_FDS 2
++#define RESPONSE_MAX_STALE 16
++/* statuses meaning the server refused the qube's request: no such resource,
++ * not shareable, layout does not fit, unsupported format */
++#define EXPORT_REFUSED_MIN 2
++#define EXPORT_REFUSED_MAX 5
++
++static void put_u32(uint8_t *p, uint32_t v)
++{
++    for (int i = 0; i < 4; i++)
++        p[i] = (uint8_t)(v >> (8 * i));
++}
++
++static uint32_t get_u32(const uint8_t *p)
++{
++    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
++        (uint32_t)p[3] << 24;
++}
++
++uint32_t qubes_dmabuf_format_bit(uint32_t fourcc)
++{
++    switch (fourcc) {
++    case QUBES_DMABUF_FOURCC_XRGB8888:
++        return QUBES_DMABUF_FORMAT_XRGB8888;
++    case QUBES_DMABUF_FOURCC_ARGB8888:
++        return QUBES_DMABUF_FORMAT_ARGB8888;
++    case QUBES_DMABUF_FOURCC_XBGR8888:
++        return QUBES_DMABUF_FORMAT_XBGR8888;
++    case QUBES_DMABUF_FOURCC_ABGR8888:
++        return QUBES_DMABUF_FORMAT_ABGR8888;
++    default:
++        return 0;
++    }
++}
++
++static uint64_t layout_end(const struct dmabuf_layout *layout)
++{
++    return (uint64_t)layout->offset +
++        (uint64_t)layout->stride * (layout->height - 1) +
++        (uint64_t)layout->width * 4;
++}
++
++const char *qubes_dmabuf_validate(const struct msg_window_dmabuf *untrusted_msg,
++                                  struct dmabuf_layout *layout)
++{
++    uint32_t untrusted_offset = untrusted_msg->planes[0].offset;
++    uint32_t untrusted_stride = untrusted_msg->planes[0].stride;
++    struct dmabuf_layout checked;
++
++    /* sanitize start */
++    if (untrusted_msg->width < 1 || untrusted_msg->width > MAX_WINDOW_WIDTH ||
++        untrusted_msg->height < 1 || untrusted_msg->height > MAX_WINDOW_HEIGHT)
++        return "width or height out of range";
++    if (!qubes_dmabuf_format_bit(untrusted_msg->fourcc))
++        return "fourcc is not allowed";
++    if (untrusted_msg->modifier_hi != 0 || untrusted_msg->modifier_lo != 0)
++        return "modifier is not DRM_FORMAT_MOD_LINEAR";
++    if (untrusted_msg->num_planes < 1 ||
++        untrusted_msg->num_planes > QUBES_DMABUF_MAX_PLANES)
++        return "num_planes out of range";
++    if (untrusted_msg->num_planes != 1)
++        return "a linear buffer has exactly one plane";
++    for (unsigned int i = 1; i < QUBES_DMABUF_MAX_PLANES; i++)
++        if (untrusted_msg->planes[i].offset || untrusted_msg->planes[i].stride)
++            return "unused plane is not zero";
++    if (untrusted_offset % 4 || untrusted_stride % 4 ||
++        untrusted_stride < untrusted_msg->width * 4)
++        return "offset or stride not a multiple of 4, or stride shorter than a row";
++    checked = (struct dmabuf_layout) {
++        .resource_id = untrusted_msg->resource_id,
++        .width = untrusted_msg->width,
++        .height = untrusted_msg->height,
++        .fourcc = untrusted_msg->fourcc,
++        .offset = untrusted_offset,
++        .stride = untrusted_stride,
++    };
++    if (layout_end(&checked) > UINT32_MAX)
++        return "layout does not fit in 32 bits";
++    /* sanitize end */
++    *layout = checked;
++    return NULL;
++}
++
++static bool fd_link_is(int fd, const char *prefix, bool exact)
++{
++    char path[32], link[64];
++    ssize_t len;
++
++    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
++    len = readlink(path, link, sizeof link - 1);
++    if (len < 0)
++        return false;
++    link[len] = '\0';
++    if (exact)
++        return strcmp(link, prefix) == 0;
++    return strncmp(link, prefix, strlen(prefix)) == 0;
++}
++
++static bool is_dmabuf(int fd)
++{
++    return fd_link_is(fd, "/dmabuf:", false) ||
++        fd_link_is(fd, "anon_inode:dmabuf", true);
++}
++
++static bool is_sync_file(int fd)
++{
++    return fd_link_is(fd, "anon_inode:sync_file", true);
++}
++
++static void close_fds(int *fds, size_t count)
++{
++    for (size_t i = 0; i < count; i++)
++        close(fds[i]);
++}
++
++static int64_t now_ms(void)
++{
++    struct timespec ts;
++
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++/* Receives one datagram of at most len bytes, within timeout_ms, with at
++ * most RESPONSE_MAX_FDS descriptors. Returns its length, or -1 with every
++ * received descriptor closed (including on truncated data or control). */
++static ssize_t recv_datagram(int sock, uint8_t *buf, size_t len, int *fds,
++                             size_t *nfds, int timeout_ms)
++{
++    union {
++        struct cmsghdr align;
++        char buf[CMSG_SPACE(sizeof(int) * RESPONSE_MAX_FDS)];
++    } control;
++    struct iovec iov = { .iov_base = buf, .iov_len = len };
++    struct msghdr msg = {
++        .msg_iov = &iov,
++        .msg_iovlen = 1,
++        .msg_control = control.buf,
++        .msg_controllen = sizeof control.buf,
++    };
++    struct pollfd pfd = { .fd = sock, .events = POLLIN };
++    ssize_t got;
++    int ret;
++
++    *nfds = 0;
++    do
++        ret = poll(&pfd, 1, timeout_ms);
++    while (ret < 0 && errno == EINTR);
++    if (ret == 0)
++        errno = ETIMEDOUT;
++    if (ret != 1)
++        return -1;
++    got = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
++    if (got < 0)
++        return -1;
++    for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
++        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS)
++            continue;
++        size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++        for (size_t i = 0; i < count; i++) {
++            int fd;
++            memcpy(&fd, CMSG_DATA(c) + i * sizeof fd, sizeof fd);
++            if (*nfds < RESPONSE_MAX_FDS)
++                fds[(*nfds)++] = fd;
++            else
++                close(fd);
++        }
++    }
++    if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
++        close_fds(fds, *nfds);
++        *nfds = 0;
++        errno = EMSGSIZE;
++        return -1;
++    }
++    return got;
++}
++
++int qubes_dmabuf_connect(const char *path, uint32_t domid, const char *vmname,
++                         int timeout_ms)
++{
++    struct sockaddr_un addr = { .sun_family = AF_UNIX };
++    uint8_t untrusted_hello[HELLO_LEN + 1];
++    const uint8_t *untrusted_name = untrusted_hello + 16;
++    size_t path_len = strlen(path), name_len = strlen(vmname), nfds;
++    int fds[RESPONSE_MAX_FDS];
++    ssize_t len;
++    int sock;
++
++    if (path_len >= sizeof addr.sun_path || name_len >= HELLO_NAME_LEN) {
++        errno = ENAMETOOLONG;
++        return -1;
++    }
++    memcpy(addr.sun_path, path, path_len);
++    /* non-blocking: a server that stops reading must not stall qubes-guid */
++    sock = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (sock < 0)
++        return -1;
++    if (connect(sock, (struct sockaddr *)&addr, sizeof addr) != 0)
++        goto fail;
++    len = recv_datagram(sock, untrusted_hello, sizeof untrusted_hello, fds,
++                        &nfds, timeout_ms);
++    if (len < 0)
++        goto fail;
++    close_fds(fds, nfds);
++    /* sanitize start */
++    if (nfds != 0 || len != HELLO_LEN ||
++        get_u32(untrusted_hello) != HELLO_MAGIC ||
++        get_u32(untrusted_hello + 4) != EXPORT_VERSION ||
++        get_u32(untrusted_hello + 8) != domid ||
++        get_u32(untrusted_hello + 12) != 0 ||
++        memcmp(untrusted_name, vmname, name_len) != 0)
++        goto bad;
++    for (size_t i = name_len; i < HELLO_NAME_LEN; i++)
++        if (untrusted_name[i])
++            goto bad;
++    /* sanitize end */
++    return sock;
++bad:
++    errno = EPROTO;
++fail:
++    {
++        int saved_errno = errno;
++        close(sock);
++        errno = saved_errno;
++    }
++    return -1;
++}
++
++uint32_t qubes_dmabuf_export(int sock, const struct dmabuf_layout *layout,
++                             uint32_t request_id, int timeout_ms,
++                             struct dmabuf_image *image)
++{
++    uint8_t req[REQUEST_LEN] = { 0 }, untrusted_resp[RESPONSE_LEN + 1];
++    int fds[RESPONSE_MAX_FDS];
++    uint32_t status = QUBES_DMABUF_ERR_IMPORT;
++    uint32_t untrusted_status, untrusted_num_fds, untrusted_flags;
++    int64_t deadline;
++    size_t nfds = 0;
++    ssize_t len;
++    off_t size;
++
++    put_u32(req, REQUEST_MAGIC);
++    put_u32(req + 4, EXPORT_VERSION);
++    put_u32(req + 8, request_id);
++    put_u32(req + 12, layout->resource_id);
++    put_u32(req + 16, layout->width);
++    put_u32(req + 20, layout->height);
++    put_u32(req + 24, layout->fourcc);
++    put_u32(req + 28, 1);
++    /* bytes 32-39: modifier, 0 is DRM_FORMAT_MOD_LINEAR */
++    put_u32(req + 40, REQUEST_FLAG_SYNC_FILE);
++    put_u32(req + 48, layout->offset);
++    put_u32(req + 52, layout->stride);
++    if (send(sock, req, sizeof req, MSG_NOSIGNAL) != (ssize_t)sizeof req)
++        return QUBES_DMABUF_ERR_IMPORT;
++    deadline = now_ms() + timeout_ms;
++    /* sanitize start */
++    for (int stale = 0;; stale++) {
++        int64_t left = deadline - now_ms();
++        len = recv_datagram(sock, untrusted_resp, sizeof untrusted_resp, fds,
++                            &nfds, left > 0 ? (int)left : 0);
++        if (len < 0)
++            return QUBES_DMABUF_ERR_IMPORT;
++        if (len != 0 && (len != RESPONSE_LEN ||
++                         get_u32(untrusted_resp) != RESPONSE_MAGIC ||
++                         get_u32(untrusted_resp + 4) != EXPORT_VERSION))
++            goto out;
++        if (len != 0 && get_u32(untrusted_resp + 8) == request_id)
++            break;
++        /* an empty datagram, or a late answer to an earlier request that
++         * timed out: drop it with what it carries, at most
++         * RESPONSE_MAX_STALE of them */
++        close_fds(fds, nfds);
++        if (stale == RESPONSE_MAX_STALE)
++            return QUBES_DMABUF_ERR_IMPORT;
++    }
++    untrusted_status = get_u32(untrusted_resp + 12);
++    untrusted_num_fds = get_u32(untrusted_resp + 24);
++    untrusted_flags = get_u32(untrusted_resp + 28);
++    if (untrusted_num_fds != nfds)
++        goto out;
++    if (untrusted_status != 0) {
++        if (nfds == 0 && untrusted_flags == 0 &&
++            untrusted_status >= EXPORT_REFUSED_MIN &&
++            untrusted_status <= EXPORT_REFUSED_MAX)
++            status = QUBES_DMABUF_ERR_REFUSED;
++        goto out;
++    }
++    if (untrusted_flags & ~(RESPONSE_FLAG_SYNC_FILE | RESPONSE_FLAG_READ_ONLY))
++        goto out;
++    if (nfds != ((untrusted_flags & RESPONSE_FLAG_SYNC_FILE) ? 2u : 1u))
++        goto out;
++    if (!is_dmabuf(fds[0]) || (nfds == 2 && !is_sync_file(fds[1])))
++        goto out;
++    size = lseek(fds[0], 0, SEEK_END);
++    if (size < 0 || (uint64_t)size < layout_end(layout))
++        goto out;
++    /* sanitize end */
++    *image = (struct dmabuf_image) {
++        .fd = fds[0],
++        .sync_fd = nfds == 2 ? fds[1] : -1,
++        .layout = *layout,
++        .size = (uint64_t)size,
++        .fence_stuck = image->fence_stuck,
++    };
++    return QUBES_DMABUF_OK;
++out:
++    close_fds(fds, nfds);
++    return status;
++}
++
++bool qubes_dmabuf_wait(struct dmabuf_image *image, int timeout_ms)
++{
++    struct pollfd pfd = {
++        .fd = image->sync_fd >= 0 ? image->sync_fd : image->fd,
++        .events = POLLIN,
++    };
++    int ret;
++
++    do
++        ret = poll(&pfd, 1, image->fence_stuck ? 0 : timeout_ms);
++    while (ret < 0 && errno == EINTR);
++    if (ret != 1 || !(pfd.revents & POLLIN)) {
++        image->fence_stuck = true;
++        return false;
++    }
++    if (image->sync_fd >= 0) {
++        close(image->sync_fd);
++        image->sync_fd = -1;
++    }
++    image->fence_stuck = false;
++    return true;
++}
++
++void qubes_dmabuf_release(struct dmabuf_image *image)
++{
++    bool fence_stuck = image->fence_stuck;
++
++    if (image->fd >= 0)
++        close(image->fd);
++    if (image->sync_fd >= 0)
++        close(image->sync_fd);
++    *image = DMABUF_IMAGE_NONE;
++    image->fence_stuck = fence_stuck;
++}
+diff --git a/gui-daemon/dmabuf.h b/gui-daemon/dmabuf.h
+new file mode 100644
+index 0000000..3f7d5e7
+--- /dev/null
++++ b/gui-daemon/dmabuf.h
+@@ -0,0 +1,67 @@
++#ifndef QUBES_GUID_DMABUF_H
++#define QUBES_GUID_DMABUF_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <qubes-gui-protocol.h>
++
++/* Each qube's GPU server listens on <dir>/<domid>.sock and exports that
++ * qube's shareable GPU buffers as DMA-BUFs to its gui-daemon only */
++#define QUBES_DMABUF_SOCKET_DIR "/run/qubes-virtgpu-dmabuf"
++#define QUBES_DMABUF_MAX_WINDOWS 64
++#define QUBES_DMABUF_SERVER_TIMEOUT_MS 1000
++#define QUBES_DMABUF_FENCE_TIMEOUT_MS 100
++#define QUBES_DMABUF_RETRY_MS 20
++#define QUBES_DMABUF_SETTLE_MS 50
++
++/* MSG_WINDOW_DMABUF after validation */
++struct dmabuf_layout {
++    uint32_t resource_id;
++    uint32_t width;
++    uint32_t height;
++    uint32_t fourcc;
++    uint32_t offset;
++    uint32_t stride;
++};
++
++/* a window image held as a GPU buffer */
++struct dmabuf_image {
++    int fd;      /* the DMA-BUF, -1 if none */
++    int sync_fd; /* sync_file for the first frame, -1 once it signalled */
++    struct dmabuf_layout layout;
++    uint64_t size; /* size of the DMA-BUF, as the kernel reports it */
++    bool fence_stuck; /* the last wait timed out and no buffer of this
++                         window signalled since; kept by
++                         qubes_dmabuf_export() and qubes_dmabuf_release() */
++};
++
++#define DMABUF_IMAGE_NONE ((struct dmabuf_image){ .fd = -1, .sync_fd = -1 })
++
++/* QUBES_DMABUF_FORMAT_* bit of an allowed fourcc, or 0 */
++uint32_t qubes_dmabuf_format_bit(uint32_t fourcc);
++
++/* NULL if untrusted_msg is valid (and *layout is filled), otherwise what is
++ * wrong with it */
++const char *qubes_dmabuf_validate(const struct msg_window_dmabuf *untrusted_msg,
++                                  struct dmabuf_layout *layout);
++
++/* Connects to the export socket at path and checks that it belongs to
++ * domain domid named vmname. Returns the socket, or -1 with errno set. */
++int qubes_dmabuf_connect(const char *path, uint32_t domid, const char *vmname,
++                         int timeout_ms);
++
++/* Asks the GPU server for the buffer, and checks its answer: the descriptor
++ * types, and that the DMA-BUF covers the layout. Returns QUBES_DMABUF_OK
++ * (and fills *image), QUBES_DMABUF_ERR_REFUSED or QUBES_DMABUF_ERR_IMPORT. */
++uint32_t qubes_dmabuf_export(int sock, const struct dmabuf_layout *layout,
++                             uint32_t request_id, int timeout_ms,
++                             struct dmabuf_image *image);
++
++/* Waits at most timeout_ms until the buffer has no unfinished writer. After
++ * a timeout, waits on this image do not block until one succeeds, also when
++ * the window attaches another buffer. */
++bool qubes_dmabuf_wait(struct dmabuf_image *image, int timeout_ms);
++
++void qubes_dmabuf_release(struct dmabuf_image *image);
++
++#endif /* QUBES_GUID_DMABUF_H */
+diff --git a/gui-daemon/guid.conf b/gui-daemon/guid.conf
+index 5459b3b..e034446 100644
+--- a/gui-daemon/guid.conf
++++ b/gui-daemon/guid.conf
+@@ -13,6 +13,13 @@ global: {
+   #
+   # allow_fullscreen = false;
+ 
++  # Accept GPU buffers (MSG_WINDOW_DMABUF) from a qube with a virtio-GPU
++  # device, so that its windows reach the screen without CPU copies. Only
++  # used when the qube's GPU server provides its export socket in
++  # /run/qubes-virtgpu-dmabuf.
++  #
++  # allow_gpu_buffers = false;
++
+   # override_redirect protection
+   #
+   # You might disable this for of a VM that may create very large windows that
+diff --git a/gui-daemon/xside.c b/gui-daemon/xside.c
+index d2897d3..fcacf85 100644
+--- a/gui-daemon/xside.c
++++ b/gui-daemon/xside.c
+@@ -52,6 +52,7 @@
+ #include <X11/cursorfont.h>
+ #include <X11/Xlib-xcb.h>
+ #include <xcb/xcb_aux.h>
++#include <xcb/dri3.h>
+ #include <libconfig.h>
+ #include <libnotify/notify.h>
+ #include <qubes-xorg-tray-defs.h>
+@@ -72,7 +73,7 @@
+ /* Supported protocol version */
+ 
+ #define PROTOCOL_VERSION_MAJOR UINT32_C(1)
+-#define PROTOCOL_VERSION_MINOR UINT32_C(9)
++#define PROTOCOL_VERSION_MINOR UINT32_C(10)
+ #define PROTOCOL_VERSION(x, y) ((x) << 16 | (y))
+ 
+ #if !(PROTOCOL_VERSION_MAJOR == QUBES_GUID_PROTOCOL_VERSION_MAJOR && \
+@@ -2565,6 +2566,60 @@ static void process_xevent_focus(Ghandles * g, const XFocusChangeEvent * ev)
+     write_message(g->vchan, hdr, k);
+ }
+ 
++static int64_t ebuf_current_time_ms(void);
++
++/* draw part of a window's GPU buffer once the buffer has no unfinished
++ * writer; when the buffer is busy the whole window is redrawn later (see
++ * do_shm_update() and retry_dmabuf_redraws()) */
++static void put_dmabuf_image(Ghandles *g, struct windowdata *vm_window,
++                             int x, int y, int w, int h)
++{
++    const struct dmabuf_layout *layout = &vm_window->dmabuf.layout;
++
++    if (!qubes_dmabuf_wait(&vm_window->dmabuf, QUBES_DMABUF_FENCE_TIMEOUT_MS)) {
++        vm_window->dmabuf_redraw = true;
++        vm_window->dmabuf_fence_timeouts++;
++        g->dmabuf_redraw_pending = true;
++        return;
++    }
++    vm_window->dmabuf_redraw = false;
++    if (vm_window->dmabuf_pixmap != XCB_NONE) {
++        check_xcb_void(
++            xcb_copy_area(g->cb_connection, vm_window->dmabuf_pixmap,
++                          vm_window->local_winid, g->gc, x, y, x, y, w, h),
++            "xcb_copy_area");
++    } else {
++        check_xcb_void(
++            xcb_shm_put_image(g->cb_connection, vm_window->local_winid, g->gc,
++                              layout->stride / 4, layout->height, x, y, w, h,
++                              x, y, 24, XCB_IMAGE_FORMAT_Z_PIXMAP, 0,
++                              vm_window->shmseg, layout->offset),
++            "xcb_shm_put_image");
++        vm_window->dmabuf_cpu_copy_bytes += (uint64_t)w * h * 4;
++    }
++    vm_window->dmabuf_presents++;
++    if (vm_window->dmabuf_qube_update) {
++        /* MSG_SHMIMAGE and the qube's GPU commands for the same frame travel
++         * on different channels, so the GPU server may not have submitted
++         * them yet: draw the updated area once more shortly after the last
++         * update */
++        if (!vm_window->dmabuf_settle_time) {
++            vm_window->dmabuf_settle_x1 = x;
++            vm_window->dmabuf_settle_y1 = y;
++            vm_window->dmabuf_settle_x2 = x + w;
++            vm_window->dmabuf_settle_y2 = y + h;
++        } else {
++            vm_window->dmabuf_settle_x1 = min(vm_window->dmabuf_settle_x1, x);
++            vm_window->dmabuf_settle_y1 = min(vm_window->dmabuf_settle_y1, y);
++            vm_window->dmabuf_settle_x2 = max(vm_window->dmabuf_settle_x2, x + w);
++            vm_window->dmabuf_settle_y2 = max(vm_window->dmabuf_settle_y2, y + h);
++        }
++        vm_window->dmabuf_settle_time =
++            ebuf_current_time_ms() + QUBES_DMABUF_SETTLE_MS;
++        g->dmabuf_redraw_pending = true;
++    }
++}
++
+ /* update given fragment of window image
+  * can be requested by VM (MSG_SHMIMAGE) and Xserver (XExposeEvent)
+  * parameters are not sanitized earlier - we must check it carefully
+@@ -2581,6 +2636,14 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
+     ASSERT_WIDTH_UNSIGNED(vm_window->width);
+     ASSERT_HEIGHT_UNSIGNED(vm_window->height);
+ 
++    if (vm_window->dmabuf.fd >= 0 && vm_window->dmabuf_redraw) {
++        /* an earlier update was skipped while the GPU buffer was busy, so
++         * update the whole window, clamped below like any other update */
++        untrusted_x = untrusted_y = 0;
++        untrusted_w = (int)vm_window->width;
++        untrusted_h = (int)vm_window->height;
++    }
++
+     /* sanitize start */
+     if (untrusted_x < 0 || untrusted_y < 0 || untrusted_w < 0 || untrusted_h < 0) {
+         if (g->log_level > 1)
+@@ -2700,9 +2763,9 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
+      * (which can be smaller than the current window size). This part needs to
+      * take into account special case of the "screen image" too
+      */
+-    if (vm_window->shmseg != QUBES_NO_SHM_SEGMENT) {
++    if (vm_window->shmseg != QUBES_NO_SHM_SEGMENT || vm_window->dmabuf.fd >= 0) {
+         // image_width and image_height are not negative
+-        // (checked in handle_mfndump and handle_window_dump)
++        // (checked in handle_mfndump, handle_window_dump and handle_window_dmabuf)
+         ASSERT_WIDTH(vm_window->image_width);
+         ASSERT_HEIGHT(vm_window->image_height);
+ 
+@@ -2776,7 +2839,9 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
+             else
+                 assert(0 && "Invalid trayicon_mode in do_shm_update");
+         } else {
+-            if (vm_window->shmseg != QUBES_NO_SHM_SEGMENT) {
++            if (vm_window->dmabuf.fd >= 0) {
++                put_dmabuf_image(g, vm_window, x, y, w, h);
++            } else if (vm_window->shmseg != QUBES_NO_SHM_SEGMENT) {
+                 put_shm_image(g, vm_window->local_winid, vm_window, x, y, w, h, x, y);
+             } else if (g->screen_window && g->screen_window->shmseg != QUBES_NO_SHM_SEGMENT) {
+                 // vm_window->x+x and vm_window->y+y are the position relative to
+@@ -2802,6 +2867,47 @@ static void do_shm_update(Ghandles * g, struct windowdata *vm_window,
+ 
+ }
+ 
++/* Redraw the windows whose last update was skipped while their GPU buffer
++ * was busy, once it is idle (waits do not block here: such a buffer is
++ * marked stuck), and draw once more the area of a qube's updates once the
++ * last of them is QUBES_DMABUF_SETTLE_MS old. Returns how long the main loop
++ * may sleep before it must call this again, or -1 when nothing is pending. */
++static int retry_dmabuf_redraws(Ghandles *g)
++{
++    int64_t now = ebuf_current_time_ms(), next = -1;
++    bool stuck = false;
++
++    for (struct genlist *item = g->wid2windowdata->next;
++         item != g->wid2windowdata; item = item->next) {
++        struct windowdata *vm_window = item->data;
++        if (vm_window->dmabuf.fd < 0)
++            continue;
++        if (vm_window->dmabuf_redraw) {
++            if (qubes_dmabuf_wait(&vm_window->dmabuf, 0)) {
++                vm_window->dmabuf_redraw = false;
++                vm_window->dmabuf_settle_time = 0;
++                do_shm_update(g, vm_window, 0, 0, (int)vm_window->width,
++                              (int)vm_window->height);
++            }
++        } else if (vm_window->dmabuf_settle_time &&
++                   now >= vm_window->dmabuf_settle_time) {
++            vm_window->dmabuf_settle_time = 0;
++            do_shm_update(g, vm_window, vm_window->dmabuf_settle_x1,
++                          vm_window->dmabuf_settle_y1,
++                          vm_window->dmabuf_settle_x2 - vm_window->dmabuf_settle_x1,
++                          vm_window->dmabuf_settle_y2 - vm_window->dmabuf_settle_y1);
++        }
++        if (vm_window->dmabuf_redraw)
++            stuck = true;
++        else if (vm_window->dmabuf_settle_time &&
++                 (next < 0 || vm_window->dmabuf_settle_time - now < next))
++            next = max(vm_window->dmabuf_settle_time - now, 0);
++    }
++    XFlush(g->display);
++    g->dmabuf_redraw_pending = stuck || next >= 0;
++    return stuck ? QUBES_DMABUF_RETRY_MS : (int)next;
++}
++
+ /* handle local Xserver event: XExposeEvent
+  * update relevant part of window using stored image
+  */
+@@ -3239,8 +3345,10 @@ static void handle_shmimage(Ghandles * g, struct windowdata *vm_window)
+     }
+     /* WARNING: passing raw values, input validation is done inside of
+      * do_shm_update */
++    vm_window->dmabuf_qube_update = true;
+     do_shm_update(g, vm_window, untrusted_mx.x, untrusted_mx.y,
+               untrusted_mx.width, untrusted_mx.height);
++    vm_window->dmabuf_qube_update = false;
+ }
+ 
+ /* handle VM message: MSG_CREATE
+@@ -3258,6 +3366,7 @@ static void handle_create(Ghandles * g, XID window)
+         exit(1);
+     }
+     vm_window->shmseg = QUBES_NO_SHM_SEGMENT;
++    vm_window->dmabuf = DMABUF_IMAGE_NONE;
+     /*
+        vm_window->is_mapped = 0;
+        vm_window->local_winid = 0;
+@@ -3913,6 +4022,18 @@ static void handle_unmap(Ghandles * g, struct windowdata *vm_window)
+         release_mapped_mfns(g, vm_window);
+ }
+ 
++static void send_window_dmabuf_ack(Ghandles *g, struct windowdata *vm_window,
++                                   uint32_t status)
++{
++    struct msg_hdr hdr = {
++        .type = MSG_WINDOW_DMABUF_ACK,
++        .window = vm_window->remote_winid,
++    };
++    struct msg_window_dmabuf_ack ack = { .status = status };
++
++    write_message(g->vchan, hdr, ack);
++}
++
+ /* handle VM message: MSG_DOCK
+  * Try to dock window in the tray
+  * Rest of XEMBED protocol is catched in VM */
+@@ -3937,6 +4058,11 @@ static void handle_dock(Ghandles * g, struct windowdata *vm_window)
+         XChangeWindowAttributes(g->display, vm_window->local_winid,
+                 CWOverrideRedirect, &attr);
+     }
++    if (vm_window->dmabuf.fd >= 0) {
++        /* tray icons are recoloured from shared memory */
++        release_mapped_mfns(g, vm_window);
++        send_window_dmabuf_ack(g, vm_window, QUBES_DMABUF_ERR_WINDOW);
++    }
+     tray = XGetSelectionOwner(g->display, g->tray_selection);
+     if (tray != None) {
+         dock_window(g, vm_window, tray);
+@@ -3962,6 +4088,28 @@ static void inter_appviewer_lock(Ghandles *g, int mode)
+ /* release shared memory connected with given window */
+ static void release_mapped_mfns(Ghandles * g, struct windowdata *vm_window)
+ {
++    if (vm_window->dmabuf.fd >= 0) {
++        if (g->log_level > 0)
++            fprintf(stderr, "dmabuf-stats window=0x%lx presents=%" PRIu32
++                    " cpu_copy_bytes=%" PRIu64 " fence_timeouts=%" PRIu32
++                    " path=%s\n", vm_window->remote_winid,
++                    vm_window->dmabuf_presents, vm_window->dmabuf_cpu_copy_bytes,
++                    vm_window->dmabuf_fence_timeouts,
++                    vm_window->dmabuf_pixmap != XCB_NONE ? "dri3" : "shm");
++        if (vm_window->dmabuf_pixmap != XCB_NONE) {
++            check_xcb_void(
++                xcb_free_pixmap(g->cb_connection, vm_window->dmabuf_pixmap),
++                "xcb_free_pixmap");
++            vm_window->dmabuf_pixmap = XCB_NONE;
++        }
++        qubes_dmabuf_release(&vm_window->dmabuf);
++        vm_window->dmabuf_redraw = false;
++        vm_window->dmabuf_settle_time = 0;
++        vm_window->dmabuf_presents = 0;
++        vm_window->dmabuf_fence_timeouts = 0;
++        vm_window->dmabuf_cpu_copy_bytes = 0;
++        g->dmabuf_windows--;
++    }
+     if (g->invisible || vm_window->shmseg == QUBES_NO_SHM_SEGMENT)
+         return;
+     check_xcb_void(
+@@ -4266,6 +4414,110 @@ static void handle_window_dump(Ghandles *g, struct windowdata *vm_window,
+     free(shm_args);
+ }
+ 
++/* Make the window's GPU buffer usable by the X server: as a DRI3 pixmap
++ * (drawn by the GPU, no copy), or else as an MIT-SHM segment of the DMA-BUF
++ * (the X server copies it on the CPU) */
++static uint32_t import_dmabuf(Ghandles *g, struct windowdata *vm_window)
++{
++    struct dmabuf_image *image = &vm_window->dmabuf;
++    const struct dmabuf_layout *layout = &image->layout;
++    xcb_generic_error_t *error;
++    int32_t fd;
++
++    if (g->have_dri3) {
++        xcb_pixmap_t pixmap = xcb_generate_id(g->cb_connection);
++        if (pixmap == (xcb_pixmap_t)-1)
++            errx(1, "xcb_generate_id failed");
++        /* xcb closes the descriptor once it is sent */
++        if ((fd = fcntl(image->fd, F_DUPFD_CLOEXEC, 3)) < 3)
++            err(1, "fcntl(F_DUPFD_CLOEXEC)");
++        error = xcb_request_check(g->cb_connection,
++            xcb_dri3_pixmap_from_buffers_checked(g->cb_connection, pixmap,
++                g->root_win, 1, layout->width, layout->height,
++                layout->stride, layout->offset, 0, 0, 0, 0, 0, 0,
++                24, 32, 0 /* DRM_FORMAT_MOD_LINEAR */, &fd));
++        if (!error) {
++            vm_window->dmabuf_pixmap = pixmap;
++            return QUBES_DMABUF_OK;
++        }
++        if (g->log_level > 0)
++            fprintf(stderr, "DRI3 import of the GPU buffer of window 0x%lx "
++                    "failed with X error %d, trying MIT-SHM\n",
++                    vm_window->remote_winid, error->error_code);
++        free(error);
++    }
++    /* the X server requires offset + stride * height within the segment */
++    if (g->shm_major_opcode &&
++        (uint64_t)layout->offset + (uint64_t)layout->stride * layout->height
++            <= image->size && layout->stride / 4 <= UINT16_MAX) {
++        vm_window->shmseg = xcb_generate_id(g->cb_connection);
++        if (vm_window->shmseg == QUBES_NO_SHM_SEGMENT)
++            errx(1, "xcb_generate_id failed");
++        if ((fd = fcntl(image->fd, F_DUPFD_CLOEXEC, 3)) < 3)
++            err(1, "fcntl(F_DUPFD_CLOEXEC)");
++        error = xcb_request_check(g->cb_connection,
++            xcb_shm_attach_fd_checked(g->cb_connection, vm_window->shmseg,
++                                      fd, true));
++        if (!error)
++            return QUBES_DMABUF_OK;
++        if (g->log_level > 0)
++            fprintf(stderr, "MIT-SHM import of the GPU buffer of window 0x%lx "
++                    "failed with X error %d\n",
++                    vm_window->remote_winid, error->error_code);
++        free(error);
++        vm_window->shmseg = QUBES_NO_SHM_SEGMENT;
++    }
++    qubes_dmabuf_release(image);
++    return QUBES_DMABUF_ERR_IMPORT;
++}
++
++/* handle VM message: MSG_WINDOW_DMABUF
++ * Use a GPU buffer of the qube, exported by the qube's GPU server, as the
++ * window image */
++static void handle_window_dmabuf(Ghandles *g, struct windowdata *vm_window)
++{
++    struct msg_window_dmabuf untrusted_msg;
++    struct dmabuf_layout layout;
++    const char *error;
++    uint32_t status;
++
++    release_mapped_mfns(g, vm_window);
++    read_struct(g->vchan, untrusted_msg);
++    error = qubes_dmabuf_validate(&untrusted_msg, &layout);
++    if (error)
++        errx(1, "MSG_WINDOW_DMABUF for 0x%lx: %s",
++             vm_window->remote_winid, error);
++
++    if (g->dmabuf_offer.max_buffers == 0 ||
++        !(g->dmabuf_offer.formats & qubes_dmabuf_format_bit(layout.fourcc)))
++        status = QUBES_DMABUF_ERR_NOT_OFFERED;
++    else if (vm_window->is_docked ||
++             vm_window->remote_winid == FULLSCREEN_WINDOW_ID)
++        /* a tray icon is recoloured from shared memory, and other windows
++         * draw from the shared memory of the whole-screen window */
++        status = QUBES_DMABUF_ERR_WINDOW;
++    else if (g->dmabuf_windows >= g->dmabuf_offer.max_buffers)
++        status = QUBES_DMABUF_ERR_LIMIT;
++    else {
++        status = qubes_dmabuf_export(g->dmabuf_sock, &layout,
++                                     ++g->dmabuf_request_id,
++                                     QUBES_DMABUF_SERVER_TIMEOUT_MS,
++                                     &vm_window->dmabuf);
++        if (status == QUBES_DMABUF_OK)
++            status = import_dmabuf(g, vm_window);
++    }
++    if (status == QUBES_DMABUF_OK) {
++        g->dmabuf_windows++;
++        vm_window->image_width = layout.width;
++        vm_window->image_height = layout.height;
++    } else if (g->log_level > 0) {
++        fprintf(stderr, "MSG_WINDOW_DMABUF for 0x%lx (resource %" PRIu32
++                ") refused with status %" PRIu32 "\n",
++                vm_window->remote_winid, layout.resource_id, status);
++    }
++    send_window_dmabuf_ack(g, vm_window, status);
++}
++
+ __attribute__((cold)) _Noreturn static void
+ msg_too_short_error(const char *msg, uint32_t untrusted_len, size_t expected_len)
+ {
+@@ -4374,6 +4626,14 @@ static void handle_message(Ghandles * g)
+         CHECK_LEN(sizeof(struct msg_cursor), CURSOR);
+         handle_cursor(g, vm_window);
+         break;
++    case MSG_WINDOW_DMABUF:
++        if (g->protocol_version < QUBES_GUID_MIN_WINDOW_DMABUF)
++            errx(1, "got MSG_WINDOW_DMABUF from an agent of protocol %" PRIu32
++                 ".%" PRIu32, g->protocol_version >> 16,
++                 g->protocol_version & 0xffff);
++        CHECK_LEN(sizeof(struct msg_window_dmabuf), WINDOW_DMABUF);
++        handle_window_dmabuf(g, vm_window);
++        break;
+     default:
+         errx(1, "got unknown msg type %" PRIu32 "\n", untrusted_type);
+     }
+@@ -4428,6 +4688,48 @@ static void print_backtrace(void)
+ 
+ }
+ 
++/* Offer MSG_WINDOW_DMABUF only to a qube allowed to use GPU buffers whose
++ * GPU server answers on its export socket */
++static struct msg_dmabuf_offer offer_gpu_buffers(Ghandles *g)
++{
++    struct msg_dmabuf_offer offer = { .max_buffers = 0, .formats = 0 };
++    char path[sizeof(QUBES_DMABUF_SOCKET_DIR) + sizeof("/-2147483648.sock")];
++    const xcb_query_extension_reply_t *dri3;
++    xcb_dri3_query_version_reply_t *version;
++
++    if (!g->allow_gpu_buffers || g->invisible)
++        return offer;
++    if (DefaultDepth(g->display, g->screen) != 24) {
++        /* window images are drawn with depth 24, as for shared memory */
++        if (g->log_level > 0)
++            fprintf(stderr, "GPU buffers not offered: X screen depth %d\n",
++                    DefaultDepth(g->display, g->screen));
++        return offer;
++    }
++    snprintf(path, sizeof path, QUBES_DMABUF_SOCKET_DIR "/%d.sock",
++             g->target_domid);
++    g->dmabuf_sock = qubes_dmabuf_connect(path, (uint32_t)g->target_domid,
++                                          g->vmname,
++                                          QUBES_DMABUF_SERVER_TIMEOUT_MS);
++    if (g->dmabuf_sock < 0) {
++        if (g->log_level > 0)
++            fprintf(stderr, "GPU buffers not offered: %s: %s\n", path,
++                    strerror(errno));
++        return offer;
++    }
++    dri3 = xcb_get_extension_data(g->cb_connection, &xcb_dri3_id);
++    if (dri3 && dri3->present) {
++        version = xcb_dri3_query_version_reply(g->cb_connection,
++            xcb_dri3_query_version(g->cb_connection, 1, 2), NULL);
++        g->have_dri3 = version && (version->major_version > 1 ||
++                                   version->minor_version >= 2);
++        free(version);
++    }
++    offer.max_buffers = QUBES_DMABUF_MAX_WINDOWS;
++    offer.formats = QUBES_DMABUF_FORMAT_XRGB8888 | QUBES_DMABUF_FORMAT_ARGB8888;
++    return offer;
++}
++
+ static void send_xconf(Ghandles * g)
+ {
+     struct msg_xconf xconf;
+@@ -4445,6 +4747,10 @@ static void send_xconf(Ghandles * g)
+     xconf.depth = attr.depth;
+     xconf.mem = xconf.w * xconf.h * 4 / 1024 + 1;
+     write_struct(g->vchan, xconf);
++    if (g->protocol_version >= QUBES_GUID_MIN_WINDOW_DMABUF) {
++        g->dmabuf_offer = offer_gpu_buffers(g);
++        write_struct(g->vchan, g->dmabuf_offer);
++    }
+ }
+ 
+ /* receive from VM and compare protocol version
+@@ -4940,6 +5246,8 @@ static void load_default_config_values(Ghandles * g)
+     g->clipboard_buffer_size = DEFAULT_CLIPBOARD_BUFFER_SIZE;
+     g->clipboard_image_buffer_size = DEFAULT_CLIPBOARD_IMAGE_BUFFER_SIZE;
+     g->allow_fullscreen = 0;
++    g->allow_gpu_buffers = false;
++    g->dmabuf_sock = -1;
+     g->override_redirect_protection = 1;
+     g->startup_timeout = 45;
+     g->trayicon_mode = TRAY_TINT;
+@@ -5063,6 +5371,11 @@ static void parse_vm_config(Ghandles * g, config_setting_t * group)
+         g->allow_fullscreen = config_setting_get_bool(setting);
+     }
+ 
++    if ((setting =
++         config_setting_get_member(group, "allow_gpu_buffers"))) {
++        g->allow_gpu_buffers = config_setting_get_bool(setting);
++    }
++
+     if ((setting =
+          config_setting_get_member(group, "override_redirect_protection"))) {
+         g->override_redirect_protection = config_setting_get_bool(setting);
+@@ -5436,11 +5749,14 @@ int main(int argc, char **argv)
+                 ebuf_release_xevents(&ghandles);
+             }
+         } while (busy);
+-        if (ghandles.ebuf_max_delay > 0) {
+-            wait_for_vchan_or_argfd_once(ghandles.vchan, xfd, ghandles.ebuf_next_timeout);
+-        } else {
+-            wait_for_vchan_or_argfd_once(ghandles.vchan, xfd, VCHAN_DEFAULT_POLL_DURATION);
++        int timeout = ghandles.ebuf_max_delay > 0 ?
++            ghandles.ebuf_next_timeout : VCHAN_DEFAULT_POLL_DURATION;
++        if (ghandles.dmabuf_redraw_pending) {
++            int retry = retry_dmabuf_redraws(&ghandles);
++            if (retry >= 0 && (timeout < 0 || timeout > retry))
++                timeout = retry;
+         }
++        wait_for_vchan_or_argfd_once(ghandles.vchan, xfd, timeout);
+     }
+     return 0;
+ }
+diff --git a/gui-daemon/xside.h b/gui-daemon/xside.h
+index 091d67c..9dc703e 100644
+--- a/gui-daemon/xside.h
++++ b/gui-daemon/xside.h
+@@ -93,6 +93,7 @@
+ #include <xcb/shm.h>
+ #include <qubes-gui-protocol.h>
+ #include "util.h"
++#include "dmabuf.h"
+ 
+ #define QUBES_POLICY_EVAL_SIMPLE_SOCKET ("/etc/qubes-rpc/" QUBES_SERVICE_EVAL_SIMPLE)
+ #define QREXEC_PRELUDE_CLIPBOARD_PASTE_TEXT (QUBES_SERVICE_EVAL_SIMPLE "+" QUBES_SERVICE_CLIPBOARD_PASTE "+text dom0 keyword adminvm")
+@@ -134,6 +135,15 @@ struct windowdata {
+     struct windowdata *transient_for;    /* transient_for hint for WM, see http://tronche.com/gui/x/icccm/sec-4.html#WM_TRANSIENT_FOR */
+     int override_redirect;    /* see http://tronche.com/gui/x/xlib/window/attributes/override-redirect.html */
+     xcb_shm_seg_t shmseg; /* X Shared Memory segment, or ((xcb_shm_seg_t)-1) if there is none */
++    struct dmabuf_image dmabuf; /* GPU buffer used as window image (MSG_WINDOW_DMABUF), fd -1 if none */
++    xcb_pixmap_t dmabuf_pixmap; /* DRI3 pixmap of dmabuf, or XCB_NONE if it is attached through MIT-SHM as shmseg */
++    bool dmabuf_redraw; /* an update was skipped while the GPU buffer was busy */
++    int64_t dmabuf_settle_time; /* when to draw the qube's updated area once more (ms, CLOCK_MONOTONIC), 0 if not planned */
++    int dmabuf_settle_x1, dmabuf_settle_y1, dmabuf_settle_x2, dmabuf_settle_y2; /* that area */
++    bool dmabuf_qube_update; /* the update being drawn comes from MSG_SHMIMAGE */
++    uint32_t dmabuf_presents;
++    uint32_t dmabuf_fence_timeouts;
++    uint64_t dmabuf_cpu_copy_bytes; /* copied by the X server in the MIT-SHM fallback */
+     int image_height;    /* size of window content, not always the same as window in dom0! */
+     int image_width;
+     int have_queued_configure;    /* have configure request been sent to VM - waiting for confirmation */
+@@ -276,6 +286,13 @@ struct _global_handles {
+     int xen_fd; /* O_PATH file descriptor to /dev/xen/gntdev */
+     int xen_dir_fd; /* file descriptor to /dev/xen */
+     bool permit_subwindows : 1; /* Permit subwindows */
++    bool allow_gpu_buffers; /* accept MSG_WINDOW_DMABUF (option allow_gpu_buffers) */
++    bool have_dri3; /* DRI3 1.2: GPU buffers become X pixmaps without a copy */
++    int dmabuf_sock; /* export socket of the qube's GPU server, -1 if none */
++    struct msg_dmabuf_offer dmabuf_offer; /* what the agent was offered */
++    uint32_t dmabuf_windows; /* windows that hold a GPU buffer */
++    bool dmabuf_redraw_pending; /* some window waits for a redraw of its busy GPU buffer */
++    uint32_t dmabuf_request_id;
+     uint32_t ebuf_max_delay;
+     /* ebuf state */
+     TAILQ_HEAD(tailhead, ebuf_entry) ebuf_head;
+diff --git a/rpm_spec/gui-daemon.spec.in b/rpm_spec/gui-daemon.spec.in
+index 6df9512..5c5f0a5 100644
+--- a/rpm_spec/gui-daemon.spec.in
++++ b/rpm_spec/gui-daemon.spec.in
+@@ -52,6 +52,7 @@ BuildRequires:	pkgconfig(x11-xcb)
+ BuildRequires:	pkgconfig(xcb)
+ BuildRequires:	pkgconfig(xcb-aux)
+ BuildRequires:	pkgconfig(xcb-shm)
++BuildRequires:	pkgconfig(xcb-dri3)
+ BuildRequires:	libXrandr-devel
+ BuildRequires:	libconfig-devel
+ BuildRequires:	libpng-devel

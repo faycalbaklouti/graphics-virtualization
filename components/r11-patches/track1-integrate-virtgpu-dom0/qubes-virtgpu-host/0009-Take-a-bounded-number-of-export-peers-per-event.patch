@@ -1,0 +1,85 @@
+From 74c349c4db539c05bdb0db7886fea25490db27e9 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 07:28:35 +0000
+Subject: [PATCH 09/10] Take a bounded number of export peers per event
+
+Export::accept() took peers from the edge-triggered listener until the
+kernel had none left. It also stopped at the first error that was not
+about one peer, even if peers still waited. A flood of connections from
+dom0 could keep the worker thread from the virtqueues, and the peers
+that still waited after such an error got no new event.
+
+Take at most ACCEPTS_PER_EVENT (16) peers per event, from a listener
+that is now level-triggered: its event comes again, after the other
+events, while peers wait, also after such an error. An error for one
+peer still counts against those 16 and does not stop the others.
+qubes-dmabuf-export makes each connection non-blocking now, so the
+server no longer does.
+---
+ vhost-device-gpu/src/device.rs |  5 +++--
+ vhost-device-gpu/src/export.rs | 17 ++++++++++-------
+ 2 files changed, 13 insertions(+), 9 deletions(-)
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index 2813b08..ef87c77 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -505,8 +505,9 @@ impl VhostUserGpuBackend {
+         let Some(export) = self.inner.lock().unwrap().export.clone() else {
+             return Ok(());
+         };
+-        // Edge-triggered: each event accepts every peer that waits (Export::accept()).
+-        let events = EventSet::IN | EventSet::EDGE_TRIGGERED;
++        // Level-triggered: each event takes at most ACCEPTS_PER_EVENT peers (Export::accept()), and
++        // the event comes again, after the others, while more peers wait.
++        let events = EventSet::IN;
+         let listener = export.lock().unwrap().listener();
+         self.epoll_handler()?
+             .register_listener(listener, events, u64::from(EXPORT_EVENT))
+diff --git a/vhost-device-gpu/src/export.rs b/vhost-device-gpu/src/export.rs
+index bd49f09..8ffe9fc 100644
+--- a/vhost-device-gpu/src/export.rs
++++ b/vhost-device-gpu/src/export.rs
+@@ -30,6 +30,10 @@ pub const EXPORT_FD_NAME: &str = "dmabuf-export";
+ /// qubes-guid runs in it.
+ pub const EXPORT_GROUP: &str = "qubes";
+ 
++/// The most peers that one event of the listener takes: the virtqueues get the worker in between,
++/// however many peers connect.
++pub const ACCEPTS_PER_EVENT: usize = 16;
++
+ /// The qube's blobs, as the export socket needs them. The renderer has them.
+ pub trait Blobs {
+     /// The size of the blob `resource_id` and the flags that the guest created it with, if the
+@@ -178,11 +182,14 @@ impl Export {
+         self.server.as_fd().as_raw_fd()
+     }
+ 
+-    /// Accepts every peer that waits, and returns the slot and the descriptor of each new
+-    /// connection, which the event loop then watches. Closing a connection ends the watch.
++    /// Accepts the peers that wait, at most ACCEPTS_PER_EVENT of them, and returns the slot and the
++    /// descriptor of each new connection, which the event loop then watches; qubes-dmabuf-export
++    /// makes each connection non-blocking. Closing a connection ends the watch. A peer that fails
++    /// does not stop the others. Any other error ends the try: the event of the listener is
++    /// level-triggered, so it comes again while peers wait.
+     pub fn accept(&mut self) -> Vec<(usize, RawFd)> {
+         let mut accepted = Vec::new();
+-        loop {
++        for _ in 0..ACCEPTS_PER_EVENT {
+             let connection = match self.server.accept() {
+                 Ok(connection) => connection,
+                 Err(e) if failed_for_one_peer(&e) => {
+@@ -200,10 +207,6 @@ impl Export {
+                 warn!("DMA-BUF export: no slot for a connection");
+                 continue;
+             };
+-            if let Err(e) = set_nonblocking(connection.as_fd()) {
+-                warn!("DMA-BUF export: a connection ends: {e}");
+-                continue;
+-            }
+             accepted.push((slot, connection.as_fd().as_raw_fd()));
+             self.connections[slot] = Some(connection);
+         }
+-- 
+2.43.0
+

@@ -3,6 +3,7 @@ directory (invocation.json's vendor, the server's main process, the client's --d
 and how lend-qa reads an i915 trace. Not fixtures, not hardware."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from lendqa import cli, collect, desktop, flags, ftrace  # noqa: E402
 from lendqa.collect import Collector  # noqa: E402
+from lendqa.cases import s03  # noqa: E402
 from lendqa.collectors import gpu  # noqa: E402
 from lendqa.raw import CaseData, Unparseable  # noqa: E402
 from lendqa.verdict import Report  # noqa: E402
@@ -304,12 +306,59 @@ class NvidiaVendorTests(unittest.TestCase):
 
 
 
+def mono(ns: int) -> str:
+    """A CLOCK_MONOTONIC time as tracefs prints it"""
+    return f"{ns // 1_000_000_000}.{ns // 1000 % 1_000_000:06d}"
+
+
+def intel_s03(root: Path) -> CaseData:
+    """S03's generated basic positive as an Intel host records its software session: invocation.json's vendor intel, the
+    context's and the consoles' Intel commands, the server's main process (software/server-pid, read between the
+    session's start and its console) and the console's i915 trace on mono, its marks around the console and no request
+    in it; and no software server log, which no Intel verdict reads (the fixture generator of the Round 6 synthetic
+    Intel case was lost, README.md)"""
+    shutil.copytree(ROOT / "fixtures/positive/S03/basic", root)
+    invocation = root / "invocation.json"
+    invocation.write_text(json.dumps(dict(json.loads(invocation.read_text()), vendor="intel")))
+    private = root / "private"
+    context = json.loads((private / "context.json").read_text())
+    context.update({key: s03.INTEL_CONTEXT[key] for key in ("native_console_cmd", "software_console_cmd")})
+    (private / "context.json").write_text(json.dumps(context))
+    for session in s03.SESSIONS:
+        record = private / session / "console.cmd.json"
+        cmd = json.loads(record.read_text())
+        cmd["argv"][-1] = cmd["argv"][-1].replace(" AMD", " Intel")
+        record.write_text(json.dumps(cmd))
+    software = private / "software"
+    console = json.loads((software / "console.cmd.json").read_text())
+    start = json.loads((software / "start.cmd.json").read_text())
+    unit = json.loads((software / "server-unit.cmd.json").read_text())["argv"][-1]
+    t0 = (start["t1_mono_ns"] + console["t0_mono_ns"]) // 2
+    (software / "server-pid.cmd.json").write_text(json.dumps({
+        "argv": ["systemctl", "show", "-p", "MainPID", unit], "where": "dom0", "rc": 0, "t0_mono_ns": t0, "t1_mono_ns": t0 + 1}))
+    (software / "server-pid.stdout").write_text("MainPID=5121\n")
+    (software / "server-pid.stderr").write_text("")
+    begin, end = console["t0_mono_ns"] - 1_000_000, console["t1_mono_ns"] + 1_000_000
+    (software / "i915-trace.txt").write_text(
+        "# tracer: nop\n#\n# entries-in-buffer/entries-written: 2/2   #P:4\n#\n"
+        f"         python3-3301    (   3301) [000] ..... {mono(begin)}: tracing_mark_write: lend-qa-i915 begin\n"
+        f"         python3-3301    (   3301) [000] ..... {mono(end)}: tracing_mark_write: lend-qa-i915 end\n")
+    (software / "i915-trace-clock.txt").write_text(CLOCK)
+    (software / "i915-trace-stats.txt").write_text(
+        f"cpu0\nentries: 2\noverrun: 0\noldest event ts: {mono(begin)}\nnow ts: {mono(end + 1_000_000)}\n")
+    for path in software.glob("server-log.*"):
+        path.unlink()
+    return CaseData(root)
+
+
 class IntelVerdictTests(unittest.TestCase):
     def test_intel_software_control_reads_no_server_log(self):
         # the Intel software control counts its i915 trace's requests; its server log is no observation of it
-        rep = cli.judge(Report("S03", CaseData(ROOT / "fixtures/positive/S03/intel-synthetic")))
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = cli.judge(Report("S03", intel_s03(Path(tmp) / "intel")))
         check = next(c for c in rep.checks if c["id"] == "software-control-rejected")
         self.assertTrue(check["ok"], check["detail"])
+        self.assertIn("software/i915-trace.txt", check["reads"])
         self.assertNotIn("software/server-log", check["reads"])
 
 

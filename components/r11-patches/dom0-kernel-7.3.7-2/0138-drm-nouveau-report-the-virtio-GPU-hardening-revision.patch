@@ -1,0 +1,60 @@
+From 3149d913a38b46736db4d1f6acc4762beb3eb5ff Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:57:52 +0000
+Subject: [PATCH 138/139] drm/nouveau: report the virtio-GPU hardening revision
+
+A virtio-GPU host that gives nouveau native contexts to guests depends
+on the checks of this series. They are a fence page for each channel,
+the GET bounds, the bounded idle wait, the synchronous VM_BIND cleanup,
+the PTE kind checks and the kill of a channel whose job can't be pushed.
+The nouveau version doesn't tell whether a kernel has them.
+
+Add NOUVEAU_GETPARAM_VIRTGPU_HARDENING, which returns the revision of
+the series. Its number is outside the sequence of the other parameters.
+A kernel without the series thus refuses it with -EINVAL, however many
+parameters it has. A version bump of the driver can replace it once the
+checks go upstream.
+---
+ drivers/gpu/drm/nouveau/nouveau_abi16.c |  3 +++
+ include/uapi/drm/nouveau_drm.h          | 11 +++++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index e6b5eb268..4aff303cd 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -370,6 +370,9 @@ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ 	case NOUVEAU_GETPARAM_GSP_RM:
+ 		getparam->value = nvkm_gsp_rm(nvkm_device->gsp);
+ 		break;
++	case NOUVEAU_GETPARAM_VIRTGPU_HARDENING:
++		getparam->value = NOUVEAU_VIRTGPU_HARDENING_REVISION;
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+diff --git a/include/uapi/drm/nouveau_drm.h b/include/uapi/drm/nouveau_drm.h
+index 48687f76f..d4e736d41 100644
+--- a/include/uapi/drm/nouveau_drm.h
++++ b/include/uapi/drm/nouveau_drm.h
+@@ -82,6 +82,17 @@ extern "C" {
+  */
+ #define NOUVEAU_GETPARAM_GSP_RM 21
+ 
++/*
++ * NOUVEAU_GETPARAM_VIRTGPU_HARDENING
++ *
++ * Query the revision of the virtio-GPU hardening series that the kernel
++ * carries: NOUVEAU_VIRTGPU_HARDENING_REVISION on a kernel with the series,
++ * -EINVAL on one without.  The number is outside the sequence of the other
++ * parameters, so that no other parameter can be mistaken for it.
++ */
++#define NOUVEAU_GETPARAM_VIRTGPU_HARDENING 0x51554201
++#define NOUVEAU_VIRTGPU_HARDENING_REVISION 0x51554231
++
+ struct drm_nouveau_getparam {
+ 	__u64 param;
+ 	__u64 value;
+-- 
+2.43.0
+

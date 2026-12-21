@@ -1,0 +1,34 @@
+From e905fb0b58b035713636075bd50d98b06a5263d5 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:32:51 +0000
+Subject: [PATCH 3/3] Release qubes-virtgpu-driver-domain 1.0-3
+
+---
+ qubes-virtgpu-driver-domain.spec | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/qubes-virtgpu-driver-domain.spec b/qubes-virtgpu-driver-domain.spec
+index 1e12b24..c8aebe5 100644
+--- a/qubes-virtgpu-driver-domain.spec
++++ b/qubes-virtgpu-driver-domain.spec
+@@ -1,6 +1,6 @@
+ Name:           qubes-virtgpu-driver-domain
+ Version:        1.0
+-Release:        2%{?dist}
++Release:        3%{?dist}
+ Summary:        Serve the virtio GPU and video decoder of other qubes from this qube
+ License:        LGPL-2.1-or-later
+ URL:            https://github.com/faycalbaklouti/graphics-virtualization
+@@ -79,6 +79,9 @@ install -Dpm 0644 units/proc-xen.mount %{buildroot}%{_unitdir}/proc-xen.mount
+ %{_udevrulesdir}/70-qubes-virtgpu-render.rules
+ 
+ %changelog
++* Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-3
++- Mount xenfs at /proc/xen (proc-xen.mount) before each unit that runs the launcher in driver-domain mode, which reads /proc/xen/capabilities: no unit of a Fedora 44 qube mounts it, so sys-gpu could start no server
++
+ * Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-2
+ - Order the report of a frontend's end before the frontend, so that dom0's stop of both stops the report only after the frontend's stop hook ended
+ - Describe the r11 GPU server and the observer that blames by the kernel's owner line in the units
+-- 
+2.43.0
+

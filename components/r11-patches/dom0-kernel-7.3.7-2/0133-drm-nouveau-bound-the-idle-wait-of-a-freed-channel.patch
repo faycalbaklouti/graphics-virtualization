@@ -1,0 +1,283 @@
+From 38401375974f15e017d70cf230c626caa9517a7e Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:47:14 +0000
+Subject: [PATCH 133/139] drm/nouveau: bound the idle wait of a freed channel
+
+nouveau waits for a channel to go idle before it frees the channel or
+one of its objects. The wait lasts up to 15 seconds, in an
+uninterruptible busy loop. CHANNEL_FREE and GPUOBJ_FREE then ignore a
+failed wait and free anyway. The other channels of the file share the
+address space of the channel, and they go on running. So a client with
+stuck work keeps a process in D state for 15 seconds per channel, also
+while it exits. Its work may also still run after CHANNEL_FREE has
+returned 0.
+
+Sleep in the wait for a channel of a client, and let a signal end it. A
+task that exits or was killed doesn't wait at all. The wait can also
+fail for another reason than a signal or a lack of memory. Kill the
+channel and every other channel of the file when it does, and when the
+channel was killed. A kill before the wait or during it, by a job
+timeout or by GSP-RM, ends the wait as if the channel was idle. So look
+for a kill after the wait too. A file whose channels are freed thus
+waits for at most one channel.
+
+The devcoredump counts the kill of the channel that failed as an error,
+or as a timeout when the wait timed out. It doesn't count the other
+kills. A channel killed that way may still run work, which can fault or
+time out later. Keep whether a kill of the channel was counted apart
+from whether it was killed, so that this later kill still counts. The
+kill event and the job timeout thus kill a channel that was killed
+already too.
+
+CHANNEL_FREE returns the error, and -EINTR for a signal, as the channel
+is gone by then. GPUOBJ_FREE frees nothing when a signal, an exiting
+task or a lack of memory stopped the wait. The caller can then call it
+again. The driver's own channels wait as before.
+---
+ drivers/gpu/drm/nouveau/nouveau_abi16.c | 63 +++++++++++++++++++++----
+ drivers/gpu/drm/nouveau/nouveau_chan.c  | 29 +++++++++---
+ drivers/gpu/drm/nouveau/nouveau_chan.h  |  3 ++
+ drivers/gpu/drm/nouveau/nouveau_exec.c  |  3 +-
+ 4 files changed, 82 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index e876f1549..a2bc6735e 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -168,18 +168,57 @@ nouveau_abi16_ntfy_fini(struct nouveau_abi16_chan *chan,
+ 	kfree(ntfy);
+ }
+ 
+-static void
++/*
++ * Idles a client's channel before it or one of its objects is freed. A task
++ * that exits or was killed doesn't wait for work that may never end, and a
++ * signal ends the wait. A channel that was killed, or that can't be idled
++ * for another reason, may still run work in the address space that the
++ * client's other channels share, so they are killed too.
++ */
++static int
++nouveau_abi16_chan_idle(struct nouveau_abi16 *abi16,
++			struct nouveau_abi16_chan *chan)
++{
++	bool killed = atomic_read(&chan->chan->killed);
++	struct nouveau_abi16_chan *temp;
++	int ret;
++
++	if (!killed && ((current->flags & PF_EXITING) ||
++			fatal_signal_pending(current)))
++		return -EINTR;
++
++	ret = nouveau_channel_idle(chan->chan);
++	/* Also 0 for a channel killed before the wait or during it */
++	if (!ret && atomic_read(&chan->chan->killed))
++		ret = -ENODEV;
++	if (!ret || ret == -ERESTARTSYS || ret == -ENOMEM)
++		return ret;
++
++	list_for_each_entry(temp, &abi16->channels, head) {
++		if (temp->chan)
++			__nouveau_channel_kill(temp->chan);
++	}
++
++	return ret;
++}
++
++static int
+ nouveau_abi16_chan_fini(struct nouveau_abi16 *abi16,
+ 			struct nouveau_abi16_chan *chan)
+ {
+ 	struct nouveau_abi16_ntfy *ntfy, *temp;
++	int ret = 0;
+ 
+ 	/* Cancel all jobs from the entity's queue. */
+ 	if (chan->sched)
+ 		drm_sched_entity_kill(&chan->sched->entity);
+ 
+-	if (chan->chan)
+-		nouveau_channel_idle(chan->chan);
++	if (chan->chan) {
++		ret = nouveau_abi16_chan_idle(abi16, chan);
++		/* Freed anyway: fail what may still run of its work */
++		if (ret)
++			__nouveau_channel_kill(chan->chan);
++	}
+ 
+ 	if (chan->sched)
+ 		nouveau_sched_destroy(&chan->sched);
+@@ -206,6 +245,7 @@ nouveau_abi16_chan_fini(struct nouveau_abi16 *abi16,
+ 
+ 	list_del(&chan->head);
+ 	kfree(chan);
++	return ret;
+ }
+ 
+ void
+@@ -547,6 +587,7 @@ nouveau_abi16_ioctl_channel_free(ABI16_IOCTL_ARGS)
+ 	struct drm_nouveau_channel_free *req = data;
+ 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
+ 	struct nouveau_abi16_chan *chan;
++	int ret;
+ 
+ 	if (unlikely(!abi16))
+ 		return -ENOMEM;
+@@ -554,8 +595,11 @@ nouveau_abi16_ioctl_channel_free(ABI16_IOCTL_ARGS)
+ 	chan = nouveau_abi16_chan(abi16, req->channel);
+ 	if (!chan)
+ 		return nouveau_abi16_put(abi16, -ENOENT);
+-	nouveau_abi16_chan_fini(abi16, chan);
+-	return nouveau_abi16_put(abi16, 0);
++	ret = nouveau_abi16_chan_fini(abi16, chan);
++	/* The channel is gone: the call can't be made again */
++	if (ret == -ERESTARTSYS)
++		ret = -EINTR;
++	return nouveau_abi16_put(abi16, ret);
+ }
+ 
+ int
+@@ -725,7 +769,7 @@ nouveau_abi16_ioctl_gpuobj_free(ABI16_IOCTL_ARGS)
+ 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
+ 	struct nouveau_abi16_chan *chan;
+ 	struct nouveau_abi16_ntfy *ntfy;
+-	int ret = -ENOENT;
++	int ret = -ENOENT, idle;
+ 
+ 	if (unlikely(!abi16))
+ 		return -ENOMEM;
+@@ -735,7 +779,10 @@ nouveau_abi16_ioctl_gpuobj_free(ABI16_IOCTL_ARGS)
+ 		return nouveau_abi16_put(abi16, -EINVAL);
+ 
+ 	/* synchronize with the user channel and destroy the gpu object */
+-	nouveau_channel_idle(chan->chan);
++	idle = nouveau_abi16_chan_idle(abi16, chan);
++	/* Nothing changed yet, and the call can be made again */
++	if (idle == -ERESTARTSYS || idle == -EINTR || idle == -ENOMEM)
++		return nouveau_abi16_put(abi16, idle);
+ 
+ 	list_for_each_entry(ntfy, &chan->notifiers, head) {
+ 		if (ntfy->object.handle == fini->handle) {
+@@ -745,7 +792,7 @@ nouveau_abi16_ioctl_gpuobj_free(ABI16_IOCTL_ARGS)
+ 		}
+ 	}
+ 
+-	return nouveau_abi16_put(abi16, ret);
++	return nouveau_abi16_put(abi16, idle ?: ret);
+ }
+ 
+ static int
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.c b/drivers/gpu/drm/nouveau/nouveau_chan.c
+index 2e5a15d76..8ce594d4a 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.c
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.c
+@@ -166,15 +166,27 @@ nouveau_channel_kill_report(struct nouveau_channel *chan, bool timeout)
+ 	spin_unlock_irqrestore(&drm->kills.lock, flags);
+ }
+ 
++/*
++ * Kills a channel without counting the kill in a devcoredump: its client
++ * frees it while some of its work may not have ended. A fault or a timeout
++ * of the channel's work after that still counts.
++ */
+ void
+-nouveau_channel_kill(struct nouveau_channel *chan, bool timeout)
++__nouveau_channel_kill(struct nouveau_channel *chan)
+ {
+-	if (!atomic_xchg(&chan->killed, 1))
+-		nouveau_channel_kill_report(chan, timeout);
++	atomic_set(&chan->killed, 1);
+ 	if (chan->fence)
+ 		nouveau_fence_context_kill(chan->fence, -ENODEV);
+ }
+ 
++void
++nouveau_channel_kill(struct nouveau_channel *chan, bool timeout)
++{
++	if (!atomic_xchg(&chan->kill_reported, 1))
++		nouveau_channel_kill_report(chan, timeout);
++	__nouveau_channel_kill(chan);
++}
++
+ static int
+ nouveau_channel_killed(struct nvif_event *event, void *repv, u32 repc)
+ {
+@@ -183,8 +195,7 @@ nouveau_channel_killed(struct nvif_event *event, void *repv, u32 repc)
+ 
+ 	NV_PRINTK(warn, cli, "channel %d killed!\n", chan->chid);
+ 
+-	if (unlikely(!atomic_read(&chan->killed)))
+-		nouveau_channel_kill(chan, false);
++	nouveau_channel_kill(chan, false);
+ 
+ 	return NVIF_EVENT_DROP;
+ }
+@@ -194,18 +205,23 @@ nouveau_channel_idle(struct nouveau_channel *chan)
+ {
+ 	if (likely(chan && chan->fence && !atomic_read(&chan->killed))) {
+ 		struct nouveau_cli *cli = chan->cli;
++		/* Only the driver's own channels wait through signals */
++		bool client = cli != &cli->drm->client;
+ 		struct nouveau_fence *fence = NULL;
+ 		int ret;
+ 
+ 		ret = nouveau_fence_new(&fence, chan);
+ 		if (!ret) {
+-			ret = nouveau_fence_wait(fence, false, false);
++			ret = nouveau_fence_wait(fence, client, client);
+ 			nouveau_fence_unref(&fence);
+ 		}
+ 
+ 		if (ret) {
+ 			NV_PRINTK(err, cli, "failed to idle channel %d [%s]\n",
+ 				  chan->chid, cli->name);
++			/* The work may still run, past what its fences say */
++			if (client && ret != -ERESTARTSYS && ret != -ENOMEM)
++				nouveau_channel_kill(chan, ret == -EBUSY);
+ 			return ret;
+ 		}
+ 	}
+@@ -290,6 +306,7 @@ nouveau_channel_prep(struct nouveau_cli *cli,
+ 	chan->cli = cli;
+ 	chan->vmm = nouveau_cli_vmm(cli);
+ 	atomic_set(&chan->killed, 0);
++	atomic_set(&chan->kill_reported, 0);
+ 	/* Before the kill event, which may come as soon as the channel exists */
+ 	if (cli != &drm->client)
+ 		drm_task_id_init(&chan->owner, current);
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.h b/drivers/gpu/drm/nouveau/nouveau_chan.h
+index 0b7539cf9..8b6db19a0 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.h
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.h
+@@ -52,6 +52,8 @@ struct nouveau_channel {
+ 
+ 	struct nvif_event kill;
+ 	atomic_t killed;
++	/* a kill of the channel was counted for a devcoredump */
++	atomic_t kill_reported;
+ 
+ 	/* the process that allocated a client's channel, for devcoredumps */
+ 	struct drm_task_id owner;
+@@ -67,6 +69,7 @@ int  nouveau_channel_new(struct nouveau_cli *, bool priv, u64 runm,
+ void nouveau_channel_del(struct nouveau_channel **);
+ int  nouveau_channel_idle(struct nouveau_channel *);
+ void nouveau_channel_kill(struct nouveau_channel *chan, bool timeout);
++void __nouveau_channel_kill(struct nouveau_channel *chan);
+ 
+ extern int nouveau_vram_pushbuf;
+ 
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.c b/drivers/gpu/drm/nouveau/nouveau_exec.c
+index acfce9509..e5d03c35a 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.c
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.c
+@@ -183,8 +183,7 @@ nouveau_exec_job_timeout(struct nouveau_job *job)
+ 	struct nouveau_exec_job *exec_job = to_nouveau_exec_job(job);
+ 	struct nouveau_channel *chan = exec_job->chan;
+ 
+-	if (unlikely(!atomic_read(&chan->killed)))
+-		nouveau_channel_kill(chan, true);
++	nouveau_channel_kill(chan, true);
+ 
+ 	NV_PRINTK(warn, job->cli, "job timeout, channel %d killed!\n",
+ 		  chan->chid);
+-- 
+2.43.0
+

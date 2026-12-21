@@ -1,0 +1,281 @@
+CLEAN_INSTALL_ISO_SHA256=3326554568b210555c51f4c276cb63f4971482ddcd840752b023334d9ad650a8
+SNAP r11-is-hub.png 1280x800
+SNAP r11-is-spoke.png 1280x800
+SNAP r11-is-progress.png 1280x800
+CLICKED_INITIAL_SETUP_EXISTING_POOL=YES
+E2E_DOM0_READY_RECEIVED=YES
+
+===== FIRSTBOOT_R11_VERIFY_AND_ROLLBACK =====
+===E2E_BEGIN===
+7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+xen_major              : 4
+xen_minor              : 19
+xen_extra              : .6
+kernel-latest-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+xen-hypervisor-4.19.6-9.virtgpulab4.fc41.x86_64
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab4.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab6.fc41.noarch
+qubes-core-admin-client-4.3.36-1.virtgpulab1.fc41.noarch
+qubes-gui-daemon-4.4.0-2.t2zc2.qbs4.3.x86_64
+qubes-virtgpu-dom0-0^20261221.0728-1.r11.virtgpulab1.fc41.x86_64
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-6.virtgpulab1.fc41.x86_64
+qubes-video-host-0^20261218.1800-1.r11.virtgpulab1.fc41.x86_64
+qubes-video-va-radeonsi-25.0.7-2.fc41.x86_64
+qubes-video-va-intel-1.0-2.fc41.x86_64
+qubes-virtgpu-manager-1.1-4.fc41.noarch
+qubes-virtgpu-lab-repo-1.0-19.fc41.noarch
+qubes-virtgpu-lab-offline-vm-repo-1.0-4.fc41.noarch
+ZERO_CI_LLVMP_RPM=OK
+SERVER_VIRGL_NEEDED=0
+● qubes-virtgpu-lab-key-import.service - One-shot import of virtgpu-lab RPM GPG public keyring into dom0 rpmdb
+     Loaded: loaded (/usr/lib/systemd/system/qubes-virtgpu-lab-key-import.service; enabled; preset: enabled)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+     Active: active (exited) since Mon 2026-12-21 15:07:49 UTC; 12min ago
+ Invocation: 8dc646fa924d452d9693d1339b3e2168
+   Main PID: 1342 (code=exited, status=0/SUCCESS)
+   Mem peak: 8.8M
+        CPU: 44ms
+
+Dec 21 15:07:49 dom0 systemd[1]: Starting qubes-virtgpu-lab-key-import.service - One-shot import of virtgpu-lab RPM GPG public keyring into dom0 rpmdb...
+Dec 21 15:07:49 dom0 systemd[1]: Finished qubes-virtgpu-lab-key-import.service - One-shot import of virtgpu-lab RPM GPG public keyring into dom0 rpmdb.
+AUTO_KEY_IMPORT_PRESET_UNIT_OK=YES
+AUTO_FIRSTBOOT_EXAMPLES_DONE_AT=1x5s
+○ qubes-virtgpu-firstboot-examples.service - One-shot creation of preconfigured fedora-44-gpu, gpu-test, and default-dvm-gpu qubes
+     Loaded: loaded (/usr/lib/systemd/system/qubes-virtgpu-firstboot-examples.service; enabled; preset: enabled)
+    Drop-In: /usr/lib/systemd/system/service.d
+             └─10-timeout-abort.conf, 50-keep-warm.conf
+     Active: inactive (dead) since Mon 2026-12-21 15:20:05 UTC; 213ms ago
+ Invocation: 1dcaf5420d1a42ccbddbab3ecace8860
+    Process: 9793 ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-firstboot-examples (code=exited, status=0/SUCCESS)
+   Main PID: 9793 (code=exited, status=0/SUCCESS)
+   Mem peak: 122.4M
+        CPU: 6.931s
+
+Dec 21 15:20:05 dom0 runuser[13683]: pam_unix(runuser:session): session closed for user user
+Dec 21 15:20:05 dom0 qubes-virtgpu-firstboot-examples[9851]: {
+Dec 21 15:20:05 dom0 qubes-virtgpu-firstboot-examples[9851]:   "template": "fedora-44-gpu",
+Dec 21 15:20:05 dom0 qubes-virtgpu-firstboot-examples[9851]:   "appvm": "gpu-test",
+Dec 21 15:20:05 dom0 qubes-virtgpu-firstboot-examples[9851]:   "dispvm_template": "default-dvm-gpu",
+Dec 21 15:20:05 dom0 qubes-virtgpu-firstboot-examples[9851]:   "video_decode_enabled": "false"
+Dec 21 15:20:05 dom0 qubes-virtgpu-firstboot-examples[9851]: }
+Dec 21 15:20:05 dom0 systemd[1]: qubes-virtgpu-firstboot-examples.service: Deactivated successfully.
+Dec 21 15:20:05 dom0 systemd[1]: Finished qubes-virtgpu-firstboot-examples.service - One-shot creation of preconfigured fedora-44-gpu, gpu-test, and default-dvm-gpu qubes.
+Dec 21 15:20:05 dom0 systemd[1]: qubes-virtgpu-firstboot-examples.service: Consumed 6.931s CPU time, 122.4M memory peak.
+FIRSTBOOT_EXAMPLES_AUTO_CREATED_AUTOMATICALLY=OK
+please wait... -\|/-\|/-\|/-\|/-._.-^-._.-^-\|/-\|/-\|/-\|/-._.-^-._.-^-\|/-\|/-\|/-\|/-._.-^-._.-^-\|/-\|/                NAME              STATE    CLASS       LABEL   TEMPLATE        NETVM
+default-dvm       Halted   AppVM       red     fedora-44-xfce  sys-firewall
+default-dvm-gpu   Halted   AppVM       purple  fedora-44-gpu   sys-firewall
+default-mgmt-dvm  Halted   AppVM       black   fedora-44-xfce  -
+disp3816          Paused   DispVM      red     default-dvm     sys-firewall
+dom0              Running  AdminVM     black   -               -
+fedora-44-gpu     Halted   TemplateVM  black   -               -
+fedora-44-xfce    Halted   TemplateVM  black   -               -
+gpu-test          Halted   AppVM       blue    fedora-44-gpu   sys-firewall
+personal          Halted   AppVM       yellow  fedora-44-xfce  sys-firewall
+sys-firewall      Running  DispVM      green   default-dvm     sys-net
+sys-net           Running  AppVM       red     fedora-44-xfce  -
+sys-usb           Running  DispVM      red     default-dvm     -
+untrusted         Halted   AppVM       red     fedora-44-xfce  sys-firewall
+vault             Halted   AppVM       black   fedora-44-xfce  -
+work              Halted   AppVM       blue    fedora-44-xfce  sys-firewall
+QUBE                 CLASS          GPU3D   VIDEO   WAYLAND  STATUS
+default-dvm          DispVM-Tpl     off     off     off      sensitive
+default-dvm-gpu      DispVM-Tpl     ON+DVM  off     off      halted
+default-mgmt-dvm     DispVM-Tpl     off     off     off      sensitive
+disp3816             DispVM         off     off     off      running
+gpu-test             AppVM          ON      off     off      halted
+personal             AppVM          off     off     off      halted
+sys-firewall         DispVM         off     off     off      running, sensitive
+sys-net              AppVM          off     off     off      running, sensitive
+sys-usb              DispVM         off     off     off      running, sensitive
+untrusted            AppVM          off     off     off      halted
+vault                AppVM          off     off     off      sensitive
+work                 AppVM          off     off     off      halted
+/home/user/.local/share/qubes-appmenus/default-dvm-gpu:
+total 16
+drwxr-xr-x  4 user user 4096 Dec 21 15:20 .
+drwxr-xr-x 15 user user 4096 Dec 21 15:20 ..
+drwxr-xr-x  2 user user 4096 Dec 21 15:20 apps
+drwxr-xr-x  2 user user 4096 Dec 21 15:20 apps.icons
+
+/home/user/.local/share/qubes-appmenus/gpu-test:
+total 16
+drwxr-xr-x  4 user user 4096 Dec 21 15:20 .
+drwxr-xr-x 15 user user 4096 Dec 21 15:20 ..
+drwxr-xr-x  2 user user 4096 Dec 21 15:20 apps
+drwxr-xr-x  2 user user 4096 Dec 21 15:20 apps.icons
+USER_APPMENUS_NOT_ROOT_PASS=OK
+[0;31m[0;31mmesa-vulkan-drivers-26.2.8-1.fc44.gpuvirtio4.x86_64
+qubes-gui-agent-4.4.2-3.fc44.t2zc1.x86_64
+qubes-gui-agent-xfce-4.4.2-3.fc44.t2zc1.x86_64
+zc-nonce-present-1.0-3.fc44.t2zc1.x86_64
+qubes-virtgpu-test-tools-10.2-3.fc44.x86_64
+qubes-virtgpu-video-guest-1.0-2.fc44.x86_64
+qubes-virtgpu-lab-vm-repo-1.0-4.fc44.noarch
+package qubes-gui-agent-wayland is not installed
+[0m[0mOFFLINE_TEMPLATE_R11_ZEROCOPY_NO_WAYLAND_VERIFIED=OK
+ZERO_SENSITIVE_OPTIN_PASS=OK
+Updated 'gpu-test': gpu=False zerocopy=False video=False wayland=False
+Updated 'gpu-test': gpu=True dispvm=False zerocopy=True video=False wayland=False
+PER_QUBE_ROLLBACK_AND_REENABLE_PASS=OK
+__STEP_DONE_FIRSTBOOT_R11_VERIFY_AND_ROLLBACK__:0
+
+===== LIVE_GITHUB_AND_RADICLE_R11_UPDATES =====
+===E2E_END rc=0===
+===E2E_BEGIN===
+BEFORE_REPO=qubes-virtgpu-lab-repo-1.0-19.fc41.noarch
+Using sys-firewall as UpdateVM for Dom0
+Downloading updates. This may take a while...
+[0;31m[0;31mUpdating and loading repositories:
+_[?25l Qubes OS R4.3 virtio-GPU Lab (dom0, la ???% |   0.0   B/s |   0.0   B |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la ???% |   0.0   B/s |   0.0   B |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% | 500.0   B/s |   3.0 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% | 500.0   B/s |   3.0 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% |   7.5 KiB/s |   3.8 KiB |  00m01s
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.noreply.github.com>"
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes OS R4.3 virtio-GPU Lab (dom0, la ???% |   0.0   B/s |   0.0   B |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% |  30.0   B/s |   3.8 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% |  30.0   B/s |   3.8 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% | 141.8 KiB/s |  56.7 KiB |  00m00s
+_[?25hRepositories loaded.
+_[1mPackage                            _[0m _[1mArch  _[0m _[1mVersion                _[0m _[1mReposit_[0m _[1m     Size_[0m
+Upgrading:
+_[32m qubes-virtgpu-lab-repo            _[0m noarch 0:1.0-20.fc41           virtgpu  20.4 KiB
+_[2m   replacing qubes-virtgpu-lab-repo_[0m _[2mnoarch_[0m _[2m0:1.0-19.fc41          _[0m _[2m<unknow_[0m _[2m 20.3 KiB_[0m
+
+Transaction Summary:
+ Upgrading:          1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 21 KiB. Need to download 21 KiB.
+After this operation, 181 B extra will be used (install 20 KiB, remove 20 KiB).
+The operation will only download packages for the transaction.
+_[?25l[1/1] qubes-virtgpu-lab-repo-0:1.0-20.f   0% |   1.0 KiB/s |   0.0   B |  00m21s
+--------------------------------------------------------------------------------
+[0/1] Total                               0% | 500.0   B/s |   0.0   B |  00m42s_[2A_[0J[1/1] qubes-virtgpu-lab-repo-0:1.0-20.f   0% |   1.0 KiB/s |   0.0   B |  00m21s
+--------------------------------------------------------------------------------
+[0/1] Total                               0% | 500.0   B/s |   0.0   B |  00m42s_[2A_[0J[1/1] qubes-virtgpu-lab-repo-0:1.0-20.f 100% |  81.7 KiB/s |  20.6 KiB |  00m00s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% |  81.3 KiB/s |  20.6 KiB |  00m00s
+Complete!
+_[?25h[0m[0mUpdating and loading repositories:
+[?25l Qubes OS Repository for Dom0 100% |   2.5 KiB
+[?25hRepositories loaded.
+[1m[34mqubes-virtgpu-lab-repo.noarch 1.0-20.fc41 qubes-dom0-cached[0m
+Updating and loading repositories:
+[?25l Qubes OS Repository for Dom0 100% |   1.5 KiB
+[?25hRepositories loaded.
+[1mPackage                            [0m [1mArch  [0m [1mVersion                [0m [1mReposit[0m [1m     Size[0m
+Upgrading:
+[32m qubes-virtgpu-lab-repo            [0m noarch 1.0-20.fc41             qubes-d  20.4 KiB
+[2m   replacing qubes-virtgpu-lab-repo[0m [2mnoarch[0m [2m1.0-19.fc41            [0m [2manacond[0m [2m 20.3 KiB[0m
+
+Transaction Summary:
+ Upgrading:          1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 17 KiB. Need to download 17 KiB.
+After this operation, 181 B extra will be used (install 20 KiB, remove 20 KiB).
+[?25l[1/1] qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch   0% |   0.0   B
+
+[0/1] Total   0% |   0.0   B[2A[1/1] qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  17.1 KiB
+
+[1/1] Total 100% |  17.1 KiB
+Running transaction
+[?25l[1/4] Verify package files   0% |   0.0   B[1/4] Verify package files 100% |   1.0   B[1/4] Verify package files 100% |   1.0   B
+[2/4] Prepare transaction 100% |   2.0   B[2/4] Prepare transaction 100% |   2.0   B
+[3/4] Upgrading qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B[3/4] Upgrading qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B
+[1A[3/4] Upgrading qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B[B[2K[1A[3/4] Upgrading qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B
+[1A[3/4] Upgrading qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B[B[2K[1A[3/4] Upgrading qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B
+[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch   0% |   0.0   B[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-19.fc41.noarch 100% |  11.0   B
+[?25hComplete!
+[?25hAFTER_REPO=qubes-virtgpu-lab-repo-1.0-20.fc41.noarch
+RPM_VERIFY_GITHUB_R11_OK=0
+GITHUB_LIVE_UPGRADE_R11_PASS=OK
+Using sys-firewall as UpdateVM for Dom0
+Downloading packages. This may take a while...
+[0;31m[0;31mRemoved 5 files, 3 directories (total of 179 KiB). 0 errors occurred.
+Updating and loading repositories:
+_[?25l Qubes OS R4.3 virtio-GPU Lab (dom0, la ???% |   0.0   B/s |   0.0   B |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la ???% |   0.0   B/s |   0.0   B |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% |  58.0   B/s |   3.0 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% |  14.1 KiB/s |   3.8 KiB |  00m00s
+Importing OpenPGP key 0x30E4355C:
+ UserID     : "Qubes virtio-GPU Lab Repo Signing Key (Testing RPM repo and clean-install ISO) <virtgpu-lab-repo@users.noreply.github.com>"
+ Fingerprint: DCC9B9590A63C23AA334D414D7C22BBA30E4355C
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+Importing OpenPGP key 0xF4520614:
+ UserID     : "Qubes virtio-GPU lab packages (r9 off-host) <lab@invalid>"
+ Fingerprint: 7406F76088480BD9E8FA7D24BFE778D7F4520614
+ From       : file:///var/lib/qubes/dom0-updates/etc/pki/rpm-gpg/RPM-GPG-KEY-virtgpu-lab
+The key was successfully imported.
+ Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% |  37.3 KiB/s |   3.0 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la  62% |  37.3 KiB/s |  35.6 KiB |  00m00s_[0J Qubes OS R4.3 virtio-GPU Lab (dom0, la 100% | 255.5 KiB/s |  56.7 KiB |  00m00s
+_[?25hRepositories loaded.
+_[1mPackage                            _[0m _[1mArch  _[0m _[1mVersion                _[0m _[1mReposit_[0m _[1m     Size_[0m
+Reinstalling:
+_[32m qubes-virtgpu-lab-repo            _[0m noarch 0:1.0-20.fc41           virtgpu  20.4 KiB
+_[2m   replacing qubes-virtgpu-lab-repo_[0m _[2mnoarch_[0m _[2m0:1.0-20.fc41          _[0m _[2m<unknow_[0m _[2m 20.4 KiB_[0m
+
+Transaction Summary:
+ Reinstalling:       1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 21 KiB. Need to download 21 KiB.
+After this operation, 0 B extra will be used (install 20 KiB, remove 20 KiB).
+The operation will only download packages for the transaction.
+_[?25l[1/1] qubes-virtgpu-lab-repo-0:1.0-20.f   0% | 500.0   B/s |   0.0   B |  00m42s
+--------------------------------------------------------------------------------
+[0/1] Total                               0% | 500.0   B/s |   0.0   B |  00m42s_[2A_[0J[1/1] qubes-virtgpu-lab-repo-0:1.0-20.f 100% | 251.0 KiB/s |  20.6 KiB |  00m00s
+--------------------------------------------------------------------------------
+[1/1] Total                             100% | 242.1 KiB/s |  20.6 KiB |  00m00s
+Complete!
+_[?25h[0m[0mUpdating and loading repositories:
+[?25l Qubes OS Repository for Dom0 100% |   1.5 KiB
+[?25hRepositories loaded.
+[1mPackage                            [0m [1mArch  [0m [1mVersion                [0m [1mReposit[0m [1m     Size[0m
+Reinstalling:
+[32m qubes-virtgpu-lab-repo            [0m noarch 1.0-20.fc41             qubes-d  20.4 KiB
+[2m   replacing qubes-virtgpu-lab-repo[0m [2mnoarch[0m [2m1.0-20.fc41            [0m [2mqubes-d[0m [2m 20.4 KiB[0m
+
+Transaction Summary:
+ Reinstalling:       1 package
+ Replacing:          1 package
+
+Total size of inbound packages is 17 KiB. Need to download 17 KiB.
+After this operation, 0 B extra will be used (install 20 KiB, remove 20 KiB).
+[?25l[1/1] qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch   0% |   0.0   B
+
+[0/1] Total   0% |   0.0   B[2A[1/1] qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  17.1 KiB
+
+[1/1] Total 100% |  17.1 KiB
+Running transaction
+[?25l[1/4] Verify package files   0% |   0.0   B[1/4] Verify package files 100% |   1.0   B[1/4] Verify package files 100% |   1.0   B
+[2/4] Prepare transaction 100% |   2.0   B[2/4] Prepare transaction 100% |   2.0   B
+[3/4] Reinstalling qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B[3/4] Reinstalling qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B
+[1A[3/4] Reinstalling qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B[B[2K[1A[3/4] Reinstalling qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B
+[1A[3/4] Reinstalling qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B[B[2K[1A[3/4] Reinstalling qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% | 100.0   B
+[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch   0% |   0.0   B[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B[B[2K[1A[4/4] Removing qubes-virtgpu-lab-repo-0:1.0-20.fc41.noarch 100% |  12.0   B
+[?25hComplete!
+[?25hRPM_VERIFY_RADICLE_R11_OK=0
+RADICLE_LIVE_REINSTALL_R11_PASS=OK
+__STEP_DONE_LIVE_GITHUB_AND_RADICLE_R11_UPDATES__:0
+SNAP r11-clean-install-post-update.png 1280x800
+
+===== SHUTDOWN =====
+===E2E_END rc=0===
+===E2E_BEGIN===
+__STEP_DONE_SHUTDOWN__:0
+R11_CLEAN_INSTALL_FIRSTBOOT_AND_UPDATES_ALL_PASS=YES

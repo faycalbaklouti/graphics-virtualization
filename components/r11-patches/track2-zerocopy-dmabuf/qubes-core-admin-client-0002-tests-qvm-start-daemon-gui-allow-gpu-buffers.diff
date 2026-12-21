@@ -1,0 +1,37 @@
+diff --git a/qubesadmin/tests/tools/qvm_start_daemon.py b/qubesadmin/tests/tools/qvm_start_daemon.py
+index 4f5cba1..5057616 100644
+--- a/qubesadmin/tests/tools/qvm_start_daemon.py
++++ b/qubesadmin/tests/tools/qvm_start_daemon.py
+@@ -289,6 +289,32 @@ global: {
+   allow_fullscreen = true;
+   secure_copy_sequence = "Ctrl-Alt-Shift-c";
+ }
++""",
++        )
++
++    def test_014_common_args_gpu_buffers(self):
++        self.setup_common_args()
++
++        self.app.expected_calls[
++            ("test-vm", "admin.vm.feature.Get", "gui-allow-gpu-buffers", None)
++        ] = b"0\x001"
++        # The GuiVM will not be asked for this feature
++        del self.app.expected_calls[
++            (
++                "gui-vm",
++                "admin.vm.feature.Get",
++                "gui-default-allow-gpu-buffers",
++                None,
++            )
++        ]
++
++        _args, config = self.run_common_args()
++        self.assertEqual(
++            config,
++            """\
++global: {
++  allow_gpu_buffers = true;
++}
+ """,
+         )
+ 

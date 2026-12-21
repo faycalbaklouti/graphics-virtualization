@@ -1,0 +1,33 @@
+From f87f42457b67b25d81772dc5bd2d0bbf0932998f Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:09:46 +0000
+Subject: [PATCH 4/4] Release qubes-virtgpu-lab-repo 1.0-20
+
+---
+ qubes-virtgpu-lab-repo.spec | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/qubes-virtgpu-lab-repo.spec b/qubes-virtgpu-lab-repo.spec
+index 2bd3783..8f9a3a2 100644
+--- a/qubes-virtgpu-lab-repo.spec
++++ b/qubes-virtgpu-lab-repo.spec
+@@ -1,4 +1,4 @@
+-%{!?rel:%global rel 18}
++%{!?rel:%global rel 20}
+ # The testing ISO's build of a release (--define "iso 1") has no UPDATE-CHANNEL.txt
+ %{!?iso:%global iso 0}
+ Name:           qubes-virtgpu-lab-repo
+@@ -70,6 +70,10 @@ fi
+ %ghost %{_sharedstatedir}/qubes-virtgpu-lab/.keys-imported
+ 
+ %changelog
++* Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-20
++- qubes-virtgpu-setup-template: import the lab keys only when one is missing from the template, by the key ID that both rpm 4 and rpm 6 key names end with: rpm 6 (Fedora 44) refuses to import a key that dnf imported already, which stopped the script
++- virtgpu-lab.repo, virtgpu-lab-vm.repo and README.txt: the unpinned lab repositories also carry qubes-gui-daemon (4.4.0) and qubes-gui-agent (4.4.2), which outrank the R4.3 builds (4.3.x) by version number
++- 1.0-19 is the same package without UPDATE-CHANNEL.txt, for the testing ISO
+ * Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.0-18
+ - qubes-virtgpu-setup-template: install and upgrade the GUI agent that hands GPU buffers to dom0 without a copy (qubes-gui-agent and qubes-gui-agent-xfce of the lab) and zc-nonce-present with the other lab packages, online and with --offline-first
+ - qubes-virtgpu-setup-template --offline-first: install qubes-gui-agent-wayland only with --with-wayland, as online, and use the bundle's Wayland agent dependencies only then
+-- 
+2.43.0
+

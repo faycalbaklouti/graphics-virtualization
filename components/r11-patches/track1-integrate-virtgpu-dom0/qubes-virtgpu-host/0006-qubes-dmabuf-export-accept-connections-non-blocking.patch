@@ -1,0 +1,91 @@
+From d0d5a74b85a1722719ec27e42e85e85aa1dcfa9c Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 06:53:18 +0000
+Subject: [PATCH 06/10] qubes-dmabuf-export: accept connections non-blocking
+
+Linux does not pass O_NONBLOCK of a listening socket on to the
+connections that accept(2) returns. ExportServer::accept() sent the
+hello on a blocking connection, before its caller could change that. A
+new connection has room for the hello, but the server should not rely
+on that.
+
+Accept with SOCK_NONBLOCK as well as SOCK_CLOEXEC. A server that waits
+for requests now polls the connection first, as the example in the
+README does.
+---
+ qubes-dmabuf-export/README.md     | 11 +++++++++--
+ qubes-dmabuf-export/src/server.rs |  5 +++--
+ qubes-dmabuf-export/src/sys.rs    |  5 ++++-
+ 3 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/qubes-dmabuf-export/README.md b/qubes-dmabuf-export/README.md
+index 4e25819..7b65334 100644
+--- a/qubes-dmabuf-export/README.md
++++ b/qubes-dmabuf-export/README.md
+@@ -22,7 +22,9 @@ compositor socket stay in different processes (#8552, rule 8). The contract is
+ | `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (`DMA_BUF_SYNC_READ`) if asked, unless the server's own export made that sync file | `ExportFailed` |
+ 
+ Peers are accepted only if their `SO_PEERCRED` uid or gid is in the policy,
+-and at most two connections are served at once. The response says whether the
++and at most two connections are served at once. A connection is non-blocking
++from the start, the hello included, so a peer that does not read cannot make
++the server wait. The response says whether the
+ DMA-BUF really is read-only: the kernel reuses the file of an earlier export
+ of the same buffer, so a buffer exported read-write before stays read-write.
+ 
+@@ -58,7 +60,12 @@ of the same buffer, so a buffer exported read-write before stays read-write.
+    let server = ExportServer::from_listener(listener, hello, policy)?;
+    loop {
+        let conn = server.accept()?;
+-       while let Served::Answered(_) = conn.serve_one(&*resources.lock().unwrap())? {}
++       // The connection is non-blocking: wait for each request.
++       while sys::wait_readable(conn.as_fd(), -1)? {
++           if conn.serve_one(&*resources.lock().unwrap())? == Served::Closed {
++               break;
++           }
++       }
+    }
+    ```
+ 
+diff --git a/qubes-dmabuf-export/src/server.rs b/qubes-dmabuf-export/src/server.rs
+index e2a5bd9..5de580a 100644
+--- a/qubes-dmabuf-export/src/server.rs
++++ b/qubes-dmabuf-export/src/server.rs
+@@ -115,8 +115,9 @@ impl ExportServer {
+         })
+     }
+ 
+-    /// Accepts one peer. A peer that the policy does not allow, or one over
+-    /// `MAX_CONNECTIONS`, is disconnected before it gets the hello.
++    /// Accepts one peer, on a non-blocking connection. A peer that the
++    /// policy does not allow, or one over `MAX_CONNECTIONS`, is disconnected
++    /// before it gets the hello.
+     pub fn accept(&self) -> io::Result<Connection> {
+         let fd = sys::accept(self.listener.as_fd())?;
+         let cred = sys::peer_cred(fd.as_fd())?;
+diff --git a/qubes-dmabuf-export/src/sys.rs b/qubes-dmabuf-export/src/sys.rs
+index 0bb1e68..d1be9d7 100644
+--- a/qubes-dmabuf-export/src/sys.rs
++++ b/qubes-dmabuf-export/src/sys.rs
+@@ -209,6 +209,9 @@ pub fn connect_seqpacket(path: &Path) -> io::Result<OwnedFd> {
+     Ok(fd)
+ }
+ 
++/// Accepts one connection, non-blocking and close-on-exec from the start:
++/// Linux does not pass O_NONBLOCK of the listener on (`accept(2)`), and the
++/// server sends the hello before its caller gets the connection.
+ pub fn accept(listener: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+     // SAFETY: null address pointers are allowed by accept4.
+     owned(check(unsafe {
+@@ -216,7 +219,7 @@ pub fn accept(listener: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+             listener.as_raw_fd(),
+             std::ptr::null_mut(),
+             std::ptr::null_mut(),
+-            libc::SOCK_CLOEXEC,
++            libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+         )
+     })?)
+ }
+-- 
+2.43.0
+

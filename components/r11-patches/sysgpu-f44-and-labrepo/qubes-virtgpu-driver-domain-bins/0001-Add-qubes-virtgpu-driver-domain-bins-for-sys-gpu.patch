@@ -1,0 +1,354 @@
+From 22aee48471a93faed6afb182aaf781f4171afe42 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:11:49 +0000
+Subject: [PATCH] Add qubes-virtgpu-driver-domain-bins for sys-gpu
+
+qubes-virtgpu-driver-domain runs the GPU server, the device frontend,
+the launcher and the video decode service for the qubes that it serves.
+No package installs these programs in a Fedora 44 driver domain, since
+qubes-virtgpu-dom0 is a Fedora 41 package for dom0. This package builds
+them for Fedora 44 from the same sources and ships no units of its own.
+---
+ qubes-virtgpu-driver-domain-bins.spec | 303 ++++++++++++++++++++++++++
+ sources                               |  19 ++
+ 2 files changed, 322 insertions(+)
+ create mode 100644 qubes-virtgpu-driver-domain-bins.spec
+ create mode 100644 sources
+
+diff --git a/qubes-virtgpu-driver-domain-bins.spec b/qubes-virtgpu-driver-domain-bins.spec
+new file mode 100644
+index 0000000..b0e15be
+--- /dev/null
++++ b/qubes-virtgpu-driver-domain-bins.spec
+@@ -0,0 +1,303 @@
++%global server_commit dec68d7ca3db487254849c867096947dddcb356c
++%global rutabaga_commit e5a645ee4d9e694c0f421dacc3d4353dc16916a8
++%global vhost_commit 4fd62125180073a6b5145d5e454c50a16e365601
++%global vm_memory_commit b4b5a636635d565996852b0e787e478a52072824
++%global units_commit 838fe1ff7a850eeb4dc8b21c9cf9138cabde9012
++%global server_version 0^20261221.0728
++%global video_version 0^20261218.1800
++%global video_workers %{_libexecdir}/qubes-video-host
++
++Name:           qubes-virtgpu-driver-domain-bins
++Version:        1.0
++Release:        1%{?dist}
++Summary:        GPU server, device frontend and video decode service of a Qubes GPU driver domain (lab build)
++License:        ((MIT OR Apache-2.0) AND Unicode-3.0) AND (Apache-2.0 AND BSD-3-Clause) AND (Apache-2.0 OR BSD-3-Clause) AND (Apache-2.0 OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND (BSD-3-Clause AND MIT) AND (BSD-3-Clause OR Apache-2.0) AND (MIT OR Apache-2.0 OR LGPL-2.1-or-later) AND (MIT OR Apache-2.0) AND (Unlicense OR MIT) AND Apache-2.0 AND BSD-3-Clause AND GPL-2.0-or-later AND MIT
++URL:            https://github.com/faycalbaklouti/graphics-virtualization
++# The sources of qubes-virtgpu-dom0 %%{server_version}
++Source0:        qubes-virtgpu-host-%{server_commit}.tar.gz
++Source1:        rutabaga_gfx-%{rutabaga_commit}.tar.gz
++Source2:        vhost-%{vhost_commit}.tar.gz
++Source3:        vm-memory-%{vm_memory_commit}.tar.gz
++Source4:        vendor-%{server_commit}.tar.gz
++Source5:        r10rc5-carried.tar.gz
++Source6:        r10rc5-carried.sha256
++Source7:        dom0-units-%{units_commit}.tar.gz
++Source8:        LICENSE.dependencies
++# The sources of qubes-video-host %%{video_version}
++Source10:       qubes-video-host.tar
++Source11:       cros-codecs.tar
++Source12:       cros-libva.tar
++Source13:       virtio-media.tar
++Source14:       vhost-device.tar
++Source15:       server-vhost.tar
++Source16:       vm-memory.tar
++Source17:       qubes-video-host-vendor.tar.gz
++Source18:       SOURCES.sha256
++Source19:       qubes-video-host-LICENSE.dependencies
++
++ExclusiveArch:  x86_64
++BuildRequires:  cargo
++BuildRequires:  cargo-rpm-macros
++BuildRequires:  clang
++BuildRequires:  gcc
++BuildRequires:  kernel-headers
++BuildRequires:  libseccomp-devel
++BuildRequires:  libva-devel
++BuildRequires:  make
++BuildRequires:  rust
++
++Requires:       python3 >= 3.12
++# The VA-API drivers that the video service loads from %%{_libdir}/qubes-video-host/dri: without
++# them a qube's GPU works and its video decode does not.
++Recommends:     qubes-video-va-intel%{?_isa}
++Recommends:     qubes-video-va-radeonsi%{?_isa}
++Conflicts:      qubes-virtgpu-dom0
++Provides:       qubes-vhost-frontend = %{server_version}
++Provides:       qubes-video-host = %{video_version}
++Provides:       qubes-virtgpu-host = %{server_version}
++Provides:       qubes-virtgpu-launch = %{server_version}
++Provides:       bundled(crate(aho-corasick)) = 1.1.5
++Provides:       bundled(crate(anstream)) = 1.0.0
++Provides:       bundled(crate(anstream)) = 1.0.1
++Provides:       bundled(crate(anstyle)) = 1.0.14
++Provides:       bundled(crate(anstyle)) = 1.0.15
++Provides:       bundled(crate(anstyle-parse)) = 1.0.0
++Provides:       bundled(crate(anstyle-parse)) = 1.0.1
++Provides:       bundled(crate(anstyle-query)) = 1.1.5
++Provides:       bundled(crate(anstyle-query)) = 1.1.6
++Provides:       bundled(crate(anyhow)) = 1.0.105
++Provides:       bundled(crate(arc-swap)) = 1.9.2
++Provides:       bundled(crate(arc-swap)) = 1.9.5
++Provides:       bundled(crate(bitflags)) = 1.3.2
++Provides:       bundled(crate(bitflags)) = 2.13.1
++Provides:       bundled(crate(bitflags)) = 2.13.2
++Provides:       bundled(crate(cfg-if)) = 1.0.4
++Provides:       bundled(crate(cfg-if)) = 1.0.5
++Provides:       bundled(crate(chacha20)) = 0.10.1
++Provides:       bundled(crate(chacha20)) = 0.10.2
++Provides:       bundled(crate(clap)) = 4.6.10
++Provides:       bundled(crate(clap)) = 4.6.6
++Provides:       bundled(crate(clap_builder)) = 4.6.10
++Provides:       bundled(crate(clap_builder)) = 4.6.6
++Provides:       bundled(crate(clap_derive)) = 4.6.4
++Provides:       bundled(crate(clap_derive)) = 4.6.9
++Provides:       bundled(crate(clap_lex)) = 1.1.0
++Provides:       bundled(crate(clap_lex)) = 1.1.2
++Provides:       bundled(crate(colorchoice)) = 1.0.5
++Provides:       bundled(crate(colorchoice)) = 1.0.6
++Provides:       bundled(crate(cpufeatures)) = 0.3.0
++Provides:       bundled(crate(cpufeatures)) = 0.3.2
++Provides:       bundled(crate(cros-codecs)) = 0.0.5
++Provides:       bundled(crate(cros-libva)) = 0.0.13
++Provides:       bundled(crate(enumn)) = 0.1.14
++Provides:       bundled(crate(env_filter)) = 2.0.0
++Provides:       bundled(crate(env_filter)) = 2.1.0
++Provides:       bundled(crate(env_logger)) = 0.11.11
++Provides:       bundled(crate(env_logger)) = 0.11.13
++Provides:       bundled(crate(getrandom)) = 0.4.3
++Provides:       bundled(crate(getrandom)) = 0.4.4
++Provides:       bundled(crate(heck)) = 0.5.0
++Provides:       bundled(crate(is_terminal_polyfill)) = 1.70.2
++Provides:       bundled(crate(itoa)) = 1.0.18
++Provides:       bundled(crate(jiff)) = 0.2.35
++Provides:       bundled(crate(jiff)) = 1.1.1
++Provides:       bundled(crate(jiff-core)) = 0.1.0
++Provides:       bundled(crate(jiff-core)) = 1.1.1
++Provides:       bundled(crate(libc)) = 0.2.189
++Provides:       bundled(crate(libc)) = 0.2.191
++Provides:       bundled(crate(libseccomp)) = 0.4.0
++Provides:       bundled(crate(libseccomp-sys)) = 0.3.0
++Provides:       bundled(crate(linux-raw-sys)) = 0.12.1
++Provides:       bundled(crate(log)) = 0.4.33
++Provides:       bundled(crate(log)) = 0.4.35
++Provides:       bundled(crate(magma-gpu)) = 0.1.85
++Provides:       bundled(crate(memchr)) = 2.8.3
++Provides:       bundled(crate(memchr)) = 2.8.4
++Provides:       bundled(crate(nix)) = 0.28.0
++Provides:       bundled(crate(nix)) = 0.31.4
++Provides:       bundled(crate(pastey)) = 0.2.3
++Provides:       bundled(crate(pkg-config)) = 0.3.33
++Provides:       bundled(crate(proc-macro2)) = 1.0.107
++Provides:       bundled(crate(qubes-dmabuf-export)) = 0.2.0
++Provides:       bundled(crate(quote)) = 1.0.47
++Provides:       bundled(crate(rand)) = 0.10.2
++Provides:       bundled(crate(rand)) = 0.10.5
++Provides:       bundled(crate(rand_core)) = 0.10.1
++Provides:       bundled(crate(r-efi)) = 7.2.0
++Provides:       bundled(crate(regex)) = 1.13.1
++Provides:       bundled(crate(regex)) = 1.13.2
++Provides:       bundled(crate(regex-automata)) = 0.4.18
++Provides:       bundled(crate(regex-automata)) = 0.4.19
++Provides:       bundled(crate(regex-syntax)) = 0.8.11
++Provides:       bundled(crate(regex-syntax)) = 0.8.12
++Provides:       bundled(crate(remain)) = 0.2.16
++Provides:       bundled(crate(rustix)) = 1.1.4
++Provides:       bundled(crate(rustversion)) = 1.0.23
++Provides:       bundled(crate(rutabaga_gfx)) = 0.1.85
++Provides:       bundled(crate(serde)) = 1.0.229
++Provides:       bundled(crate(serde_core)) = 1.0.229
++Provides:       bundled(crate(serde_derive)) = 1.0.229
++Provides:       bundled(crate(serde_json)) = 1.0.151
++Provides:       bundled(crate(strsim)) = 0.11.1
++Provides:       bundled(crate(syn)) = 2.0.119
++Provides:       bundled(crate(syn)) = 3.0.10
++Provides:       bundled(crate(syn)) = 3.0.3
++Provides:       bundled(crate(thiserror)) = 1.0.69
++Provides:       bundled(crate(thiserror)) = 2.0.20
++Provides:       bundled(crate(thiserror)) = 2.0.21
++Provides:       bundled(crate(thiserror-impl)) = 1.0.69
++Provides:       bundled(crate(thiserror-impl)) = 2.0.20
++Provides:       bundled(crate(thiserror-impl)) = 2.0.21
++Provides:       bundled(crate(unicode-ident)) = 1.0.24
++Provides:       bundled(crate(unicode-ident)) = 1.0.27
++Provides:       bundled(crate(utf8parse)) = 0.2.2
++Provides:       bundled(crate(uuid)) = 1.24.0
++Provides:       bundled(crate(uuid)) = 1.29.3
++Provides:       bundled(crate(v4l2r)) = 0.0.8
++Provides:       bundled(crate(vhost)) = 0.17.0
++Provides:       bundled(crate(vhost)) = 0.18.1
++Provides:       bundled(crate(vhost-device-media)) = 0.1.1
++Provides:       bundled(crate(vhost-user-backend)) = 0.23.0
++Provides:       bundled(crate(virtio-bindings)) = 0.2.7
++Provides:       bundled(crate(virtio-media)) = 0.0.8
++Provides:       bundled(crate(virtio-queue)) = 0.18.0
++Provides:       bundled(crate(vm-memory)) = 0.18.0
++Provides:       bundled(crate(vmm-sys-util)) = 0.15.0
++Provides:       bundled(crate(winapi)) = 0.3.9
++Provides:       bundled(crate(winapi-i686-pc-windows-gnu)) = 0.4.0
++Provides:       bundled(crate(winapi-x86_64-pc-windows-gnu)) = 0.4.0
++Provides:       bundled(crate(xen-bindings)) = 0.1.0
++Provides:       bundled(crate(xen-ioctls)) = 0.1.0
++Provides:       bundled(crate(xen-store)) = 0.1.0
++Provides:       bundled(crate(zerocopy)) = 0.8.56
++Provides:       bundled(crate(zerocopy)) = 0.8.66
++Provides:       bundled(crate(zerocopy-derive)) = 0.8.56
++Provides:       bundled(crate(zerocopy-derive)) = 0.8.66
++Provides:       bundled(crate(zmij)) = 1.0.23
++
++%description
++The programs that the units of qubes-virtgpu-driver-domain run in a Qubes GPU
++driver domain (sys-gpu), built for its Fedora 44 template from the sources of
++qubes-virtgpu-dom0 %{server_version} and qubes-video-host %{video_version}:
++
++the GPU server for DRM native contexts (qubes-virtgpu-host), which links no
++virglrenderer; the virtio device frontend (qubes-vhost-frontend, r10-rc5's
++binary byte for byte); the launcher and the configuration store filter of the
++units (qubes-virtgpu-launch and qubes-virtgpu-xenstore, unchanged); and the
++video decode service (qubes-video-host) with its AMD and Intel builds.
++
++The units, the qrexec service and the configuration come from
++qubes-virtgpu-driver-domain.
++
++%prep
++%setup -q -c -T
++mkdir server video
++cd server
++for source in %{SOURCE0} %{SOURCE1} %{SOURCE2} %{SOURCE3} %{SOURCE4} %{SOURCE7}; do
++    tar -xzf "$source"
++done
++mkdir carried
++tar -xzf %{SOURCE5} -C carried
++(cd carried && sha256sum --quiet --strict -c %{SOURCE6})
++(cd dom0-units && sha256sum --quiet --strict -c SHA256SUMS)
++mkdir .cargo
++cat > .cargo/config.toml << 'EOF'
++[source.crates-io]
++replace-with = "vendored-sources"
++
++[source.vendored-sources]
++directory = "vendor"
++EOF
++cd ../video
++(cd %{_sourcedir} && sha256sum -c --strict %{SOURCE18})
++for t in %{SOURCE10} %{SOURCE11} %{SOURCE12} %{SOURCE13} %{SOURCE14} %{SOURCE15} %{SOURCE16}; do
++    d=$(basename "$t" .tar)
++    mkdir -p "$d"
++    tar -C "$d" -xf "$t"
++done
++tar -C qubes-video-host -xzf %{SOURCE17}
++mkdir -p qubes-video-host/.cargo
++cat > qubes-video-host/.cargo/config.toml << 'EOF'
++[source.crates-io]
++replace-with = "vendored-sources"
++
++[source.vendored-sources]
++directory = "vendor"
++EOF
++
++%build
++cd server/qubes-virtgpu-host
++RUSTFLAGS="%{build_rustflags}" cargo build -j%{_smp_build_ncpus} --release --locked --offline \
++    --no-default-features --features native-contexts,xen -p qubes-virtgpu-host
++cd ../../video
++top=$PWD
++cd qubes-video-host
++export RUSTFLAGS="--remap-path-prefix=$top=/usr/src/qubes-video-host --remap-path-prefix=$HOME=/build"
++cargo build -j%{_smp_build_ncpus} --release --offline --frozen -p qubes-video-host --features xen \
++    --bin qubes-video-host --target-dir target/amd
++cargo build -j%{_smp_build_ncpus} --release --offline --frozen -p qubes-video-host --features xen,intel \
++    --bin qubes-video-host --target-dir target/intel
++make -C dispatcher CFLAGS="%{build_cflags}" LDFLAGS="%{build_ldflags}"
++
++%install
++install -D -m 0755 server/qubes-virtgpu-host/target/release/qubes-virtgpu-host \
++    %{buildroot}%{_bindir}/qubes-virtgpu-host
++install -D -m 0755 server/carried/usr/bin/qubes-vhost-frontend %{buildroot}%{_bindir}/qubes-vhost-frontend
++install -D -m 0755 -t %{buildroot}%{_libexecdir}/qubes-virtgpu \
++    server/dom0-units/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch \
++    server/dom0-units/usr/libexec/qubes-virtgpu/qubes-virtgpu-xenstore
++install -D -m 0755 video/qubes-video-host/dispatcher/qubes-video-host %{buildroot}%{_bindir}/qubes-video-host
++install -D -m 0755 video/qubes-video-host/target/amd/release/qubes-video-host \
++    %{buildroot}%{video_workers}/qubes-video-host-amd
++install -D -m 0755 video/qubes-video-host/target/intel/release/qubes-video-host \
++    %{buildroot}%{video_workers}/qubes-video-host-intel
++licenses=%{buildroot}%{_licensedir}/%{name}
++install -D -m 0644 -t "$licenses/qubes-virtgpu-host" \
++    server/carried/usr/share/licenses/qubes-virtgpu-dom0/COPYING \
++    server/carried/usr/share/licenses/qubes-virtgpu-dom0/LICENSE-APACHE \
++    server/carried/usr/share/licenses/qubes-virtgpu-dom0/LICENSE-BSD-3-Clause %{SOURCE8}
++install -D -m 0644 video/qubes-video-host/LICENSE "$licenses/qubes-video-host/LICENSE"
++install -D -m 0644 %{SOURCE19} "$licenses/qubes-video-host/LICENSE.dependencies"
++
++%check
++cd server/qubes-virtgpu-host
++RUSTFLAGS="%{build_rustflags}" cargo test -j%{_smp_build_ncpus} --release --locked --offline \
++    --no-default-features --features native-contexts,xen -p qubes-virtgpu-host
++cd ../..
++make -C video/qubes-video-host/dispatcher CFLAGS="%{build_cflags}" LDFLAGS="%{build_ldflags}" check
++for program in %{buildroot}%{video_workers}/qubes-video-host-amd %{buildroot}%{video_workers}/qubes-video-host-intel \
++        %{buildroot}%{_bindir}/qubes-video-host; do
++    "$program" --help | grep -q '^Usage: qubes-video-host --domid <xid>$'
++done
++# The frontend and the two scripts were installed unchanged.
++units=$PWD/server/dom0-units
++cd %{buildroot}
++grep ' usr/bin/qubes-vhost-frontend$' %{SOURCE6} | sha256sum --quiet --strict -c -
++grep -E ' usr/libexec/qubes-virtgpu/qubes-virtgpu-(launch|xenstore)$' "$units/SHA256SUMS" | sha256sum --quiet --strict -c -
++
++%files
++%dir %{_licensedir}/%{name}
++%dir %{_licensedir}/%{name}/qubes-virtgpu-host
++%license %{_licensedir}/%{name}/qubes-virtgpu-host/COPYING
++%license %{_licensedir}/%{name}/qubes-virtgpu-host/LICENSE-APACHE
++%license %{_licensedir}/%{name}/qubes-virtgpu-host/LICENSE-BSD-3-Clause
++%license %{_licensedir}/%{name}/qubes-virtgpu-host/LICENSE.dependencies
++%dir %{_licensedir}/%{name}/qubes-video-host
++%license %{_licensedir}/%{name}/qubes-video-host/LICENSE
++%license %{_licensedir}/%{name}/qubes-video-host/LICENSE.dependencies
++%{_bindir}/qubes-vhost-frontend
++%{_bindir}/qubes-video-host
++%{_bindir}/qubes-virtgpu-host
++%dir %{_libexecdir}/qubes-virtgpu
++%{_libexecdir}/qubes-virtgpu/qubes-virtgpu-launch
++%{_libexecdir}/qubes-virtgpu/qubes-virtgpu-xenstore
++%dir %{video_workers}
++%{video_workers}/qubes-video-host-amd
++%{video_workers}/qubes-video-host-intel
++
++%changelog
++* Mon Dec 21 2026 faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com> - 1.0-1
++- The programs that qubes-virtgpu-driver-domain 1.0-2 runs, for the Fedora 44
++  template of sys-gpu: built from the sources of qubes-virtgpu-dom0
++  0^20261221.0728-1.r11 and qubes-video-host 0^20261218.1800-1.r11, with the
++  r10-rc5 frontend binary and the launcher scripts unchanged
+diff --git a/sources b/sources
+new file mode 100644
+index 0000000..af3dff5
+--- /dev/null
++++ b/sources
+@@ -0,0 +1,19 @@
++SHA512 (cros-codecs.tar) = ba0051ecb49c965489ac63d117ef96faad99b7ba6f2fa7d5f139ad5dae2c976364a7c6fe4b4a6380e8590da37811e9c867e628e90cb23061fcf3b7e65ac09886
++SHA512 (cros-libva.tar) = d5b574414bcabea7d18de26108c9dbd23fddb853158e099b973de21ef3e1855bbe1101bbc5e05f2f9e0fdcc6f4b016785e88743b472ca3e0a60e2bb60d2bcd8c
++SHA512 (dom0-units-838fe1ff7a850eeb4dc8b21c9cf9138cabde9012.tar.gz) = 69452a5b19d105620b1fe88069d9c35004aa0ee2a9914bd6ff8437cfe99ddbcf559e81e3851b234e765c0b44ab2e9e0ce2eeb17fd0700d3e0701d96421d2217b
++SHA512 (LICENSE.dependencies) = 1cfca803c6466c6ff10fba253bff4d4e425d2a563a1d126a57e73f5718628ee0dacf6120ecab3fa4ce1423e6a9e334cd2208fd7e0980940cad103b2513974641
++SHA512 (qubes-video-host-LICENSE.dependencies) = b079dbb86d838474e472d3ef2c292a00fab6181de0af8acb39422bfe01a2a2a68de7c38417029a1618422e8acddd47769f178f9dbba179cb58f40d12951d0dc1
++SHA512 (qubes-video-host.tar) = a2f066c80d01ba8a33b726621cdbaddffb1e0e60ab457498a0c2b8e0233bf82d43bd8d12193cc185b8165733f5ad1d30f39ac1cd8563beae96f1851064376172
++SHA512 (qubes-video-host-vendor.tar.gz) = 1a97deb9c625a138946764b0a300d6961bb403827d9f9c1d5c9c1fbe748318c79574d5e78e5942c64f6417f4fb12051f3772e6fe8d201e91ac86fc3d7c0eb73b
++SHA512 (qubes-virtgpu-host-dec68d7ca3db487254849c867096947dddcb356c.tar.gz) = fe4b7f61715d1b72bf1d96685579b7c1c01f3ddf04a6126fc9dd87a70f7cb8b0b2a83533785058adb0169291914adc0e27d284f67fb2aa63fdcd9ad39ba2e53d
++SHA512 (r10rc5-carried.sha256) = 666d4dd13184ef47088340a064cda403d4b83437760826da48ab131b7da38e83fca312812c3be6e0218dd9bbc0828ba254fdf8c504644b4f863ff23a2fa8e099
++SHA512 (r10rc5-carried.tar.gz) = 39742855941b42f93b430f807545631d25c2aacf137f0405319d3d1a01f78ebe44c33375785f9ccc7e9b84d1490df186f77ba35bf8cf300df5779a978cf2afa6
++SHA512 (rutabaga_gfx-e5a645ee4d9e694c0f421dacc3d4353dc16916a8.tar.gz) = 1335c9e3cec9dd92903bf9881e781ad445198c5e902c4039372051c726c95d86b045dfbd48df472a98c158c1f22ea73f06d38df9fce2e68177b8ad14db00a28f
++SHA512 (server-vhost.tar) = 08884cb4465e35d91b5ee69734903db5db0026dbe09070f374f2c332a73fe106a54d7c703147df68e039dac36412c00fbb7a7029916212d8640b5d54252dd25d
++SHA512 (SOURCES.sha256) = 3f40385a1a42d7ec99e50d375df9d39ad582a4ae56b26f7d25e234b6c5929c95a0120c3c0bbe8a13282db5138b3de9d52e0dd2c91967e9dc284c5d9a76cec902
++SHA512 (vendor-dec68d7ca3db487254849c867096947dddcb356c.tar.gz) = d5fd3282885c95ee02ce754cf250b50c5ea6fe35adab80f8ccb5ec7394d8c011874f5b268ad478cf88ab75ed2028ee65d66091db10c3126e1ac01516d8d5639b
++SHA512 (vhost-4fd62125180073a6b5145d5e454c50a16e365601.tar.gz) = c1d24acf462b37c03364456499542c74d90cf8f9139cb091cb9fa7c6dd40525681e53d535523b60ac910c6d807e1ecfa7520e58e53ef02700232a98af328dff1
++SHA512 (vhost-device.tar) = fc6bcdf93a1255cd0471ee94f175e876bfe8e095988ee45df7cadc389d8fb044b0e89ac0e4c45811e75d0d6f50547b2ec2be32b4a75476aa1f6ab9e04c11dd51
++SHA512 (virtio-media.tar) = 2c38f441b14c0f5a9ef6151bca42dc1c7586e2b60139e1335805a7ca47f17679fd72be594f3f3eca3896da48a3d3513638a2ae2c4858ee2013fc6cd9047350b8
++SHA512 (vm-memory-b4b5a636635d565996852b0e787e478a52072824.tar.gz) = 5a082a708c2010259f7c785010efd1eb1ae9ac71587ad1b41eb2d560df22ee9ac569c8f216cc98aca691a744f0b3f3ee457c0a6f8a8672974f81bd4a57f841df
++SHA512 (vm-memory.tar) = 516b5f738ba8ad293bd324dea1c6c00c8fd3e1d42d369dc376ead9160da9a052404e83dae644c6f06d2f67238f808bc8a9769b9e6a9d713662bb0d854f5e4956
+-- 
+2.43.0
+

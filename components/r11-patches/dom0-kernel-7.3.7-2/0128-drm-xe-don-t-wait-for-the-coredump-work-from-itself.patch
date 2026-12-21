@@ -1,0 +1,172 @@
+From 864a13a48a26b1e11eacdb1c7f668304d0b31e8c Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:25 +0000
+Subject: [PATCH 128/128] drm/xe: don't wait for the coredump work from itself
+
+The snapshot work registers the coredump with dev_coredumpm_timeout().
+When that fails, for example because coredumps are disabled or memory
+is short, it calls xe_devcoredump_free() at once, from the work. The
+free waits for the work, which is the caller. It also clears the
+snapshot and lets a new hang take another one, while the work goes on
+to use the first.
+
+Leave the snapshot to the work in that case: the free only notes the
+failed registration, and the work frees the snapshot after its last use
+of it. Initialize the work once, outside the snapshot that a free
+clears, so that a new hang that queues it while it still runs waits
+for it.
+---
+ drivers/gpu/drm/xe/xe_devcoredump.c       | 53 ++++++++++++++++-------
+ drivers/gpu/drm/xe/xe_devcoredump_types.h | 13 +++++-
+ 2 files changed, 49 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/gpu/drm/xe/xe_devcoredump.c b/drivers/gpu/drm/xe/xe_devcoredump.c
+index d88318285..282da8ca4 100644
+--- a/drivers/gpu/drm/xe/xe_devcoredump.c
++++ b/drivers/gpu/drm/xe/xe_devcoredump.c
+@@ -206,7 +206,7 @@ static ssize_t xe_devcoredump_read(char *buffer, loff_t offset,
+ 	ss = &coredump->snapshot;
+ 
+ 	/* Ensure delayed work is captured before continuing */
+-	flush_work(&ss->work);
++	flush_work(&coredump->work);
+ 
+ 	pm_needed = ss->read.size > XE_DEVCOREDUMP_CHUNK_MAX;
+ 	if (pm_needed)
+@@ -249,17 +249,8 @@ static ssize_t xe_devcoredump_read(char *buffer, loff_t offset,
+ 	return byte_copied ? byte_copied : ret;
+ }
+ 
+-static void xe_devcoredump_free(void *data)
++static void __xe_devcoredump_free(struct xe_devcoredump *coredump)
+ {
+-	struct xe_devcoredump *coredump = data;
+-
+-	/* Our device is gone. Nothing to do... */
+-	if (!data || !coredump_to_xe(coredump))
+-		return;
+-
+-	if (coredump->captured)
+-		cancel_work_sync(&coredump->snapshot.work);
+-
+ 	mutex_lock(&coredump->lock);
+ 
+ 	xe_devcoredump_snapshot_free(&coredump->snapshot);
+@@ -267,6 +258,7 @@ static void xe_devcoredump_free(void *data)
+ 
+ 	/* To prevent stale data on next snapshot, clear everything */
+ 	memset(&coredump->snapshot, 0, sizeof(coredump->snapshot));
++	coredump->reg_failed = false;
+ 	coredump->captured = false;
+ 	drm_info(&coredump_to_xe(coredump)->drm,
+ 		 "Xe device coredump has been deleted.\n");
+@@ -274,10 +266,34 @@ static void xe_devcoredump_free(void *data)
+ 	mutex_unlock(&coredump->lock);
+ }
+ 
++static void xe_devcoredump_free(void *data)
++{
++	struct xe_devcoredump *coredump = data;
++
++	/* Our device is gone. Nothing to do... */
++	if (!data || !coredump_to_xe(coredump))
++		return;
++
++	/*
++	 * dev_coredumpm_timeout() frees the dump at once, from the work, when
++	 * it can't register it: leave the snapshot to the work, which uses it
++	 * after this, and which waiting for here would wait for itself
++	 */
++	if (current_work() == &coredump->work) {
++		coredump->reg_failed = true;
++		return;
++	}
++
++	if (coredump->captured)
++		cancel_work_sync(&coredump->work);
++
++	__xe_devcoredump_free(coredump);
++}
++
+ static void xe_devcoredump_deferred_snap_work(struct work_struct *work)
+ {
+-	struct xe_devcoredump_snapshot *ss = container_of(work, typeof(*ss), work);
+-	struct xe_devcoredump *coredump = container_of(ss, typeof(*coredump), snapshot);
++	struct xe_devcoredump *coredump = container_of(work, typeof(*coredump), work);
++	struct xe_devcoredump_snapshot *ss = &coredump->snapshot;
+ 	struct xe_device *xe = coredump_to_xe(coredump);
+ 
+ 	/*
+@@ -289,6 +305,12 @@ static void xe_devcoredump_deferred_snap_work(struct work_struct *work)
+ 			      xe_devcoredump_read, xe_devcoredump_free,
+ 			      XE_COREDUMP_TIMEOUT_JIFFIES);
+ 
++	/* Not registered: free the snapshot, and use it no more */
++	if (coredump->reg_failed) {
++		__xe_devcoredump_free(coredump);
++		return;
++	}
++
+ 	guard(xe_pm_runtime)(xe);
+ 
+ 	/* keep going if fw fails as we still want to save the memory and SW data */
+@@ -347,7 +369,6 @@ static void devcoredump_snapshot(struct xe_devcoredump *coredump,
+ 	strscpy(ss->process_name, process_name);
+ 
+ 	ss->gt = q->gt;
+-	INIT_WORK(&ss->work, xe_devcoredump_deferred_snap_work);
+ 
+ 	/* keep going if fw fails as we still want to save the memory and SW data */
+ 	CLASS(xe_force_wake, fw_ref)(gt_to_fw(q->gt), XE_FORCEWAKE_ALL);
+@@ -363,7 +384,7 @@ static void devcoredump_snapshot(struct xe_devcoredump *coredump,
+ 
+ 	xe_engine_snapshot_capture_for_queue(q);
+ 
+-	queue_work(system_dfl_wq, &ss->work);
++	queue_work(system_dfl_wq, &coredump->work);
+ 
+ 	dma_fence_end_signalling(cookie);
+ }
+@@ -423,6 +444,8 @@ int xe_devcoredump_init(struct xe_device *xe)
+ 	if (err)
+ 		return err;
+ 
++	INIT_WORK(&xe->devcoredump.work, xe_devcoredump_deferred_snap_work);
++
+ 	if (IS_ENABLED(CONFIG_LOCKDEP)) {
+ 		fs_reclaim_acquire(GFP_KERNEL);
+ 		might_lock(&xe->devcoredump.lock);
+diff --git a/drivers/gpu/drm/xe/xe_devcoredump_types.h b/drivers/gpu/drm/xe/xe_devcoredump_types.h
+index bb093ccae..0d98d5d90 100644
+--- a/drivers/gpu/drm/xe/xe_devcoredump_types.h
++++ b/drivers/gpu/drm/xe/xe_devcoredump_types.h
+@@ -39,8 +39,6 @@ struct xe_devcoredump_snapshot {
+ 
+ 	/** @gt: Affected GT, used by forcewake for delayed capture */
+ 	struct xe_gt *gt;
+-	/** @work: Workqueue for deferred capture outside of signaling context */
+-	struct work_struct work;
+ 
+ 	/** @guc: GuC snapshots */
+ 	struct {
+@@ -90,6 +88,17 @@ struct xe_devcoredump {
+ 	struct mutex lock;
+ 	/** @captured: The snapshot of the first hang has already been taken */
+ 	bool captured;
++	/**
++	 * @reg_failed: The dump could not be registered, and was left to @work
++	 * to free
++	 */
++	bool reg_failed;
++	/**
++	 * @work: Workqueue for deferred capture outside of signaling context,
++	 * initialized once and kept out of @snapshot, which is cleared while
++	 * the work may still run
++	 */
++	struct work_struct work;
+ 	/** @snapshot: Snapshot is captured at time of the first crash */
+ 	struct xe_devcoredump_snapshot snapshot;
+ };
+-- 
+2.43.0
+

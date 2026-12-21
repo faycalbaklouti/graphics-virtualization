@@ -1,0 +1,82 @@
+=== DRACUT CONFIG CHECK (WHY 90qubes-pciback SKIPPED ON LAB HOST) ===
+total 20
+drwxr-xr-x   2 root root  4096 Dec 11 04:43 .
+drwxr-xr-x 114 root root 12288 Dec 21 10:40 ..
+-rw-r--r--   1 root root   164 Dec 11 04:43 99-lab-generic.conf
+# LAB: boot on hardware other than the installer VM, and leave NICs to dom0 (no sys-net).
+hostonly="no"
+hostonly_cmdline="no"
+omit_dracutmodules+=" qubes-pciback "
+=== BIND 0000:08:00.0 TO xen_pciback (amdgpu NEVER LOADED: lsmod=0) ===
+08:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0] (rev c5)
+	Subsystem: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0]
+	Kernel driver in use: pciback
+	Kernel modules: amdgpu
+0000:08:00.0 
+=== STEP 2: qubes-virtgpu-ctl setup-sys-gpu --set-default ===
+setup-sys-gpu: 08:00.0 (dom0:00_08.1-00_00.0, 0x1002:0x13c0::p030000) is a GPU that amdgpu drives (PCI class 0x030000); dom0 is to keep amdgpu off
+setup-sys-gpu: reusing sys-gpu, a suitable driver domain
+setup-sys-gpu: done already: sys-gpu requires dom0:00_08.1-00_00.0 (0x1002:0x13c0::p030000)
+setup-sys-gpu: done already: GRUB_CMDLINE_LINUX hides 08:00.0 and keeps amdgpu off
+setup-sys-gpu: done already: every kernel line of /boot/grub2/grub.cfg is fit to boot
+setup-sys-gpu: done already: every kernel line of /boot/efi/EFI/qubes/grub.cfg is fit to boot
+setup-sys-gpu: step 1/2: check sys-gpu and its GPU again, and set its gpu-driver-domain to 1
+setup-sys-gpu: step 2/2: check sys-gpu and its GPU again, and set dom0's gpu-backend-domain to sys-gpu
+setup-sys-gpu: done: sys-gpu is a GPU driver domain, dom0's default one
+=== STATUS AFTER setup-sys-gpu ===
+Host GPU:          No supported render GPU detected (none) driver=none
+Render node:       none
+3D native context: unavailable
+HW video decode:   unavailable
+Video note:        No supported AMD/Intel render GPU detected in dom0 (nested VM or unsupported GPU)
+Video slots used:  0/2
+GPU backend:       sys-gpu (halted)
+Security updates:  No recent check for official Qubes OS security updates (qubes-dom0-update exited 1: Using update-lab as UpdateVM for Dom0 Checking for dom0 updates... ERROR: UpdateVM not running, not starting it in non-interactive mode). Lab builds hold such updates back. Run: sudo qubes-virtgpu-ctl check-upstream
+gpu-backend-domain  sys-gpu
+menu-items         qubes-run-terminal.desktop thunar.desktop org.mozilla.firefox.desktop xfce-settings-manager.desktop
+gpu-driver-domain  1
+=== START sys-gpu HVM (KERNEL 7.3.7-2.virtgpulab5.fc41) ===
+--- INSIDE sys-gpu: KERNEL, GPU PCI, /dev/dri, PRIVCMD, GNTDEV ---
+7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+00:04.0 VGA compatible controller [0300]: Device [1234:1111] (rev 02)
+	Subsystem: Red Hat, Inc. Device [1af4:1100]
+	Kernel modules: bochs
+00:05.0 USB controller [0c03]: Intel Corporation 82801DB/DBM (ICH4/ICH4-M) USB2 EHCI Controller [8086:24cd] (rev 10)
+--
+00:06.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0] (rev c5)
+	Subsystem: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0]
+	Kernel modules: amdgpu
+ls: cannot access '/dev/dri': No such file or directory
+/dev/xen:
+total 0
+drwxr-xr-x.  2 root root      160 Dec 21 10:41 .
+drwxr-xr-x. 18 root root     4060 Dec 21 10:41 ..
+crw-rw----.  1 root qubes 10, 262 Dec 21 10:41 evtchn
+crw-rw----.  1 root qubes 10, 263 Dec 21 10:41 gntalloc
+crw-rw----.  1 root qubes 10, 264 Dec 21 10:41 gntdev
+crw-rw----.  1 root qubes 10, 266 Dec 21 10:41 hypercall
+crw-rw----.  1 root qubes 10, 265 Dec 21 10:41 privcmd
+crw-rw----.  1 root qubes 10, 258 Dec 21 10:41 xenbus
+amdgpu              24686592  0
+amdxcp                 12288  1 amdgpu
+drm_panel_backlight_quirks    12288  1 amdgpu
+drm_buddy              12288  1 amdgpu
+drm_ttm_helper         20480  1 amdgpu
+ttm                   176128  2 amdgpu,drm_ttm_helper
+i2c_algo_bit           20480  1 amdgpu
+drm_suballoc_helper    24576  1 amdgpu
+gpu_sched              77824  1 amdgpu
+drm_exec               20480  1 amdgpu
+drm_display_helper    380928  1 amdgpu
+cec                   114688  2 drm_display_helper,amdgpu
+video                  86016  1 amdgpu
+xen_privcmd            86016  60
+xen_gntdev             61440  2
+=== START gpu-test BACKED BY sys-gpu ===
+menu-items              org.mozilla.firefox.desktop Alacritty.desktop xfce4-terminal.desktop thunar.desktop qubes-virtgpu-check.desktop
+virtio-gpu              native:123501fb-5c32-4946-ab20-f7cd78efc764
+virtio-gpu-prev-kernel  6.18.51-1.fc41
+video-decode            hw:123501fb-5c32-4946-ab20-f7cd78efc764
+virtio-video            
+gpu-backend-domain      sys-gpu
+Error: Start failed: unsupported configuration: the Qubes metadata of a domain can only be an empty video-decode element, see /var/log/libvirt/libxl/libxl-driver.log for details

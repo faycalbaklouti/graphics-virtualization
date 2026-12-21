@@ -1,0 +1,75 @@
+=== STEP 1: r11 BOOT IDENTITY ===
+Mon Dec 21 08:46:39 AM UTC 2026
+KERNEL=7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+virt_caps              : pv hvm hvm_directio pv_directio hap gnttab-v1
+total_memory           : 63094
+xen_extra              : .6
+xen_version            : 4.19.6
+xen_commandline        : placeholder console=com1 com1=115200,8n1 dom0_mem=min:1024M dom0_mem=max:4096M ucode=scan smt=off gnttab_max_frames=2048 gnttab_max_maptrack_frames=4096 watchdog watchdog_timeout=30 conring_size=32M no-real-mode edd=off
+KSM=0
+--- PCI GPUs ---
+02:00.0 VGA compatible controller [0300]: ASPEED Technology, Inc. ASPEED Graphics Family [1a03:2000] (rev 52)
+	Subsystem: ASPEED Technology, Inc. ASPEED Graphics Family [1a03:2000]
+	Kernel driver in use: ast
+	Kernel modules: ast
+--
+08:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0] (rev c5)
+	Subsystem: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon Graphics] [1002:13c0]
+	Kernel driver in use: amdgpu
+	Kernel modules: amdgpu
+--- /dev/dri ---
+/sys/class/drm/card0 DRIVER=ast PCI_SLOT_NAME=0000:02:00.0 
+/sys/class/drm/card1 DRIVER=amdgpu PCI_SLOT_NAME=0000:08:00.0 
+--- Xorg :0 ---
+XORG_PID=3153
+lrwx------ 1 root root 64 Dec 21 08:46 22 -> /dev/dri/card1
+lrwx------ 1 root root 64 Dec 21 08:46 23 -> /dev/dri/card1
+lrwx------ 1 root root 64 Dec 21 08:46 25 -> /dev/dri/card0
+lrwx------ 1 root root 64 Dec 21 08:46 26 -> /dev/dri/card1
+lrwx------ 1 root root 64 Dec 21 08:46 27 -> /dev/dri/card1
+lrwx------ 1 root root 64 Dec 21 08:46 28 -> /dev/dri/card1
+--- ZERO libvirglrenderer ---
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]
+VIRGL_NEEDED=0
+VIRGL_SYMS=0
+--- INSTALLED r11 RPMS ---
+kernel-latest-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+kernel-latest-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+kernel-latest-devel-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+kernel-latest-modules-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+kernel-latest-modules-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+kernel-latest-qubes-vm-7.3.5-1.qubes.fc41.x86_64
+kernel-latest-qubes-vm-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+libvirt-client-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-common-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-driver-interface-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-driver-libxl-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-driver-nodedev-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-lock-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-plugin-lockd-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-proxy-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-daemon-xen-10.5.0-3.virtgpulab3.fc41.x86_64
+libvirt-libs-10.5.0-3.virtgpulab3.fc41.x86_64
+qubes-core-dom0-4.3.53-1.virtgpulab6.fc41.noarch
+qubes-dmabuf-zc-dom0-tests-0.1-1.t2zc1.qbs4.3.x86_64
+qubes-gui-daemon-4.4.0-1.t2zc1.qbs4.3.x86_64
+qubes-gui-daemon-selinux-4.4.0-1.t2zc1.qbs4.3.x86_64
+qubes-gui-dom0-4.4.0-1.t2zc1.qbs4.3.x86_64
+qubes-video-host-0^20261218.1800-1.r11.virtgpulab1.fc41.x86_64
+qubes-video-va-intel-1.0-2.fc41.x86_64
+qubes-video-va-radeonsi-25.0.7-2.fc41.x86_64
+qubes-virtgpu-dom0-0^20261221.0728-1.r11.virtgpulab1.fc41.x86_64
+qubes-virtgpu-lab-offline-vm-repo-1.0-3.fc41.noarch
+qubes-virtgpu-lab-repo-1.0-16.fc41.noarch
+qubes-virtgpu-manager-1.1-2.fc41.noarch
+qubes-virtgpu-vm-kernel-7.4.0~rc4^next20261127-6.virtgpulab1.fc41.x86_64
+xen-4.19.6-9.virtgpulab4.fc41.x86_64
+xen-hvm-stubdom-linux-4.3.4-1.fc41.x86_64
+xen-hvm-stubdom-linux-full-4.3.4-1.fc41.x86_64
+xen-hypervisor-4.19.6-9.virtgpulab4.fc41.x86_64
+xen-libs-4.19.6-9.virtgpulab4.fc41.x86_64
+xen-licenses-4.19.6-9.virtgpulab4.fc41.x86_64
+xen-runtime-4.19.6-9.virtgpulab4.fc41.x86_64

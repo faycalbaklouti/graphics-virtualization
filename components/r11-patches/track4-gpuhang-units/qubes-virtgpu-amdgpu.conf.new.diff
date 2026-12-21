@@ -1,0 +1,14 @@
+diff --git a/units/qubes-virtgpu-amdgpu.conf b/units/qubes-virtgpu-amdgpu.conf
+new file mode 100644
+index 0000000..d88574d
+--- /dev/null
++++ b/units/qubes-virtgpu-amdgpu.conf
+@@ -0,0 +1,8 @@
++# Installed as /etc/modprobe.d/qubes-virtgpu-amdgpu.conf, and read when
++# amdgpu loads, before any client can submit work: the GPU then runs the
++# graphics and compute work of one client at a time, with the cleaner shader
++# in between where amdgpu has one. The GPU servers need no change of it on a
++# running GPU. Hang blame does not depend on it: the kernel's records show
++# what else ran (qubes-virtgpu-launch, "observe"), and with it fewer hangs
++# show other work. dom0 reads it from its initramfs, after "dracut -f".
++options amdgpu enforce_isolation=1

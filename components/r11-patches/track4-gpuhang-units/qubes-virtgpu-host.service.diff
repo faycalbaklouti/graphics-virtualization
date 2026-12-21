@@ -1,0 +1,24 @@
+diff --git a/baseline-rc5/systemd/qubes-virtgpu-host@.service b/units/qubes-virtgpu-host@.service
+index 4cde2df..f5f327a 100644
+--- a/baseline-rc5/systemd/qubes-virtgpu-host@.service
++++ b/units/qubes-virtgpu-host@.service
+@@ -28,10 +28,16 @@ Type=notify
+ # domain check, and the notification socket and qubesd's record bound into
+ # the private /run.
+ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server %i
+-ExecStart=/usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render
++# The server may start threads but no processes (qubes-virtgpu-nofork). The
++# kernel's hang records name the unit's cgroup, which a child would share, so
++# a child's GPU work would still blame this qube; the filter also keeps a
++# compromised server from starting processes at all.
++ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-nofork /usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render
+ # As root, once the server is ready and before the frontend starts: record
+-# this run of the server for the observer (its process and worker thread
+-# IDs, and the time), or refuse the start. Like ExecStopPost=, it reaches the
++# this run of the server for the observer (the ID of this unit's cgroup and
++# the dynamic user, by which the kernel names it in hang records, its process
++# ID and start time, for the kill, and the time), or refuse the start, also
++# when an earlier start had the cgroup. Like ExecStopPost=, it reaches the
+ # records and qubesd's record from the mount namespace of the service
+ # manager.
+ ExecStartPost=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server-started %i

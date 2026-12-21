@@ -1,0 +1,62 @@
+From 94deaf430eee8cfcd72708ab0792e3f7372c34a2 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:42:06 +0000
+Subject: [PATCH 1315/1316] tools/libs/ctrl: add
+ xc_domain_set_lending_backend()
+
+A wrapper of XEN_DOMCTL_set_lending_backend, for libxl.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ tools/include/xenctrl.h     |  8 ++++++++
+ tools/libs/ctrl/xc_domain.c | 14 ++++++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/tools/include/xenctrl.h b/tools/include/xenctrl.h
+index cebc03d..f538df7 100644
+--- a/tools/include/xenctrl.h
++++ b/tools/include/xenctrl.h
+@@ -1788,6 +1788,14 @@ int xc_domain_set_target(xc_interface *xch,
+                          uint32_t domid,
+                          uint32_t target);
+ 
++/*
++ * Make backend the lending backend of the HVM domain domid, see
++ * XEN_DOMCTL_set_lending_backend (x86 only).
++ */
++int xc_domain_set_lending_backend(xc_interface *xch,
++                                  uint32_t domid,
++                                  uint32_t backend);
++
+ /* Control the domain for debug */
+ int xc_domain_debug_control(xc_interface *xch,
+                             uint32_t domid,
+diff --git a/tools/libs/ctrl/xc_domain.c b/tools/libs/ctrl/xc_domain.c
+index f2d9d14..ba2bd2f 100644
+--- a/tools/libs/ctrl/xc_domain.c
++++ b/tools/libs/ctrl/xc_domain.c
+@@ -1984,6 +1984,20 @@ int xc_domain_set_target(
+     return do_domctl(xch, &domctl);
+ }
+ 
++int xc_domain_set_lending_backend(
++    xc_interface *xch,
++    uint32_t domid,
++    uint32_t backend)
++{
++    struct xen_domctl domctl = {};
++
++    domctl.cmd = XEN_DOMCTL_set_lending_backend;
++    domctl.domain = domid;
++    domctl.u.set_lending_backend.backend = backend;
++
++    return do_domctl(xch, &domctl);
++}
++
+ int xc_domain_subscribe_for_suspend(
+     xc_interface *xch, uint32_t dom, evtchn_port_t port)
+ {
+-- 
+2.43.0
+

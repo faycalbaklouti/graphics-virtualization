@@ -1,0 +1,1773 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 72aa283..c7f1cd9 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -10,13 +10,15 @@ edition = "2021"
+ [features]
+ default = []
+ backend = ["anyhow", "byteorder", "thiserror", "crc32fast", "nix", "gbm", "gbm-sys", "drm", "drm-fourcc", "zerocopy"]
+-vaapi = ["libva", "backend"]
++vaapi = ["libva", "backend", "vaapi-params"]
+ v4l2 = ["v4l2r", "backend"]
++# The VA-API parameter builders alone, without a decoder or its system libraries.
++vaapi-params = ["libva"]
+ 
+ [dependencies]
+ anyhow = { version = "1.0.75", optional = true }
+ byteorder = { version = "1.4.3", optional = true }
+-libva = { version = "0.0.12", package = "cros-libva", optional = true }
++libva = { version = "0.0.13", package = "cros-libva", optional = true }
+ v4l2r = { version = "0.0.5", package = "v4l2r", optional = true }
+ log = { version = "0" }
+ thiserror = { version = "1.0.58", optional = true }
+@@ -33,6 +35,10 @@ argh = "0.1.12"
+ env_logger = "0.9.3"
+ serde_json = "1.0.96"
+ 
++[profile.release]
++# A parser that hostile input drives into an overflow fails instead of wrapping.
++overflow-checks = true
++
+ [lints.rust]
+ # Required to allow #[cfg(fuzzing)]
+ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+diff --git a/src/bitstream_utils.rs b/src/bitstream_utils.rs
+index d9ac031..4261e9b 100644
+--- a/src/bitstream_utils.rs
++++ b/src/bitstream_utils.rs
+@@ -96,14 +96,15 @@ impl<'a> BitReader<'a> {
+         }
+     }
+ 
+-    /// Read up to 31 bits from the stream. Note that we don't want to read 32
+-    /// bits even though we're returning a u32 because that would break the
+-    /// read_bits_signed() function. 31 bits should be overkill for compressed
+-    /// header parsing anyway.
++    /// Read up to 31 bits from the stream. 31 bits should be overkill for
++    /// compressed header parsing.
+     pub fn read_bits<U: TryFrom<u32>>(&mut self, num_bits: usize) -> Result<U, String> {
+         if num_bits > 31 {
+             return Err(ReadBitsError::TooManyBitsRequested(num_bits).to_string());
+         }
++        if num_bits == 0 {
++            return U::try_from(0).map_err(|_| ReadBitsError::ConversionFailed.to_string());
++        }
+ 
+         let mut bits_left = num_bits;
+         let mut out = 0u32;
+@@ -122,19 +123,6 @@ impl<'a> BitReader<'a> {
+         U::try_from(out).map_err(|_| ReadBitsError::ConversionFailed.to_string())
+     }
+ 
+-    /// Reads a two's complement signed integer of length |num_bits|.
+-    pub fn read_bits_signed<U: TryFrom<i32>>(&mut self, num_bits: usize) -> Result<U, String> {
+-        let mut out: i32 = self
+-            .read_bits::<u32>(num_bits)?
+-            .try_into()
+-            .map_err(|_| ReadBitsError::ConversionFailed.to_string())?;
+-        if out >> (num_bits - 1) != 0 {
+-            out |= -1i32 ^ ((1 << num_bits) - 1);
+-        }
+-
+-        U::try_from(out).map_err(|_| ReadBitsError::ConversionFailed.to_string())
+-    }
+-
+     /// Reads an unsigned integer from the stream and checks if the stream is byte aligned.
+     pub fn read_bits_aligned<U: TryFrom<u32>>(&mut self, num_bits: usize) -> Result<U, String> {
+         if self.num_remaining_bits_in_curr_byte % 8 != 0 {
+@@ -761,8 +749,10 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn read_signed_bits() {
+-        let mut reader = BitReader::new(&[0b1111_0000], false);
+-        assert_eq!(reader.read_bits_signed::<i32>(4).unwrap(), -1);
++    fn read_zero_bits() {
++        let mut reader = BitReader::new(&[0b1010_0000], false);
++        assert_eq!(reader.read_bits::<u32>(0).unwrap(), 0);
++        assert_eq!(reader.read_bits::<u32>(3).unwrap(), 0b101);
++        assert_eq!(reader.read_bits::<u32>(0).unwrap(), 0);
+     }
+ }
+diff --git a/src/codec/av1/helpers.rs b/src/codec/av1/helpers.rs
+index ccf65b4..9a62556 100644
+--- a/src/codec/av1/helpers.rs
++++ b/src/codec/av1/helpers.rs
+@@ -149,7 +149,27 @@ pub fn inverse_recenter(r: i32, v: i32) -> i32 {
+ 
+ /// Implements Round2. See 4.7: mathematical functions.
+ pub fn round2(x: u32, n: u32) -> u32 {
+-    (x + 2u32.pow(n - 1)) / 2u32.pow(n)
++    if n == 0 {
++        return x;
++    }
++    if n >= 64 {
++        return 0;
++    }
++    ((u64::from(x) + (1u64 << (n - 1))) >> n) as u32
++}
++
++/// Round2Signed() of section 4.7 on integers wider than 64 bits, for the products that the
++/// shear process takes.
++pub fn round2signed_wide(x: i128, n: u32) -> i128 {
++    if n == 0 {
++        return x;
++    }
++    let half = 1i128 << (n - 1).min(126);
++    if x >= 0 {
++        (x + half) >> n.min(127)
++    } else {
++        -((-x + half) >> n.min(127))
++    }
+ }
+ 
+ /// Implements Round2Signed. See 4.7: mathematical functions.
+@@ -165,7 +185,10 @@ pub fn round2signed(x: i32, n: u32) -> Result<i32, String> {
+ 
+ /// Implements 7.11.3.7. Resolve divisor process
+ pub fn resolve_divisor(d: i32) -> Result<(u32, i32), String> {
+-    let abs_d = u32::try_from(d.abs()).unwrap(); // abs cannot return a negative
++    let abs_d = d.unsigned_abs();
++    if abs_d == 0 {
++        return Err("Invalid divisor 0".into());
++    }
+     let n = floor_log2(abs_d);
+     let e = abs_d - (1 << n);
+ 
+diff --git a/src/codec/av1/parser.rs b/src/codec/av1/parser.rs
+index b059a22..73dc589 100644
+--- a/src/codec/av1/parser.rs
++++ b/src/codec/av1/parser.rs
+@@ -1752,13 +1752,18 @@ impl Parser {
+         {
+             return Ok(());
+         }
+-        let num_trailing = obu.as_ref().len() as u64 * 8 - r.0.position();
++        let num_trailing = (obu.as_ref().len() as u64 * 8)
++            .checked_sub(r.0.position())
++            .ok_or::<String>("the OBU ends before its last field".into())?;
+         r.read_trailing_bits(num_trailing)?;
+         Ok(())
+     }
+ 
+     fn parse_obu_header(r: &mut Reader) -> Result<ObuHeader, String> {
+-        let _obu_forbidden_bit = r.0.read_bit()?;
++        let obu_forbidden_bit = r.0.read_bit()?;
++        if obu_forbidden_bit {
++            return Err("obu_forbidden_bit is set".into());
++        }
+ 
+         let mut header = ObuHeader {
+             obu_type: ObuType::try_from(r.0.read_bits::<u32>(4)?)?,
+@@ -1769,12 +1774,17 @@ impl Parser {
+         };
+ 
+         let obu_reserved_1bit = r.0.read_bit()?;
+-        assert!(!obu_reserved_1bit); // Must be set to zero as per spec.
++        if obu_reserved_1bit {
++            return Err("obu_reserved_1bit is set".into());
++        }
+ 
+         if header.extension_flag {
+             header.temporal_id = r.0.read_bits::<u32>(3)?;
+             header.spatial_id = r.0.read_bits::<u32>(2)?;
+-            let _ = r.0.read_bits::<u32>(3)?;
++            let extension_header_reserved_3bits = r.0.read_bits::<u32>(3)?;
++            if extension_header_reserved_3bits != 0 {
++                return Err("extension_header_reserved_3bits is not zero".into());
++            }
+         }
+ 
+         Ok(header)
+@@ -1822,8 +1832,8 @@ impl Parser {
+         // Both "low-overhead" and Annex B are now at the same point, i.e.: a
+         // open_bitstream_unit() follows.
+         let header = Self::parse_obu_header(&mut reader)?;
+-        if matches!(self.stream_format, StreamFormat::LowOverhead) {
+-            assert!(header.has_size_field);
++        if matches!(self.stream_format, StreamFormat::LowOverhead) && !header.has_size_field {
++            return Err("an OBU of the low-overhead format has no obu_size field".into());
+         }
+ 
+         let obu_size: usize = if header.has_size_field {
+@@ -1843,12 +1853,23 @@ impl Parser {
+             annexb_state.temporal_unit_consumed += consumed;
+             annexb_state.frame_unit_consumed += consumed;
+ 
+-            annexb_state.temporal_unit_consumed += u32::try_from(obu_size).unwrap();
+-            annexb_state.frame_unit_consumed += u32::try_from(obu_size).unwrap();
++            let obu_size = u32::try_from(obu_size).map_err(|_| format!("obu_size {obu_size}"))?;
++            annexb_state.temporal_unit_consumed = annexb_state
++                .temporal_unit_consumed
++                .checked_add(obu_size)
++                .ok_or::<String>("the temporal unit is too long".into())?;
++            annexb_state.frame_unit_consumed = annexb_state
++                .frame_unit_consumed
++                .checked_add(obu_size)
++                .ok_or::<String>("the frame unit is too long".into())?;
+         }
+ 
+-        assert!(reader.0.position() % 8 == 0);
+-        let start_offset: usize = (reader.0.position() / 8).try_into().unwrap();
++        let start_offset = usize::try_from(reader.0.position() / 8)
++            .map_err(|_| String::from("the OBU header is too long"))?;
++        let end = start_offset
++            .checked_add(obu_size)
++            .filter(|&end| end <= data.len())
++            .ok_or_else(|| format!("obu_size {obu_size} is beyond the {} bytes of data", data.len()))?;
+ 
+         log::debug!(
+             "Identified OBU type {:?}, data size: {}, obu_size: {}",
+@@ -1866,17 +1887,25 @@ impl Parser {
+             let in_spatial_layer = ((self.operating_point_idc >> (header.spatial_id + 8)) & 1) != 0;
+             if !in_temporal_layer || !in_spatial_layer {
+                 log::debug!("Dropping obu as per drop_obu() in the specification",);
+-                return Ok(ObuAction::Drop(reader.consumed(0)));
++                let whole_obu =
++                    u32::try_from(end).map_err(|_| format!("an OBU of {end} bytes"))?;
++                return Ok(ObuAction::Drop(whole_obu));
+             }
+         }
+ 
+         Ok(ObuAction::Process(Obu {
+             header,
+-            data: Cow::from(&data[start_offset..start_offset + obu_size]),
+-            bytes_used: start_offset + obu_size,
++            data: Cow::from(&data[start_offset..end]),
++            bytes_used: end,
+         }))
+     }
+ 
++    /// Turns the probe for the Annex B format off or on. With the probe off, the parser reads
++    /// only the low-overhead format of section 5 of the specification.
++    pub fn set_annexb_probe(&mut self, probe: bool) {
++        self.should_probe_for_annexb = probe;
++    }
++
+     fn parse_color_config(s: &mut SequenceHeaderObu, r: &mut Reader) -> Result<(), String> {
+         let cc = &mut s.color_config;
+ 
+@@ -2354,6 +2383,9 @@ impl Parser {
+             let mut i = 0;
+ 
+             while start_sb < sb_cols {
++                if i >= MAX_TILE_COLS {
++                    return Err(format!("more than {MAX_TILE_COLS} tile columns"));
++                }
+                 self.mi_col_starts[i] = start_sb << sb_shift;
+ 
+                 let max_width = std::cmp::min(sb_cols - start_sb, max_tile_width_sb);
+@@ -2380,6 +2412,9 @@ impl Parser {
+             let mut start_sb = 0;
+             let mut i = 0;
+             while start_sb < sb_rows {
++                if i >= MAX_TILE_ROWS {
++                    return Err(format!("more than {MAX_TILE_ROWS} tile rows"));
++                }
+                 self.mi_row_starts[i] = start_sb << sb_shift;
+                 let max_height = std::cmp::min(sb_rows - start_sb, max_tile_height_sb);
+                 ti.height_in_sbs_minus_1[i] = r.read_ns(max_height.try_into().unwrap())?;
+@@ -2522,6 +2557,7 @@ impl Parser {
+                     for j in 0..SEG_LVL_MAX {
+                         let feature_enabled = r.0.read_bit()?;
+                         s.feature_enabled[i][j] = feature_enabled;
++                        s.feature_data[i][j] = 0;
+                         if feature_enabled {
+                             let bits_to_read = FEATURE_BITS[j];
+                             let limit = FEATURE_MAX[j];
+@@ -2900,18 +2936,18 @@ impl Parser {
+         let beta0 = helpers::clip3(-32768, 32767, warp_params[3]);
+ 
+         let (div_shift, div_factor) = helpers::resolve_divisor(warp_params[2])?;
+-
+-        let v = i64::from(warp_params[4] << WARPEDMODEL_PREC_BITS);
+-        let v = (v * i64::from(div_factor)) as i32;
+-        let gamma0 = helpers::clip3(-32678, 32767, helpers::round2signed(v, div_shift)?);
+-
+-        let w = warp_params[3] * warp_params[4];
+-
+-        let delta0 = helpers::clip3(
+-            -32768,
+-            32767,
+-            warp_params[5]
+-                - helpers::round2signed(w * div_factor, div_shift)?
++        let div_factor = i128::from(div_factor);
++        let clip = |x: i128| x.clamp(-32768, 32767) as i32;
++
++        // The specification computes these without a bound on the integers' size: the products
++        // of two parameters and the divisor factor need more than 64 bits.
++        let v = i128::from(warp_params[4]) << WARPEDMODEL_PREC_BITS;
++        let gamma0 = clip(helpers::round2signed_wide(v * div_factor, div_shift));
++
++        let w = i128::from(warp_params[3]) * i128::from(warp_params[4]);
++        let delta0 = clip(
++            i128::from(warp_params[5])
++                - helpers::round2signed_wide(w * div_factor, div_shift)
+                 - (1 << WARPEDMODEL_PREC_BITS),
+         );
+ 
+@@ -3319,14 +3355,17 @@ impl Parser {
+                 }
+ 
+                 let ref_frame = &self.ref_info[fh.frame_to_show_map_idx as usize];
++                if !ref_frame.ref_valid {
++                    return Err("show_existing_frame shows a reference that is not valid".into());
++                }
+ 
+                 fh.refresh_frame_flags = 0;
+                 if frame_id_numbers_present_flag {
+                     if id_len == 0 {
+                         return Err(format!("Invalid id_len {}", id_len));
+                     }
+-                    fh.display_frame_id = r.0.read_bits::<u32>(id_len.try_into().unwrap())?;
+-                    if ref_frame.display_frame_id != fh.display_frame_id || !ref_frame.ref_valid {
++                    fh.display_frame_id = r.0.read_bits::<u32>(id_len as usize)?;
++                    if ref_frame.ref_frame_id != fh.display_frame_id {
+                         return Err("Invalid display_frame_id".into());
+                     }
+                 }
+@@ -3451,7 +3490,14 @@ impl Parser {
+                     if frame_id_length > 16 {
+                         return Err(format!("Invalid frame_id_length {}", frame_id_length));
+                     }
+-                    (1 << frame_id_length) + self.current_frame_id - self.prev_frame_id
++                    ((1 << frame_id_length) + self.current_frame_id)
++                        .checked_sub(self.prev_frame_id)
++                        .ok_or_else(|| {
++                            format!(
++                                "Invalid frame_id: prev_frame_id = {}, current_frame_id = {}",
++                                self.prev_frame_id, self.current_frame_id
++                            )
++                        })?
+                 };
+ 
+                 if self.prev_frame_id == self.current_frame_id
+@@ -3580,7 +3626,13 @@ impl Parser {
+             #[allow(clippy::needless_range_loop)]
+             for i in 0..REFS_PER_FRAME {
+                 if !fh.frame_refs_short_signaling {
+-                    fh.ref_frame_idx[i] = r.0.read_bits::<u32>(3)?.try_into().unwrap();
++                    fh.ref_frame_idx[i] = r.0.read_bits::<u32>(3)? as u8;
++                }
++                if !self.ref_info[fh.ref_frame_idx[i] as usize].ref_valid {
++                    return Err(format!(
++                        "ref_frame_idx[{i}] names reference {}, which is not valid",
++                        fh.ref_frame_idx[i]
++                    ));
+                 }
+ 
+                 if frame_id_numbers_present_flag {
+@@ -3594,8 +3646,10 @@ impl Parser {
+ 
+                     let shifted_id_len = 1 << id_len;
+ 
+-                    expected_frame_id[i] =
+-                        (self.current_frame_id + shifted_id_len - delta_frame_id) % shifted_id_len;
++                    expected_frame_id[i] = (self.current_frame_id + shifted_id_len)
++                        .checked_sub(delta_frame_id)
++                        .ok_or_else(|| format!("Invalid delta_frame_id {delta_frame_id}"))?
++                        % shifted_id_len;
+ 
+                     let actual_frame_id = self.ref_info[fh.ref_frame_idx[i] as usize].ref_frame_id;
+ 
+@@ -3786,6 +3840,9 @@ impl Parser {
+         let mut sz: u64 = r.0.num_bits_left() as u64 / 8;
+ 
+         let num_tiles = self.tile_rows * self.tile_cols;
++        if num_tiles == 0 {
++            return Err("a tile group without a frame's tile info".into());
++        }
+         let start_bit_pos = r.0.position();
+ 
+         if num_tiles > 1 {
+@@ -3800,12 +3857,18 @@ impl Parser {
+             tg.tg_start = r.0.read_bits::<u32>(tile_bits)?;
+             tg.tg_end = r.0.read_bits::<u32>(tile_bits)?;
+         }
++        if tg.tg_start > tg.tg_end || tg.tg_end >= num_tiles {
++            return Err(format!(
++                "tile group {}..={} of a frame of {num_tiles} tiles",
++                tg.tg_start, tg.tg_end
++            ));
++        }
+ 
+         r.byte_alignment()?;
+ 
+         let end_bit_pos = r.0.position();
+         let header_bytes = (end_bit_pos - start_bit_pos) / 8;
+-        sz -= header_bytes;
++        sz = sz.checked_sub(header_bytes).ok_or::<String>("the tile group header is too long".into())?;
+ 
+         let mut tile_num = tg.tg_start;
+         while tile_num <= tg.tg_end {
+@@ -3815,21 +3878,28 @@ impl Parser {
+             let tile_size;
+ 
+             if last_tile {
+-                tile_size = u32::try_from(sz).unwrap();
++                tile_size = u32::try_from(sz).map_err(|_| format!("a tile of {sz} bytes"))?;
+             } else {
+-                tile_size = r.0.read_le::<u32>(self.tile_size_bytes.try_into().unwrap())? + 1;
+-                sz -= u64::from(tile_size + self.tile_size_bytes);
++                tile_size = r
++                    .0
++                    .read_le::<u32>(self.tile_size_bytes as u8)?
++                    .checked_add(1)
++                    .ok_or::<String>("tile_size_minus_1 is too large".into())?;
++                sz = sz
++                    .checked_sub(u64::from(tile_size) + u64::from(self.tile_size_bytes))
++                    .ok_or_else(|| format!("tile {tile_num} of {tile_size} bytes is beyond the tile group"))?;
+             }
+ 
+             let tile = Tile {
+-                tile_offset: u32::try_from(r.0.position()).unwrap() / 8,
++                tile_offset: u32::try_from(r.0.position() / 8)
++                    .map_err(|_| String::from("the tile group is too long"))?,
+                 tile_size,
+                 tile_row,
+                 tile_col,
+                 mi_row_start: self.mi_row_starts[tile_row as usize],
+                 mi_row_end: self.mi_row_starts[tile_row as usize + 1],
+-                mi_col_start: self.mi_row_starts[tile_col as usize],
+-                mi_col_end: self.mi_row_starts[tile_col as usize + 1],
++                mi_col_start: self.mi_col_starts[tile_col as usize],
++                mi_col_end: self.mi_col_starts[tile_col as usize + 1],
+             };
+ 
+             tg.tiles.push(tile);
+@@ -3862,11 +3932,14 @@ impl Parser {
+         }
+ 
+         let frame_header_obu = self.parse_frame_header_obu(&obu)?;
++        let header_bytes = frame_header_obu.header_bytes;
++        let len = obu.data.len();
++        let beyond = || format!("a frame header of {header_bytes} bytes in an OBU of {len}");
+         let obu = Obu {
+             header: obu.header,
+             data: match obu.data {
+-                Cow::Borrowed(d) => Cow::Borrowed(&d[frame_header_obu.header_bytes..]),
+-                Cow::Owned(d) => Cow::Owned(d[frame_header_obu.header_bytes..].to_owned()),
++                Cow::Borrowed(d) => Cow::Borrowed(d.get(header_bytes..).ok_or_else(beyond)?),
++                Cow::Owned(d) => Cow::Owned(d.get(header_bytes..).ok_or_else(beyond)?.to_owned()),
+             },
+             bytes_used: obu.bytes_used,
+         };
+diff --git a/src/codec/av1/reader.rs b/src/codec/av1/reader.rs
+index 38a9626..c01c1fb 100644
+--- a/src/codec/av1/reader.rs
++++ b/src/codec/av1/reader.rs
+@@ -51,13 +51,16 @@ impl<'a> Reader<'a> {
+             }
+         }
+ 
+-        Ok(value as u32)
++        u32::try_from(value).map_err(|_| format!("leb128 value {value} is above 2^32 - 1"))
+     }
+ 
+     /// Implements su(n): Signed integer converted from an n bits unsigned
+     /// integer in the bitstream. (The unsigned integer corresponds to the
+     /// bottom n bits of the signed integer.). See 4.10.6
+     pub fn read_su(&mut self, num_bits: usize) -> Result<i32, String> {
++        if !(1..=30).contains(&num_bits) {
++            return Err(format!("su({num_bits})"));
++        }
+         let mut value: i32 = self
+             .0
+             .read_bits::<u32>(num_bits)?
+@@ -75,6 +78,9 @@ impl<'a> Reader<'a> {
+     /// Implements ns(n): Unsigned encoded integer with maximum number of values
+     /// n (i.e. output in range 0..n-1). See 4.10.7
+     pub fn read_ns(&mut self, num_bits: usize) -> Result<u32, String> {
++        if num_bits == 0 || num_bits > 1 << 30 {
++            return Err(format!("ns({num_bits})"));
++        }
+         let w = helpers::floor_log2(num_bits as u32) + 1;
+         let m = (1 << w) - num_bits as u32;
+         let v = self.0.read_bits::<u32>(
+@@ -165,9 +171,11 @@ impl<'a> Reader<'a> {
+     }
+ 
+     /// Implements 5.3.4.
+-    pub fn read_trailing_bits(&mut self, mut num_bits: u64) -> Result<(), String> {
++    pub fn read_trailing_bits(&mut self, num_bits: u64) -> Result<(), String> {
++        let Some(mut num_bits) = num_bits.checked_sub(1) else {
++            return Err("bad padding: no trailing bits".into());
++        };
+         let trailing_one_bit = self.0.read_bit()?;
+-        num_bits -= 1;
+ 
+         if !trailing_one_bit {
+             return Err("bad padding: trailing_one_bit is not set".into());
+@@ -213,12 +221,13 @@ impl<'a> Reader<'a> {
+     /// Implements 5.9.27.
+     pub fn decode_unsigned_subexp_with_ref(&mut self, mx: i32, r: i32) -> Result<u32, String> {
+         let v = self.decode_subexp(mx)?;
+-        if (r << 1) <= mx {
+-            Ok(helpers::inverse_recenter(r, v.try_into().unwrap()).try_into().unwrap())
++        let v: i32 = v.try_into().map_err(|_| format!("subexp value {v}"))?;
++        let res = if (r << 1) <= mx {
++            helpers::inverse_recenter(r, v)
+         } else {
+-            let res = mx - 1 - helpers::inverse_recenter(mx - 1 - r, v.try_into().unwrap());
+-            Ok(res.try_into().unwrap())
+-        }
++            mx - 1 - helpers::inverse_recenter(mx - 1 - r, v)
++        };
++        res.try_into().map_err(|_| format!("subexp result {res}"))
+     }
+ 
+     /// Implements 5.9.26.
+@@ -229,7 +238,8 @@ impl<'a> Reader<'a> {
+         r: i32,
+     ) -> Result<i32, String> {
+         let x = self.decode_unsigned_subexp_with_ref(high - low, r - low)?;
+-        Ok(i32::try_from(x).unwrap() + low)
++        let x = i32::try_from(x).map_err(|_| format!("subexp value {x}"))?;
++        Ok(x + low)
+     }
+ 
+     /// Implements 5.3.5 Byte alignment syntax
+diff --git a/src/codec/vp9/parser.rs b/src/codec/vp9/parser.rs
+index 3ae1b66..09802b1 100644
+--- a/src/codec/vp9/parser.rs
++++ b/src/codec/vp9/parser.rs
+@@ -615,9 +615,12 @@ pub struct Parser {
+ impl Parser {
+     fn parse_superframe_hdr(resource: impl AsRef<[u8]>) -> Result<SuperframeHeader, String> {
+         let bitstream = resource.as_ref();
++        let Some(last) = bitstream.len().checked_sub(1) else {
++            return Err("empty chunk".into());
++        };
+ 
+         // Skip to the end of the chunk.
+-        let mut reader = BitReader::new(&bitstream[bitstream.len() - 1..], false);
++        let mut reader = BitReader::new(&bitstream[last..], false);
+ 
+         // Try reading a superframe marker.
+         let marker = reader.read_bits::<u32>(3)?;
+@@ -644,7 +647,12 @@ impl Parser {
+         let sz_index = 2 + frames_in_superframe * bytes_per_framesize;
+ 
+         let data = resource.as_ref();
+-        let index_offset = data.len() - sz_index as usize;
++        let Some(index_offset) = data.len().checked_sub(sz_index as usize) else {
++            return Err(format!(
++                "a superframe index of {sz_index} bytes in a chunk of {} bytes",
++                data.len()
++            ));
++        };
+         let first_byte = data[index_offset];
+         let last_byte = *data.last().ok_or_else(|| String::from("superframe header is empty"))?;
+ 
+@@ -672,6 +680,15 @@ impl Parser {
+             frame_sizes.push(frame_size as usize);
+         }
+ 
++        let total = frame_sizes.iter().try_fold(0usize, |total, &size| {
++            (size != 0).then(|| total.checked_add(size)).flatten()
++        });
++        if !total.is_some_and(|total| total <= index_offset) {
++            return Err(format!(
++                "superframe frame sizes {frame_sizes:?} do not fit the {index_offset} bytes before the index"
++            ));
++        }
++
+         Ok(SuperframeHeader { frames_in_superframe, frame_sizes })
+     }
+ 
+@@ -867,6 +884,7 @@ impl Parser {
+         lf.level = r.read_bits::<u8>(6)?;
+         lf.sharpness = r.read_bits::<u8>(3)?;
+         lf.delta_enabled = r.read_bit()?;
++        lf.delta_update = false;
+ 
+         if lf.delta_enabled {
+             lf.delta_update = r.read_bit()?;
+@@ -964,9 +982,10 @@ impl Parser {
+             for i in 0..MAX_SEGMENTS {
+                 for j in 0..SEG_LVL_MAX {
+                     seg.feature_enabled[i][j] = r.read_bit()?;
++                    seg.feature_data[i][j] = 0;
+                     if seg.feature_enabled[i][j] {
+                         let bits_to_read = SEGMENTATION_FEATURE_BITS[j];
+-                        let mut feature_value = r.read_bits_signed::<i16>(bits_to_read as usize)?;
++                        let mut feature_value = r.read_bits::<i16>(bits_to_read as usize)?;
+ 
+                         if SEGMENTATION_FEATURE_SIGNED[j] {
+                             let feature_sign = r.read_bit()?;
+@@ -1035,7 +1054,7 @@ impl Parser {
+         resource: impl AsRef<[u8]>,
+         offset: usize,
+     ) -> Result<Header, String> {
+-        let data = &resource.as_ref()[offset..];
++        let data = resource.as_ref().get(offset..).ok_or_else(|| format!("frame at {offset}"))?;
+         let mut r = BitReader::new(data, false);
+         let mut hdr = Header::default();
+ 
+@@ -1162,7 +1181,11 @@ impl Parser {
+         offset: usize,
+         size: usize,
+     ) -> Result<Frame<'a>, String> {
+-        let header = self.parse_frame_header(bitstream, offset)?;
++        let frame = offset
++            .checked_add(size)
++            .and_then(|end| bitstream.get(offset..end))
++            .ok_or_else(|| format!("a frame of {size} bytes at {offset} in {} bytes", bitstream.len()))?;
++        let header = self.parse_frame_header(frame, 0)?;
+ 
+         Ok(Frame { header, bitstream, offset, size })
+     }
+diff --git a/src/decoder/stateless/av1/vaapi.rs b/src/decoder/stateless/av1/vaapi.rs
+index cc06ca2..42a059d 100644
+--- a/src/decoder/stateless/av1/vaapi.rs
++++ b/src/decoder/stateless/av1/vaapi.rs
+@@ -18,12 +18,7 @@ use crate::codec::av1::parser::FrameHeaderObu;
+ use crate::codec::av1::parser::Profile;
+ use crate::codec::av1::parser::StreamInfo;
+ use crate::codec::av1::parser::TileGroupObu;
+-use crate::codec::av1::parser::WarpModelType;
+-use crate::codec::av1::parser::MAX_SEGMENTS;
+-use crate::codec::av1::parser::MAX_TILE_COLS;
+-use crate::codec::av1::parser::MAX_TILE_ROWS;
+ use crate::codec::av1::parser::NUM_REF_FRAMES;
+-use crate::codec::av1::parser::SEG_LVL_MAX;
+ use crate::decoder::stateless::av1::Av1;
+ use crate::decoder::stateless::av1::StatelessAV1DecoderBackend;
+ use crate::decoder::stateless::NewPictureError;
+@@ -33,6 +28,9 @@ use crate::decoder::stateless::StatelessBackendResult;
+ use crate::decoder::stateless::StatelessDecoder;
+ use crate::decoder::stateless::StatelessDecoderBackendPicture;
+ use crate::decoder::BlockingMode;
++use crate::vaapi_params::av1::build_pic_param;
++use crate::vaapi_params::av1::build_slice_data_for_tg;
++use crate::vaapi_params::av1::build_slice_params_for_tg;
+ use crate::video_frame::VideoFrame;
+ use crate::Rect;
+ use crate::Resolution;
+@@ -102,391 +100,6 @@ impl VaStreamInfo for &StreamInfo {
+     }
+ }
+ 
+-impl From<&FrameHeaderObu> for libva::AV1FilmGrain {
+-    fn from(hdr: &FrameHeaderObu) -> Self {
+-        let fg = &hdr.film_grain_params;
+-
+-        if fg.apply_grain {
+-            log::warn!("Film grain is not officially supported yet.")
+-        }
+-
+-        let film_grain_fields = libva::AV1FilmGrainFields::new(
+-            u32::from(fg.apply_grain),
+-            u32::from(fg.chroma_scaling_from_luma),
+-            u32::from(fg.grain_scaling_minus_8),
+-            fg.ar_coeff_lag,
+-            fg.ar_coeff_shift_minus_6 as u32,
+-            fg.grain_scale_shift as u32,
+-            u32::from(fg.overlap_flag),
+-            u32::from(fg.clip_to_restricted_range),
+-        );
+-
+-        const NUM_POINT_Y: usize = 14;
+-        let fg_point_y_value = {
+-            let mut fg_point_y_value = [0u8; NUM_POINT_Y];
+-            fg_point_y_value.copy_from_slice(&fg.point_y_value[0..NUM_POINT_Y]);
+-            fg_point_y_value
+-        };
+-        let fg_point_y_scaling = {
+-            let mut fg_point_y_scaling = [0u8; NUM_POINT_Y];
+-            fg_point_y_scaling.copy_from_slice(&fg.point_y_scaling[0..NUM_POINT_Y]);
+-            fg_point_y_scaling
+-        };
+-
+-        const NUM_POINT_CB: usize = 10;
+-        let fg_point_cb_value = {
+-            let mut fg_point_cb_value = [0u8; NUM_POINT_CB];
+-            fg_point_cb_value.copy_from_slice(&fg.point_cb_value[0..NUM_POINT_CB]);
+-            fg_point_cb_value
+-        };
+-        let fg_point_cb_scaling = {
+-            let mut fg_point_cb_scaling = [0u8; NUM_POINT_CB];
+-            fg_point_cb_scaling.copy_from_slice(&fg.point_cb_scaling[0..NUM_POINT_CB]);
+-            fg_point_cb_scaling
+-        };
+-
+-        const NUM_POINT_CR: usize = 10;
+-        let fg_point_cr_value = {
+-            let mut fg_point_cr_value = [0u8; NUM_POINT_CR];
+-            fg_point_cr_value.copy_from_slice(&fg.point_cr_value[0..NUM_POINT_CR]);
+-            fg_point_cr_value
+-        };
+-        let fg_point_cr_scaling = {
+-            let mut fg_point_cr_scaling = [0u8; NUM_POINT_CR];
+-            fg_point_cr_scaling.copy_from_slice(&fg.point_cr_scaling[0..NUM_POINT_CR]);
+-            fg_point_cr_scaling
+-        };
+-
+-        let fg_ar_coeffs_y = {
+-            let mut fg_ar_coeffs_y = [0i8; 24];
+-            fg_ar_coeffs_y
+-                .iter_mut()
+-                .zip(fg.ar_coeffs_y_plus_128.iter().copied())
+-                .for_each(|(dest, src)| *dest = ((src as i16) - 128) as i8);
+-            fg_ar_coeffs_y
+-        };
+-        let fg_ar_coeffs_cb = {
+-            let mut fg_ar_coeffs_cb = [0i8; 25];
+-            fg_ar_coeffs_cb
+-                .iter_mut()
+-                .zip(fg.ar_coeffs_cb_plus_128.iter().copied())
+-                .for_each(|(dest, src)| *dest = ((src as i16) - 128) as i8);
+-            fg_ar_coeffs_cb
+-        };
+-        let fg_ar_coeffs_cr = {
+-            let mut fg_ar_coeffs_cr = [0i8; 25];
+-            fg_ar_coeffs_cr
+-                .iter_mut()
+-                .zip(fg.ar_coeffs_cr_plus_128.iter().copied())
+-                .for_each(|(dest, src)| *dest = ((src as i16) - 128) as i8);
+-            fg_ar_coeffs_cr
+-        };
+-
+-        libva::AV1FilmGrain::new(
+-            &film_grain_fields,
+-            fg.grain_seed,
+-            fg.num_y_points,
+-            fg_point_y_value,
+-            fg_point_y_scaling,
+-            fg.num_cb_points,
+-            fg_point_cb_value,
+-            fg_point_cb_scaling,
+-            fg.num_cr_points,
+-            fg_point_cr_value,
+-            fg_point_cr_scaling,
+-            fg_ar_coeffs_y,
+-            fg_ar_coeffs_cb,
+-            fg_ar_coeffs_cr,
+-            fg.cb_mult,
+-            fg.cb_luma_mult,
+-            fg.cb_offset,
+-            fg.cr_mult,
+-            fg.cr_luma_mult,
+-            fg.cr_offset,
+-        )
+-    }
+-}
+-
+-fn build_wm_info(hdr: &FrameHeaderObu) -> [libva::AV1WarpedMotionParams; 7] {
+-    let mut wm = vec![];
+-    let gm = &hdr.global_motion_params;
+-    for i in 1..=7 {
+-        let wm_type = match gm.gm_type[i] {
+-            /* TODO: these were not exported in cros-libva */
+-            WarpModelType::Identity => 0,
+-            WarpModelType::Translation => 1,
+-            WarpModelType::RotZoom => 2,
+-            WarpModelType::Affine => 3,
+-        };
+-
+-        let params = {
+-            let mut params = [0; 8];
+-            params[0..6].copy_from_slice(&gm.gm_params[i][0..6]);
+-            params
+-        };
+-
+-        wm.push(libva::AV1WarpedMotionParams::new(wm_type, params, u8::from(!gm.warp_valid[i])));
+-    }
+-
+-    match wm.try_into() {
+-        Ok(wm) => wm,
+-        Err(_) => unreachable!("The Vec should have the right size"),
+-    }
+-}
+-
+-fn build_pic_param<V: VideoFrame>(
+-    hdr: &FrameHeaderObu,
+-    stream_info: &StreamInfo,
+-    current_frame: libva::VASurfaceID,
+-    reference_frames: &[Option<VADecodedHandle<V>>; NUM_REF_FRAMES],
+-) -> anyhow::Result<libva::BufferType> {
+-    let seq = stream_info.seq_header.clone();
+-
+-    let seq_info_fields = libva::AV1SeqFields::new(
+-        u32::from(seq.still_picture),
+-        u32::from(seq.use_128x128_superblock),
+-        u32::from(seq.enable_filter_intra),
+-        u32::from(seq.enable_intra_edge_filter),
+-        u32::from(seq.enable_interintra_compound),
+-        u32::from(seq.enable_masked_compound),
+-        u32::from(seq.enable_dual_filter),
+-        u32::from(seq.enable_order_hint),
+-        u32::from(seq.enable_jnt_comp),
+-        u32::from(seq.enable_cdef),
+-        u32::from(seq.color_config.mono_chrome),
+-        u32::from(seq.color_config.color_range),
+-        u32::from(seq.color_config.subsampling_x),
+-        u32::from(seq.color_config.subsampling_y),
+-        seq.color_config.chroma_sample_position as u32,
+-        u32::from(seq.film_grain_params_present),
+-    );
+-
+-    let seg = &hdr.segmentation_params;
+-    let seg_info_fields = libva::AV1SegmentInfoFields::new(
+-        u32::from(seg.segmentation_enabled),
+-        u32::from(seg.segmentation_update_map),
+-        u32::from(seg.segmentation_temporal_update),
+-        u32::from(seg.segmentation_update_data),
+-    );
+-
+-    let seg_feature_mask = {
+-        let mut seg_feature_mask = [0u8; MAX_SEGMENTS];
+-        #[allow(clippy::needless_range_loop)]
+-        for i in 0..MAX_SEGMENTS {
+-            let mut mask = 0;
+-            for j in 0..SEG_LVL_MAX {
+-                if seg.feature_enabled[i][j] {
+-                    mask |= 1 << j;
+-                }
+-            }
+-            seg_feature_mask[i] = mask;
+-        }
+-        seg_feature_mask
+-    };
+-
+-    let seg_info =
+-        libva::AV1Segmentation::new(&seg_info_fields, seg.feature_data, seg_feature_mask);
+-
+-    let pic_info_fields = libva::AV1PicInfoFields::new(
+-        hdr.frame_type as u32,
+-        u32::from(hdr.show_frame),
+-        u32::from(hdr.showable_frame),
+-        u32::from(hdr.error_resilient_mode),
+-        u32::from(hdr.disable_cdf_update),
+-        hdr.allow_screen_content_tools,
+-        hdr.force_integer_mv,
+-        u32::from(hdr.allow_intrabc),
+-        u32::from(hdr.use_superres),
+-        u32::from(hdr.allow_high_precision_mv),
+-        u32::from(hdr.is_motion_mode_switchable),
+-        u32::from(hdr.use_ref_frame_mvs),
+-        u32::from(hdr.disable_frame_end_update_cdf),
+-        u32::from(hdr.tile_info.uniform_tile_spacing_flag),
+-        u32::from(hdr.allow_warped_motion),
+-        0, /* large_scale_tile */
+-    );
+-
+-    let bit_depth_idx = match seq.bit_depth {
+-        BitDepth::Depth8 => 0,
+-        BitDepth::Depth10 => 1,
+-        BitDepth::Depth12 => 2,
+-    };
+-
+-    let ref_frame_map: [libva::VASurfaceID; NUM_REF_FRAMES] =
+-        reference_frames.iter().map(va_surface_id).collect::<Vec<_>>().try_into().unwrap();
+-
+-    let width_in_sbs_minus_1 = {
+-        let mut width_in_sbs_minus_1 = [0; MAX_TILE_COLS - 1];
+-        #[allow(clippy::needless_range_loop)]
+-        for i in 0..width_in_sbs_minus_1.len() {
+-            width_in_sbs_minus_1[i] = u16::try_from(hdr.tile_info.width_in_sbs_minus_1[i])
+-                .context("Invalid width_in_sbs_minus_1")?;
+-        }
+-        width_in_sbs_minus_1
+-    };
+-
+-    let height_in_sbs_minus_1 = {
+-        let mut height_in_sbs_minus_1 = [0; MAX_TILE_ROWS - 1];
+-        #[allow(clippy::needless_range_loop)]
+-        for i in 0..height_in_sbs_minus_1.len() {
+-            height_in_sbs_minus_1[i] = u16::try_from(hdr.tile_info.height_in_sbs_minus_1[i])
+-                .context("Invalid height_in_sbs_minus_1")?;
+-        }
+-        height_in_sbs_minus_1
+-    };
+-
+-    let lf = &hdr.loop_filter_params;
+-    let filter_level = [lf.loop_filter_level[0], lf.loop_filter_level[1]];
+-
+-    let lf_fields = libva::AV1LoopFilterFields::new(
+-        lf.loop_filter_sharpness,
+-        u8::from(lf.loop_filter_delta_enabled),
+-        u8::from(lf.loop_filter_delta_update),
+-    );
+-
+-    let quant = &hdr.quantization_params;
+-    let qmatrix_fields = libva::AV1QMatrixFields::new(
+-        u16::from(quant.using_qmatrix),
+-        u16::try_from(quant.qm_y).context("Invalid qm_y")?,
+-        u16::try_from(quant.qm_u).context("Invalid qm_u")?,
+-        u16::try_from(quant.qm_v).context("Invalid qm_v")?,
+-    );
+-
+-    let mode_control_fields = libva::AV1ModeControlFields::new(
+-        u32::from(quant.delta_q_present),
+-        quant.delta_q_res,
+-        u32::from(lf.delta_lf_present),
+-        lf.delta_lf_res as u32,
+-        lf.delta_lf_multi as u32,
+-        hdr.tx_mode as u32,
+-        u32::from(hdr.reference_select),
+-        u32::from(hdr.reduced_tx_set),
+-        u32::from(hdr.skip_mode_present),
+-    );
+-
+-    let cdef = &hdr.cdef_params;
+-    let (cdef_y_strengths, cdef_uv_strengths) = {
+-        let num_cdef_strenghts = 1 << cdef.cdef_bits;
+-        let mut cdef_y_strengths = [0; 8];
+-        let mut cdef_uv_strengths = [0; 8];
+-
+-        #[allow(clippy::needless_range_loop)]
+-        for i in 0..num_cdef_strenghts {
+-            let mut sec_strength = cdef.cdef_y_sec_strength[i];
+-            if sec_strength == 4 {
+-                sec_strength -= 1;
+-            }
+-            cdef_y_strengths[i] =
+-                u8::try_from(((cdef.cdef_y_pri_strength[i] & 0xf) << 2) | (sec_strength & 0x3))
+-                    .context("Failed to merge primary and secondary strengths")?;
+-        }
+-
+-        #[allow(clippy::needless_range_loop)]
+-        for i in 0..num_cdef_strenghts {
+-            let mut sec_strength = cdef.cdef_uv_sec_strength[i];
+-            if sec_strength == 4 {
+-                sec_strength -= 1;
+-            }
+-            cdef_uv_strengths[i] =
+-                u8::try_from(((cdef.cdef_uv_pri_strength[i] & 0xf) << 2) | (sec_strength & 0x3))
+-                    .context("Failed to merge primary and secondary strengths")?;
+-        }
+-
+-        (cdef_y_strengths, cdef_uv_strengths)
+-    };
+-
+-    let lr = &hdr.loop_restoration_params;
+-    let loop_restoration_fields = libva::AV1LoopRestorationFields::new(
+-        lr.frame_restoration_type[0] as u16,
+-        lr.frame_restoration_type[1] as u16,
+-        lr.frame_restoration_type[2] as u16,
+-        u16::from(lr.lr_unit_shift),
+-        u16::from(lr.lr_uv_shift),
+-    );
+-
+-    let wm = build_wm_info(hdr);
+-
+-    let pic_param = libva::PictureParameterBufferAV1::new(
+-        u8::try_from(seq.seq_profile as u32).context("Invalid profile")?,
+-        u8::try_from(seq.order_hint_bits_minus_1).context("Invalid order hint bits")?,
+-        bit_depth_idx,
+-        u8::try_from(seq.color_config.matrix_coefficients as u32)
+-            .context("Invalid matrix_coefficients")?,
+-        &seq_info_fields,
+-        current_frame,
+-        libva::VA_INVALID_SURFACE, /* film grain is unsupported for now */
+-        vec![],                    /* anchor_frames_list */
+-        u16::try_from(hdr.upscaled_width - 1).context("Invalid frame width")?,
+-        u16::try_from(hdr.frame_height - 1).context("Invalid frame height")?,
+-        0, /* output_frame_width_in_tiles_minus_1 */
+-        0, /* output_frame_height_in_tiles_minus_1 */
+-        ref_frame_map,
+-        hdr.ref_frame_idx,
+-        u8::try_from(hdr.primary_ref_frame).context("Invalid primary_ref_frame")?,
+-        u8::try_from(hdr.order_hint).context("Invalid order_hint")?,
+-        &seg_info,
+-        &libva::AV1FilmGrain::from(hdr),
+-        u8::try_from(hdr.tile_info.tile_cols).context("Invalid tile_cols")?,
+-        u8::try_from(hdr.tile_info.tile_rows).context("Invalid tile_rows")?,
+-        width_in_sbs_minus_1,
+-        height_in_sbs_minus_1,
+-        0, /* large-scale tile not supported */
+-        u16::try_from(hdr.tile_info.context_update_tile_id)
+-            .context("Invalid context_update_tile_id")?,
+-        &pic_info_fields,
+-        u8::try_from(hdr.superres_denom).context("Invalid superres_denom")?,
+-        u8::try_from(hdr.interpolation_filter as u32).context("Invalid interpolation_filter")?,
+-        filter_level,
+-        lf.loop_filter_level[2],
+-        lf.loop_filter_level[3],
+-        &lf_fields,
+-        lf.loop_filter_ref_deltas,
+-        lf.loop_filter_mode_deltas,
+-        u8::try_from(quant.base_q_idx).context("Invalid base_q_idx")?,
+-        i8::try_from(quant.delta_q_y_dc).context("Invalid delta_q_y_dc")?,
+-        i8::try_from(quant.delta_q_u_dc).context("Invalid delta_q_u_dc")?,
+-        i8::try_from(quant.delta_q_u_ac).context("Invalid delta_q_u_ac")?,
+-        i8::try_from(quant.delta_q_v_dc).context("Invalid delta_q_v_dc")?,
+-        i8::try_from(quant.delta_q_v_ac).context("Invalid delta_q_v_ac")?,
+-        &qmatrix_fields,
+-        &mode_control_fields,
+-        u8::try_from(hdr.cdef_params.cdef_damping - 3).context("Invalid cdef_damping")?,
+-        u8::try_from(hdr.cdef_params.cdef_bits).context("Invalid cdef_bits")?,
+-        cdef_y_strengths,
+-        cdef_uv_strengths,
+-        &loop_restoration_fields,
+-        &wm,
+-    );
+-
+-    Ok(libva::BufferType::PictureParameter(libva::PictureParameter::AV1(pic_param)))
+-}
+-
+-fn build_slice_params_for_tg(tg: &TileGroupObu) -> anyhow::Result<libva::BufferType> {
+-    let mut slice_params = libva::SliceParameterBufferAV1::new();
+-
+-    for tile in &tg.tiles {
+-        /* all tiles must be submitted in the same slice parameter array */
+-        slice_params.add_slice_parameter(
+-            tile.tile_size,
+-            tile.tile_offset,
+-            0,
+-            u16::try_from(tile.tile_row).context("Invalid tile_row")?,
+-            u16::try_from(tile.tile_col).context("Invalid tile_col")?,
+-            u16::try_from(tg.tg_start).context("Invalid tg_start")?,
+-            u16::try_from(tg.tg_end).context("Invalid tg_end")?,
+-            0,
+-            0,
+-        );
+-    }
+-
+-    Ok(libva::BufferType::SliceParameter(libva::SliceParameter::AV1(slice_params)))
+-}
+-
+-fn build_slice_data_for_tg(tg: TileGroupObu) -> libva::BufferType {
+-    let TileGroupObu { obu, .. } = tg;
+-    libva::BufferType::SliceData(Vec::from(obu.as_ref()))
+-}
+-
+ impl<V: VideoFrame> StatelessDecoderBackendPicture<Av1> for VaapiBackend<V> {
+     type Picture = VaapiPicture<V>;
+ }
+@@ -516,8 +129,17 @@ impl<V: VideoFrame> StatelessAV1DecoderBackend for VaapiBackend<V> {
+         hdr: &FrameHeaderObu,
+         reference_frames: &[Option<Self::Handle>; NUM_REF_FRAMES],
+     ) -> StatelessBackendResult<()> {
+-        let pic_param = build_pic_param(hdr, stream_info, picture.surface().id(), reference_frames)
+-            .context("Failed to build picture parameter")?;
++        let current_frame = picture.surface().id();
++        let reference_frames = std::array::from_fn(|i| va_surface_id(&reference_frames[i]));
++        let pic_param = build_pic_param(
++            hdr,
++            &stream_info.seq_header,
++            current_frame,
++            libva::VA_INVALID_SURFACE, /* film grain is unsupported for now */
++            reference_frames,
++        )
++        .map_err(|e| anyhow!(e))
++        .context("Failed to build picture parameter")?;
+         let pic_param = self
+             .context
+             .create_buffer(pic_param)
+@@ -532,7 +154,7 @@ impl<V: VideoFrame> StatelessAV1DecoderBackend for VaapiBackend<V> {
+         picture: &mut Self::Picture,
+         tile_group: TileGroupObu,
+     ) -> crate::decoder::stateless::StatelessBackendResult<()> {
+-        let slice_params = build_slice_params_for_tg(&tile_group)?;
++        let slice_params = build_slice_params_for_tg(&tile_group).map_err(|e| anyhow!(e))?;
+         let slice_data = build_slice_data_for_tg(tile_group);
+ 
+         let context = &self.context;
+diff --git a/src/decoder/stateless/vp9/vaapi.rs b/src/decoder/stateless/vp9/vaapi.rs
+index 8acaa5c..c0bf3e8 100644
+--- a/src/decoder/stateless/vp9/vaapi.rs
++++ b/src/decoder/stateless/vp9/vaapi.rs
+@@ -7,7 +7,6 @@ use std::rc::Rc;
+ use anyhow::anyhow;
+ use anyhow::Context;
+ use libva::Display;
+-use libva::SegmentParameterVP9;
+ 
+ use crate::backend::vaapi::decoder::va_surface_id;
+ use crate::backend::vaapi::decoder::VaStreamInfo;
+@@ -16,9 +15,6 @@ use crate::backend::vaapi::decoder::VaapiPicture;
+ use crate::codec::vp9::parser::BitDepth;
+ use crate::codec::vp9::parser::Header;
+ use crate::codec::vp9::parser::Profile;
+-use crate::codec::vp9::parser::ALTREF_FRAME;
+-use crate::codec::vp9::parser::GOLDEN_FRAME;
+-use crate::codec::vp9::parser::LAST_FRAME;
+ use crate::codec::vp9::parser::MAX_SEGMENTS;
+ use crate::codec::vp9::parser::NUM_REF_FRAMES;
+ use crate::decoder::stateless::vp9::Segmentation;
+@@ -33,6 +29,8 @@ use crate::decoder::stateless::StatelessDecoderBackend;
+ use crate::decoder::stateless::StatelessDecoderBackendPicture;
+ use crate::decoder::BlockingMode;
+ use crate::decoder::DecodedHandle;
++use crate::vaapi_params::vp9::build_pic_param;
++use crate::vaapi_params::vp9::build_slice_param;
+ use crate::video_frame::VideoFrame;
+ use crate::Rect;
+ use crate::Resolution;
+@@ -131,103 +129,6 @@ impl VaStreamInfo for &Header {
+     }
+ }
+ 
+-fn build_pic_param(
+-    hdr: &Header,
+-    reference_frames: [u32; NUM_REF_FRAMES],
+-) -> anyhow::Result<libva::BufferType> {
+-    let pic_fields = libva::VP9PicFields::new(
+-        hdr.subsampling_x as u32,
+-        hdr.subsampling_y as u32,
+-        hdr.frame_type as u32,
+-        hdr.show_frame as u32,
+-        hdr.error_resilient_mode as u32,
+-        hdr.intra_only as u32,
+-        hdr.allow_high_precision_mv as u32,
+-        hdr.interpolation_filter as u32,
+-        hdr.frame_parallel_decoding_mode as u32,
+-        hdr.reset_frame_context as u32,
+-        hdr.refresh_frame_context as u32,
+-        hdr.frame_context_idx as u32,
+-        hdr.seg.enabled as u32,
+-        hdr.seg.temporal_update as u32,
+-        hdr.seg.update_map as u32,
+-        hdr.ref_frame_idx[LAST_FRAME - 1] as u32,
+-        hdr.ref_frame_sign_bias[LAST_FRAME] as u32,
+-        hdr.ref_frame_idx[GOLDEN_FRAME - 1] as u32,
+-        hdr.ref_frame_sign_bias[GOLDEN_FRAME] as u32,
+-        hdr.ref_frame_idx[ALTREF_FRAME - 1] as u32,
+-        hdr.ref_frame_sign_bias[ALTREF_FRAME] as u32,
+-        hdr.lossless as u32,
+-    );
+-
+-    let lf = &hdr.lf;
+-    let seg = &hdr.seg;
+-
+-    let seg_pred_prob = if seg.temporal_update { seg.pred_probs } else { [0xff, 0xff, 0xff] };
+-
+-    let pic_param = libva::PictureParameterBufferVP9::new(
+-        hdr.width.try_into().unwrap(),
+-        hdr.height.try_into().unwrap(),
+-        reference_frames,
+-        &pic_fields,
+-        lf.level,
+-        lf.sharpness,
+-        hdr.tile_rows_log2,
+-        hdr.tile_cols_log2,
+-        hdr.uncompressed_header_size_in_bytes.try_into().unwrap(),
+-        hdr.header_size_in_bytes,
+-        seg.tree_probs,
+-        seg_pred_prob,
+-        hdr.profile as u8,
+-        hdr.bit_depth as u8,
+-    );
+-
+-    Ok(libva::BufferType::PictureParameter(libva::PictureParameter::VP9(pic_param)))
+-}
+-
+-fn build_slice_param(
+-    seg: &[Segmentation; MAX_SEGMENTS],
+-    slice_size: usize,
+-) -> anyhow::Result<libva::BufferType> {
+-    let seg_params: std::result::Result<[SegmentParameterVP9; MAX_SEGMENTS], _> = seg
+-        .iter()
+-        .map(|s| {
+-            let seg_flags = libva::VP9SegmentFlags::new(
+-                s.reference_frame_enabled as u16,
+-                s.reference_frame as u16,
+-                s.reference_skip_enabled as u16,
+-            );
+-
+-            libva::SegmentParameterVP9::new(
+-                &seg_flags,
+-                s.lvl_lookup,
+-                s.luma_ac_quant_scale,
+-                s.luma_dc_quant_scale,
+-                s.chroma_ac_quant_scale,
+-                s.chroma_dc_quant_scale,
+-            )
+-        })
+-        .collect::<Vec<_>>()
+-        .try_into();
+-
+-    let seg_params = match seg_params {
+-        Ok(seg_params) => seg_params,
+-
+-        // Impossible, this is just a detour to collect into a fixed-size
+-        // array whose size is the same size of the `seg` argument.
+-        Err(_) => panic!("Invalid segment parameters"),
+-    };
+-
+-    Ok(libva::BufferType::SliceParameter(libva::SliceParameter::VP9(
+-        libva::SliceParameterBufferVP9::new(
+-            slice_size as u32,
+-            0,
+-            libva::VA_SLICE_DATA_FLAG_ALL,
+-            seg_params,
+-        ),
+-    )))
+-}
+-
+ impl<V: VideoFrame> StatelessDecoderBackendPicture<Vp9> for VaapiBackend<V> {
+     type Picture = VaapiPicture<V>;
+ }
+@@ -264,14 +165,16 @@ impl<V: VideoFrame> StatelessVp9DecoderBackend for VaapiBackend<V> {
+         let context = &self.context;
+ 
+         let reference_frames: [u32; NUM_REF_FRAMES] =
+-            reference_frames.iter().map(va_surface_id).collect::<Vec<_>>().try_into().unwrap();
++            std::array::from_fn(|i| va_surface_id(&reference_frames[i]));
+ 
+         let pic_param = context
+-            .create_buffer(build_pic_param(hdr, reference_frames)?)
++            .create_buffer(build_pic_param(hdr, reference_frames).map_err(|e| anyhow!(e))?)
+             .context("while creating pic params buffer")?;
+ 
+         let slice_param = context
+-            .create_buffer(build_slice_param(segmentation, bitstream.len())?)
++            .create_buffer(
++                build_slice_param(segmentation, bitstream.len()).map_err(|e| anyhow!(e))?,
++            )
+             .context("while creating slice params buffer")?;
+ 
+         let slice_data = context
+diff --git a/src/lib.rs b/src/lib.rs
+index a8bcbce..56e2839 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -37,6 +37,8 @@ pub mod encoder;
+ pub mod image_processing;
+ #[cfg(feature = "backend")]
+ pub mod utils;
++#[cfg(feature = "vaapi-params")]
++pub mod vaapi_params;
+ #[cfg(feature = "backend")]
+ pub mod video_frame;
+ 
+diff --git a/src/vaapi_params/av1.rs b/src/vaapi_params/av1.rs
+new file mode 100644
+index 0000000..b485df4
+--- /dev/null
++++ b/src/vaapi_params/av1.rs
+@@ -0,0 +1,396 @@
++// Copyright 2023 The ChromiumOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++//! The AV1 picture and slice parameter buffers.
++
++use crate::codec::av1::parser::BitDepth;
++use crate::codec::av1::parser::FrameHeaderObu;
++use crate::codec::av1::parser::SequenceHeaderObu;
++use crate::codec::av1::parser::TileGroupObu;
++use crate::codec::av1::parser::WarpModelType;
++use crate::codec::av1::parser::MAX_SEGMENTS;
++use crate::codec::av1::parser::MAX_TILE_COLS;
++use crate::codec::av1::parser::MAX_TILE_ROWS;
++use crate::codec::av1::parser::NUM_REF_FRAMES;
++use crate::codec::av1::parser::SEG_LVL_MAX;
++
++use super::field;
++
++impl From<&FrameHeaderObu> for libva::AV1FilmGrain {
++    fn from(hdr: &FrameHeaderObu) -> Self {
++        let fg = &hdr.film_grain_params;
++
++        let film_grain_fields = libva::AV1FilmGrainFields::new(
++            u32::from(fg.apply_grain),
++            u32::from(fg.chroma_scaling_from_luma),
++            u32::from(fg.grain_scaling_minus_8),
++            fg.ar_coeff_lag,
++            fg.ar_coeff_shift_minus_6 as u32,
++            fg.grain_scale_shift as u32,
++            u32::from(fg.overlap_flag),
++            u32::from(fg.clip_to_restricted_range),
++        );
++
++        const NUM_POINT_Y: usize = 14;
++        let fg_point_y_value = {
++            let mut fg_point_y_value = [0u8; NUM_POINT_Y];
++            fg_point_y_value.copy_from_slice(&fg.point_y_value[0..NUM_POINT_Y]);
++            fg_point_y_value
++        };
++        let fg_point_y_scaling = {
++            let mut fg_point_y_scaling = [0u8; NUM_POINT_Y];
++            fg_point_y_scaling.copy_from_slice(&fg.point_y_scaling[0..NUM_POINT_Y]);
++            fg_point_y_scaling
++        };
++
++        const NUM_POINT_CB: usize = 10;
++        let fg_point_cb_value = {
++            let mut fg_point_cb_value = [0u8; NUM_POINT_CB];
++            fg_point_cb_value.copy_from_slice(&fg.point_cb_value[0..NUM_POINT_CB]);
++            fg_point_cb_value
++        };
++        let fg_point_cb_scaling = {
++            let mut fg_point_cb_scaling = [0u8; NUM_POINT_CB];
++            fg_point_cb_scaling.copy_from_slice(&fg.point_cb_scaling[0..NUM_POINT_CB]);
++            fg_point_cb_scaling
++        };
++
++        const NUM_POINT_CR: usize = 10;
++        let fg_point_cr_value = {
++            let mut fg_point_cr_value = [0u8; NUM_POINT_CR];
++            fg_point_cr_value.copy_from_slice(&fg.point_cr_value[0..NUM_POINT_CR]);
++            fg_point_cr_value
++        };
++        let fg_point_cr_scaling = {
++            let mut fg_point_cr_scaling = [0u8; NUM_POINT_CR];
++            fg_point_cr_scaling.copy_from_slice(&fg.point_cr_scaling[0..NUM_POINT_CR]);
++            fg_point_cr_scaling
++        };
++
++        let fg_ar_coeffs_y = {
++            let mut fg_ar_coeffs_y = [0i8; 24];
++            fg_ar_coeffs_y
++                .iter_mut()
++                .zip(fg.ar_coeffs_y_plus_128.iter().copied())
++                .for_each(|(dest, src)| *dest = ((src as i16) - 128) as i8);
++            fg_ar_coeffs_y
++        };
++        let fg_ar_coeffs_cb = {
++            let mut fg_ar_coeffs_cb = [0i8; 25];
++            fg_ar_coeffs_cb
++                .iter_mut()
++                .zip(fg.ar_coeffs_cb_plus_128.iter().copied())
++                .for_each(|(dest, src)| *dest = ((src as i16) - 128) as i8);
++            fg_ar_coeffs_cb
++        };
++        let fg_ar_coeffs_cr = {
++            let mut fg_ar_coeffs_cr = [0i8; 25];
++            fg_ar_coeffs_cr
++                .iter_mut()
++                .zip(fg.ar_coeffs_cr_plus_128.iter().copied())
++                .for_each(|(dest, src)| *dest = ((src as i16) - 128) as i8);
++            fg_ar_coeffs_cr
++        };
++
++        libva::AV1FilmGrain::new(
++            &film_grain_fields,
++            fg.grain_seed,
++            fg.num_y_points,
++            fg_point_y_value,
++            fg_point_y_scaling,
++            fg.num_cb_points,
++            fg_point_cb_value,
++            fg_point_cb_scaling,
++            fg.num_cr_points,
++            fg_point_cr_value,
++            fg_point_cr_scaling,
++            fg_ar_coeffs_y,
++            fg_ar_coeffs_cb,
++            fg_ar_coeffs_cr,
++            fg.cb_mult,
++            fg.cb_luma_mult,
++            fg.cb_offset,
++            fg.cr_mult,
++            fg.cr_luma_mult,
++            fg.cr_offset,
++        )
++    }
++}
++
++fn build_wm_info(hdr: &FrameHeaderObu) -> [libva::AV1WarpedMotionParams; 7] {
++    let gm = &hdr.global_motion_params;
++    std::array::from_fn(|index| {
++        let i = index + 1;
++        let wm_type = match gm.gm_type[i] {
++            /* TODO: these were not exported in cros-libva */
++            WarpModelType::Identity => 0,
++            WarpModelType::Translation => 1,
++            WarpModelType::RotZoom => 2,
++            WarpModelType::Affine => 3,
++        };
++
++        let params = {
++            let mut params = [0; 8];
++            params[0..6].copy_from_slice(&gm.gm_params[i][0..6]);
++            params
++        };
++
++        libva::AV1WarpedMotionParams::new(wm_type, params, u8::from(!gm.warp_valid[i]))
++    })
++}
++
++/// The `cdef_y_strengths` or `cdef_uv_strengths` of the picture parameters: each primary
++/// strength and its secondary strength in one byte, for the `1 << cdef_bits` strengths.
++fn cdef_strengths(cdef_bits: u32, primary: &[u32], secondary: &[u32]) -> Result<[u8; 8], String> {
++    let count = 1usize
++        .checked_shl(cdef_bits)
++        .filter(|&count| count <= 8 && count <= primary.len() && count <= secondary.len())
++        .ok_or_else(|| format!("Invalid cdef_bits: {cdef_bits}"))?;
++    let mut strengths = [0u8; 8];
++    for i in 0..count {
++        let mut sec_strength = secondary[i];
++        if sec_strength == 4 {
++            sec_strength -= 1;
++        }
++        strengths[i] = field(((primary[i] & 0xf) << 2) | (sec_strength & 0x3), "CDEF strength")?;
++    }
++    Ok(strengths)
++}
++
++/// Builds the picture parameters of `hdr`, decoded into `current_frame`. With film grain,
++/// `current_display_picture` is the surface that receives the picture with grain; without it,
++/// the caller passes `current_frame` again. `ref_frame_map` holds the surface of each reference
++/// slot, or `VA_INVALID_SURFACE` for an empty one.
++pub fn build_pic_param(
++    hdr: &FrameHeaderObu,
++    seq: &SequenceHeaderObu,
++    current_frame: libva::VASurfaceID,
++    current_display_picture: libva::VASurfaceID,
++    ref_frame_map: [libva::VASurfaceID; NUM_REF_FRAMES],
++) -> Result<libva::BufferType, String> {
++    let seq_info_fields = libva::AV1SeqFields::new(
++        u32::from(seq.still_picture),
++        u32::from(seq.use_128x128_superblock),
++        u32::from(seq.enable_filter_intra),
++        u32::from(seq.enable_intra_edge_filter),
++        u32::from(seq.enable_interintra_compound),
++        u32::from(seq.enable_masked_compound),
++        u32::from(seq.enable_dual_filter),
++        u32::from(seq.enable_order_hint),
++        u32::from(seq.enable_jnt_comp),
++        u32::from(seq.enable_cdef),
++        u32::from(seq.color_config.mono_chrome),
++        u32::from(seq.color_config.color_range),
++        u32::from(seq.color_config.subsampling_x),
++        u32::from(seq.color_config.subsampling_y),
++        seq.color_config.chroma_sample_position as u32,
++        u32::from(seq.film_grain_params_present),
++    );
++
++    let seg = &hdr.segmentation_params;
++    let seg_info_fields = libva::AV1SegmentInfoFields::new(
++        u32::from(seg.segmentation_enabled),
++        u32::from(seg.segmentation_update_map),
++        u32::from(seg.segmentation_temporal_update),
++        u32::from(seg.segmentation_update_data),
++    );
++
++    let seg_feature_mask = {
++        let mut seg_feature_mask = [0u8; MAX_SEGMENTS];
++        #[allow(clippy::needless_range_loop)]
++        for i in 0..MAX_SEGMENTS {
++            let mut mask = 0;
++            for j in 0..SEG_LVL_MAX {
++                if seg.feature_enabled[i][j] {
++                    mask |= 1 << j;
++                }
++            }
++            seg_feature_mask[i] = mask;
++        }
++        seg_feature_mask
++    };
++
++    let seg_info =
++        libva::AV1Segmentation::new(&seg_info_fields, seg.feature_data, seg_feature_mask);
++
++    let pic_info_fields = libva::AV1PicInfoFields::new(
++        hdr.frame_type as u32,
++        u32::from(hdr.show_frame),
++        u32::from(hdr.showable_frame),
++        u32::from(hdr.error_resilient_mode),
++        u32::from(hdr.disable_cdf_update),
++        hdr.allow_screen_content_tools,
++        hdr.force_integer_mv,
++        u32::from(hdr.allow_intrabc),
++        u32::from(hdr.use_superres),
++        u32::from(hdr.allow_high_precision_mv),
++        u32::from(hdr.is_motion_mode_switchable),
++        u32::from(hdr.use_ref_frame_mvs),
++        u32::from(hdr.disable_frame_end_update_cdf),
++        u32::from(hdr.tile_info.uniform_tile_spacing_flag),
++        u32::from(hdr.allow_warped_motion),
++        0, /* large_scale_tile */
++    );
++
++    let bit_depth_idx = match seq.bit_depth {
++        BitDepth::Depth8 => 0,
++        BitDepth::Depth10 => 1,
++        BitDepth::Depth12 => 2,
++    };
++
++    let mut width_in_sbs_minus_1 = [0u16; MAX_TILE_COLS - 1];
++    for (dest, &src) in width_in_sbs_minus_1.iter_mut().zip(hdr.tile_info.width_in_sbs_minus_1.iter()) {
++        *dest = field(src, "width_in_sbs_minus_1")?;
++    }
++    let mut height_in_sbs_minus_1 = [0u16; MAX_TILE_ROWS - 1];
++    for (dest, &src) in height_in_sbs_minus_1.iter_mut().zip(hdr.tile_info.height_in_sbs_minus_1.iter()) {
++        *dest = field(src, "height_in_sbs_minus_1")?;
++    }
++
++    let lf = &hdr.loop_filter_params;
++    let filter_level = [lf.loop_filter_level[0], lf.loop_filter_level[1]];
++
++    let lf_fields = libva::AV1LoopFilterFields::new(
++        lf.loop_filter_sharpness,
++        u8::from(lf.loop_filter_delta_enabled),
++        u8::from(lf.loop_filter_delta_update),
++    );
++
++    let quant = &hdr.quantization_params;
++    let qmatrix_fields = libva::AV1QMatrixFields::new(
++        u16::from(quant.using_qmatrix),
++        field(quant.qm_y, "qm_y")?,
++        field(quant.qm_u, "qm_u")?,
++        field(quant.qm_v, "qm_v")?,
++    );
++
++    let mode_control_fields = libva::AV1ModeControlFields::new(
++        u32::from(quant.delta_q_present),
++        quant.delta_q_res,
++        u32::from(lf.delta_lf_present),
++        lf.delta_lf_res as u32,
++        lf.delta_lf_multi as u32,
++        hdr.tx_mode as u32,
++        u32::from(hdr.reference_select),
++        u32::from(hdr.reduced_tx_set),
++        u32::from(hdr.skip_mode_present),
++    );
++
++    let cdef = &hdr.cdef_params;
++    let cdef_y_strengths =
++        cdef_strengths(cdef.cdef_bits, &cdef.cdef_y_pri_strength, &cdef.cdef_y_sec_strength)?;
++    let cdef_uv_strengths =
++        cdef_strengths(cdef.cdef_bits, &cdef.cdef_uv_pri_strength, &cdef.cdef_uv_sec_strength)?;
++
++    let lr = &hdr.loop_restoration_params;
++    let loop_restoration_fields = libva::AV1LoopRestorationFields::new(
++        lr.frame_restoration_type[0] as u16,
++        lr.frame_restoration_type[1] as u16,
++        lr.frame_restoration_type[2] as u16,
++        u16::from(lr.lr_unit_shift),
++        u16::from(lr.lr_uv_shift),
++    );
++
++    let wm = build_wm_info(hdr);
++
++    // OrderHintBits is 0 without order hints (section 5.5.1 of the specification), whatever the
++    // parser keeps in order_hint_bits_minus_1 then.
++    let order_hint_bits_minus_1 = if seq.enable_order_hint {
++        field(seq.order_hint_bits_minus_1, "order hint bits")?
++    } else {
++        0
++    };
++    let frame_width_minus_1 = hdr
++        .upscaled_width
++        .checked_sub(1)
++        .ok_or_else(|| format!("Invalid frame width: {}", hdr.upscaled_width))?;
++    let frame_height_minus_1 = hdr
++        .frame_height
++        .checked_sub(1)
++        .ok_or_else(|| format!("Invalid frame height: {}", hdr.frame_height))?;
++    let cdef_damping_minus_3 = cdef
++        .cdef_damping
++        .checked_sub(3)
++        .ok_or_else(|| format!("Invalid cdef_damping: {}", cdef.cdef_damping))?;
++
++    let pic_param = libva::PictureParameterBufferAV1::new(
++        field(seq.seq_profile as u32, "profile")?,
++        order_hint_bits_minus_1,
++        bit_depth_idx,
++        field(seq.color_config.matrix_coefficients as u32, "matrix_coefficients")?,
++        &seq_info_fields,
++        current_frame,
++        current_display_picture,
++        vec![], /* anchor_frames_list */
++        field(frame_width_minus_1, "frame width")?,
++        field(frame_height_minus_1, "frame height")?,
++        0, /* output_frame_width_in_tiles_minus_1 */
++        0, /* output_frame_height_in_tiles_minus_1 */
++        ref_frame_map,
++        hdr.ref_frame_idx,
++        field(hdr.primary_ref_frame, "primary_ref_frame")?,
++        field(hdr.order_hint, "order_hint")?,
++        &seg_info,
++        &libva::AV1FilmGrain::from(hdr),
++        field(hdr.tile_info.tile_cols, "tile_cols")?,
++        field(hdr.tile_info.tile_rows, "tile_rows")?,
++        width_in_sbs_minus_1,
++        height_in_sbs_minus_1,
++        0, /* large-scale tile not supported */
++        field(hdr.tile_info.context_update_tile_id, "context_update_tile_id")?,
++        &pic_info_fields,
++        field(hdr.superres_denom, "superres_denom")?,
++        field(hdr.interpolation_filter as u32, "interpolation_filter")?,
++        filter_level,
++        lf.loop_filter_level[2],
++        lf.loop_filter_level[3],
++        &lf_fields,
++        lf.loop_filter_ref_deltas,
++        lf.loop_filter_mode_deltas,
++        field(quant.base_q_idx, "base_q_idx")?,
++        field(quant.delta_q_y_dc, "delta_q_y_dc")?,
++        field(quant.delta_q_u_dc, "delta_q_u_dc")?,
++        field(quant.delta_q_u_ac, "delta_q_u_ac")?,
++        field(quant.delta_q_v_dc, "delta_q_v_dc")?,
++        field(quant.delta_q_v_ac, "delta_q_v_ac")?,
++        &qmatrix_fields,
++        &mode_control_fields,
++        field(cdef_damping_minus_3, "cdef_damping")?,
++        field(cdef.cdef_bits, "cdef_bits")?,
++        cdef_y_strengths,
++        cdef_uv_strengths,
++        &loop_restoration_fields,
++        &wm,
++    );
++
++    Ok(libva::BufferType::PictureParameter(libva::PictureParameter::AV1(pic_param)))
++}
++
++/// Builds the slice parameters of a tile group: one entry for each of its tiles.
++pub fn build_slice_params_for_tg(tg: &TileGroupObu) -> Result<libva::BufferType, String> {
++    let mut slice_params = libva::SliceParameterBufferAV1::new();
++
++    for tile in &tg.tiles {
++        /* all tiles must be submitted in the same slice parameter array */
++        slice_params.add_slice_parameter(
++            tile.tile_size,
++            tile.tile_offset,
++            0,
++            field(tile.tile_row, "tile_row")?,
++            field(tile.tile_col, "tile_col")?,
++            field(tg.tg_start, "tg_start")?,
++            field(tg.tg_end, "tg_end")?,
++            0,
++            0,
++        );
++    }
++
++    Ok(libva::BufferType::SliceParameter(libva::SliceParameter::AV1(slice_params)))
++}
++
++/// Builds the slice data of a tile group: the bytes of its OBU.
++pub fn build_slice_data_for_tg(tg: TileGroupObu) -> libva::BufferType {
++    let TileGroupObu { obu, .. } = tg;
++    libva::BufferType::SliceData(Vec::from(obu.as_ref()))
++}
+diff --git a/src/vaapi_params/mod.rs b/src/vaapi_params/mod.rs
+new file mode 100644
+index 0000000..18ce364
+--- /dev/null
++++ b/src/vaapi_params/mod.rs
+@@ -0,0 +1,20 @@
++// Copyright 2022 The ChromiumOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++//! VA-API parameter buffers built from parsed headers and plain surface IDs.
++//!
++//! The builders need no VA display and no decoder, so a caller can build every buffer of a
++//! picture and check it before it submits any. They return an error for a header value that does
++//! not fit its VA field, and never panic.
++
++pub mod av1;
++pub mod vp9;
++
++fn field<T, S>(value: S, name: &str) -> Result<T, String>
++where
++    T: TryFrom<S>,
++    S: Copy + std::fmt::Debug,
++{
++    T::try_from(value).map_err(|_| format!("Invalid {name}: {value:?}"))
++}
+diff --git a/src/vaapi_params/vp9.rs b/src/vaapi_params/vp9.rs
+new file mode 100644
+index 0000000..ef7a442
+--- /dev/null
++++ b/src/vaapi_params/vp9.rs
+@@ -0,0 +1,104 @@
++// Copyright 2022 The ChromiumOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++//! The VP9 picture and slice parameter buffers.
++
++use crate::codec::vp9::parser::Header;
++use crate::codec::vp9::parser::Segmentation;
++use crate::codec::vp9::parser::ALTREF_FRAME;
++use crate::codec::vp9::parser::GOLDEN_FRAME;
++use crate::codec::vp9::parser::LAST_FRAME;
++use crate::codec::vp9::parser::MAX_SEGMENTS;
++use crate::codec::vp9::parser::NUM_REF_FRAMES;
++
++use super::field;
++
++/// Builds the picture parameters of `hdr`. `reference_frames` holds the surface of each
++/// reference slot, or `VA_INVALID_SURFACE` for an empty one.
++pub fn build_pic_param(
++    hdr: &Header,
++    reference_frames: [libva::VASurfaceID; NUM_REF_FRAMES],
++) -> Result<libva::BufferType, String> {
++    let pic_fields = libva::VP9PicFields::new(
++        hdr.subsampling_x as u32,
++        hdr.subsampling_y as u32,
++        hdr.frame_type as u32,
++        hdr.show_frame as u32,
++        hdr.error_resilient_mode as u32,
++        hdr.intra_only as u32,
++        hdr.allow_high_precision_mv as u32,
++        hdr.interpolation_filter as u32,
++        hdr.frame_parallel_decoding_mode as u32,
++        hdr.reset_frame_context as u32,
++        hdr.refresh_frame_context as u32,
++        hdr.frame_context_idx as u32,
++        hdr.seg.enabled as u32,
++        hdr.seg.temporal_update as u32,
++        hdr.seg.update_map as u32,
++        hdr.ref_frame_idx[LAST_FRAME - 1] as u32,
++        hdr.ref_frame_sign_bias[LAST_FRAME] as u32,
++        hdr.ref_frame_idx[GOLDEN_FRAME - 1] as u32,
++        hdr.ref_frame_sign_bias[GOLDEN_FRAME] as u32,
++        hdr.ref_frame_idx[ALTREF_FRAME - 1] as u32,
++        hdr.ref_frame_sign_bias[ALTREF_FRAME] as u32,
++        hdr.lossless as u32,
++    );
++
++    let lf = &hdr.lf;
++    let seg = &hdr.seg;
++
++    let seg_pred_prob = if seg.temporal_update { seg.pred_probs } else { [0xff, 0xff, 0xff] };
++
++    let pic_param = libva::PictureParameterBufferVP9::new(
++        field(hdr.width, "frame width")?,
++        field(hdr.height, "frame height")?,
++        reference_frames,
++        &pic_fields,
++        lf.level,
++        lf.sharpness,
++        hdr.tile_rows_log2,
++        hdr.tile_cols_log2,
++        field(hdr.uncompressed_header_size_in_bytes, "uncompressed header size")?,
++        hdr.header_size_in_bytes,
++        seg.tree_probs,
++        seg_pred_prob,
++        hdr.profile as u8,
++        hdr.bit_depth as u8,
++    );
++
++    Ok(libva::BufferType::PictureParameter(libva::PictureParameter::VP9(pic_param)))
++}
++
++/// Builds the slice parameters of a frame of `slice_size` bytes with the segmentation state
++/// `seg`.
++pub fn build_slice_param(
++    seg: &[Segmentation; MAX_SEGMENTS],
++    slice_size: usize,
++) -> Result<libva::BufferType, String> {
++    let seg_params = seg.each_ref().map(|s| {
++        let seg_flags = libva::VP9SegmentFlags::new(
++            s.reference_frame_enabled as u16,
++            s.reference_frame as u16,
++            s.reference_skip_enabled as u16,
++        );
++
++        libva::SegmentParameterVP9::new(
++            &seg_flags,
++            s.lvl_lookup,
++            s.luma_ac_quant_scale,
++            s.luma_dc_quant_scale,
++            s.chroma_ac_quant_scale,
++            s.chroma_dc_quant_scale,
++        )
++    });
++
++    Ok(libva::BufferType::SliceParameter(libva::SliceParameter::VP9(
++        libva::SliceParameterBufferVP9::new(
++            field(slice_size, "slice size")?,
++            0,
++            libva::VA_SLICE_DATA_FLAG_ALL,
++            seg_params,
++        ),
++    )))
++}

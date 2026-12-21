@@ -1,0 +1,49 @@
+From 6aea3312eaf6c4d94d6aacf37aa4532e62a1cbde Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:25 +0000
+Subject: [PATCH 127/128] drm/amdgpu: handle a VM without task info
+
+amdgpu_vm_init() goes on when it can't allocate the VM's task info. But
+amdgpu_vm_get_task_info_vm() takes a reference on the task info without
+a check, and so does the warning in amdgpu_vm_fini(). A job timeout, a
+coredump or a page fault of such a VM then dereferences a NULL pointer.
+
+Return no task info for such a VM, as the callers already allow, and
+warn without the names.
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+index 5dc36487f..5ae1a12bc 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+@@ -2527,7 +2527,8 @@ amdgpu_vm_get_task_info_vm(struct amdgpu_vm *vm)
+ {
+ 	struct amdgpu_task_info *ti = NULL;
+ 
+-	if (vm) {
++	/* amdgpu_vm_init() goes on if it can't allocate the task info */
++	if (vm && vm->task_info) {
+ 		ti = vm->task_info;
+ 		kref_get(&vm->task_info->refcount);
+ 	}
+@@ -2839,9 +2840,12 @@ void amdgpu_vm_fini(struct amdgpu_device *adev, struct amdgpu_vm *vm)
+ 	if (!amdgpu_vm_stats_is_zero(vm)) {
+ 		struct amdgpu_task_info *ti = vm->task_info;
+ 
+-		dev_warn(adev->dev,
+-			 "VM memory stats for proc %s(%d) task %s(%d) is non-zero when fini\n",
+-			 ti->process_name, ti->task.pid, ti->task.comm, ti->tgid);
++		if (ti)
++			dev_warn(adev->dev,
++				 "VM memory stats for proc %s(%d) task %s(%d) is non-zero when fini\n",
++				 ti->process_name, ti->task.pid, ti->task.comm, ti->tgid);
++		else
++			dev_warn(adev->dev, "VM memory stats are non-zero when fini\n");
+ 	}
+ 
+ 	amdgpu_vm_put_task_info(vm->task_info);
+-- 
+2.43.0
+

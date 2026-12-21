@@ -1,0 +1,269 @@
+From 6ab5d8297a78013bb49713843921d0990cb11bb0 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:33:36 +0000
+Subject: [PATCH] Cover DRI3 1.0 imports in the qubes-guid tests
+
+test-dmabuf.c checks qubes_dmabuf_fits_dri3_1_0() at both sides of
+each limit. In e2e.py, dri3-version-shim.c changes the DRI3 version
+that the test X server answers to 1.0, and logs each DRI3 pixmap
+request. The new cases check that a buffer without offset becomes a
+pixmap through PixmapFromBuffer, and that a buffer with an offset or a
+stride above 65535 goes through MIT-SHM without any DRI3 request.
+---
+ guid-dmabuf/test-dmabuf.c    | 25 +++++++++++
+ guid-e2e/dri3-version-shim.c | 81 ++++++++++++++++++++++++++++++++++++
+ guid-e2e/e2e.py              | 79 ++++++++++++++++++++++++++++++++++-
+ 3 files changed, 184 insertions(+), 1 deletion(-)
+ create mode 100644 guid-e2e/dri3-version-shim.c
+
+diff --git a/guid-dmabuf/test-dmabuf.c b/guid-dmabuf/test-dmabuf.c
+index 5772f02..e747973 100644
+--- a/guid-dmabuf/test-dmabuf.c
++++ b/guid-dmabuf/test-dmabuf.c
+@@ -209,6 +209,30 @@ static void test_validate(void)
+           "format bits");
+ }
+ 
++static void test_dri3_1_0_fits(void)
++{
++    struct dmabuf_image image = DMABUF_IMAGE_NONE;
++
++    image.layout = (struct dmabuf_layout){
++        .resource_id = 1, .width = 256, .height = 128,
++        .fourcc = QUBES_DMABUF_FOURCC_XRGB8888, .stride = 1024,
++    };
++    image.size = 131072;
++    CHECK(qubes_dmabuf_fits_dri3_1_0(&image), "DRI3 1.0: a buffer without offset fits");
++    image.layout.offset = 1;
++    CHECK(!qubes_dmabuf_fits_dri3_1_0(&image), "DRI3 1.0: offset 1 does not fit");
++    image.layout.offset = 0;
++    image.layout.stride = UINT16_MAX;
++    CHECK(qubes_dmabuf_fits_dri3_1_0(&image), "DRI3 1.0: stride 65535 fits");
++    image.layout.stride = UINT16_MAX + 1u;
++    CHECK(!qubes_dmabuf_fits_dri3_1_0(&image), "DRI3 1.0: stride 65536 does not fit");
++    image.layout.stride = 1024;
++    image.size = UINT32_MAX;
++    CHECK(qubes_dmabuf_fits_dri3_1_0(&image), "DRI3 1.0: size 4294967295 fits");
++    image.size = (uint64_t)UINT32_MAX + 1;
++    CHECK(!qubes_dmabuf_fits_dri3_1_0(&image), "DRI3 1.0: size 4294967296 does not fit");
++}
++
+ static void test_connect(void)
+ {
+     pid_t pid = start_daemon("7", "work-gpu", "--resource", "1:16x16", NULL);
+@@ -457,6 +481,7 @@ int main(void)
+     setvbuf(stdout, NULL, _IOLBF, 0);
+     signal(SIGPIPE, SIG_IGN);
+     test_validate();
++    test_dri3_1_0_fits();
+     test_connect();
+     test_export();
+     test_compromised_server();
+diff --git a/guid-e2e/dri3-version-shim.c b/guid-e2e/dri3-version-shim.c
+new file mode 100644
+index 0000000..b68d3a7
+--- /dev/null
++++ b/guid-e2e/dri3-version-shim.c
+@@ -0,0 +1,81 @@
++/* LD_PRELOAD test double for qubes-guid: logs each DRI3 pixmap request, and
++ * with T2ZC_DRI3_MINOR set answers QueryVersion with that minor version, so
++ * that the DRI3 1.2 test X server stands in for a DRI3 1.0 one. */
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <xcb/dri3.h>
++
++static void *next_symbol(const char *name)
++{
++    void *symbol = dlsym(RTLD_NEXT, name);
++
++    if (!symbol)
++        abort();
++    return symbol;
++}
++
++xcb_dri3_query_version_reply_t *
++xcb_dri3_query_version_reply(xcb_connection_t *c,
++                             xcb_dri3_query_version_cookie_t cookie,
++                             xcb_generic_error_t **e)
++{
++    xcb_dri3_query_version_reply_t *(*real)(xcb_connection_t *,
++        xcb_dri3_query_version_cookie_t, xcb_generic_error_t **) =
++        next_symbol("xcb_dri3_query_version_reply");
++    xcb_dri3_query_version_reply_t *reply = real(c, cookie, e);
++    const char *minor = getenv("T2ZC_DRI3_MINOR");
++
++    if (reply) {
++        fprintf(stderr, "dri3-shim: server DRI3 %u.%u\n", reply->major_version,
++                reply->minor_version);
++        if (minor) {
++            reply->minor_version = (uint32_t)strtoul(minor, NULL, 10);
++            fprintf(stderr, "dri3-shim: reported as DRI3 %u.%u\n",
++                    reply->major_version, reply->minor_version);
++        }
++    }
++    return reply;
++}
++
++xcb_void_cookie_t
++xcb_dri3_pixmap_from_buffer_checked(xcb_connection_t *c, xcb_pixmap_t pixmap,
++                                    xcb_drawable_t drawable, uint32_t size,
++                                    uint16_t width, uint16_t height,
++                                    uint16_t stride, uint8_t depth, uint8_t bpp,
++                                    int32_t pixmap_fd)
++{
++    xcb_void_cookie_t (*real)(xcb_connection_t *, xcb_pixmap_t, xcb_drawable_t,
++        uint32_t, uint16_t, uint16_t, uint16_t, uint8_t, uint8_t, int32_t) =
++        next_symbol("xcb_dri3_pixmap_from_buffer_checked");
++
++    fprintf(stderr, "dri3-shim: PixmapFromBuffer: size=%u width=%u height=%u "
++            "stride=%u depth=%u bpp=%u\n", size, width, height, stride, depth, bpp);
++    return real(c, pixmap, drawable, size, width, height, stride, depth, bpp,
++                pixmap_fd);
++}
++
++xcb_void_cookie_t
++xcb_dri3_pixmap_from_buffers_checked(xcb_connection_t *c, xcb_pixmap_t pixmap,
++                                     xcb_window_t window, uint8_t num_buffers,
++                                     uint16_t width, uint16_t height,
++                                     uint32_t stride0, uint32_t offset0,
++                                     uint32_t stride1, uint32_t offset1,
++                                     uint32_t stride2, uint32_t offset2,
++                                     uint32_t stride3, uint32_t offset3,
++                                     uint8_t depth, uint8_t bpp,
++                                     uint64_t modifier, const int32_t *buffers)
++{
++    xcb_void_cookie_t (*real)(xcb_connection_t *, xcb_pixmap_t, xcb_window_t,
++        uint8_t, uint16_t, uint16_t, uint32_t, uint32_t, uint32_t, uint32_t,
++        uint32_t, uint32_t, uint32_t, uint32_t, uint8_t, uint8_t, uint64_t,
++        const int32_t *) = next_symbol("xcb_dri3_pixmap_from_buffers_checked");
++
++    fprintf(stderr, "dri3-shim: PixmapFromBuffers: buffers=%u width=%u "
++            "height=%u stride0=%u offset0=%u modifier=%llu\n", num_buffers,
++            width, height, stride0, offset0, (unsigned long long)modifier);
++    return real(c, pixmap, window, num_buffers, width, height, stride0, offset0,
++                stride1, offset1, stride2, offset2, stride3, offset3, depth, bpp,
++                modifier, buffers);
++}
+diff --git a/guid-e2e/e2e.py b/guid-e2e/e2e.py
+index 3bd72d8..96f5b42 100644
+--- a/guid-e2e/e2e.py
++++ b/guid-e2e/e2e.py
+@@ -28,6 +28,7 @@ DOMID = os.environ.get("T2ZC_DOMID", "7")
+ VMNAME = os.environ.get("T2ZC_VMNAME", "work-gpu")
+ CARD = os.environ.get("T2ZC_CARD", "/dev/dri/card1")
+ EXPORT_SOCKET = f"/run/qubes-virtgpu-dmabuf/{DOMID}.sock"
++DRI3_SHIM = os.environ.get("T2ZC_DRI3_SHIM")
+ results = []
+ 
+ 
+@@ -75,7 +76,7 @@ class Exportd:
+ 
+ 
+ class Guid:
+-    def __init__(self, name, allow, version=VERSION_1_10, display=None):
++    def __init__(self, name, allow, version=VERSION_1_10, display=None, shim=False, dri3_minor=None):
+         self.name = name
+         conf = os.path.join(WORK, f"{name}.conf")
+         with open(conf, "w") as f:
+@@ -93,6 +94,11 @@ class Guid:
+                    DISPLAY=display or os.environ["DISPLAY"],
+                    ASAN_OPTIONS="detect_leaks=0:abort_on_error=1",
+                    UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
++        if shim:
++            env["LD_PRELOAD"] = DRI3_SHIM
++            env["ASAN_OPTIONS"] += ":verify_asan_link_order=0"
++            if dri3_minor is not None:
++                env["T2ZC_DRI3_MINOR"] = str(dri3_minor)
+         self.stderr_path = os.path.join(WORK, f"{name}.stderr")
+         self.proc = subprocess.Popen(
+             [GUID, "-f", "-d", DOMID, "-N", VMNAME, "-c", "0xcc0000", "-C", conf, "-v"],
+@@ -299,6 +305,73 @@ def case_dri3_pixels(screen):
+     exportd.stop()
+ 
+ 
++def shim_requests(g, request):
++    return [l for l in g.stderr().splitlines() if l.startswith(f"dri3-shim: {request}:")]
++
++
++def present_through_shim(screen, name, exportd_args, width, height, dri3_minor, offset_rows=0):
++    exportd = Exportd(*exportd_args)
++    stride = exportd.strides[1]
++    g = Guid(name, allow=True, shim=True, dri3_minor=dri3_minor)
++    g.create(0x100, width, height)
++    g.map(0x100)
++    wid = screen.window(0x100)
++    g.dmabuf(0x100, 1, width, height, stride, offset=stride * offset_rows)
++    ack = g.ack(0x100)
++    g.shmimage(0x100, 0, 0, width, height)
++    bad = screen.wait_pattern(wid, width, height, pattern=lambda x, y: first_pattern(x, y + offset_rows))
++    g.destroy(0x100)
++    g.stop()
++    exportd.stop()
++    stats = [l for l in g.stderr().splitlines() if l.startswith("dmabuf-stats")]
++    return g, ack, stride, bad, stats[0] if stats else "no stats line"
++
++
++def case_dri3_12_request(screen):
++    g, ack, stride, bad, stats = present_through_shim(
++        screen, "dri3-12", ["--card", CARD, "--resource", "1:256x128"], 256, 128, None)
++    check(ack == OK and bad == 0 and "path=dri3" in stats and "cpu_copy_bytes=0 " in stats,
++          "DRI3 1.2: the GPU buffer is drawn from an X pixmap", f"{bad} pixels differ, {stats}")
++    check(len(shim_requests(g, "PixmapFromBuffers")) == 1 and not shim_requests(g, "PixmapFromBuffer"),
++          "DRI3 1.2: imported with one PixmapFromBuffers request",
++          "; ".join(shim_requests(g, "PixmapFromBuffers") + shim_requests(g, "PixmapFromBuffer")))
++
++
++def case_dri3_10_pixels(screen):
++    g, ack, stride, bad, stats = present_through_shim(
++        screen, "dri3-10", ["--card", CARD, "--resource", "1:256x128"], 256, 128, 0)
++    check("dri3-shim: reported as DRI3 1.0" in g.stderr(), "DRI3 1.0: qubes-guid was told DRI3 1.0")
++    check(ack == OK and bad == 0 and "path=dri3" in stats and "cpu_copy_bytes=0 " in stats,
++          "DRI3 1.0: the GPU buffer is drawn from an X pixmap, qubes-guid makes no CPU copy",
++          f"{bad} pixels differ, {stats}")
++    requests = shim_requests(g, "PixmapFromBuffer")
++    check(len(requests) == 1 and not shim_requests(g, "PixmapFromBuffers") and
++          f"stride={stride} " in requests[0] and "width=256 height=128 " in requests[0],
++          "DRI3 1.0: imported with one PixmapFromBuffer request", "; ".join(requests))
++
++
++def case_dri3_10_offset(screen):
++    g, ack, stride, bad, stats = present_through_shim(
++        screen, "dri3-10-offset", ["--resource", "1:256x129"], 256, 128, 0, offset_rows=1)
++    check(ack == OK and bad == 0 and "path=shm" in stats and stat(stats, "cpu_copy_bytes") >= 131072,
++          "DRI3 1.0: a buffer with an offset is drawn through MIT-SHM from its offset",
++          f"offset={stride}, {bad} pixels differ, {stats}")
++    check(not shim_requests(g, "PixmapFromBuffer") and not shim_requests(g, "PixmapFromBuffers") and
++          "DRI3 1.0 cannot describe the GPU buffer of window 0x100 (offset " in g.stderr(),
++          "DRI3 1.0: no DRI3 request for a buffer with an offset")
++
++
++def case_dri3_10_stride(screen):
++    g, ack, stride, bad, stats = present_through_shim(
++        screen, "dri3-10-stride", ["--resource", "1:16400x2"], 256, 2, 0)
++    check(stride > 65535, "DRI3 1.0: the test buffer has a stride above 65535", f"stride={stride}")
++    check(ack == OK and bad == 0 and "path=shm" in stats and stat(stats, "cpu_copy_bytes") >= 2048,
++          "DRI3 1.0: a stride above 65535 is drawn through MIT-SHM", f"{bad} pixels differ, {stats}")
++    check(not shim_requests(g, "PixmapFromBuffer") and not shim_requests(g, "PixmapFromBuffers") and
++          f"stride {stride}, " in g.stderr(),
++          "DRI3 1.0: no DRI3 request for a stride above 65535")
++
++
+ def case_dri3_fence(screen):
+     exportd = Exportd("--card", CARD, "--resource", "1:256x128", "--busy", "1")
+     stride = exportd.strides[1]
+@@ -626,6 +699,10 @@ def main():
+         cases += [case_dri3_pixels, case_dri3_settle_redraw]
+         if os.path.exists(os.environ.get("T2ZC_SW_SYNC", "/sys/kernel/debug/sync/sw_sync")):
+             cases += [case_dri3_fence]
++        if DRI3_SHIM:
++            cases += [case_dri3_12_request, case_dri3_10_pixels, case_dri3_10_offset, case_dri3_10_stride]
++        else:
++            print("E2E SKIP DRI3 1.0: T2ZC_DRI3_SHIM is not set", flush=True)
+     if os.environ.get("T2ZC_SLOW_X") == "1":
+         cases = [c for c in cases if c not in (case_settle_redraw, case_dri3_settle_redraw)]
+         print("E2E SKIP settle, settle-dri3: the check must repaint within 50 ms of the first draw, "
+-- 
+2.43.0
+

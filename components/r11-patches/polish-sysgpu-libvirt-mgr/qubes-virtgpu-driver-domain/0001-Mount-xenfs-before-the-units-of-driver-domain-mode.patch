@@ -1,0 +1,168 @@
+From e745fff6fada1d7f70c8c8031186bf8b1cb90c5b Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:32:51 +0000
+Subject: [PATCH 1/3] Mount xenfs before the units of driver-domain mode
+
+Each unit of this package runs the launcher in driver-domain mode, which
+reads /proc/xen/capabilities to refuse to run in dom0. No unit of a
+Fedora 44 qube mounts xenfs there, so in sys-gpu, an HVM qube, every
+start failed: `--driver-domain cannot tell whether this is dom0: [Errno
+2] No such file or directory: '/proc/xen/capabilities'`.
+
+Ship proc-xen.mount, which mounts xenfs at /proc/xen in a Xen domain,
+and make each of those units require it and start after it.
+---
+ README.md                                   |  3 +++
+ qubes-virtgpu-driver-domain.spec            |  2 ++
+ units/proc-xen.mount                        | 15 +++++++++++++++
+ units/qubes-video-host@.service             |  3 +++
+ units/qubes-virtgpu-frontend-ended@.service |  3 +++
+ units/qubes-virtgpu-host@.service           |  3 +++
+ units/qubes-virtgpu-observer.service        |  3 +++
+ units/qubes-virtgpu-xenstore@.service       |  3 +++
+ units/xen-vhost-frontend@.service           |  3 +++
+ 9 files changed, 38 insertions(+)
+ create mode 100644 units/proc-xen.mount
+
+diff --git a/README.md b/README.md
+index a396620..f6227fb 100644
+--- a/README.md
++++ b/README.md
+@@ -98,6 +98,9 @@ mode:
+ - The XenStore filter reads this domain's ID from XenStore and allows the
+   backend directories below this domain's home, `/local/domain/<its ID>`.
+ - No unit can open privcmd or the hypercall device for a domain check.
++- Each unit requires `proc-xen.mount`, which this package ships, and starts
++  after it. The launcher reads `/proc/xen/capabilities` to refuse to run in
++  dom0, and no unit of a Fedora 44 qube mounts xenfs there.
+ - A GPU server or a video service starts only while this domain has
+   exactly one render node of amdgpu, i915 or nouveau: with several, the
+   render node that the units open could be any one of them.
+diff --git a/qubes-virtgpu-driver-domain.spec b/qubes-virtgpu-driver-domain.spec
+index 3876fa0..1e12b24 100644
+--- a/qubes-virtgpu-driver-domain.spec
++++ b/qubes-virtgpu-driver-domain.spec
+@@ -58,6 +58,7 @@ for unit in units/*.service; do
+ done
+ install -Dpm 0644 units/qubes-virtgpu.sysusers %{buildroot}%{_sysusersdir}/qubes-virtgpu.conf
+ install -Dpm 0644 units/70-qubes-virtgpu-render.rules %{buildroot}%{_udevrulesdir}/70-qubes-virtgpu-render.rules
++install -Dpm 0644 units/proc-xen.mount %{buildroot}%{_unitdir}/proc-xen.mount
+ 
+ %check
+ %{python3} -m pytest -q tests
+@@ -73,6 +74,7 @@ install -Dpm 0644 units/70-qubes-virtgpu-render.rules %{buildroot}%{_udevrulesdi
+ %{_unitdir}/qubes-virtgpu-observer.service
+ %{_unitdir}/qubes-virtgpu-xenstore@.service
+ %{_unitdir}/xen-vhost-frontend@.service
++%{_unitdir}/proc-xen.mount
+ %{_sysusersdir}/qubes-virtgpu.conf
+ %{_udevrulesdir}/70-qubes-virtgpu-render.rules
+ 
+diff --git a/units/proc-xen.mount b/units/proc-xen.mount
+new file mode 100644
+index 0000000..bdc87d0
+--- /dev/null
++++ b/units/proc-xen.mount
+@@ -0,0 +1,15 @@
++# xenfs at /proc/xen, in a driver domain: a qube that serves the virtio
++# devices of other qubes instead of dom0. The launcher of the units in this
++# package reads /proc/xen/capabilities to refuse to run in dom0, and no unit
++# of a Fedora 44 qube mounts xenfs; the kernel makes the empty mount point in
++# every Xen domain, and loads xenfs for the mount.
++[Unit]
++Description=Mount XenFS at /proc/xen
++ConditionPathExists=/sys/hypervisor/type
++DefaultDependencies=no
++
++[Mount]
++What=xenfs
++Where=/proc/xen
++Type=xenfs
++Options=nosuid,nodev,noexec
+diff --git a/units/qubes-video-host@.service b/units/qubes-video-host@.service
+index 2e9ce9b..d71f13b 100644
+--- a/units/qubes-video-host@.service
++++ b/units/qubes-video-host@.service
+@@ -11,6 +11,9 @@
+ # media device.
+ [Unit]
+ Description=Video decoder for Xen domain %i
++# The launcher's driver-domain mode reads /proc/xen/capabilities
++Requires=proc-xen.mount
++After=proc-xen.mount
+ After=qubes-virtgpu-xenstore@%i.service
+ 
+ [Service]
+diff --git a/units/qubes-virtgpu-frontend-ended@.service b/units/qubes-virtgpu-frontend-ended@.service
+index 48eb980..fe31814 100644
+--- a/units/qubes-virtgpu-frontend-ended@.service
++++ b/units/qubes-virtgpu-frontend-ended@.service
+@@ -18,6 +18,9 @@
+ # guest.
+ [Unit]
+ Description=Tells dom0 that the virtio device frontend of Xen domain %i ended
++# The launcher's driver-domain mode reads /proc/xen/capabilities
++Requires=proc-xen.mount
++After=proc-xen.mount
+ After=qubes-qrexec-agent.service qubes-db.service
+ # Before the frontend: a stop of both, as dom0's through
+ # qubes.VirtGPUControl, stops this unit only after the frontend's stop and
+diff --git a/units/qubes-virtgpu-host@.service b/units/qubes-virtgpu-host@.service
+index a832ce8..ca7652d 100644
+--- a/units/qubes-virtgpu-host@.service
++++ b/units/qubes-virtgpu-host@.service
+@@ -14,6 +14,9 @@
+ # on /run/qubes-virtgpu/%i/gpu.sock0.
+ [Unit]
+ Description=virtio-GPU server for Xen domain %i
++# The launcher's driver-domain mode reads /proc/xen/capabilities
++Requires=proc-xen.mount
++After=proc-xen.mount
+ # The observer blocks the qube whose server the kernel names in a GPU hang
+ # report: the launcher refuses to start a server while it does not run.
+ Wants=qubes-virtgpu-observer.service
+diff --git a/units/qubes-virtgpu-observer.service b/units/qubes-virtgpu-observer.service
+index 0fe2d9c..738538d 100644
+--- a/units/qubes-virtgpu-observer.service
++++ b/units/qubes-virtgpu-observer.service
+@@ -14,6 +14,9 @@
+ # start.
+ [Unit]
+ Description=Kills the GPU server whose qube hung the GPU
++# The launcher's driver-domain mode reads /proc/xen/capabilities
++Requires=proc-xen.mount
++After=proc-xen.mount
+ # Restarted however often it fails: no server starts without it.
+ StartLimitIntervalSec=0
+ 
+diff --git a/units/qubes-virtgpu-xenstore@.service b/units/qubes-virtgpu-xenstore@.service
+index 1eb5390..9acf85f 100644
+--- a/units/qubes-virtgpu-xenstore@.service
++++ b/units/qubes-virtgpu-xenstore@.service
+@@ -13,6 +13,9 @@
+ # xen-vhost-frontend@%i.service holds the dependencies.
+ [Unit]
+ Description=XenStore filter for the virtio device frontend of Xen domain %i
++# The launcher's driver-domain mode reads /proc/xen/capabilities
++Requires=proc-xen.mount
++After=proc-xen.mount
+ 
+ [Service]
+ Type=exec
+diff --git a/units/xen-vhost-frontend@.service b/units/xen-vhost-frontend@.service
+index b3da6b6..8e8e25a 100644
+--- a/units/xen-vhost-frontend@.service
++++ b/units/xen-vhost-frontend@.service
+@@ -23,6 +23,9 @@
+ # first.
+ [Unit]
+ Description=virtio device frontend for Xen domain %i
++# The launcher's driver-domain mode reads /proc/xen/capabilities
++Requires=proc-xen.mount
++After=proc-xen.mount
+ BindsTo=qubes-virtgpu-xenstore@%i.service
+ After=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-host@%i.service qubes-video-host@%i.service
+ PropagatesStopTo=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-host@%i.service qubes-video-host@%i.service
+-- 
+2.43.0
+

@@ -1,0 +1,57 @@
+From 01ecf6b9eb2aad835a83f195f8541c0150e1af5e Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:49:29 +0000
+Subject: [PATCH 136/139] drm/nouveau: kill a channel whose job can't be pushed
+
+nouveau_exec_job_run() returns an error when the GPFIFO has no room for
+a job, or when the fence of the job can't be emitted. It leaves the
+channel running in both cases. The scheduler only runs a job once its
+credits are back. So a full ring means that the GPU stopped reading it,
+or that the fences of the channel signalled early. Each job queued
+after it then busy-waits for up to a second. It does so in the
+workqueue of the scheduler, which the channels of all clients share. A
+failed fence also leaves the pushes of the job in the ring with no
+fence behind them.
+
+Kill the channel in both cases. Don't push the jobs of a killed channel
+at all: they fail with -ENODEV, like an EXEC on that channel.
+---
+ drivers/gpu/drm/nouveau/nouveau_exec.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.c b/drivers/gpu/drm/nouveau/nouveau_exec.c
+index e5d03c35a..45162c977 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.c
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.c
+@@ -133,9 +133,19 @@ nouveau_exec_job_run(struct nouveau_job *job)
+ 	struct nouveau_fence *fence = exec_job->fence;
+ 	int i, ret;
+ 
++	/* The ring of a killed channel may be broken */
++	if (unlikely(atomic_read(&chan->killed)))
++		return ERR_PTR(-ENODEV);
++
++	/*
++	 * Each job waited for its credits, so the ring has room unless the
++	 * GPU stopped reading it or the channel's fences lied: kill it, or
++	 * each job after it would spin here again.
++	 */
+ 	ret = nvif_chan_gpfifo_wait(&chan->chan, exec_job->push.count + 1, 16);
+ 	if (ret) {
+ 		NV_PRINTK(err, job->cli, "nv50cal_space: %d\n", ret);
++		nouveau_channel_kill(chan, false);
+ 		return ERR_PTR(ret);
+ 	}
+ 
+@@ -153,6 +163,8 @@ nouveau_exec_job_run(struct nouveau_job *job)
+ 		nouveau_fence_unref(&exec_job->fence);
+ 		NV_PRINTK(err, job->cli, "error fencing pushbuf: %d\n", ret);
+ 		WIND_RING(chan);
++		/* The job's pushes are in the ring, with no fence for them */
++		nouveau_channel_kill(chan, false);
+ 		return ERR_PTR(ret);
+ 	}
+ 
+-- 
+2.43.0
+

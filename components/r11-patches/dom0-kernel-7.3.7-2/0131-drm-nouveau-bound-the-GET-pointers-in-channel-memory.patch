@@ -1,0 +1,69 @@
+From 00aa78b517f62b5bf263afee54241648b59d3356 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:42:54 +0000
+Subject: [PATCH 131/139] drm/nouveau: bound the GET pointers in channel memory
+
+nvif_chan_dma_wait() and nvif_chan_gpfifo_wait() read the GET pointers
+of a Fermi or later channel from its semaphore page. That page is in
+the address space of the client, so the work of the client can write
+it.
+
+A push buffer GET past the end of the buffer moves the end of the free
+space past it. The kernel then writes its commands beyond the push
+buffer. A GPFIFO GET past the end of the ring frees more entries than
+the ring has. The kernel then overwrites entries that the GPU hasn't
+fetched yet.
+
+Fail the wait with -EIO when a GET is past the end. The end itself is
+still valid: the GPU reports it once it has read the whole buffer.
+---
+ drivers/gpu/drm/nouveau/nvif/chan.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/nouveau/nvif/chan.c b/drivers/gpu/drm/nouveau/nvif/chan.c
+index 80c01017d..0e80f3002 100644
+--- a/drivers/gpu/drm/nouveau/nvif/chan.c
++++ b/drivers/gpu/drm/nouveau/nvif/chan.c
+@@ -78,7 +78,15 @@ nvif_chan_gpfifo_wait(struct nvif_chan *chan, u32 gpfifo_nr, u32 push_nr)
+ 
+ 	/* Wait for GPFIFO space. */
+ 	while (chan->gpfifo.free < gpfifo_nr) {
+-		chan->gpfifo.free = chan->func->gpfifo.read_get(chan) - chan->gpfifo.cur - 1;
++		u32 get = chan->func->gpfifo.read_get(chan);
++
++		/* GET is read from memory that the channel's own work can
++		 * write: past the end, it would free more than the ring has.
++		 */
++		if (get > chan->gpfifo.max)
++			return -EIO;
++
++		chan->gpfifo.free = get - chan->gpfifo.cur - 1;
+ 		if (chan->gpfifo.free < 0)
+ 			chan->gpfifo.free += chan->gpfifo.max + 1;
+ 
+@@ -124,6 +132,12 @@ nvif_chan_dma_wait(struct nvif_chan *chan, u32 nr)
+ 	do {
+ 		u32 get = chan->func->push.read_get(chan);
+ 
++		/* As for the GPFIFO: past the end, GET would move the end of
++		 * the free space past the end of the buffer.
++		 */
++		if (get > push->hw.max)
++			return -EIO;
++
+ 		if (get <= cur) {
+ 			free = push->hw.max - cur;
+ 			if (free >= nr)
+@@ -140,6 +154,9 @@ nvif_chan_dma_wait(struct nvif_chan *chan, u32 nr)
+ 				}
+ 			}
+ 
++			if (get > push->hw.max)
++				return -EIO;
++
+ 			cur = 0;
+ 		}
+ 
+-- 
+2.43.0
+

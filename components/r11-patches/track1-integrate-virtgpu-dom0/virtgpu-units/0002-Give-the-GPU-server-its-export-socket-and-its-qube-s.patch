@@ -1,0 +1,165 @@
+From f79992224ae222e86eb032f8fc4e0f4f307f21c4 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:53:34 +0000
+Subject: [PATCH 2/6] Give the GPU server its export socket and its qube's name
+
+The GPU server now serves the DMA-BUF export socket of
+qubes-virtgpu-dmabuf@.socket. qubes-guid takes buffers only from a
+server whose hello has the domain ID and the name of the qube that it
+shows, and the name was nowhere in the units.
+
+In dom0, the server action of the launcher first checks that the domain
+is the qube of the record of qubesd. It then reads the name of the
+domain from XenStore and writes QUBE_NAME= to the runtime directory of
+the server. A name that no qube can have stops the start. The unit of
+the server reads that file, gives the domain ID and the name to the
+server, and names the socket in Sockets=. The start of the server then
+starts the socket first and passes it next to the grant device. A
+server in a driver domain gets neither, as dom0 shows the windows.
+---
+ units/qubes-virtgpu-dmabuf@.socket |  6 +++---
+ units/qubes-virtgpu-host@.service  | 21 ++++++++++++++-----
+ units/qubes-virtgpu-launch         | 33 +++++++++++++++++++++++++++++-
+ 3 files changed, 51 insertions(+), 9 deletions(-)
+
+diff --git a/units/qubes-virtgpu-dmabuf@.socket b/units/qubes-virtgpu-dmabuf@.socket
+index 470c697..880c734 100644
+--- a/units/qubes-virtgpu-dmabuf@.socket
++++ b/units/qubes-virtgpu-dmabuf@.socket
+@@ -6,9 +6,9 @@
+ # GPU server can create the socket of another qube, and passes it to the
+ # server as its first file descriptor, named dmabuf-export.
+ #
+-# No unit wants this socket yet: the r11 server exits when systemd passes it
+-# any file descriptor but its grant device, so qubes-virtgpu-host@.service
+-# gets Sockets=qubes-virtgpu-dmabuf@%i.socket once the server serves it.
++# qubes-virtgpu-host@.service names the socket in Sockets=, so that the start
++# of the server starts the socket first and passes it next to the grant
++# device. The server tells the qube's domain ID and name in the hello.
+ [Unit]
+ Description=DMA-BUF export socket of the virtio-GPU server for Xen domain %i
+ # Stops with the server, also when the server fails, so that no connection
+diff --git a/units/qubes-virtgpu-host@.service b/units/qubes-virtgpu-host@.service
+index 681889d..6ba7568 100644
+--- a/units/qubes-virtgpu-host@.service
++++ b/units/qubes-virtgpu-host@.service
+@@ -10,7 +10,9 @@
+ # offers native contexts (the DRM capset) only, for the AMD, Intel or
+ # NVIDIA GPU whose render node 70-qubes-virtgpu-render.rules names
+ # (amdgpu, i915 and nouveau, in rutabaga_gfx's drm_native), and listens
+-# on /run/qubes-virtgpu/%i/gpu.sock0.
++# on /run/qubes-virtgpu/%i/gpu.sock0. It also serves the qube's DMA-BUF
++# export socket, qubes-virtgpu-dmabuf@%i.socket, from which qubes-guid takes
++# the GPU buffers of the qube's windows.
+ [Unit]
+ Description=virtio-GPU server for Xen domain %i
+ # The observer blocks the qube whose server the kernel names in a GPU hang
+@@ -23,7 +25,8 @@ After=qubes-virtgpu-xenstore@%i.service qubes-virtgpu-observer.service
+ # frontend connects right after.
+ Type=notify
+ # As root: check that domain %i is the qube that qubesd started this
+-# instance for, and hand over the grant device, restricted to domain %i.
++# instance for, hand over the grant device, restricted to domain %i, and
++# write the qube's name for the hello of the export socket (qube.env).
+ # Like every process of the unit, the launcher runs in its cgroup and mount
+ # namespace: hence DeviceAllow= of the grant device and of the privileged
+ # command and hypercall buffer devices, which xen.lowlevel.xc opens for the
+@@ -34,7 +37,11 @@ ExecStartPre=+/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch server %i
+ # kernel's hang records name the unit's cgroup, which a child would share, so
+ # a child's GPU work would still blame this qube; the filter also keeps a
+ # compromised server from starting processes at all.
+-ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-nofork /usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render
++ExecStart=/usr/libexec/qubes-virtgpu/qubes-virtgpu-nofork /usr/bin/qubes-virtgpu-host --socket-path /run/qubes-virtgpu/%i/gpu.sock0 --capset drm --gpu-device /dev/dri/qubes-virtgpu-render --domid %i --qube-name ${QUBE_NAME}
++# The launcher writes QUBE_NAME= before the server starts. The file is
++# optional for the launcher's own start, which comes first; an empty name
++# makes the server refuse to start.
++EnvironmentFile=-/run/qubes-virtgpu/%i/qube.env
+ # As root, once the server is ready and before the frontend starts: record
+ # this run of the server for the observer (the ID of this unit's cgroup and
+ # the dynamic user, by which the kernel names it in hang records, its process
+@@ -63,11 +70,15 @@ Restart=no
+ LimitNOFILE=65536
+ TasksMax=512
+ # The launcher stores the grant device here, and systemd passes it on with
+-# LISTEN_FDS and LISTEN_FDNAMES=gntdev. The store is emptied when the unit
+-# stops, so that a new start gets the launcher's new descriptor.
++# LISTEN_FDS and LISTEN_FDNAMES, after the export socket:
++# dmabuf-export:gntdev. The store is emptied when the unit stops, so that a
++# new start gets the launcher's new descriptor.
+ NotifyAccess=all
+ FileDescriptorStoreMax=1
+ FileDescriptorStorePreserve=no
++# Starts the export socket before the server (Wants= and After=); the
++# socket stops with the server (BindsTo= of the socket).
++Sockets=qubes-virtgpu-dmabuf@%i.socket
+ 
+ # One dynamic user per instance, in the static group qubes-virtgpu
+ # (qubes-virtgpu.sysusers), which may enter the socket directory, and in
+diff --git a/units/qubes-virtgpu-launch b/units/qubes-virtgpu-launch
+index 0c1ee49..dad4e0e 100755
+--- a/units/qubes-virtgpu-launch
++++ b/units/qubes-virtgpu-launch
+@@ -40,7 +40,11 @@ them to the service with LISTEN_FDS and LISTEN_FDNAMES
+               frontend of domain XID needs, and listen, a socket listening
+               on /run/qubes-virtgpu-xs/XID/sock, in a directory that only
+               root may enter
+-    server:   gntdev, restricted to XID
++    server:   gntdev, restricted to XID; in dom0 the launcher also writes
++              the domain's name, from XenStore, to
++              /run/qubes-virtgpu/XID/qube.env (QUBE_NAME=), from which the
++              server's unit gives the name to the hello of the server's
++              DMA-BUF export socket
+     video:    gntdev, restricted to XID, render, the render node, and
+               listen, a socket listening on
+               /run/qubes-video-host/XID/media.sock<devid>, in a new
+@@ -281,6 +285,16 @@ VIDEO_RECORD = re.compile(
+     rb" ([01]) ([1-9][0-9]{3,6})\n"
+ )
+ MIN_PIXELS, MAX_PIXELS = 4096, 9437184
++#: The name of the qube of a GPU server, which the hello of the server's
++#: DMA-BUF export socket tells qubes-guid: QUBE_NAME= in the server's runtime
++#: directory, which systemd empties when the unit stops, for EnvironmentFile=
++#: of the unit
++QUBE_NAME_FILE = "/run/qubes-virtgpu/{}/qube.env"
++#: Where libxl keeps the name of a domain: the name of its qube
++DOMAIN_NAME = "/local/domain/{}/name"
++#: A qube's name (validate_name() of qubes-core-admin), at most 31 bytes, as
++#: the hello and qubes-guid's vmname hold
++QUBE_NAME = re.compile(rb"[A-Za-z][A-Za-z0-9_.-]{0,30}")
+ #: The video service of domain XID listens on <xid>/media.sock<devid> here.
+ #: Only root may enter, and no sandbox has the directory: the frontend's unit
+ #: binds the socket file into the frontend's private /run.
+@@ -696,6 +710,21 @@ def invocation(env):
+     return value
+ 
+ 
++def write_qube_name(xid):
++    """Write the name of domain XID, the qube that check_qube() found, for
++    the hello of its GPU server's DMA-BUF export socket. XenStore and the
++    server's runtime directory are in the mount namespace of the service
++    manager."""
++    enter_host_namespace()
++    name = xen.lowlevel.xs.xs().read("", DOMAIN_NAME.format(xid))
++    if name is None or QUBE_NAME.fullmatch(name) is None:
++        raise LaunchError(f"domain {xid} has no name of a qube: {name!r}")
++    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
++    fd = os.open(QUBE_NAME_FILE.format(xid), flags | os.O_CLOEXEC, 0o644)
++    with os.fdopen(fd, "wb") as out:
++        out.write(b"QUBE_NAME=" + name + b"\n")
++
++
+ def mark(xid, started, qube):
+     """Mark domain XID, the qube QUBE, as the domain that the start STARTED
+     of the frontend unit serves. Only dom0 may read the mark; the guest
+@@ -2749,6 +2778,8 @@ def launch(role, xid, driver_domain):
+         # LIBXL_DOMID_REUSE_TIMEOUT (60 s), and qubesd stops the units when
+         # the domain stops.
+         check_qube(xid, qube, driver_domain)
++        if role == "server" and not driver_domain:
++            write_qube_name(xid)
+         if role == "xenstore":
+             fds.append(("listen", filter_socket(xid)))
+         if role == "frontend":
+-- 
+2.43.0
+

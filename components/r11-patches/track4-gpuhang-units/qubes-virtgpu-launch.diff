@@ -1,0 +1,2030 @@
+diff --git a/baseline-rc5/qubes-virtgpu/qubes-virtgpu-launch b/units/qubes-virtgpu-launch
+index a88ca25..b620969 100755
+--- a/baseline-rc5/qubes-virtgpu/qubes-virtgpu-launch
++++ b/units/qubes-virtgpu-launch
+@@ -2,7 +2,7 @@
+ #
+ # The Qubes OS Project, https://www.qubes-os.org/
+ #
+-# Copyright (C) 2026  sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++# Copyright (C) 2026  faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+ #
+ # This library is free software; you can redistribute it and/or
+ # modify it under the terms of the GNU Lesser General Public
+@@ -79,12 +79,20 @@ says in the journal what it decided.
+ server-started, from ExecStartPost=+ of qubes-virtgpu-host@XID.service,
+ records this start of the server for the observer, in
+ /run/qubes-virtgpu-runs/INVOCATION_ID: the qube, the server's process ID
+-(MAINPID), the IDs of its threads that submit GPU work (vring_worker), and
+-the CLOCK_MONOTONIC time, read after them. No guest command reaches the
+-server before this start ends: the frontend starts after it. It refuses the
+-start if the observer is not active, if domain XID is not the qube, or if
+-one of these IDs is in a record of an earlier run of this boot: the PID
+-counter wrapped onto it, and a new start gets new IDs.
++(MAINPID), its start time in clock ticks since boot (field 22 of
++/proc/MAINPID/stat), its user ID, which is the instance's own dynamic user,
++the ID of the unit's cgroup, and the CLOCK_MONOTONIC time, read after them.
++A pidfd holds the process from before systemd confirms it as the main
++process of this start until after the reads. The kernel names the unit in a
++hang record by the cgroup and user, which the server's children share; no
++two cgroups of a boot share an ID, and no two starts share a cgroup: the
++start is refused if an earlier one had it, as systemd reuses the cgroup of
++a unit whose processes did not all end. No guest command reaches the server
++before this start ends: the frontend starts after it. It also refuses the
++start if this version of the observer has not looked at the kernel's
++records yet, if the observer can't read the hang records of the GPU of the
++servers' render node, if domain XID is not the qube, or if the server is not
++the main process of this start, in the unit's cgroup, as a dynamic user.
+ 
+ server-stopped, from ExecStopPost=+ of qubes-virtgpu-host@XID.service, adds
+ the time at which systemd reaped the server (ExecMainExitTimestampMonotonic)
+@@ -92,19 +100,50 @@ to the record, and says in the journal how the server ended. It blocks no
+ qube: no exit status, crash or timeout says whose GPU work hung.
+ 
+ observe, the service qubes-virtgpu-observer.service, reads the kernel's
+-records of GPU hangs one at a time, in the kernel's order: the devcoredumps
+-of amdgpu and nouveau, which it frees at once, and the i915 error states,
+-which it clears. A record blames a run of the server only if it names the
+-run's process (amdgpu on Linux 7.3 and nouveau: the dump's TGID) or a worker
+-thread (i915, and amdgpu on Linux 6.12: the dump's PID) at a time between
+-the run's start and one second after its exit. Then the observer writes its
+-verdict into the record, kills the server with SIGKILL if it still runs, and
+-sets the qube's gpu-blocked feature, as dom0, through qubesd's Admin API:
+-qubesd ends the qube's GPU server, gives the qube no virtio GPU from its
+-next start until dom0 clears the feature, and leaves the frontend to finish
+-the device's removal with the guest. Records that name no run block nobody;
+-three of them within 10 minutes, or two qubes blamed within a minute, set
+-dom0's gpu-hang-alarm.
++records of GPU hangs, each once, in the kernel's order: the devcoredumps of
++amdgpu, xe and nouveau and the i915 error states, each freed or cleared once
++its verdict is kept, and freed or cleared again at later steps if that
++failed. It reads only fields that the kernel printed before any text that a
++process chose (kernel-latest's patches 0122 to 0128), never a PID, a command
++name or anything that a server says. A record blames a run of the server
++only if its owner (struct drm_task_id) is in the run's unit, the same cgroup
++and user, with no task of another unit using the work, for work that began
++after the run started, and only if the kernel could tell who held up the
++GPU:
++
++    amdgpu:  the hardware did not finish the timed-out job, and since the
++             job started no other ring ran work, the kernel's register and
++             queue management rings aside, nor later work on its own ring
++             where jobs of other contexts don't wait for it (the video
++             rings), and no KFD compute VM, user queue or other GPU of a
++             hive could have; the owner is the task that submitted the job
++    i915:    the read ended with the error state's own last line, the
++             device has one GT, GuC does not submit, the GT has no compute
++             engine, which shares the render engine's execution units, the
++             capture left out no engine with work and lists each captured
++             engine with an owner line, one of them hung, and the owners
++             are of the unit
++    xe:      never: a dump names one hung queue's file, not what ran on the
++             GT's other engines
++    nouveau: never: the firmware kills other clients' channels in the same
++             recovery, with no cause that reaches the kernel's channel code
++
++The decision is kept in one write of the run record, under the lock of the
++records, with a request to qubesd: the qube's gpu-blocked feature, as dom0,
++through qubesd's Admin API. qubesd ends the qube's GPU server, gives the
++qube no virtio GPU from its next start until dom0 clears the feature, and
++leaves the frontend to finish the device's removal with the guest. The
++observer also kills the server with SIGKILL if it still runs. A request is
++kept as possibly sent before it is sent, and sent again only if the
++connection to qubesd failed; otherwise the observer only reads the feature
++back, also after it died during the send, as the user may have cleared it
++since. A block that it can't confirm raises the alarm.
++qubes-virtgpu-notify, in the user's session, tells the user. Records
++that name no run block nobody; three of them within 10 minutes, or two qubes
++blamed within a minute, by the records' times, set dom0's gpu-hang-alarm,
++and so does a source of records that it can't read. Uevents, the kernel's
++DRM reset events among them, only wake the observer: their PID names no
++process for sure.
+ 
+ video-stopped, from ExecStopPost=+ of qubes-video-host@XID.service, first
+ removes the video service's socket and its directory, after every end of the
+@@ -119,7 +158,9 @@ kernel's verdict on its own jobs.
+ import contextlib
+ import errno
+ import fcntl
++import functools
+ import grp
++import hashlib
+ import json
+ import os
+ import re
+@@ -180,23 +221,54 @@ STUCK_STATUS = "75"
+ #: INVOCATION_ID: root's only, kept until dom0 shuts down (RuntimeDirectory=
+ #: of the observer's unit)
+ RUNS_DIR = "/run/qubes-virtgpu-runs"
++#: The version of the run records that server-started writes, the versions
++#: that name the unit's cgroup, and the version of the observer
++RUN_VERSION = 3
++RUN_VERSIONS = (2, 3)
++OBSERVER_VERSION = 3
++#: The cgroup IDs that run records of this boot named, kept when the records
++#: go: no two starts may share one
++CGROUPS_SEEN = os.path.join(RUNS_DIR, "cgroups.json")
++#: The observer's alarms that qubesd has yet to answer, one per kind, kept
++#: across observer restarts; a block's request is in its run record
++PENDING_DIR = os.path.join(RUNS_DIR, "pending")
++#: What the observer leaves for server-started once it is ready
++OBSERVER_STATE = os.path.join(RUNS_DIR, "observer.json")
++#: The recent records that named no run and the recent blames, by the
++#: records' times, kept across observer restarts: this many seconds before
++#: the latest one, this many at most
++ALARM_HISTORY = os.path.join(RUNS_DIR, "alarm-history.json")
++HISTORY_KEEP = 3600
++HISTORY_MAX = 1000
++#: A run's record goes this long after the run's exit, checked this often
++PRUNE_AFTER = 300
++PRUNE_EVERY = 60
++#: The longest wait before qubesd is asked again, the tries before a request
++#: gives up, and the requests sent at most per step
++RETRY_MAX = 300
++RETRY_LIMIT = 10
++FLUSH_MAX = 4
++#: Failures in a row to read one record or source before the observer gives
++#: up on it, and how often it looks at a source that has no records to give
++FAILURE_ALARM = 40
++SLOW_POLL = 60
++#: The cgroup v2 hierarchy: the inode number of a cgroup's directory is the
++#: cgroup ID that the kernel's hang records give
++CGROUP_ROOT = "/sys/fs/cgroup"
+ #: The service that blocks the qube whose run a kernel hang record names
+ OBSERVER = "qubes-virtgpu-observer.service"
+ SERVER_UNIT = "qubes-virtgpu-host@{}.service"
+ VIDEO_UNIT = "qubes-video-host@{}.service"
+-#: The server's threads that submit the guest's GPU work (vhost-user-backend)
+-WORKER = "vring_worker"
+-#: Where the kernel lists the threads of a process
++#: Where the kernel tells the start time, user and cgroup of a process
+ PROC_DIR = "/proc"
+-#: A record names a run until this long after the run's exit: the kernel
+-#: stamps a dump right after it found the run's file open, and a process
+-#: closes its files before systemd reaps it
+-EXIT_MARGIN = 1.0
++#: The user IDs that systemd gives to dynamic users (DynamicUser=)
++DYNAMIC_UIDS = range(61184, 65520)
+ #: The kernel's devcoredumps, and the DRM devices with the i915 error states
+ DEVCD_DIR = "/sys/class/devcoredump"
+ DRM_DIR = "/sys/class/drm"
+-#: The head of a dump, which holds its time and process lines
+-DUMP_HEAD = 4096
++#: The most of a dump that the observer reads: an amdgpu dump holds the
++#: contents of every ring with unfinished jobs
++DUMP_MAX = 64 << 20
+ #: How often the observer reads the i915 error states and the dumps anyway:
+ #: engine resets send no uevent, and uevents can be lost (ENOBUFS)
+ TICK = 0.25
+@@ -540,24 +612,64 @@ def frontend_stopped(xid, env):
+     xen.lowlevel.xc.xc().domain_destroy(xid)
+ 
+ 
+-def set_feature(dest, feature, value):
+-    """Set FEATURE of DEST (dom0, or uuid:<the qube's UUID>) to VALUE through
+-    qubesd's Admin API, as dom0 (admin.vm.feature.Set). The caller is in the
++class QubesdRefusal(LaunchError):
++    """qubesd answered with the exception KIND: it did not do what it was
++    asked"""
++
++    def __init__(self, message, kind):
++        super().__init__(message)
++        self.kind = kind
++
++
++class QubesdUnreachable(OSError):
++    """qubesd's socket took no connection: no request reached qubesd"""
++
++
++def qubesd_call(method, dest, arg, payload=b""):
++    """Call METHOD+ARG of DEST (dom0, or uuid:<the qube's UUID>) through
++    qubesd's Admin API, as dom0: the reply's content. QubesdUnreachable if
++    the connection failed, before any byte of the request left; QubesdRefusal
++    if qubesd answered with an exception; OSError for any other failure,
++    after which qubesd may have done what it was asked. The caller is in the
+     mount namespace of the service manager."""
+-    request = f"admin.vm.feature.Set+{feature} dom0 name {dest}\0"
++    request = f"{method}+{arg} dom0 name {dest}\0".encode("ascii") + payload
+     with socket.socket(
+         socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC
+     ) as sock:
+         sock.settimeout(QUBESD_TIMEOUT)
+-        sock.connect(QUBESD_SOCKET)
+-        sock.sendall(request.encode("ascii") + value.encode("ascii"))
++        try:
++            sock.connect(QUBESD_SOCKET)
++        except OSError as err:
++            raise QubesdUnreachable(err.errno, f"qubesd: {err.strerror}") from None
++        sock.sendall(request)
+         sock.shutdown(socket.SHUT_WR)
+         reply = b"".join(iter(lambda: sock.recv(4096), b""))
+-    # "0\0" and the content: done; anything else is qubesd's refusal
+-    if not reply.startswith(b"0\0"):
+-        raise LaunchError(
+-            f"qubesd did not set {feature} of {dest}: " + repr(reply[:200])
+-        )
++    # "0\0" and the content: done; "2\0", the exception's type and more
++    if reply.startswith(b"0\0"):
++        return reply[2:]
++    if reply.startswith(b"2\0"):
++        kind = reply[2:].split(b"\0", 1)[0].decode("ascii", "replace")
++        raise QubesdRefusal(f"qubesd refused {method}+{arg} of {dest}: {kind}", kind)
++    raise OSError(
++        errno.EPROTO, f"no answer from qubesd to {method}+{arg} of {dest}"
++    )
++
++
++def set_feature(dest, feature, value):
++    """Set FEATURE of DEST to VALUE (admin.vm.feature.Set)"""
++    qubesd_call("admin.vm.feature.Set", dest, feature, value.encode("ascii"))
++
++
++def get_feature(dest, feature):
++    """The value of FEATURE of DEST, None if it is not set
++    (admin.vm.feature.Get)"""
++    try:
++        value = qubesd_call("admin.vm.feature.Get", dest, feature)
++    except QubesdRefusal as err:
++        if err.kind == "QubesFeatureNotFoundError":
++            return None
++        raise
++    return value.decode("ascii", "replace")
+ 
+ 
+ def utc_now():
+@@ -571,21 +683,20 @@ def clock():
+     return time.clock_gettime(time.CLOCK_MONOTONIC)
+ 
+ 
+-def boot_clock():
+-    """CLOCK_BOOTTIME: the clock of the i915 error state's capture time"""
+-    return time.clock_gettime(time.CLOCK_BOOTTIME)
+-
+-
+ def systemctl(*args):
+-    """Run systemctl: its exit status and output"""
+-    proc = subprocess.run(
+-        ["systemctl", *args],
+-        stdin=subprocess.DEVNULL,
+-        capture_output=True,
+-        text=True,
+-        timeout=QUBESD_TIMEOUT,
+-        check=False,
+-    )
++    """Run systemctl: its exit status and output. LaunchError if it takes
++    longer than QUBESD_TIMEOUT, as a failed lookup for its callers"""
++    try:
++        proc = subprocess.run(
++            ["systemctl", *args],
++            stdin=subprocess.DEVNULL,
++            capture_output=True,
++            text=True,
++            timeout=QUBESD_TIMEOUT,
++            check=False,
++        )
++    except subprocess.TimeoutExpired:
++        raise LaunchError(f"systemctl {' '.join(args)}: timed out") from None
+     return proc.returncode, proc.stdout
+ 
+ 
+@@ -599,10 +710,24 @@ def unit_properties(unit, *names):
+     return dict(line.partition("=")[::2] for line in output.splitlines())
+ 
+ 
++def write_json(path, value):
++    """Replace the file PATH with VALUE in JSON, in one step"""
++    with open(path + ".new", "w", encoding="ascii") as f:
++        json.dump(value, f)
++    os.replace(path + ".new", path)
++
++
++def read_json(path):
++    """The JSON value in the file PATH"""
++    with open(path, encoding="ascii") as f:
++        return json.load(f)
++
++
+ @contextlib.contextmanager
+ def runs_locked():
+-    """Hold the lock of the run records: their writers read, change and write
+-    them under it"""
++    """Hold the lock of the run records, of the cgroups that they name and of
++    the requests to qubesd: their writers read, change and write them under
++    it"""
+     fd = os.open(
+         os.path.join(RUNS_DIR, ".lock"),
+         os.O_RDWR | os.O_CREAT | os.O_CLOEXEC,
+@@ -618,18 +743,14 @@ def runs_locked():
+ def read_run(started):
+     """The record of the run that the start STARTED began, or None"""
+     try:
+-        with open(os.path.join(RUNS_DIR, started), encoding="ascii") as f:
+-            return json.load(f)
++        return read_json(os.path.join(RUNS_DIR, started))
+     except FileNotFoundError:
+         return None
+ 
+ 
+ def write_run(started, run):
+     """Replace the record of the run that the start STARTED began with RUN"""
+-    path = os.path.join(RUNS_DIR, started)
+-    with open(path + ".new", "w", encoding="ascii") as f:
+-        json.dump(run, f)
+-    os.replace(path + ".new", path)
++    write_json(os.path.join(RUNS_DIR, started), run)
+ 
+ 
+ def all_runs():
+@@ -643,31 +764,147 @@ def all_runs():
+     return found
+ 
+ 
+-def run_keys(run):
+-    """The process and thread IDs that a record names the run by"""
+-    return {run["main_pid"], *run["workers"]}
++def run_key(run):
++    """What a hang record names the run by: the server unit's cgroup ID and
++    dynamic user, which the server's children share and no other start of a
++    server shares (server_started()). None for a record of the r10 launcher,
++    which names no cgroup."""
++    if run.get("version") not in RUN_VERSIONS:
++        return None
++    return run["cgroup"], run["uid"]
+ 
+ 
+-def worker_threads(pid):
+-    """The IDs of the threads named WORKER of process PID"""
+-    task = os.path.join(PROC_DIR, str(pid), "task")
+-    tids = []
+-    for name in os.listdir(task):
+-        try:
+-            with open(os.path.join(task, name, "comm"), "rb") as comm:
+-                if comm.read() == WORKER.encode() + b"\n":
+-                    tids.append(int(name))
+-        except FileNotFoundError:
+-            continue  # the thread ended meanwhile
+-    return sorted(tids)
++def cgroups_seen():
++    """The cgroup IDs that the run records of this boot named, pruned ones
++    included"""
++    try:
++        return set(read_json(CGROUPS_SEEN))
++    except FileNotFoundError:
++        return set()
++
++
++def note_cgroup(cgroup):
++    """Add CGROUP to cgroups_seen(); the caller holds runs_locked()"""
++    write_json(CGROUPS_SEEN, sorted(cgroups_seen() | {cgroup}))
++
++
++def read_at(directory, name):
++    """The content of the file NAME in the directory file descriptor
++    DIRECTORY"""
++    fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC, dir_fd=directory)
++    try:
++        return b"".join(iter(lambda: os.read(fd, 65536), b""))
++    finally:
++        os.close(fd)
++
++
++def read_process(pid):
++    """(start in clock ticks since boot, real user ID, cgroup path) of the
++    process with the ID PID, from one /proc directory. Field 22 of stat
++    follows the command name in parentheses; status escapes the name."""
++    proc = os.open(
++        os.path.join(PROC_DIR, str(pid)),
++        os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC,
++    )
++    try:
++        stat, status, cgroup = (
++            read_at(proc, name) for name in ("stat", "status", "cgroup")
++        )
++    finally:
++        os.close(proc)
++    try:
++        start = int(stat[stat.rindex(b")") + 2 :].split()[19])
++        uid = next(
++            int(line.split()[1])
++            for line in status.splitlines()
++            if line.startswith(b"Uid:")
++        )
++        path = next(
++            line[3:].decode("ascii")
++            for line in cgroup.splitlines()
++            if line.startswith(b"0::")
++        )
++    except (ValueError, IndexError, StopIteration, UnicodeDecodeError):
++        raise LaunchError(f"process {pid}: unexpected /proc contents") from None
++    return start, uid, path
++
++
++def unit_process(unit, started, pid):
++    """(start in clock ticks, user ID, cgroup ID) of the process PID, which
++    must be the main process of the start STARTED of UNIT. A pidfd holds it
++    from before systemd says so until after the reads, so a PID reused
++    meanwhile can't give another process's values. The cgroup ID is the
++    inode number of the cgroup's directory."""
++    pidfd = os.pidfd_open(pid)
++    try:
++        props = unit_properties(
++            unit, "InvocationID", "MainPID", "ControlGroup", "ControlGroupId"
++        )
++        if props.get("InvocationID") != started or props.get("MainPID") != str(
++            pid
++        ):
++            raise LaunchError(
++                f"process {pid} is not the main process of this start of {unit}"
++            )
++        start_ticks, uid, path = read_process(pid)
++        # Still alive after the reads: the PID named it all along
++        signal.pidfd_send_signal(pidfd, 0)
++    finally:
++        os.close(pidfd)
++    if path != props.get("ControlGroup") or not path.endswith("/" + unit):
++        raise LaunchError(f"process {pid} runs in {path}, not in {unit}")
++    cgroup = os.stat(os.path.join(CGROUP_ROOT, path.lstrip("/"))).st_ino
++    if props.get("ControlGroupId") not in (None, "", "0", str(cgroup)):
++        raise LaunchError(f"systemd gives {unit} another cgroup ID than {cgroup}")
++    return start_ticks, uid, cgroup
++
++
++def observer_ready():
++    """Refuse to start a server unless this version of the observer runs and
++    has looked at the kernel's records once: an older one would apply older
++    rules to the run records. The sources of records that it can't read,
++    which it also tells the user about: {source: why}."""
++    try:
++        state = read_json(OBSERVER_STATE)
++    except (OSError, ValueError):
++        state = {}
++    current = unit_properties(OBSERVER, "InvocationID").get("InvocationID")
++    if (
++        state.get("version") != OBSERVER_VERSION
++        or state.get("invocation") != current
++    ):
++        raise LaunchError(
++            f"{OBSERVER} is not ready, or it is older than this launcher: "
++            "restart it"
++        )
++    return state.get("unreadable", {})
++
++
++def render_sources():
++    """The sources of the hang records of the servers' GPU, the one of the
++    render node, as the observer names them: the DRM class, and the GPU's
++    devcoredumps or, for i915, the error states of its cards"""
++    node = os.path.basename(os.path.realpath(RENDER_NODE))
++    device = os.path.realpath(os.path.join(DRM_DIR, node, "device"))
++    if driver_of(device) != "i915":
++        return {"drm", "devcoredump"}
++    return {"drm"} | {
++        f"i915 {card}"
++        for card in os.listdir(DRM_DIR)
++        if re.fullmatch("card[0-9]+", card)
++        and os.path.realpath(os.path.join(DRM_DIR, card, "device")) == device
++    }
+ 
+ 
+ def server_started(xid, env):
+     """Record this start of the server of domain XID for the observer, from
+     systemd's ENV (systemd.exec(5)): MAINPID and INVOCATION_ID. Refuses the
+-    start if the observer is not active, if domain XID is not the qube, or if
+-    a process or thread ID of the server is in a record of an earlier run of
+-    this boot."""
++    start if this observer is not ready, if it can't read the hang records
++    of the servers' GPU, if domain XID is not the qube, if the server is not
++    the main process of this start, in its own cgroup, as a dynamic user, or
++    if an earlier start had that cgroup: systemd reuses a unit's cgroup that
++    still holds processes. A PID that an earlier run had is no reason: the
++    cgroup tells them apart."""
+     started = invocation(env)
+     pid = env.get("MAINPID", "")
+     if re.fullmatch("[1-9][0-9]*", pid) is None:
+@@ -678,40 +915,60 @@ def server_started(xid, env):
+         raise LaunchError(
+             f"{OBSERVER} is not active: nothing would block a qube that hangs the GPU"
+         )
++    unreadable = observer_ready()
++    gaps = sorted(render_sources() & set(unreadable))
++    if gaps:
++        raise LaunchError(
++            "the GPU's hang records can't be read ("
++            + "; ".join(f"{source}: {unreadable[source]}" for source in gaps)
++            + "), so a qube that hangs it would not be blocked"
++        )
+     qube = recorded_uuid(xid)
+     if domain_uuid(xid) != qube:
+         raise LaunchError(f"domain {xid} is not the qube {qube}")
+-    workers = worker_threads(pid)
+-    if not workers:
+-        raise LaunchError(f"the server has no {WORKER} thread")
+-    # Read after the IDs, and before any guest command: the frontend starts
+-    # once this start has ended, so every record of the run comes later.
++    unit = SERVER_UNIT.format(xid)
++    start_ticks, uid, cgroup = unit_process(unit, started, pid)
++    # Read after the process, and before any guest command: the frontend
++    # starts once this start has ended, so every record of the run is later.
+     start = clock()
++    if uid not in DYNAMIC_UIDS:
++        raise LaunchError(f"the server runs as user {uid}, not a dynamic user")
+     run = {
+-        "unit": SERVER_UNIT.format(xid),
++        "version": RUN_VERSION,
++        "unit": unit,
+         "xid": xid,
+         "qube": qube,
+         "main_pid": pid,
+-        "workers": workers,
++        "start_ticks": start_ticks,
++        "uid": uid,
++        "cgroup": cgroup,
++        # read by the r10 observer, which an older package may still run
++        "workers": [],
+         "start": start,
+         "exit": None,
+         "verdict": None,
++        "request": None,
+     }
+     with runs_locked():
+-        for earlier, record in all_runs():
+-            reused = run_keys(run) & run_keys(record)
+-            if reused:
+-                raise LaunchError(
+-                    f"the server's IDs {sorted(reused)} were IDs of the run "
+-                    f"{earlier}: the PID counter wrapped, and a new start "
+-                    "gets new IDs"
+-                )
++        if cgroup in cgroups_seen():
++            raise LaunchError(
++                f"{unit} runs in the cgroup {cgroup} of an earlier start: "
++                "hang records would name both"
++            )
++        note_cgroup(cgroup)
+         write_run(started, run)
+     print(
+-        f"qubes-virtgpu-launch: {run['unit']} runs as process {pid} with "
+-        f"workers {workers}: run {started} of the qube {qube}",
++        f"qubes-virtgpu-launch: {unit} runs as process {pid}, started at tick "
++        f"{start_ticks}, user {uid}, cgroup {cgroup}: run {started} of the "
++        f"qube {qube}",
+         file=sys.stderr,
+     )
++    for source, why in sorted(unreadable.items()):
++        print(
++            f"qubes-virtgpu-launch: {source}, of another GPU: hang records "
++            f"can't be read ({why})",
++            file=sys.stderr,
++        )
+ 
+ 
+ #: How the server ended, by EXIT_CODE and EXIT_STATUS, in words for the journal
+@@ -784,7 +1041,10 @@ def server_stopped(xid, env):
+     if run is None:
+         why = "no run of it was recorded"
+     elif run["verdict"]:
+-        why = f"the observer blocked the qube {run['qube']}: {run['verdict']}"
++        why = (
++            f"the observer asked qubesd to block the qube {run['qube']}: "
++            f"{run['verdict']}"
++        )
+     else:
+         why = "the kernel blamed none of its GPU work"
+     print(f"qubes-virtgpu-launch: {unit} ended ({end}): {why}", file=sys.stderr)
+@@ -832,172 +1092,298 @@ def block_video(xid, env):
+ 
+ 
+ class RecordError(Exception):
+-    """A record of the kernel that names no run"""
++    """A record of the kernel that names no run, taken WHEN on
++    CLOCK_MONOTONIC if the record says so before any text that a process
++    chose, else None"""
++
++    def __init__(self, message, when=None):
++        super().__init__(message)
++        self.when = when
++
++
++#: struct drm_task_id as the kernel prints it (DRM_TASK_ID_FMT, patch 0122):
++#: the thread group ID, the start of the thread group leader in nanoseconds
++#: of CLOCK_BOOTTIME, the real user ID, the cgroup ID, and whether a task of
++#: another cgroup or user used the object since. Only the kernel sets them.
++TASK_ID = (
++    rb"tgid ([0-9]+) start_boottime ([0-9]+) uid ([0-9]+) "
++    rb"cgroup ([0-9]+) shared ([01])"
++)
++
++
++def owner_of(match, first):
++    """The owner (tgid, start in ns, uid, cgroup ID, shared) in the groups
++    FIRST to FIRST + 4 of MATCH, a match of TASK_ID"""
++    return tuple(int(match[first + i]) for i in range(5))
+ 
+ 
+-#: The header of an amdgpu devcoredump, as Linux 6.12 and 7.3 write it
+-#: (amdgpu_dev_coredump.c): only the kernel's bytes, up to the process line,
+-#: which Linux 7.3 begins with the dump's pasid and vmid
+-DUMP_HEADER = re.compile(
++def describe(owner):
++    """OWNER in words for the journal"""
++    tgid, start, uid, cgroup, shared = owner
++    return (
++        f"process {tgid} (started {start} ns, user {uid}, cgroup {cgroup}"
++        + (", shared" if shared else "")
++        + ")"
++    )
++
++
++def seconds(whole, nanoseconds):
++    """A time that the kernel printed as WHOLE.NANOSECONDS (%ptSp)"""
++    return int(whole) + int(nanoseconds) / 1e9
++
++
++#: The start of an amdgpu devcoredump, of any kernel: the dump's time, on
++#: CLOCK_MONOTONIC
++AMDGPU_TIME = re.compile(
+     rb"\*\*\*\* AMDGPU Device Coredump \*\*\*\*\n"
+     rb"version: [^\n]*\nkernel: [^\n]*\nmodule: amdgpu\n"
+     rb"time: ([0-9]+)\.([0-9]{9})\n"
+-    rb"(?:pasid: [0-9]+\nvmid: [0-9]+\n)?"
+ )
+-#: What follows the process line, in both
+-AFTER_PROCESS = b"\nSOC Information\n"
+-#: The longest name of a task: TASK_COMM_LEN - 1
+-COMM_MAX = 15
++#: The head of an amdgpu devcoredump of patch 0123, up to the owner line:
++#: only the kernel's bytes, times on CLOCK_MONOTONIC. After the PASID and
++#: VMID: whether user queues exist; the KFD compute VMs, and when the last
++#: one ended; the nodes of the XGMI hive; the timed-out job's ring, fence
++#: and start, and whether the hardware signaled the fence; the rings that
++#: processed or still owed a fence since the job started, the kernel's own
++#: register and queue management rings aside, and the job's own ring if it
++#: has no pipeline sync and later work; the task that submitted the job.
++AMDGPU_HEAD = re.compile(
++    AMDGPU_TIME.pattern
++    + rb"pasid: [0-9]+\nvmid: [0-9]+\n"
++    rb"user queues: ([01])\n"
++    rb"compute VMs: ([0-9]+), last ended ([0-9]+)\.([0-9]{9})\n"
++    rb"xgmi nodes: ([0-9]+)\n"
++    rb"timed out job: ring ([0-9]+) ([!-~]+), fence ([0-9]+), "
++    rb"started ([0-9]+)\.([0-9]{9}), signaled ([01])\n"
++    rb"active rings:((?: [0-9]+:[!-~]+)*)\n"
++    rb"owner: " + TASK_ID + rb"\n"
++)
+ 
+ 
+-def comm_parses(text, pattern):
+-    """The match objects of PATTERN right after a task name of at most
+-    COMM_MAX bytes at the start of TEXT, one per length that fits"""
+-    found = []
+-    for length in range(COMM_MAX + 1):
+-        match = pattern.match(text, length)
+-        if match and b"\0" not in text[:length]:
+-            found.append((length, match))
+-    return found
++def parse_amdgpu(data):
++    """(time of the dump, start of the job, owner) of an amdgpu dump whose
++    job alone can have held the GPU up: the hardware did not finish the job,
++    and since it started no other ring ran work and no KFD compute VM, user
++    queue or other GPU of a hive could have. Jobs of other contexts on the
++    job's own ring wait for the job, except on the video rings, which the
++    kernel then lists as active (patch 0123). The owner is the task that
++    submitted the job."""
++    dated = AMDGPU_TIME.match(data)
++    when = seconds(dated[1], dated[2]) if dated else None
++    head = AMDGPU_HEAD.match(data)
++    if not head:
++        raise RecordError(
++            "no owner line: the kernel names no submitter for sure", when
++        )
++    start = seconds(head[11], head[12])
++    if head[13] != b"0":
++        raise RecordError("the hardware had finished the job", when)
++    if head[14]:
++        rings = head[14].decode("ascii", "replace").strip()
++        raise RecordError(f"other rings ran work since the job started: {rings}", when)
++    if head[3] != b"0":
++        raise RecordError("user queues exist, which bypass the rings", when)
++    if int(head[4]) or seconds(head[5], head[6]) >= start:
++        raise RecordError("a KFD compute VM existed since the job started", when)
++    if int(head[7]) > 1:
++        raise RecordError("the GPU is in an XGMI hive", when)
++    return when, start, owner_of(head, 15)
++
++
++#: The head of an xe devcoredump (xe_devcoredump.c, patch 0125), up to the
++#: process name: only the kernel's bytes
++XE_HEAD = re.compile(
++    rb"\*\*\*\* Xe Device Coredump \*\*\*\*\n"
++    rb"Reason: [^\n]*\nkernel: [^\n]*\nmodule: xe\n"
++    rb"Snapshot time: [0-9]+\.[0-9]{9}\n"
++    rb"Uptime: [0-9]+\.[0-9]{9}\n"
++    rb"Owner: " + TASK_ID + rb"\nProcess: "
++)
++
+ 
++def parse_xe(data):
++    """An xe dump blames no run: it names the opener of one hung queue's
++    file, not the queues that ran on the GT's other engines meanwhile, and
++    GuC reports some failures, a schedule disable among them, on the queue
++    that waited rather than the one that held the engine. It gives no time
++    on CLOCK_MONOTONIC."""
++    head = XE_HEAD.match(data)
++    owner = f"; owner {describe(owner_of(head, 1))}" if head else ""
++    raise RecordError(f"xe dumps block no qube, they only inform{owner}")
+ 
+-#: After the process name: Linux 7.3's TGID, thread name and thread PID
+-TGID = re.compile(rb" TGID: ([0-9]+) thread: ")
+-THREAD_PID = re.compile(rb" PID: ([0-9]+)\n" + re.escape(AFTER_PROCESS))
+-
+-
+-def parse_dump(head):
+-    """(time, kind, ID) of the head of an amdgpu dump: kind "process" for
+-    Linux 7.3's TGID, "thread" for Linux 6.12's PID, which is the thread
+-    that submitted last (amdgpu_vm_set_task_info()), or None without a task.
+-    A task name may hold any bytes: every parse that fits must give the same
+-    ID."""
+-    header = DUMP_HEADER.match(head)
+-    if not header:
+-        raise RecordError("not the header of an amdgpu dump")
+-    when = int(header[1]) + int(header[2]) / 1e9
+-    rest = head[header.end() :]
+-    if rest.startswith(AFTER_PROCESS):
+-        return when, None, None
+-    if not rest.startswith(b"process_name: "):
+-        raise RecordError("no process line after the header")
+-    line = rest[len(b"process_name: ") :]
+-    tgids = set()
+-    for _, tgid in comm_parses(line, TGID):
+-        if comm_parses(line[tgid.end() :], THREAD_PID):
+-            tgids.add(int(tgid[1]))
+-    if tgids:
+-        if len(tgids) > 1:
+-            raise RecordError(f"the process line names TGIDs {sorted(tgids)}")
+-        return when, "process", tgids.pop()
+-    pids = {int(m[1]) for _, m in comm_parses(line, THREAD_PID)}
+-    if len(pids) != 1:
+-        raise RecordError(f"the process line names PIDs {sorted(pids)}")
+-    return when, "thread", pids.pop()
+-
+-
+-#: The head of a nouveau dump of a killed channel (nouveau_chan.c): the time
+-#: of the kill and the process that last submitted work to the channel, 0
+-#: for none. No task name comes before them.
+-NOUVEAU_DUMP_HEADER = re.compile(
++
++#: A nouveau devcoredump (nouveau_chan.c, patch 0126), all the kernel's
++#: bytes: the first and last kill of a batch, on CLOCK_MONOTONIC, the last
++#: kill before it, how many processes are listed, and the kills of other
++#: processes; then for each listed process the owner with its count of
++#: channel errors and job timeouts
++NOUVEAU_HEAD = re.compile(
+     rb"\*\*\*\* nouveau Device Coredump \*\*\*\*\n"
+-    rb"time: ([0-9]+)\.([0-9]{9})\n"
+-    rb"tgid: ([0-9]+)\n"
++    rb"first kill: ([0-9]+)\.([0-9]{9})\nlast kill: [0-9]+\.[0-9]{9}\n"
++    rb"previous kill: [0-9]+\.[0-9]{9}\n"
++    rb"owners: ([0-9]+), unlisted kills: ([0-9]+)\n"
++)
++NOUVEAU_OWNER = re.compile(
++    rb"owner: " + TASK_ID + rb" errors ([0-9]+) timeouts ([0-9]+)\n"
+ )
+ 
+ 
+-def parse_nouveau_dump(head):
+-    """(time, kind, ID) of the head of a nouveau dump: kind "process" for
+-    its TGID, or None without one"""
+-    header = NOUVEAU_DUMP_HEADER.match(head)
+-    if not header:
+-        raise RecordError("not the header of a nouveau dump")
+-    when = int(header[1]) + int(header[2]) / 1e9
+-    tgid = int(header[3])
+-    return (when, "process", tgid) if tgid else (when, None, None)
++def parse_nouveau(data):
++    """A nouveau dump blames no run: the GPU's firmware kills the channels
++    of other clients in the same recovery, one channel at a time and without
++    a cause that reaches the kernel's channel code, and a job timeout can
++    come from other clients' turns on the engine"""
++    head = NOUVEAU_HEAD.match(data)
++    if not head:
++        raise RecordError("nouveau dumps block no qube, they only inform")
++    owners = []
++    at = head.end()
++    while line := NOUVEAU_OWNER.match(data, at):
++        owners.append(describe(owner_of(line, 1)))
++        at = line.end()
++    raise RecordError(
++        f"nouveau dumps block no qube, they only inform; {head[3].decode()} "
++        f"owners, {head[4].decode()} unlisted kills: " + ", ".join(owners),
++        seconds(head[1], head[2]),
++    )
+ 
+ 
+ #: The parser of each driver's dumps
+-DUMP_PARSERS = {"amdgpu": parse_dump, "nouveau": parse_nouveau_dump}
++DUMP_PARSERS = {"amdgpu": parse_amdgpu, "xe": parse_xe, "nouveau": parse_nouveau}
+ 
+ 
+-#: When the kernel captured the error state, on CLOCK_BOOTTIME
+-#: (i915_gpu_error.c), in its header: unlike the age in the Capture line, the
+-#: text that the first read makes and keeps can't age it. The task name in the
+-#: first line of the header is too short to fit this.
+-BOOTTIME = re.compile(rb"\nBoottime: ([0-9]+) s ([0-9]+) us\nUptime: ")
++#: The i915 error state's header after the error message (i915_gpu_error.c,
++#: patch 0124): the capture time on CLOCK_MONOTONIC, after CLOCK_BOOTTIME,
++#: and how many GTs the device has. The task name in the error message is
++#: too short to fit it.
++CAPTURE_HEAD = re.compile(
++    rb"\nBoottime: [0-9]+ s [0-9]+ us\nMonotonic: ([0-9]+) s ([0-9]+) us\n"
++    rb"GTs: ([0-9]+)\nUptime: "
++)
+ #: The error state's header: what follows may hold bytes of guest buffers
+ HEADER_BYTES = 4096
+-#: An engine of the capture: whether it hung, and its active context, which
+-#: names the task that created the context, then its PID
+-ENGINE = re.compile(
+-    rb"\n  hung: ([0-9]+)\n  engine reset count: [0-9]+\n  Active context: "
++#: The summary of the captured GT, before its engines: its ID, its engines,
++#: those captured, those left out with work, its compute engines, and
++#: whether GuC submits, which leaves the work of engines that GuC did not
++#: report hung unknown
++GT_SUMMARY = re.compile(
++    rb"\nGT ([0-9]+): engines ([0-9]+) captured ([0-9]+) skipped ([0-9]+) "
++    rb"compute ([0-9]+) guc ([01])\n"
++)
++#: An engine of the capture, and the same with the owner line: whether the
++#: engine hung, and the owner of its active context, the process that
++#: created the context, before the context's line with the command name
++ENGINE = re.compile(rb"\n  hung: ([0-9]+)\n  engine reset count: [0-9]+\n")
++ENGINE_OWNER = re.compile(
++    ENGINE.pattern + rb"  owner: " + TASK_ID + rb"\n  Active context: "
+ )
+-CONTEXT_PID = re.compile(rb"\[([0-9]+)\] prio ")
+-#: What a match needs after itself, and how much of a chunk to keep
+-CONTEXT_BYTES = 64
+-CARRY = 256
++#: The last line, which repeats the capture time: a read that ends with it
++#: read all of one error state
++CAPTURE_END = re.compile(
++    rb"\nEnd of error state: monotonic ([0-9]+) s ([0-9]+) us\n\Z"
++)
++#: How much of a chunk to keep for the next: more than a match of any
++CARRY = 512
+ NO_ERROR_STATE = b"No error state collected\n"
+ 
+ 
+ def scan_capture(fd):
+-    """Read the whole i915 error state from FD in chunks, keeping what can
+-    blame: (its first HEADER_BYTES, {offset: (hung, the PID of the active
+-    context's task, or None)} of its engines)"""
+-    engines, head = {}, b""
++    """Read the whole i915 error state from FD in chunks: its first
++    HEADER_BYTES; the GT summaries and the engines, [(offset, fields)] and
++    [(offset, (whether it hung, its owner), or None without an owner line)];
++    and the time of the last line, or None if it is not the end marker"""
++    gts, engines, owners, head = {}, set(), {}, b""
+     # data[0] stands for a line end before the file, at offset BASE
+     data, base = b"\n", -1
+     while True:
+         chunk = os.read(fd, 65536)
+-        done = not chunk
+         head += chunk[: HEADER_BYTES - len(head)]
+         data += chunk
++        # A match in the carry is found again: its offset keeps it once
++        for match in GT_SUMMARY.finditer(data):
++            gts[base + match.start()] = tuple(int(match[i]) for i in range(1, 7))
+         for match in ENGINE.finditer(data):
+-            if not done and match.end() + CONTEXT_BYTES > len(data):
+-                break  # again with the next chunk, from the carry
+-            rest = data[match.end() : match.end() + CONTEXT_BYTES]
+-            pids = {int(m[1]) for _, m in comm_parses(rest, CONTEXT_PID)}
+-            engines[base + match.start()] = (
+-                int(match[1]),
+-                pids.pop() if len(pids) == 1 else None,
++            engines.add(base + match.start())
++        for match in ENGINE_OWNER.finditer(data):
++            owners[base + match.start()] = (int(match[1]), owner_of(match, 2))
++        if not chunk:
++            last = CAPTURE_END.search(data)
++            return (
++                head,
++                sorted(gts.items()),
++                [(offset, owners.get(offset)) for offset in sorted(engines)],
++                (int(last[1]), int(last[2])) if last else None,
+             )
+-        if done:
+-            return head, engines
+         cut = max(0, len(data) - CARRY)
+         base += cut
+         data = data[cut:]
+ 
+ 
+ def read_capture(path):
+-    """Read the i915 error state at PATH, keep what can blame, and clear it:
+-    (when the kernel captured it, on CLOCK_MONOTONIC, [(hung, the PID of the
+-    active context's task, or None)]), or None without a capture"""
++    """The i915 error state at PATH, read but not cleared: None without a
++    capture, else (its identity, a hash of its header; its header and
++    scan_capture()'s GT summaries, engines and end)"""
++    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+     try:
+-        fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+-    except FileNotFoundError:
++        head, gts, engines, end = scan_capture(fd)
++    finally:
++        os.close(fd)
++    if head == NO_ERROR_STATE:
+         return None
++    return hashlib.sha256(head).hexdigest()[:16], head, gts, engines, end
++
++
++def check_capture(capture):
++    """(time, owner) of CAPTURE, an error state read by read_capture(), if
++    the kernel could tell who hung the GPU: the read ended with the error
++    state's own last line, the device has one GT, GuC does not submit, the
++    GT has no compute engine, which shares the render engine's execution
++    units, the capture left out no engine with work and lists every engine
++    it captured, each with an owner line, at least one engine hung, and the
++    owners are of one unit. RecordError else."""
++    _, head, gts, engines, end = capture
++    found = CAPTURE_HEAD.findall(head)
++    if len(found) != 1:
++        raise RecordError("the error state has no one capture time")
++    whole, micros, num_gts = (int(value) for value in found[0])
++    when = whole + micros / 1e6
++    if end != (whole, micros):
++        raise RecordError("the read did not end with this error state's last line", when)
++    if num_gts != 1 or len(gts) != 1:
++        raise RecordError(f"{len(gts)} GTs captured of {num_gts}", when)
++    at, (_, total, captured, skipped, compute, guc) = gts[0]
++    if guc:
++        raise RecordError("GuC submits: the work of the other engines is unknown", when)
++    if compute:
++        raise RecordError(f"{compute} compute engines", when)
++    if skipped:
++        raise RecordError(f"{skipped} engines with work left out", when)
++    listed = [owner for offset, owner in engines if offset > at]
++    if total < captured or not captured or len(listed) != captured or len(
++        engines
++    ) != captured:
++        raise RecordError(
++            f"{len(listed)} engines listed, {captured} captured of {total}", when
++        )
++    if None in listed:
++        raise RecordError("an engine without an owner line", when)
++    if not any(hung for hung, _ in listed):
++        raise RecordError("no engine hung", when)
++    units = {(owner[3], owner[2]) for _, owner in listed}
++    if len(units) != 1:
++        raise RecordError(f"contexts of {len(units)} units", when)
++    shared = [owner for _, owner in listed if owner[4]]
++    return when, shared[0] if shared else listed[0][1]
++
++
++def clear_capture(path):
++    """Clear the i915 error state at PATH, also one that can't be read:
++    any write clears it (echo 1 > error)"""
++    fd = os.open(path, os.O_WRONLY | os.O_TRUNC | os.O_CLOEXEC)
+     try:
+-        head, engines = scan_capture(fd)
+-        if head == NO_ERROR_STATE:
+-            return None
+         os.write(fd, b"1")
+     finally:
+         os.close(fd)
+-    captured = BOOTTIME.search(head)
+-    if captured is None:
+-        raise RecordError("the error state has no Boottime line")
+-    # CLOCK_BOOTTIME runs ahead of CLOCK_MONOTONIC by the time dom0 slept
+-    boottime = int(captured[1]) + int(captured[2]) / 1e6
+-    when = boottime - (boot_clock() - clock())
+-    return when, [engines[k] for k in sorted(engines)]
+-
+-
+-def in_window(run, when):
+-    """Whether WHEN lies in the run's window: from its start to EXIT_MARGIN
+-    after its exit"""
+-    if when < run["start"]:
+-        return False
+-    return run["exit"] is None or when <= run["exit"] + EXIT_MARGIN
+ 
+ 
+ def driver_of(device):
+@@ -1008,24 +1394,10 @@ def driver_of(device):
+         return None
+ 
+ 
+-def free_dump(path):
+-    """The head of the dump in the directory PATH, which is freed at once:
+-    None if it is gone"""
+-    try:
+-        fd = os.open(os.path.join(path, "data"), os.O_RDWR | os.O_CLOEXEC)
+-    except FileNotFoundError:
+-        return None
+-    try:
+-        head = os.read(fd, DUMP_HEAD)
+-        os.write(fd, b"1")
+-    finally:
+-        os.close(fd)
+-    return head
+-
+-
+ def kill_run(started, run):
+     """SIGKILL the server of the run if it still runs: through a pidfd, once
+-    systemd says that its process is the main process of that start"""
++    systemd says that its process is the main process of that start and the
++    process has the run's start time"""
+     try:
+         fd = os.pidfd_open(run["main_pid"])
+     except ProcessLookupError:
+@@ -1036,189 +1408,814 @@ def kill_run(started, run):
+             run["main_pid"]
+         ):
+             return False
++        # Before pidfd_open(), the PID may have come to name another process
++        if read_process(run["main_pid"])[0] != run["start_ticks"]:
++            return False
+         signal.pidfd_send_signal(fd, signal.SIGKILL)
+         return True
++    except (FileNotFoundError, ProcessLookupError):
++        return False
+     finally:
+         os.close(fd)
+ 
+ 
++def read_dump(path):
++    """The dump in the directory PATH, at most DUMP_MAX bytes of it, not
++    freed: None if it is gone"""
++    try:
++        fd = os.open(os.path.join(path, "data"), os.O_RDONLY | os.O_CLOEXEC)
++    except FileNotFoundError:
++        return None
++    try:
++        chunks, size = [], 0
++        while size < DUMP_MAX:
++            chunk = os.read(fd, min(1 << 20, DUMP_MAX - size))
++            if not chunk:
++                break
++            chunks.append(chunk)
++            size += len(chunk)
++    finally:
++        os.close(fd)
++    return b"".join(chunks)
++
++
++def free_dump(path):
++    """Free the dump in the directory PATH, if it is still there: any
++    write frees it (echo 1 > data)"""
++    try:
++        fd = os.open(
++            os.path.join(path, "data"), os.O_WRONLY | os.O_TRUNC | os.O_CLOEXEC
++        )
++    except FileNotFoundError:
++        return
++    try:
++        os.write(fd, b"1")
++    finally:
++        os.close(fd)
++
++
++#: The states of a request to qubesd that still need an exchange: not sent
++#: for sure, and sent with an outcome that only a read can tell
++OPEN_REQUESTS = ("unsent", "unknown")
++#: A value of the observer for a feature: a UTC time, then what happened
++OBSERVER_VALUE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z .+")
++
++
++def new_request(dest, feature, value, kind=None):
++    """A request to set FEATURE of DEST to VALUE, of the alarm KIND if an
++    alarm"""
++    return {
++        "dest": dest,
++        "feature": feature,
++        "value": value,
++        "kind": kind,
++        "state": "unsent",
++        "attempts": 0,
++        "next": 0.0,
++        "tried": 0.0,
++        "created": clock(),
++        "why": None,
++    }
++
++
++def load_request(request):
++    """REQUEST as read from a file, an older observer's included: its
++    "pending" was this one's "unsent", its "sending" this one's "unknown"""
++    request = dict(request)
++    request["state"] = {"pending": "unsent", "sending": "unknown"}.get(
++        request.get("state"), request.get("state")
++    )
++    for field, default in (("kind", None), ("tried", 0.0), ("why", None)):
++        request.setdefault(field, default)
++    return request
++
++
++def later_value(request, current):
++    """Whether CURRENT, the feature's value now, is one that the observer set
++    after REQUEST's value"""
++    return (
++        current is not None
++        and OBSERVER_VALUE.fullmatch(current) is not None
++        and current.split(" ", 1)[0] >= request["value"].split(" ", 1)[0]
++        and current.split(" ", 1)[1] == request["value"].split(" ", 1)[1]
++    )
++
++
++def send_request(request, now, keep):
++    """Move REQUEST on by one exchange with qubesd, by its state; KEEP()
++    writes it back, and the caller writes it back again after this.
++    unsent: set the feature, after keeping the request as unknown, so that a
++    send that may reach qubesd is never made twice, also if this observer
++    dies during it. Only a failed connection, which no byte of the request
++    left, makes it unsent again. A refusal for a qube that is gone ends it as
++    gone; any other refusal or failure, after which qubesd may have set the
++    feature, leaves it unknown.
++    unknown: read the feature, and never set it again: the user may have
++    cleared it since. The request's value, or a later one of the observer,
++    ends it as done; any other value, or no answer after RETRY_LIMIT tries,
++    as unconfirmed; a qube that is gone, as gone.
++    True if qubesd was unreachable or silent: the caller sends no more now.
++    OSError if KEEP() failed before a send, which then was not made."""
++    what = f"{request['feature']} of {request['dest']}"
++    request["tried"] = now
++    request["attempts"] += 1
++    request["next"] = now + min(RETRY_MAX, 2 ** request["attempts"])
++    setting = request["state"] == "unsent"
++    if setting:
++        request["state"] = "unknown"
++        keep()
++    try:
++        if setting:
++            set_feature(request["dest"], request["feature"], request["value"])
++            request["state"] = "done"
++        else:
++            current = get_feature(request["dest"], request["feature"])
++            if current == request["value"] or later_value(request, current):
++                request["state"] = "done"
++            else:
++                request["state"] = "unconfirmed"
++                request["why"] = f"it is {current!r} after a send of unknown outcome"
++        return False
++    except QubesdUnreachable as err:
++        if setting:
++            request["state"] = "unsent"
++        print(f"qubes-virtgpu-launch: {what}: {err}; tried again later", file=sys.stderr)
++        return True
++    except QubesdRefusal as err:
++        if err.kind == "QubesVMNotFoundError":
++            request["state"] = "gone"
++        elif not setting and request["attempts"] >= RETRY_LIMIT:
++            request["state"] = "unconfirmed"
++            request["why"] = str(err)
++        print(f"qubes-virtgpu-launch: {err}: {what} {request['state']}", file=sys.stderr)
++        return False
++    except OSError as err:
++        if not setting and request["attempts"] >= RETRY_LIMIT:
++            request["state"] = "unconfirmed"
++            request["why"] = f"no answer to its read: {err}"
++        print(
++            f"qubes-virtgpu-launch: {what}: qubesd did not answer ({err}); "
++            f"{request['state']}, read back later",
++            file=sys.stderr,
++        )
++        return True
++    finally:
++        if request["state"] not in OPEN_REQUESTS:
++            print(f"qubes-virtgpu-launch: {what}: {request['state']}", file=sys.stderr)
++
++
++def alarm_key(kind, part):
++    """The name of the file of the alarm request of KIND about PART, a
++    source or a destination, in PENDING_DIR"""
++    digest = hashlib.sha256(
++        f"dom0\0gpu-hang-alarm\0{kind}\0{part}".encode("ascii", "replace")
++    )
++    return digest.hexdigest()[:32]
++
++
+ class Observer:
+-    """Maps the kernel's records of GPU hangs to runs of the GPU servers, one
+-    at a time in the kernel's order, and blocks the qube of the run that a
+-    record names"""
++    """Maps the kernel's records of GPU hangs to runs of the GPU servers, each
++    record once and in the kernel's order, and blocks the qube of the run
++    that a record names"""
+ 
+     def __init__(self):
+-        #: dumps handled, and dumps of other devices
+-        self.seen = set()
+-        #: times of records that named no run
+-        self.unmapped = []
+-        #: (time, qube) of the recent blames
+-        self.blamed = []
+-        #: (dest, feature, value) that qubesd has yet to set
+-        self.pending = []
++        #: dumps of other devices, and dumps handled but not yet freed
++        self.ignored, self.handled = set(), set()
++        #: per i915 card, the capture handled but not yet cleared
++        self.cleared = {}
++        #: failures in a row of each record or source, when to look at a
++        #: source again, and messages said once
++        self.failures, self.next_try, self.said = {}, {}, set()
++        #: the sources that can't give records, and why
++        self.unreadable = {}
++        self.is_ready = False
++        self.pruned = float("-inf")
++        #: recent records that named no run and blames, kept across restarts
++        self.history = self.load_history()
++
++    def load_history(self):
++        """The history that an earlier observer kept, this version's or the
++        round 2 one's"""
++        try:
++            saved = read_json(ALARM_HISTORY)
++        except (OSError, ValueError):
++            return []
++        try:
++            if isinstance(saved.get("records"), list):
++                return [
++                    {
++                        "id": str(e["id"]),
++                        "kind": str(e["kind"]),
++                        "time": float(e["time"]),
++                        "dated": bool(e["dated"]),
++                        "qube": e.get("qube"),
++                        "alarmed": bool(e["alarmed"]),
++                    }
++                    for e in saved["records"]
++                ]
++            return sorted(
++                [
++                    {"id": f"r2-u{i}", "kind": "nobody", "time": float(t),
++                     "dated": True, "qube": None, "alarmed": False}
++                    for i, t in enumerate(saved["unmapped"])
++                ]
++                + [
++                    {"id": f"r2-b{i}", "kind": "blame", "time": float(t),
++                     "dated": True, "qube": str(q), "alarmed": False}
++                    for i, (t, q) in enumerate(saved["blamed"])
++                ],
++                key=lambda e: e["time"],
++            )
++        except (AttributeError, KeyError, TypeError, ValueError):
++            return []
++
++    def say_once(self, key, text):
++        """Say TEXT in the journal once per KEY"""
++        if key not in self.said:
++            self.said.add(key)
++            print(f"qubes-virtgpu-launch: {text}", file=sys.stderr)
+ 
+     def step(self):
+-        """Handle the dumps that wait, oldest first, then the i915 error
+-        states, then what qubesd has yet to set"""
++        """Look at the kernel's records, then send the requests that wait for
++        qubesd, then look after the run records"""
++        self.scan()
++        self.flush()
++        self.upkeep()
++
++    def scan(self):
++        """Look at the run records of older launchers, the dumps, oldest
++        first, and the i915 error states"""
++        self.migrate()
++        if not self.is_ready:
++            self.coverage()
+         self.dumps()
+         self.captures()
+-        self.flush()
++
++    def ready(self):
++        """Say that this observer looked at the records once, for
++        server_started(): in OBSERVER_STATE, with the sources that it can't
++        read"""
++        self.is_ready = True
++        self.write_state()
++
++    def write_state(self):
++        """Keep the observer's state for server_started(), once ready"""
++        if not self.is_ready:
++            return
++        try:
++            write_json(
++                OBSERVER_STATE,
++                {
++                    "version": OBSERVER_VERSION,
++                    "invocation": os.environ.get("INVOCATION_ID"),
++                    "unreadable": self.unreadable,
++                },
++            )
++        except OSError as err:
++            print(f"qubes-virtgpu-launch: observer state: {err}", file=sys.stderr)
++
++    def failed(self, key, err):
++        """Note that KEY, a record or a source, could not be read: said the
++        first time, and tried again until it failed FAILURE_ALARM times in
++        a row, when the caller gives up on it. Whether to give up."""
++        count = self.failures.get(key, 0) + 1
++        self.failures[key] = count
++        if count == 1:
++            print(f"qubes-virtgpu-launch: {key}: can't read it: {err}", file=sys.stderr)
++        if count < FAILURE_ALARM:
++            return False
++        del self.failures[key]
++        return True
++
++    def covered(self, source, why):
++        """Note whether SOURCE can give the observer its records: WHY it
++        can't, or None. Each change is said once, and a source that can't
++        give them is raised as the alarm."""
++        if self.unreadable.get(source) == why:
++            return
++        if why is None:
++            del self.unreadable[source]
++            print(f"qubes-virtgpu-launch: {source}: hang records readable", file=sys.stderr)
++        else:
++            self.unreadable[source] = why
++            self.alarm(
++                "unreadable",
++                f"the GPU hang records of {source} can't be read: {why}",
++                source,
++            )
++        self.write_state()
++
++    def coverage(self):
++        """Note whether devcoredumps, which amdgpu, xe and nouveau GPUs need,
++        are there and on"""
++        drivers = set()
++        try:
++            cards = os.listdir(DRM_DIR)
++        except OSError:
++            cards = []
++        for card in cards:
++            if re.fullmatch("card[0-9]+", card):
++                try:
++                    drivers.add(driver_of(os.path.join(DRM_DIR, card, "device")))
++                except OSError:
++                    pass
++        if not drivers & set(DUMP_PARSERS):
++            return
++        why = None
++        if not os.path.isdir(DEVCD_DIR):
++            why = "the kernel has no devcoredumps"
++        else:
++            try:
++                with open(os.path.join(DEVCD_DIR, "disabled"), "rb") as f:
++                    if f.read().strip() == b"1":
++                        why = "devcoredumps are disabled"
++            except OSError:
++                pass
++        self.covered("devcoredump", why)
++
++    def migrate(self):
++        """Give each open run of the r10 launcher this version's record, from
++        its running server, as soon as the record appears: an r10 hook may
++        still write one after an upgrade. A record whose start systemd
++        replaced is retired; a failed lookup is tried again after a while.
++        Until then the record blames nobody."""
++        now = clock()
++        with runs_locked():
++            for started, run in all_runs():
++                if (
++                    run.get("version") in RUN_VERSIONS
++                    or run.get("exit") is not None
++                    or run.get("unmigrated")
++                    or self.next_try.get(started, 0) > now
++                ):
++                    continue
++                try:
++                    current = unit_properties(run["unit"], "InvocationID")
++                    if current.get("InvocationID") != started:
++                        self.retire(started, run, now)
++                        continue
++                    start_ticks, uid, cgroup = unit_process(
++                        run["unit"], started, run["main_pid"]
++                    )
++                except (LaunchError, OSError, KeyError) as err:
++                    self.say_once(
++                        f"migrate {started}",
++                        f"run {started} of an older launcher blames nobody yet: {err}",
++                    )
++                    self.next_try[started] = now + PRUNE_EVERY
++                    continue
++                if uid not in DYNAMIC_UIDS or cgroup in cgroups_seen():
++                    run["unmigrated"] = f"user {uid}, cgroup {cgroup}"
++                    print(
++                        f"qubes-virtgpu-launch: run {started} of an older launcher "
++                        f"blames nobody: {run['unmigrated']}",
++                        file=sys.stderr,
++                    )
++                    write_run(started, run)
++                    continue
++                note_cgroup(cgroup)
++                run.update(
++                    version=RUN_VERSION,
++                    start_ticks=start_ticks,
++                    uid=uid,
++                    cgroup=cgroup,
++                    request=None,
++                )
++                write_run(started, run)
++
++    def retire(self, started, run, now):
++        """End the open record of the run that the start STARTED began, which
++        systemd replaced: its stop hook did not run. The caller holds
++        runs_locked()."""
++        run["exit"] = now
++        run["retired"] = True
++        write_run(started, run)
++        print(
++            f"qubes-virtgpu-launch: run {started} of the qube {run.get('qube')} "
++            "ended without its stop hook",
++            file=sys.stderr,
++        )
+ 
+     def dumps(self):
+-        """Handle the dumps of DUMP_PARSERS' drivers that wait, oldest
+-        first, freeing each"""
++        """Handle each dump of DUMP_PARSERS' drivers once, oldest first, and
++        free it after its verdict is kept. A dump that could not be freed is
++        freed again at the next steps, without another verdict; one that
++        can't be read, or whose verdict can't be kept, waits for the next
++        step and delays no other."""
+         try:
+             names = os.listdir(DEVCD_DIR)
+         except FileNotFoundError:
+             return
+-        numbered = []
+-        for name in names:
+-            match = re.fullmatch("devcd([0-9]+)", name)
+-            if match:
+-                numbered.append((int(match[1]), name))
+-        self.seen &= {name for _, name in numbered}
+-        for _, name in sorted(numbered):
+-            if name in self.seen:
++        except OSError as err:
++            self.covered("devcoredump", f"can't list them: {err.strerror}")
++            return
++        numbered = sorted(
++            (int(match[1]), name)
++            for name in names
++            if (match := re.fullmatch("devcd([0-9]+)", name))
++        )
++        present = {name for _, name in numbered}
++        self.ignored &= present
++        self.handled &= present
++        for key in [k for k in self.failures if k.startswith("devcd") and k not in present]:
++            del self.failures[key]
++        for _, name in numbered:
++            if name in self.ignored:
+                 continue
+             path = os.path.join(DEVCD_DIR, name)
++            if name in self.handled:
++                self.free(name, path)
++                continue
+             device = os.path.join(path, "failing_device")
+             # The kernel lists a dump before it links its device, and sends
+             # the add uevent after (devcoredump.c): the next uevent or tick
+             # reads it then
+             if not os.path.lexists(device):
+                 continue
+-            self.seen.add(name)
+-            driver = driver_of(device)
++            try:
++                driver = driver_of(device)
++            except OSError as err:
++                if self.failed(name, err):
++                    self.ignored.add(name)
++                continue
+             if driver not in DUMP_PARSERS:
++                self.ignored.add(name)
+                 continue
+-            head = free_dump(path)
+-            if head is not None:
+-                self.dump(driver, name, head)
++            try:
++                data = read_dump(path)
++            except OSError as err:
++                if not self.failed(name, err):
++                    continue
++                self.nobody(name, f"{driver} {name}: can't read it: {err.strerror}", None)
++                data = None
++            else:
++                self.failures.pop(name, None)
++            if data is not None and not self.kept(self.dump, driver, name, data):
++                continue
++            self.handled.add(name)
++            self.free(name, path)
++
++    def free(self, name, path):
++        """Free a dump; one that can't be is freed again at the next step"""
++        try:
++            free_dump(path)
++        except OSError as err:
++            self.say_once(f"free {name}", f"{name}: not freed yet: {err}")
+ 
+-    def dump(self, driver, name, head):
+-        """Blame the run that the head of dump NAME of DRIVER names, if one
+-        does"""
++    def kept(self, handle, *args):
++        """Whether HANDLE(*ARGS) kept its verdict: if not, the record waits
++        for the next step"""
+         try:
+-            when, kind, key = DUMP_PARSERS[driver](head)
++            handle(*args)
++        except OSError as err:
++            print(
++                f"qubes-virtgpu-launch: {args[0]} {args[1]}: verdict not kept, "
++                f"tried again later: {err}",
++                file=sys.stderr,
++            )
++            return False
++        return True
++
++    def dump(self, driver, name, data):
++        """Blame the run that dump NAME of DRIVER names, if it names one for
++        sure"""
++        rid = f"{name}-{hashlib.sha256(data).hexdigest()[:16]}"
++        what = f"{driver} {name}"
++        try:
++            if len(data) >= DUMP_MAX:
++                raise RecordError(f"longer than {DUMP_MAX} bytes")
++            when, start, owner = DUMP_PARSERS[driver](data)
+         except RecordError as err:
+-            self.nobody(f"{driver} {name}: {err}")
++            self.nobody(rid, f"{what}: {err}", err.when)
+             return
+-        if kind is None:
+-            self.nobody(f"{driver} {name} at {when:.3f}: no task")
+-            return
+-        field = "main_pid" if kind == "process" else "workers"
+-        for started, run in all_runs():
+-            named = run[field] if kind == "thread" else [run[field]]
+-            if key in named and in_window(run, when):
+-                self.blame(
+-                    started, f"{driver} {name}: {kind} {key} at {when:.3f}"
+-                )
+-                return
+-        self.nobody(f"{driver} {name}: {kind} {key} at {when:.3f} is no run's")
++        self.attribute(rid, f"{what} at {when:.3f}", when, start, owner)
+ 
+     def captures(self):
+-        """Handle the error state of each i915 card"""
++        """Handle the error state of each i915 card once, and clear it after
++        its verdict is kept. A capture that could not be cleared is cleared
++        again at the next steps, without another verdict. A card without an
++        error state, or whose error state the kernel disabled, is looked at
++        again every SLOW_POLL seconds."""
+         try:
+             cards = sorted(os.listdir(DRM_DIR))
+         except FileNotFoundError:
+             return
++        except OSError as err:
++            self.covered("drm", f"can't list the cards: {err.strerror}")
++            return
++        now = clock()
+         for card in cards:
+-            if re.fullmatch("card[0-9]+", card) is None:
++            if re.fullmatch("card[0-9]+", card) is None or self.next_try.get(card, 0) > now:
+                 continue
+-            if driver_of(os.path.join(DRM_DIR, card, "device")) != "i915":
++            source = f"i915 {card}"
++            try:
++                if driver_of(os.path.join(DRM_DIR, card, "device")) != "i915":
++                    continue
++            except OSError as err:
++                if self.failed(source, err):
++                    self.covered(source, f"no driver link: {err.strerror}")
+                 continue
++            path = os.path.join(DRM_DIR, card, "error")
+             try:
+-                capture = read_capture(os.path.join(DRM_DIR, card, "error"))
+-            except RecordError as err:
+-                self.nobody(f"i915 {card}: {err}")
++                capture = read_capture(path)
++            except FileNotFoundError:
++                self.covered(source, "the kernel keeps no error state")
++                self.next_try[card] = now + SLOW_POLL
++                continue
++            except OSError as err:
++                if err.errno == errno.ENODEV:
++                    self.covered(source, "the kernel disabled its error state")
++                    self.next_try[card] = now + SLOW_POLL
++                elif self.failed(source, err):
++                    self.covered(source, f"reads fail: {err.strerror}")
++                    self.clear(card, path)
++                    self.next_try[card] = now + SLOW_POLL
+                 continue
+-            if capture is not None:
+-                self.i915(card, capture)
++            self.failures.pop(source, None)
++            if source in self.unreadable:
++                self.covered(source, None)
++            if capture is None:
++                self.cleared.pop(card, None)
++            elif self.cleared.get(card) == capture[0]:
++                self.clear(card, path)
++            elif self.kept(self.i915, card, capture):
++                self.cleared[card] = capture[0]
++                self.clear(card, path)
++
++    def clear(self, card, path):
++        """Clear an error state; one that can't be is cleared again at the
++        next step"""
++        try:
++            clear_capture(path)
++        except OSError as err:
++            self.say_once(f"clear {card}", f"i915 {card}: not cleared yet: {err}")
+ 
+     def i915(self, card, capture):
+-        """Blame the run whose workers the hung engines' tasks of CAPTURE, an
+-        error state of CARD read by read_capture(), are, if it was in its
+-        window then"""
+-        when, engines = capture
+-        hung = [pid for is_hung, pid in engines if is_hung]
+-        what = f"i915 {card} at {when:.3f}, hung engines' tasks {hung}"
+-        if not hung or None in hung or 0 in hung:
+-            self.nobody(what)
++        """Blame the run that CAPTURE, an error state of CARD read by
++        read_capture(), names, if the kernel could tell (check_capture())"""
++        rid = f"i915-{card}-{capture[0]}"
++        what = f"i915 {card}"
++        try:
++            when, owner = check_capture(capture)
++        except RecordError as err:
++            self.nobody(rid, f"{what}: {err}", err.when)
++            return
++        self.attribute(rid, f"{what} at {when:.3f}", when, when, owner)
++
++    def attribute(self, rid, what, when, start, owner):
++        """Blame the run whose unit OWNER, of the record RID taken WHEN, runs
++        in: the one run with the same cgroup and user, if the work started at
++        START, after the run started. Decided and kept under the lock, in one
++        write of the run record with the request to qubesd: a stop or another
++        verdict can't come in between."""
++        what += f": {describe(owner)}"
++        if owner[4]:
++            self.nobody(rid, f"{what}: a task of another unit used its work", when)
+             return
+-        named = []
+-        for started, run in all_runs():
+-            if set(hung) <= set(run["workers"]):
+-                named.append(started)
+-                if in_window(run, when):
+-                    self.blame(started, what)
+-                    return
+-        self.nobody(what + (" outside its run" if named else ""))
+-
+-    def blame(self, started, why):
+-        """Block the qube of the run that the start STARTED began"""
+         with runs_locked():
+-            run = read_run(started)
+-            if run["verdict"] is not None:
++            key = (owner[3], owner[2])
++            named = [(s, run) for s, run in all_runs() if run_key(run) == key]
++            why = f"is in the unit of {len(named)} runs" if len(named) != 1 else None
++            if why is None:
++                started, run = named[0]
++                if start < run["start"]:
++                    why = f"started before the run {started}"
++            if why is None and run["verdict"] is not None:
+                 print(
+-                    f"qubes-virtgpu-launch: {why}: run {started} was blamed already",
++                    f"qubes-virtgpu-launch: {what}: run {started} was blamed already",
+                     file=sys.stderr,
+                 )
+                 return
+-            run["verdict"] = why
+-            write_run(started, run)
+-        # First: the kernel drops the jobs that a process killed by SIGKILL
+-        # still had queued
+-        killed = run["exit"] is None and kill_run(started, run)
++            if why is None:
++                run["verdict"] = what
++                run["request"] = new_request(
++                    f"uuid:{run['qube']}", "gpu-blocked", f"{utc_now()} gpu-hang"
++                )
++                write_run(started, run)
++        if why is not None:
++            self.nobody(rid, f"{what} {why}", when)
++            return
++        # The kernel drops the jobs that a process killed by SIGKILL still
++        # had queued. The block is kept whatever the kill does.
++        try:
++            killed = run["exit"] is None and kill_run(started, run)
++        except (LaunchError, OSError) as err:
++            print(f"qubes-virtgpu-launch: run {started}: no kill: {err}", file=sys.stderr)
++            killed = False
+         print(
+-            f"qubes-virtgpu-launch: {why}: the kernel blames run {started} "
++            f"qubes-virtgpu-launch: {what}: the kernel blames run {started} "
+             f"of the qube {run['qube']}"
+             + (", whose server was killed" if killed else "")
+             + "; blocking the qube from the GPU",
+             file=sys.stderr,
+         )
+-        self.pending.append(
+-            (f"uuid:{run['qube']}", "gpu-blocked", f"{utc_now()} gpu-hang")
+-        )
+-        now = clock()
+-        self.blamed = [(t, q) for t, q in self.blamed if now - t < BLAME_WINDOW]
+-        others = sorted({q for _, q in self.blamed if q != run["qube"]})
+-        self.blamed.append((now, run["qube"]))
++        self.blamed(rid, when, run["qube"])
++
++    def remember(self, rid, kind, when, qube=None):
++        """Add the record RID to the history once, as KIND ("blame" or
++        "nobody"), at WHEN, or at the time of handling if it has no time:
++        then it is an observation, not the time of a hang. The history keeps
++        the records of the HISTORY_KEEP seconds before the latest one, in
++        order, HISTORY_MAX at most. The new entry, or None if RID is known."""
++        if any(e["id"] == rid for e in self.history):
++            return None
++        entry = {
++            "id": rid,
++            "kind": kind,
++            "time": clock() if when is None else when,
++            "dated": when is not None,
++            "qube": qube,
++            "alarmed": False,
++        }
++        self.history.append(entry)
++        self.history.sort(key=lambda e: e["time"])
++        latest = self.history[-1]["time"]
++        self.history = [
++            e for e in self.history if latest - e["time"] < HISTORY_KEEP
++        ][-HISTORY_MAX:]
++        self.keep_history()
++        return entry
++
++    def keep_history(self):
++        """Save the history for the next observer"""
++        try:
++            write_json(ALARM_HISTORY, {"records": self.history})
++        except OSError as err:
++            print(f"qubes-virtgpu-launch: alarm history: {err}", file=sys.stderr)
++
++    def blamed(self, rid, when, qube):
++        """Raise the alarm if the kernel blamed another qube within
++        BLAME_WINDOW of WHEN, by the records' times, late records too"""
++        entry = self.remember(rid, "blame", when, qube)
++        if entry is None:
++            return
++        others = {
++            e["qube"]
++            for e in self.history
++            if e["kind"] == "blame"
++            and e["qube"] != qube
++            and abs(e["time"] - entry["time"]) < BLAME_WINDOW
++        }
+         if others:
+             self.alarm(
+-                f"the kernel blamed GPU hangs on the qubes {run['qube']} and "
+-                f"{', '.join(others)} within {BLAME_WINDOW} s"
++                "two-qubes",
++                f"the kernel blamed GPU hangs on {len(others) + 1} qubes "
++                f"within {BLAME_WINDOW} s",
+             )
+ 
+-    def nobody(self, what):
+-        """A record that names no run: it blocks nobody"""
+-        print(f"qubes-virtgpu-launch: {what}: blocks nobody", file=sys.stderr)
+-        now = clock()
+-        self.unmapped = [
+-            t for t in self.unmapped if now - t < UNMAPPED_WINDOW
+-        ] + [now]
+-        if len(self.unmapped) >= UNMAPPED_ALARM:
+-            self.alarm(
+-                f"{len(self.unmapped)} GPU hang records named no qube within "
+-                f"{UNMAPPED_WINDOW // 60} minutes"
+-            )
+-            self.unmapped = []
++    def nobody(self, rid, text, when):
++        """A record RID that names no run, of WHEN or of now: it blocks
++        nobody. UNMAPPED_ALARM such records within UNMAPPED_WINDOW raise the
++        alarm, each record in one alarm at most."""
++        print(f"qubes-virtgpu-launch: {text}: blocks nobody", file=sys.stderr)
++        entry = self.remember(rid, "nobody", when)
++        if entry is None:
++            return
++        free = [e for e in self.history if e["kind"] == "nobody" and not e["alarmed"]]
++        for first in free:
++            if first["time"] > entry["time"]:
++                break
++            group = [
++                e for e in free if first["time"] <= e["time"] < first["time"] + UNMAPPED_WINDOW
++            ]
++            if len(group) >= UNMAPPED_ALARM and any(e is entry for e in group):
++                for e in group:
++                    e["alarmed"] = True
++                self.keep_history()
++                self.alarm(
++                    "unattributed",
++                    f"{len(group)} GPU hang records named no qube within "
++                    f"{UNMAPPED_WINDOW // 60} minutes",
++                )
++                return
+ 
+-    def alarm(self, text):
+-        """Raise TEXT in the journal, and as dom0's feature gpu-hang-alarm"""
++    def alarm(self, kind, text, part=""):
++        """Raise TEXT in the journal, and as dom0's feature gpu-hang-alarm:
++        one request per KIND and PART, a source or a destination, the
++        latest text of each winning"""
+         # <1>: alert priority in the journal
+         print(f"<1>qubes-virtgpu-launch: {text}", file=sys.stderr)
+-        self.pending.append(("dom0", "gpu-hang-alarm", f"{utc_now()} {text}"))
++        try:
++            with runs_locked():
++                write_json(
++                    os.path.join(PENDING_DIR, alarm_key(kind, part)),
++                    new_request("dom0", "gpu-hang-alarm", f"{utc_now()} {text}", kind),
++                )
++        except OSError as err:
++            print(f"qubes-virtgpu-launch: alarm not kept: {err}", file=sys.stderr)
++
++    def requests(self):
++        """The requests that wait for qubesd: (place, key, request), place
++        "run" for a block in the run record KEY, "pending" for the request
++        file KEY in PENDING_DIR. The caller holds runs_locked()."""
++        found = [
++            ("run", started, load_request(run["request"]))
++            for started, run in all_runs()
++            if run.get("request")
++        ]
++        try:
++            names = os.listdir(PENDING_DIR)
++        except FileNotFoundError:
++            names = []
++        for name in names:
++            if re.fullmatch("[0-9a-f]{32}", name):
++                try:
++                    found.append(
++                        ("pending", name, load_request(read_json(os.path.join(PENDING_DIR, name))))
++                    )
++                except (OSError, ValueError, AttributeError) as err:
++                    self.say_once(f"request {name}", f"request {name}: {err}")
++        return [(p, k, r) for p, k, r in found if r.get("state") in OPEN_REQUESTS]
++
++    def keep_request(self, place, key, request):
++        """Write REQUEST back, under runs_locked(), into its run record, or as
++        its file, which a final request no longer needs"""
++        with runs_locked():
++            if place == "run":
++                run = read_run(key)
++                if run is not None:
++                    run["request"] = request
++                    write_run(key, run)
++            elif request["state"] in OPEN_REQUESTS:
++                write_json(os.path.join(PENDING_DIR, key), request)
++            else:
++                os.remove(os.path.join(PENDING_DIR, key))
+ 
+     def flush(self):
+-        """Have qubesd set the features, in order; what fails is tried again
+-        at the next step"""
+-        while self.pending:
++        """Send the requests that wait for qubesd, each on its own and when
++        its backoff is over: at most FLUSH_MAX per step, the one tried the
++        longest ago first. The first that finds qubesd unreachable or silent
++        ends the step's sending, so no step waits long for qubesd. A request
++        that can't be written before its send is not sent. A block that
++        can't be confirmed raises the alarm."""
++        now = clock()
++        try:
++            with runs_locked():
++                due = [
++                    (request["tried"], place, key)
++                    for place, key, request in self.requests()
++                    if request["next"] <= now
++                ]
++        except OSError as err:
++            self.say_once("requests", f"requests: {err}")
++            return
++        for _, place, key in sorted(due)[:FLUSH_MAX]:
++            with runs_locked():
++                request = next(
++                    (r for p, k, r in self.requests() if (p, k) == (place, key)), None
++                )
++            if request is None:
++                continue
++            keep = functools.partial(self.keep_request, place, key, request)
+             try:
+-                set_feature(*self.pending[0])
+-            except (LaunchError, OSError) as err:
+-                print(f"qubes-virtgpu-launch: {err}", file=sys.stderr)
+-                return
+-            self.pending.pop(0)
++                silent = send_request(request, now, keep)
++            except OSError as err:
++                print(
++                    f"qubes-virtgpu-launch: request {key}: not kept, so not sent: {err}",
++                    file=sys.stderr,
++                )
++                continue
++            try:
++                keep()
++            except OSError as err:
++                print(f"qubes-virtgpu-launch: request {key}: not kept: {err}", file=sys.stderr)
++            if request["feature"] == "gpu-blocked" and request["state"] == "unconfirmed":
++                self.alarm(
++                    "undelivered",
++                    f"the GPU block of {request['dest']} is not confirmed: "
++                    f"{request['why']}",
++                    request["dest"],
++                )
++            if silent:
++                break
++
++    def upkeep(self):
++        """Every PRUNE_EVERY seconds: look at the devcoredumps, retire the
++        open records of starts that systemd replaced, and remove the records
++        of runs that ended more than PRUNE_AFTER ago and have no request
++        waiting: no record of the kernel can name them any more"""
++        now = clock()
++        if now - self.pruned < PRUNE_EVERY:
++            return
++        self.pruned = now
++        self.coverage()
++        with runs_locked():
++            for started, run in all_runs():
++                request = run.get("request")
++                if run.get("exit") is None:
++                    if run.get("version") not in RUN_VERSIONS:
++                        continue
++                    try:
++                        current = unit_properties(run["unit"], "InvocationID")
++                    except LaunchError as err:
++                        self.say_once(f"retire {started}", f"run {started}: {err}")
++                        continue
++                    if current.get("InvocationID") != started:
++                        self.retire(started, run, now)
++                elif now > run["exit"] + PRUNE_AFTER and not (
++                    request and load_request(request)["state"] in OPEN_REQUESTS
++                ):
++                    os.remove(os.path.join(RUNS_DIR, started))
+ 
+ 
+ def notify(message):
+@@ -1248,12 +2245,39 @@ def uevent_socket():
+     return sock
+ 
+ 
++#: The keys of the DRM uevents that say that the kernel reset a GPU or found
++#: it wedged: drm_dev_wedged_event(), and i915's error and reset uevents
++RESET_KEYS = (b"WEDGED", b"RESET", b"ERROR")
++
++
++def reset_note(message):
++    """Words for the journal about MESSAGE, a kernel uevent, if it says that
++    the kernel reset a GPU: its device and the kernel's own keys, never its
++    PID or task name, which name no process for sure"""
++    fields = dict(
++        field.partition(b"=")[::2] for field in message.split(b"\0")[1:]
++    )
++    if fields.get(b"SUBSYSTEM") != b"drm":
++        return None
++    said = [key + b"=" + fields[key] for key in RESET_KEYS if key in fields]
++    if not said:
++        return None
++    return (
++        "qubes-virtgpu-launch: the kernel reports a GPU reset on "
++        + fields.get(b"DEVPATH", b"?").decode("ascii", "replace")
++        + f" ({b', '.join(said).decode('ascii', 'replace')}): reading the "
++        "hang records"
++    )
++
++
+ def drain(sock):
+     """Take every uevent that waits. Each one only wakes the observer, which
+     reads the dumps themselves: one lost to ENOBUFS costs at most a tick."""
+     while True:
+         try:
+-            sock.recv(65536)
++            note = reset_note(sock.recv(65536))
++            if note:
++                print(note, file=sys.stderr)
+         except BlockingIOError:
+             return
+         except OSError as err:
+@@ -1266,11 +2290,15 @@ def drain(sock):
+ 
+ 
+ def observe(sock, ticks=None):
+-    """Run the observer: wake on a uevent or each TICK, and handle what the
+-    kernel recorded meanwhile. TICKS bounds the loop, for tests."""
++    """Run the observer: look at the kernel's records once, then say that it
++    is ready, to server-started (OBSERVER_STATE) and to systemd, before it
++    sends anything to qubesd; then wake on a uevent or each TICK, and handle
++    what the kernel recorded meanwhile and the requests to qubesd. TICKS
++    bounds the loop, for tests."""
++    os.makedirs(PENDING_DIR, mode=0o700, exist_ok=True)
+     observer = Observer()
+-    # The dumps that the kernel took while no observer ran
+-    observer.step()
++    observer.scan()
++    observer.ready()
+     notify(b"READY=1")
+     while ticks is None or ticks > 0:
+         readable, _, _ = select.select([sock], [], [], TICK)

@@ -1,0 +1,15 @@
+# CI ONLY, package qubes-virtgpu-ci-llvmpipe (Qubes issue 8554). In
+# qubes-virtgpu-dom0 this unit filters what the sandboxed frontend writes to
+# XenStore. The CI frontend runs as root without that filter, so here the unit
+# only checks, before the other two units start, that domain %i is the qube
+# that qubesd recorded. qubesd starts it first. Stopping it also stops the
+# frontend (its BindsTo=) and the server (PropagatesStopTo=).
+[Unit]
+Description=CI-only binding check for Xen domain %i
+ConditionPathExists=/etc/qubes-virtgpu-ci/ci-machine
+PropagatesStopTo=qubes-virtgpu-host@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/qubes-virtgpu-ci/qubes-virtgpu-ci-check binding %i

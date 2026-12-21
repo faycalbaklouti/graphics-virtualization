@@ -1,0 +1,806 @@
+From 2109d8b795911a704f092cc16576f6ead15a739b Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:42:06 +0000
+Subject: [PATCH 1314/1316] xen: let the control domain name a lending backend
+
+A driver domain which owns a GPU, such as a Qubes sys-gpu, cannot serve
+a guest's virtio GPU with memory lending.  Lending, and running the
+device's IOREQ Servers, need device model rights over the guest, which
+the default XSM policy only gives through XEN_DOMCTL_set_target: that
+serves one guest per domain, cannot be undone, and also lets the domain
+map all of the guest's memory.  MMIO can only be lent by the hardware
+domain.
+
+Add XEN_DOMCTL_set_lending_backend, with which the control domain names
+one lending backend for an HVM domain.  Under the default XSM policy
+the backend may then, for that domain only, make the DMOPs that run
+IOREQ Servers, XEN_DMOP_lend_revoke and XEN_DMOP_nr_vcpus, acquire the
+pages of its own IOREQ Servers, and lend into their windows its own RAM
+and MMIO within its I/O memory permissions.  It gets nothing else that
+a device model has: no foreign mapping of the guest's memory, no other
+resource, no other DMOP, and no domctl.  So xsm_dm_op() and
+xsm_domain_resource_map() now take the operation and the resource type,
+and dm_op() checks XSM once it has read the operation.  Lending MMIO
+gets its own hook, xsm_mem_lending_mmio(), which FLASK checks as
+xsm_iomem_mapping(); that hook, which also guards
+XEN_DOMCTL_memory_mapping, stays closed to the backend.
+XENMAPSPACE_lend is checked by xsm_mem_lending(), before the batch and
+for each frame.  Under FLASK the domctl needs hvm:lend_backend of the
+caller over the guest, and hvm:lend of the backend over it.
+
+The binding is made once.  It ends when the backend dies, or when the
+guest is destroyed: a dying guest keeps it, so that the backend's
+revoke, unmap and destroy still get -ESRCH, as without a binding.
+Neither the control nor the hardware domain can have a backend or be
+one, and neither can the domain whose device model the guest is.  A
+backend cannot have one itself and a domain with one cannot be one, so
+no two domains lend to each other.
+
+The domctl number is a proposal: 88 to 90 are taken in later versions.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/designs/memory-lending.md      |  57 +++++++++++---
+ tools/flask/policy/modules/xen.if   |   2 +-
+ xen/arch/arm/dm.c                   |   9 ++-
+ xen/arch/x86/domctl.c               |   6 ++
+ xen/arch/x86/hvm/dm.c               |  10 ++-
+ xen/arch/x86/mm/mem_lending.c       | 116 ++++++++++++++++++++++++++--
+ xen/common/memory.c                 |   8 +-
+ xen/include/public/domctl.h         |  17 ++++
+ xen/include/xen/mem_lending.h       |   7 ++
+ xen/include/xen/sched.h             |   8 ++
+ xen/include/xsm/dummy.h             |  67 ++++++++++++++--
+ xen/include/xsm/xsm.h               |  28 +++++--
+ xen/xsm/dummy.c                     |   2 +
+ xen/xsm/flask/hooks.c               |  24 +++++-
+ xen/xsm/flask/policy/access_vectors |   3 +
+ 15 files changed, 326 insertions(+), 38 deletions(-)
+
+diff --git a/docs/designs/memory-lending.md b/docs/designs/memory-lending.md
+index 42abe70..9b8adf0 100644
+--- a/docs/designs/memory-lending.md
++++ b/docs/designs/memory-lending.md
+@@ -103,18 +103,18 @@ cannot lend into its own window.
+ 
+ * A PV lender names a machine frame; a translated lender names a frame of
+   its own physmap, which must be ordinary RAM (`p2m_ram_rw`) or, for the
+-  hardware domain only, direct MMIO.
++  hardware domain and the borrower's lending backend only, direct MMIO.
+ * If the frame is a page owned by the lender, it is lent as RAM.  Xen takes
+   a general reference to the page, and for a writable frame of a PV lender
+   also a `PGT_writable_page` type reference, before the entry becomes
+   visible.  Special pages (shared info, grant table and ioreq pages) are
+   refused.
+-* Any other frame is lent as MMIO.  In this version only the hardware
+-  domain may do that, for frames inside its I/O memory permissions that are
+-  neither RAM nor read-only MMIO.  No reference is taken.  The permission is
+-  checked again under the borrower's IOREQ Server lock, and a lender which
+-  loses part of its permissions loses its windows that hold MMIO (see
+-  "Teardown").
++* Any other frame is lent as MMIO.  Only the hardware domain and the
++  borrower's lending backend (see "Lending backends") may do that, for
++  frames inside their I/O memory permissions that are neither RAM nor
++  read-only MMIO.  No reference is taken.  The permission is checked again
++  under the borrower's IOREQ Server lock, and a lender which loses part of
++  its permissions loses its windows that hold MMIO (see "Teardown").
+ * The two cases are told apart again when a frame is revoked: a lent frame
+   is RAM if and only if it is a valid page owned by the lender.  This cannot
+   change while Xen holds the reference.
+@@ -130,6 +130,44 @@ cannot lend into its own window.
+   the leaf selects the type's entry of Xen's PAT: 0 for write-back, 4
+   (`_PAGE_WC`) for write-combining, 3 (`_PAGE_UC`) for uncachable.
+ 
++## Lending backends
++
++The control domain can name one *lending backend* for a borrower with
++`XEN_DOMCTL_set_lending_backend`, for instance a driver domain which owns
++the GPU behind the borrower's virtio devices.  The binding is made once,
++before or after the borrower starts.  It ends when the backend dies, or when
++the borrower is destroyed: a dying borrower keeps it, so that the backend's
++revoke, unmap and destroy still get `-ESRCH` (see "Life cycle").
++Under the default XSM policy the backend may then, for that borrower only:
++
++* make the DMOPs that run IOREQ Servers (create, get the information of,
++  map and unmap ranges of, enable and disable, destroy), including a lending
++  server, `XEN_DMOP_lend_revoke` and `XEN_DMOP_nr_vcpus`.  Every server
++  operation still requires the backend to be the server's emulator;
++* acquire the pages of its own IOREQ Servers with `XENMEM_acquire_resource`
++  (`XENMEM_resource_ioreq_server` only);
++* lend its own RAM, and MMIO inside its I/O memory permissions
++  (`xsm_mem_lending_mmio()`, which FLASK checks as any mapping of I/O
++  memory into the borrower).
++
++Nothing else that the borrower's device model may do is granted: no other
++DMOP, no foreign mapping of the borrower's memory, no grant table or other
++resource, no domctl.  Under FLASK the binding needs `hvm:lend_backend` of the
++caller over the borrower and `hvm:lend` of the backend over it, and the
++backend's rights come from the policy, as for any device model; lending MMIO
++still needs the binding.
++
++The borrower must be an HVM domain other than the control and hardware
++domains, and the backend a domain other than the borrower, the control and
++hardware domains, and the domain whose device model the borrower is (the
++same rule as for lending, see "Exclusions").  A backend cannot have a backend
++itself, and a domain which has one cannot be one, so that no two domains
++lend to each other: tearing down their windows at the same time, each would
++pause the other.
++
++A backend's IOREQ Servers can register any range of the borrower that is
++not yet taken, as any device model's can.
++
+ ## Revocation
+ 
+ Revocation runs under the window lock and in chunks of at most 256 frames.
+@@ -219,7 +257,8 @@ pass may be preempted and continues where it stopped.
+   does not wait.
+ * When the lender dies the borrower's lending server stays until the
+   borrower is destroyed, as for any IOREQ Server whose emulator died, but
+-  its window is gone and fault requests in flight have been failed.
++  its window is gone and fault requests in flight have been failed.  The
++  backend's death also ends its lending backend bindings.
+ * When `XEN_DOMCTL_iomem_permission` takes I/O memory away from a domain,
+   every window into which that domain lent MMIO from that memory is torn
+   down, and its fault requests in flight are failed as when it is unmapped,
+@@ -300,8 +339,6 @@ While a window exists:
+ ## Not covered
+ 
+ * Arm, shadow paging, nested virtualization and altp2m.
+-* Lending MMIO by a domain other than the hardware domain: that needs an
+-  extension of the I/O memory permission model.
+ * Taking MMIO away from a lender by any other means than
+   `XEN_DOMCTL_iomem_permission`: removing only the lender's own mapping with
+   `XEN_DOMCTL_memory_mapping` leaves what it lent from that range in place,
+diff --git a/tools/flask/policy/modules/xen.if b/tools/flask/policy/modules/xen.if
+index dc1cc8e..e24966b 100644
+--- a/tools/flask/policy/modules/xen.if
++++ b/tools/flask/policy/modules/xen.if
+@@ -60,7 +60,7 @@ define(`create_domain_common', `
+ 	allow $1 $2:mmu { map_read map_write adjust memorymap physmap pinpage mmuext_op updatemp };
+ 	allow $1 $2:grant setup;
+ 	allow $1 $2:hvm { getparam hvmctl sethvmc
+-			setparam altp2mhvm altp2mhvm_op dm lend };
++			setparam altp2mhvm altp2mhvm_op dm lend lend_backend };
+ ')
+ 
+ # xen_build_domain(target)
+diff --git a/xen/arch/arm/dm.c b/xen/arch/arm/dm.c
+index 5569efa..86ccb0b 100644
+--- a/xen/arch/arm/dm.c
++++ b/xen/arch/arm/dm.c
+@@ -34,10 +34,6 @@ int dm_op(const struct dmop_args *op_args)
+     if ( rc )
+         return rc;
+ 
+-    rc = xsm_dm_op(XSM_DM_PRIV, d);
+-    if ( rc )
+-        goto out;
+-
+     offset = offsetof(struct xen_dm_op, u);
+ 
+     rc = -EFAULT;
+@@ -47,6 +43,10 @@ int dm_op(const struct dmop_args *op_args)
+     if ( copy_from_guest_offset((void *)&op, op_args->buf[0].h, 0, offset) )
+         goto out;
+ 
++    rc = xsm_dm_op(XSM_DM_PRIV, d, op.op);
++    if ( rc )
++        goto out;
++
+     if ( op.op >= ARRAY_SIZE(op_size) )
+     {
+         rc = -EOPNOTSUPP;
+@@ -55,6 +55,7 @@ int dm_op(const struct dmop_args *op_args)
+ 
+     op.op = array_index_nospec(op.op, ARRAY_SIZE(op_size));
+ 
++    rc = -EFAULT;
+     if ( op_args->buf[0].size < offset + op_size[op.op] )
+         goto out;
+ 
+diff --git a/xen/arch/x86/domctl.c b/xen/arch/x86/domctl.c
+index 0dc36be..b6db252 100644
+--- a/xen/arch/x86/domctl.c
++++ b/xen/arch/x86/domctl.c
+@@ -19,6 +19,7 @@
+ #include <xen/trace.h>
+ #include <xen/console.h>
+ #include <xen/iocap.h>
++#include <xen/mem_lending.h>
+ #include <xen/paging.h>
+ 
+ #include <asm/gdbsx.h>
+@@ -1288,6 +1289,11 @@ long arch_do_domctl(
+ 
+         break;
+ 
++    case XEN_DOMCTL_set_lending_backend:
++        ret = mem_lending_set_backend(d,
++                                      domctl->u.set_lending_backend.backend);
++        break;
++
+     case XEN_DOMCTL_get_cpu_policy:
+         /* Process the CPUID leaves. */
+         if ( guest_handle_is_null(domctl->u.cpu_policy.leaves) )
+diff --git a/xen/arch/x86/hvm/dm.c b/xen/arch/x86/hvm/dm.c
+index a96ace8..7544169 100644
+--- a/xen/arch/x86/hvm/dm.c
++++ b/xen/arch/x86/hvm/dm.c
+@@ -360,10 +360,6 @@ int dm_op(const struct dmop_args *op_args)
+     if ( !is_hvm_domain(d) )
+         goto out;
+ 
+-    rc = xsm_dm_op(XSM_DM_PRIV, d);
+-    if ( rc )
+-        goto out;
+-
+     offset = offsetof(struct xen_dm_op, u);
+ 
+     rc = -EFAULT;
+@@ -373,6 +369,11 @@ int dm_op(const struct dmop_args *op_args)
+     if ( copy_from_guest_offset((void *)&op, op_args->buf[0].h, 0, offset) )
+         goto out;
+ 
++    /* XSM may decide per operation (xsm/dummy.h), so check once it is known. */
++    rc = xsm_dm_op(XSM_DM_PRIV, d, op.op);
++    if ( rc )
++        goto out;
++
+     if ( op.op >= ARRAY_SIZE(op_size) )
+     {
+         rc = -EOPNOTSUPP;
+@@ -381,6 +382,7 @@ int dm_op(const struct dmop_args *op_args)
+ 
+     op.op = array_index_nospec(op.op, ARRAY_SIZE(op_size));
+ 
++    rc = -EFAULT;
+     if ( op_args->buf[0].size < offset + op_size[op.op] )
+         goto out;
+ 
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index b78af55..408516b 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -6,7 +6,8 @@
+  *
+  * Lock order: the borrower's IOREQ Server lock, then a window's lock, then
+  * the borrower's p2m lock.  lend_lock only protects the list of windows and
+- * nests inside the IOREQ Server lock.
++ * the lending backend bindings (struct domain's lend_backend), and nests
++ * inside the IOREQ Server lock.
+  */
+ 
+ #include <xen/event.h>
+@@ -509,8 +510,8 @@ static int lend_window_teardown(struct lend_window *w,
+  * own if it is translated.  A page owned by the lender is RAM.  It is
+  * referenced, with a writable type reference as well for a writable frame of
+  * a PV lender, and returned in *page.  Anything else is MMIO, which only the
+- * hardware domain may lend in this version, for frames it may access that
+- * are neither RAM nor read-only MMIO; *page is NULL then.
++ * hardware domain and the borrower's lending backend may lend, for frames
++ * they may access that are neither RAM nor read-only MMIO; *page is NULL then.
+  */
+ static int lend_get_frame(struct domain *ld, struct domain *d,
+                           unsigned long idx, bool rw, mfn_t *mfn,
+@@ -570,7 +571,7 @@ static int lend_get_frame(struct domain *ld, struct domain *d,
+     }
+ 
+     /* MMIO: a frame with no page_info or a page of DOMID_IO. */
+-    if ( !is_hardware_domain(ld) )
++    if ( !is_hardware_domain(ld) && ACCESS_ONCE(d->lend_backend) != ld )
+         return -EPERM;
+ 
+     if ( (mfn_valid(*mfn) && page_get_owner(mfn_to_page(*mfn)) != dom_io) ||
+@@ -580,7 +581,7 @@ static int lend_get_frame(struct domain *ld, struct domain *d,
+          !iomem_access_permitted(ld, mfn_x(*mfn), mfn_x(*mfn)) )
+         return -EPERM;
+ 
+-    return xsm_iomem_mapping(XSM_DM_PRIV, d, mfn_x(*mfn), mfn_x(*mfn), true);
++    return xsm_mem_lending_mmio(XSM_DM_PRIV, d, mfn_x(*mfn), mfn_x(*mfn));
+ }
+ 
+ int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
+@@ -1009,6 +1010,109 @@ bool mem_lending_fault_done(struct vcpu *v)
+     return false;
+ }
+ 
++/* Is d the lending backend of a live domain?  Under lend_lock. */
++static bool lend_serves(const struct domain *d)
++{
++    const struct domain *b;
++    bool found = false;
++
++    rcu_read_lock(&domlist_read_lock);
++    for_each_domain ( b )
++        if ( b->lend_backend == d && !b->is_dying )
++        {
++            found = true;
++            break;
++        }
++    rcu_read_unlock(&domlist_read_lock);
++
++    return found;
++}
++
++/*
++ * XEN_DOMCTL_set_lending_backend: make the domain backend the lending backend
++ * of d.  Under the default XSM policy it may then run IOREQ Servers for d and
++ * lend memory into their windows (xsm/dummy.h), and it may lend MMIO which it
++ * can access, as the hardware domain may.  Neither the control nor the
++ * hardware domain can be a borrower, or needs to be a backend.  A backend
++ * cannot have one itself and a domain with one cannot be one, so no two
++ * domains can lend to each other: tearing down their windows at the same
++ * time, each would pause the other.
++ */
++int mem_lending_set_backend(struct domain *d, domid_t backend)
++{
++    struct domain *b;
++    int rc;
++
++    if ( !is_hvm_domain(d) )
++        return -EOPNOTSUPP;
++
++    if ( is_control_domain(d) || is_hardware_domain(d) )
++        return -EPERM;
++
++    b = rcu_lock_domain_by_id(backend);
++    if ( !b )
++        return -ESRCH;
++
++    rc = -EINVAL;
++    if ( b == d || is_control_domain(b) || is_hardware_domain(b) )
++        goto out;
++
++    /* As in xsm_mem_lending(): not to a borrower which is b's device model. */
++    rc = -EPERM;
++    if ( d->target == b )
++        goto out;
++
++    rc = xsm_set_lending_backend(XSM_HOOK, d, b);
++    if ( rc )
++        goto out;
++
++    /*
++     * The bindings of a dying domain are ended under lend_lock after it was
++     * marked dying (lend_backend_release()): check under the same lock.
++     */
++    spin_lock(&lend_lock);
++
++    if ( d->is_dying || b->is_dying )
++        rc = -ESRCH;
++    else if ( d->lend_backend )
++        rc = -EEXIST;
++    else if ( b->lend_backend || lend_serves(d) )
++        rc = -EBUSY;
++    else
++    {
++        write_atomic(&d->lend_backend, b);
++        rc = 0;
++    }
++
++    spin_unlock(&lend_lock);
++
++ out:
++    rcu_unlock_domain(b);
++
++    return rc;
++}
++
++/*
++ * d is dying: end every binding naming it as the backend, before its struct
++ * domain can be freed and reused.  A dying borrower keeps its own binding
++ * until it is destroyed: its backend's revoke, unmap and destroy then reach
++ * the IOREQ Server code, which answers -ESRCH once everything is torn down.
++ */
++static void lend_backend_release(struct domain *d)
++{
++    struct domain *b;
++
++    spin_lock(&lend_lock);
++
++    rcu_read_lock(&domlist_read_lock);
++    for_each_domain ( b )
++        if ( b->lend_backend == d )
++            write_atomic(&b->lend_backend, NULL);
++    rcu_read_unlock(&domlist_read_lock);
++
++    spin_unlock(&lend_lock);
++}
++
+ /* A window lent into d or lent by d whose borrower is b; under lend_lock. */
+ static struct lend_window *lend_find(const struct domain *d,
+                                      const struct domain *b)
+@@ -1096,6 +1200,8 @@ int mem_lending_domain_teardown(struct domain *d)
+             return rc;
+     }
+ 
++    lend_backend_release(d);
++
+     /*
+      * Nothing is lent into d any more, and nothing can be: d is dying.  Not
+      * after a failed domain_create() (DOMDYING_dead): d's IOREQ Server lock
+diff --git a/xen/common/memory.c b/xen/common/memory.c
+index 600f3fc..e617031 100644
+--- a/xen/common/memory.c
++++ b/xen/common/memory.c
+@@ -1137,6 +1137,12 @@ static long xatp_permission_check(struct domain *d, unsigned int space)
+          (!is_hardware_domain(d) || (d != current->domain)) )
+         return -EACCES;
+ 
++#ifdef CONFIG_MEM_LENDING
++    /* Lending has its own hook, which mem_lending_map() asks for each frame. */
++    if ( space == XENMAPSPACE_lend )
++        return xsm_mem_lending(XSM_DM_PRIV, d);
++#endif
++
+     return xsm_add_to_physmap(XSM_TARGET, current->domain, d);
+ }
+ 
+@@ -1310,7 +1316,7 @@ static int acquire_resource(
+     if ( rc )
+         return rc;
+ 
+-    rc = xsm_domain_resource_map(XSM_DM_PRIV, d);
++    rc = xsm_domain_resource_map(XSM_DM_PRIV, d, xmar.type);
+     if ( rc )
+         goto out;
+ 
+diff --git a/xen/include/public/domctl.h b/xen/include/public/domctl.h
+index 6f01865..6b0ee4f 100644
+--- a/xen/include/public/domctl.h
++++ b/xen/include/public/domctl.h
+@@ -691,6 +691,20 @@ struct xen_domctl_set_target {
+     domid_t target;
+ };
+ 
++/*
++ * XEN_DOMCTL_set_lending_backend (x86 specific)
++ *
++ * Name domain backend the lending backend of the HVM domain: under the
++ * default XSM policy, the backend may then run IOREQ Servers for the domain
++ * and lend memory into their lending windows, as its device model may (see
++ * docs/designs/memory-lending.md).  The binding is made once, and ends when
++ * the backend dies or the domain is destroyed.  A domain cannot have a
++ * lending backend and be one.
++ */
++struct xen_domctl_set_lending_backend {
++    domid_t backend;
++};
++
+ #if defined(__i386__) || defined(__x86_64__)
+ # define XEN_CPUID_INPUT_UNUSED  0xFFFFFFFF
+ 
+@@ -1309,6 +1323,8 @@ struct xen_domctl {
+ #define XEN_DOMCTL_get_paging_mempool_size       85
+ #define XEN_DOMCTL_set_paging_mempool_size       86
+ #define XEN_DOMCTL_dt_overlay                    87
++/* Numbers 88 to 90 are used by later Xen versions. */
++#define XEN_DOMCTL_set_lending_backend           91
+ #define XEN_DOMCTL_gdbsx_guestmemio            1000
+ #define XEN_DOMCTL_gdbsx_pausevcpu             1001
+ #define XEN_DOMCTL_gdbsx_unpausevcpu           1002
+@@ -1347,6 +1363,7 @@ struct xen_domctl {
+         struct xen_domctl_ioport_mapping    ioport_mapping;
+         struct xen_domctl_ext_vcpucontext   ext_vcpucontext;
+         struct xen_domctl_set_target        set_target;
++        struct xen_domctl_set_lending_backend set_lending_backend;
+         struct xen_domctl_subscribe         subscribe;
+         struct xen_domctl_debug_op          debug_op;
+         struct xen_domctl_vm_event_op       vm_event_op;
+diff --git a/xen/include/xen/mem_lending.h b/xen/include/xen/mem_lending.h
+index 12fbb7e..297957d 100644
+--- a/xen/include/xen/mem_lending.h
++++ b/xen/include/xen/mem_lending.h
+@@ -33,6 +33,8 @@ int mem_lending_domain_teardown(struct domain *d);
+ bool mem_lending_torn_down(const struct domain *d);
+ bool mem_lending_had_window(const struct domain *d);
+ 
++/* XEN_DOMCTL_set_lending_backend. */
++int mem_lending_set_backend(struct domain *d, domid_t backend);
+ /* d lost access to I/O memory [first_mfn, last_mfn]. */
+ int mem_lending_iomem_denied(struct domain *d, unsigned long first_mfn,
+                              unsigned long last_mfn);
+@@ -102,6 +104,11 @@ static inline bool mem_lending_had_window(const struct domain *d)
+     return false;
+ }
+ 
++static inline int mem_lending_set_backend(struct domain *d, domid_t backend)
++{
++    return -EOPNOTSUPP;
++}
++
+ static inline int mem_lending_iomem_denied(struct domain *d,
+                                            unsigned long first_mfn,
+                                            unsigned long last_mfn)
+diff --git a/xen/include/xen/sched.h b/xen/include/xen/sched.h
+index 6be0ee4..1a98f3f 100644
+--- a/xen/include/xen/sched.h
++++ b/xen/include/xen/sched.h
+@@ -522,6 +522,14 @@ struct domain
+     /* Which guest this guest has privileges on */
+     struct domain   *target;
+ 
++#ifdef CONFIG_MEM_LENDING
++    /*
++     * The domain which may run IOREQ Servers for this one and lend memory to
++     * it, named by the control domain; under lend_lock in mem_lending.c.
++     */
++    struct domain   *lend_backend;
++#endif
++
+     /* Are any VCPUs polling event channels (SCHEDOP_poll)? */
+ #if MAX_VIRT_CPUS <= BITS_PER_LONG
+     DECLARE_BITMAP(poll_mask, MAX_VIRT_CPUS);
+diff --git a/xen/include/xsm/dummy.h b/xen/include/xsm/dummy.h
+index 743ff80..9deb3b9 100644
+--- a/xen/include/xsm/dummy.h
++++ b/xen/include/xsm/dummy.h
+@@ -20,7 +20,9 @@
+ 
+ #include <xen/sched.h>
+ #include <xsm/xsm.h>
++#include <public/hvm/dm_op.h>
+ #include <public/hvm/params.h>
++#include <public/memory.h>
+ 
+ /*
+  * Cannot use BUILD_BUG_ON here because the expressions we check are not
+@@ -104,6 +106,20 @@ static always_inline int xsm_default_action(
+     }
+ }
+ 
++/*
++ * Is the current domain the lending backend which the control domain named
++ * for d (XEN_DOMCTL_set_lending_backend)?  It may run IOREQ Servers for d and
++ * lend memory into their windows, and nothing else that d's device model may.
++ */
++static always_inline bool xsm_lending_backend(const struct domain *d)
++{
++#ifdef CONFIG_MEM_LENDING
++    return evaluate_nospec(ACCESS_ONCE(d->lend_backend) == current->domain);
++#else
++    return false;
++#endif
++}
++
+ static XSM_INLINE int cf_check xsm_set_system_active(void)
+ {
+     struct domain *d = current->domain;
+@@ -714,25 +730,63 @@ static XSM_INLINE int cf_check xsm_pmu_op(
+ 
+ #endif /* CONFIG_X86 */
+ 
+-static XSM_INLINE int cf_check xsm_dm_op(XSM_DEFAULT_ARG struct domain *d)
++static XSM_INLINE int cf_check xsm_dm_op(XSM_DEFAULT_ARG struct domain *d,
++                                         unsigned int op)
+ {
+     XSM_ASSERT_ACTION(XSM_DM_PRIV);
++
++    /* The lending backend runs its own IOREQ Servers and revokes its loans. */
++    switch ( op )
++    {
++    case XEN_DMOP_create_ioreq_server:
++    case XEN_DMOP_get_ioreq_server_info:
++    case XEN_DMOP_map_io_range_to_ioreq_server:
++    case XEN_DMOP_unmap_io_range_from_ioreq_server:
++    case XEN_DMOP_set_ioreq_server_state:
++    case XEN_DMOP_destroy_ioreq_server:
++    case XEN_DMOP_nr_vcpus:
++    case XEN_DMOP_lend_revoke:
++        if ( xsm_lending_backend(d) )
++            return 0;
++        break;
++    }
++
+     return xsm_default_action(action, current->domain, d);
+ }
+ 
+ /*
+- * Lending memory of the current domain to d.  Not to a borrower which is the
+- * lender's device model: it could pause the lender while the lender pauses
+- * it.
++ * Lending memory of the current domain to d, which d's device model and its
++ * lending backend may do.  Not to a borrower which is the lender's device
++ * model: it could pause the lender while the lender pauses it.
+  */
+ static XSM_INLINE int cf_check xsm_mem_lending(XSM_DEFAULT_ARG struct domain *d)
+ {
+     XSM_ASSERT_ACTION(XSM_DM_PRIV);
+     if ( d->target == current->domain )
+         return -EPERM;
++    if ( xsm_lending_backend(d) )
++        return 0;
+     return xsm_default_action(action, current->domain, d);
+ }
+ 
++/* Lending MMIO [s, e] of the current domain to d (see xsm_mem_lending()). */
++static XSM_INLINE int cf_check xsm_mem_lending_mmio(
++    XSM_DEFAULT_ARG struct domain *d, uint64_t s, uint64_t e)
++{
++    XSM_ASSERT_ACTION(XSM_DM_PRIV);
++    if ( xsm_lending_backend(d) )
++        return 0;
++    return xsm_default_action(action, current->domain, d);
++}
++
++/* Making b the lending backend of d, which the domctl's own check allowed. */
++static XSM_INLINE int cf_check xsm_set_lending_backend(
++    XSM_DEFAULT_ARG struct domain *d, struct domain *b)
++{
++    XSM_ASSERT_ACTION(XSM_HOOK);
++    return xsm_default_action(action, current->domain, NULL);
++}
++
+ #ifdef CONFIG_ARGO
+ static XSM_INLINE int cf_check xsm_argo_enable(const struct domain *d)
+ {
+@@ -785,9 +839,12 @@ static XSM_INLINE int cf_check xsm_xen_version(XSM_DEFAULT_ARG uint32_t op)
+ }
+ 
+ static XSM_INLINE int cf_check xsm_domain_resource_map(
+-    XSM_DEFAULT_ARG struct domain *d)
++    XSM_DEFAULT_ARG struct domain *d, unsigned int type)
+ {
+     XSM_ASSERT_ACTION(XSM_DM_PRIV);
++    /* The lending backend maps the pages of its own IOREQ Servers only. */
++    if ( type == XENMEM_resource_ioreq_server && xsm_lending_backend(d) )
++        return 0;
+     return xsm_default_action(action, current->domain, d);
+ }
+ 
+diff --git a/xen/include/xsm/xsm.h b/xen/include/xsm/xsm.h
+index 1a8ee0b..3364179 100644
+--- a/xen/include/xsm/xsm.h
++++ b/xen/include/xsm/xsm.h
+@@ -177,10 +177,12 @@ struct xsm_ops {
+                           uint8_t allow);
+     int (*pmu_op)(struct domain *d, unsigned int op);
+ #endif
+-    int (*dm_op)(struct domain *d);
++    int (*dm_op)(struct domain *d, unsigned int op);
+     int (*mem_lending)(struct domain *d);
++    int (*mem_lending_mmio)(struct domain *d, uint64_t s, uint64_t e);
++    int (*set_lending_backend)(struct domain *d, struct domain *b);
+     int (*xen_version)(uint32_t cmd);
+-    int (*domain_resource_map)(struct domain *d);
++    int (*domain_resource_map)(struct domain *d, unsigned int type);
+ #ifdef CONFIG_ARGO
+     int (*argo_enable)(const struct domain *d);
+     int (*argo_register_single_source)(const struct domain *d,
+@@ -659,9 +661,10 @@ static inline int xsm_pmu_op(
+ 
+ #endif /* CONFIG_X86 */
+ 
+-static inline int xsm_dm_op(xsm_default_t def, struct domain *d)
++static inline int xsm_dm_op(xsm_default_t def, struct domain *d,
++                            unsigned int op)
+ {
+-    return alternative_call(xsm_ops.dm_op, d);
++    return alternative_call(xsm_ops.dm_op, d, op);
+ }
+ 
+ static inline int xsm_mem_lending(xsm_default_t def, struct domain *d)
+@@ -669,14 +672,27 @@ static inline int xsm_mem_lending(xsm_default_t def, struct domain *d)
+     return alternative_call(xsm_ops.mem_lending, d);
+ }
+ 
++static inline int xsm_mem_lending_mmio(xsm_default_t def, struct domain *d,
++                                       uint64_t s, uint64_t e)
++{
++    return alternative_call(xsm_ops.mem_lending_mmio, d, s, e);
++}
++
++static inline int xsm_set_lending_backend(xsm_default_t def, struct domain *d,
++                                          struct domain *b)
++{
++    return alternative_call(xsm_ops.set_lending_backend, d, b);
++}
++
+ static inline int xsm_xen_version(xsm_default_t def, uint32_t op)
+ {
+     return alternative_call(xsm_ops.xen_version, op);
+ }
+ 
+-static inline int xsm_domain_resource_map(xsm_default_t def, struct domain *d)
++static inline int xsm_domain_resource_map(xsm_default_t def, struct domain *d,
++                                          unsigned int type)
+ {
+-    return alternative_call(xsm_ops.domain_resource_map, d);
++    return alternative_call(xsm_ops.domain_resource_map, d, type);
+ }
+ 
+ #ifdef CONFIG_ARGO
+diff --git a/xen/xsm/dummy.c b/xen/xsm/dummy.c
+index 743eb0a..3fae53c 100644
+--- a/xen/xsm/dummy.c
++++ b/xen/xsm/dummy.c
+@@ -126,6 +126,8 @@ static const struct xsm_ops __initconst_cf_clobber dummy_ops = {
+ #endif
+     .dm_op                         = xsm_dm_op,
+     .mem_lending                   = xsm_mem_lending,
++    .mem_lending_mmio              = xsm_mem_lending_mmio,
++    .set_lending_backend           = xsm_set_lending_backend,
+     .xen_version                   = xsm_xen_version,
+     .domain_resource_map           = xsm_domain_resource_map,
+ #ifdef CONFIG_ARGO
+diff --git a/xen/xsm/flask/hooks.c b/xen/xsm/flask/hooks.c
+index 018f87d..9607834 100644
+--- a/xen/xsm/flask/hooks.c
++++ b/xen/xsm/flask/hooks.c
+@@ -894,6 +894,9 @@ static int cf_check flask_domctl(struct domain *d, struct xen_domctl *op)
+     case XEN_DOMCTL_dt_overlay:
+         return current_has_perm(d, SECCLASS_DOMAIN2, DOMAIN2__DT_OVERLAY);
+ 
++    case XEN_DOMCTL_set_lending_backend:
++        return current_has_perm(d, SECCLASS_HVM, HVM__LEND_BACKEND);
++
+     default:
+         return avc_unknown_permission("domctl", op->cmd);
+     }
+@@ -1837,7 +1840,7 @@ static int cf_check flask_pmu_op(struct domain *d, unsigned int op)
+ }
+ #endif /* CONFIG_X86 */
+ 
+-static int cf_check flask_dm_op(struct domain *d)
++static int cf_check flask_dm_op(struct domain *d, unsigned int op)
+ {
+     return current_has_perm(d, SECCLASS_HVM, HVM__DM);
+ }
+@@ -1872,6 +1875,20 @@ static int cf_check flask_mem_lending(struct domain *d)
+     return rc;
+ }
+ 
++/* As for any mapping of I/O memory into d. */
++static int cf_check flask_mem_lending_mmio(struct domain *d, uint64_t s,
++                                           uint64_t e)
++{
++    return flask_iomem_permission(d, s, e, 1);
++}
++
++/* Only a domain which the policy lets lend to d can be its backend. */
++static int cf_check flask_set_lending_backend(struct domain *d,
++                                              struct domain *b)
++{
++    return domain_has_perm(b, d, SECCLASS_HVM, HVM__LEND);
++}
++
+ static int cf_check flask_xen_version(uint32_t op)
+ {
+     uint32_t dsid = domain_sid(current->domain);
+@@ -1912,7 +1929,8 @@ static int cf_check flask_xen_version(uint32_t op)
+     }
+ }
+ 
+-static int cf_check flask_domain_resource_map(struct domain *d)
++static int cf_check flask_domain_resource_map(struct domain *d,
++                                             unsigned int type)
+ {
+     return current_has_perm(d, SECCLASS_DOMAIN2, DOMAIN2__RESOURCE_MAP);
+ }
+@@ -2059,6 +2077,8 @@ static const struct xsm_ops __initconst_cf_clobber flask_ops = {
+ #endif
+     .dm_op = flask_dm_op,
+     .mem_lending = flask_mem_lending,
++    .mem_lending_mmio = flask_mem_lending_mmio,
++    .set_lending_backend = flask_set_lending_backend,
+     .xen_version = flask_xen_version,
+     .domain_resource_map = flask_domain_resource_map,
+ #ifdef CONFIG_ARGO
+diff --git a/xen/xsm/flask/policy/access_vectors b/xen/xsm/flask/policy/access_vectors
+index 8700c0a..4f014bc 100644
+--- a/xen/xsm/flask/policy/access_vectors
++++ b/xen/xsm/flask/policy/access_vectors
+@@ -296,6 +296,9 @@ class hvm
+ # XENMEM_add_to_physmap_batch with XENMAPSPACE_lend: lend memory of the
+ # source domain to the target domain
+     lend
++# XEN_DOMCTL_set_lending_backend: make another domain the lending backend of
++# the target domain
++    lend_backend
+ }
+ 
+ # Class event describes event channels.  Interdomain event channels have their
+-- 
+2.43.0
+

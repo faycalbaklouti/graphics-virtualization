@@ -1,0 +1,74 @@
+From 546181469922ded0a6c5f2d72470a6987a6fa9f0 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:57:36 +0000
+Subject: [PATCH 8/9] Describe 1.1-3 in the README
+
+---
+ README.md | 24 +++++++++++++-----------
+ 1 file changed, 13 insertions(+), 11 deletions(-)
+
+diff --git a/README.md b/README.md
+index 79519a3..eaaa492 100644
+--- a/README.md
++++ b/README.md
+@@ -1,13 +1,14 @@
+ # qubes-virtgpu-manager
+ 
+-Native Qubes OS R4.3 dom0 GTK3 GUI (`qubes-virtgpu-manager`) and CLI (`qubes-virtgpu-ctl`) that turn opt-in virtio-GPU 3D acceleration, hardware video decoding and the optional Wayland GUI agent on or off per qube or disposable template. The current package is `qubes-virtgpu-manager-1.1-2.fc41.noarch`.
++Native Qubes OS R4.3 dom0 GTK3 GUI (`qubes-virtgpu-manager`) and CLI (`qubes-virtgpu-ctl`) that turn opt-in virtio-GPU 3D acceleration, hardware video decoding and the optional Wayland GUI agent on or off per qube or disposable template. The current package is `qubes-virtgpu-manager-1.1-3.fc41.noarch`.
+ 
+-All settings are standard Qubes Admin API properties and features (`virtio-gpu`, `virtio-gpu-dispvm`, `video-decode`, `video-decode-dispvm`, `service.qubes-gui-agent-wayland`, `kernel`), so Qube Manager, `qvm-features` and `qvm-prefs` show the same state. The tool keeps no state of its own, except the result of the last security-update check.
++All settings are standard Qubes Admin API properties and features (`virtio-gpu`, `virtio-gpu-dispvm`, `video-decode`, `video-decode-dispvm`, `gui-allow-gpu-buffers`, `service.qubes-gui-agent-wayland`, `kernel`), so Qube Manager, `qvm-features` and `qvm-prefs` show the same state. The tool keeps no state of its own, except the result of the last security-update check.
+ 
+ ## Security guardrails
+ 
+ - Sensitive qubes are hidden by default and need an explicit unlock plus a warning dialog (or `--allow-sensitive`) before any change: `dom0`, TemplateVMs, `sys-*`, `vault`, `default-dvm`, `whonix-*`, network-providing qubes, the updates proxy, and the qubes that the global `default_dispvm`, `updatevm`, `clockvm` and `management_dispvm` properties name.
+ - Enabling GPU or video decode on a disposable template (such as `default-dvm-gpu`) sets the template's own UUID-bound feature and the dom0-only `virtio-gpu-dispvm` / `video-decode-dispvm` feature. With `qubes-core-dom0` `4.3.53-1.virtgpulab5` or later, only unnamed PVH disposables started from it inherit access. Named disposables, clones and restored backups don't.
++- Enabling GPU 3D also sets `gui-allow-gpu-buffers`, so that the GUI agent of the qube hands the GPU buffers of its windows to dom0 without a copy (zero-copy). A disposable gets it from its disposable template. `qubes-virtgpu-ctl enable --no-zerocopy` keeps the grant copy, and disabling GPU 3D or NVIDIA passthrough removes the feature. Qubes without GPU 3D keep it unset.
+ - Hardware video decode, the Wayland GUI agent and NVIDIA PCI passthrough each show a plain-English trade-off dialog first.
+ - On an Intel host, hardware video is on by default only for a GPU whose PCI ID `/usr/share/qubes-video-host/verified-drivers` lists after its driver (`i915` or `xe`). A driver named alone verifies no Intel GPU, a PCI ID in a comment verifies nothing, and only the iHD VA driver counts. On any other Intel host, `qubes-virtgpu-ctl enable --video` warns and the example qubes get no video.
+ - The qube's kernel is switched to the guest kernel only when `qubes-virtgpu-vm-kernel` is installed. Turning the last GPU feature off restores the previous kernel, or the default kernel when the qube used the default.
+@@ -24,7 +25,7 @@ All settings are standard Qubes Admin API properties and features (`virtio-gpu`,
+ 
+ ## Held-back security updates
+ 
+-The lab repository pins its builds of Xen, kernel-latest, libvirt and qubes-core-dom0, so a newer official Qubes OS update of one of them waits for a lab rebuild. The timer `qubes-virtgpu-upstream-check.timer` runs `qubes-virtgpu-ctl check-upstream` four times a day: it asks dnf in the UpdateVM, through `qubes-dom0-update --check-only --disablerepo=virtgpu-lab --enablerepo=qubes-dom0-security-testing`, which official updates exist, and stores the answer in `/var/lib/qubes-virtgpu-manager/upstream-check.json`.
++The lab repository pins its builds of Xen, kernel-latest, libvirt and qubes-core-dom0, so a newer official Qubes OS update of one of them waits for a lab rebuild. Its builds of qubes-core-admin-client and qubes-gui-daemon are tracked too. The lab's qubes-gui-daemon 4.4.0 comes from the main branch of Qubes and outranks every R4.3 build by version, so the check also lists the newest official qubes-gui-daemon. It reports one newer than 4.3.21, whose fixes the lab build includes, with a command that downgrades that family to the official builds. The timer `qubes-virtgpu-upstream-check.timer` runs `qubes-virtgpu-ctl check-upstream` four times a day: it asks dnf in the UpdateVM, through `qubes-dom0-update --check-only --disablerepo=virtgpu-lab --enablerepo=qubes-dom0-security-testing`, which official updates exist, and stores the answer in `/var/lib/qubes-virtgpu-manager/upstream-check.json`.
+ 
+ When an official build is newer than every installed build of that package, lab builds counted as the official build they were made from, the window shows a red banner and `qubes-virtgpu-ctl status` a `SECURITY:` line. Both give the command that installs the official updates of the whole pinned family instead, for example `sudo qubes-dom0-update --disablerepo=virtgpu-lab --enablerepo=qubes-dom0-security-testing --action=upgrade xen 'xen-*' python3-xen 'python3-xen-*'`. That replaces the lab builds, and virtio-GPU stops working until the lab publishes a rebuild. An official kernel installed beside the lab one counts as installed.
+ 
+@@ -36,15 +37,16 @@ Both also show which domain runs the GPU servers: dom0, or the qube that dom0's
+ 
+ | Check | Result | Command |
+ |---|---|---|
+-| Unit tests under `-W error`, as a user (as dom0 runs the tool) | PASS (116/116) | `PYTHONPATH=components/qubes-virtgpu-manager:components/qubes-virtgpu-manager/tests:<qubes-core-admin-client> python3 -B -W error -m unittest discover -s components/qubes-virtgpu-manager/tests -v` |
+-| The same tests as root | PASS (115/116; 1 skipped: the read-only lock test needs a user) | the same command as root |
+-| The same tests without qubesadmin | PASS (46/116; 70 skipped: the `setup-sys-gpu` tests need python3-qubesadmin) | the same command without `<qubes-core-admin-client>` |
+-| One-site mutants of the code of 1.1-2 | 139 of 139 make their named test fail | Fedora 41 container, as a user, with qubesadmin |
++| Unit tests under `-W error`, as a user (as dom0 runs the tool) | PASS (124/124) | `PYTHONPATH=components/qubes-virtgpu-manager:components/qubes-virtgpu-manager/tests:<qubes-core-admin-client> python3 -B -W error -m unittest discover -s components/qubes-virtgpu-manager/tests -v` |
++| The same tests as root | PASS (123/124; 1 skipped: the read-only lock test needs a user) | the same command as root |
++| The same tests without qubesadmin | PASS (54/124; 70 skipped: the `setup-sys-gpu` tests need python3-qubesadmin) | the same command without `<qubes-core-admin-client>` |
++| One-site mutants of the code of 1.1-3 | 161 of 161 make their named test fail | Fedora 41 container, as a user, with qubesadmin |
+ | Real GTK 3 under Xvfb, 6 rows, 5 refreshes | size group 7 widgets after each refresh; with a GPU hang alarm set, the alarm and its label are shown, and hidden again when it clears; banner and backend label as the unit tests expect. The 1.0-5 window keeps the alarm hidden, and two mutants of the alarm fix bring that back | Fedora 41 container with PyGObject and Xvfb |
+-| Fedora 41 RPM build, `%check` | PASS (116/116 with qubesadmin in the build image; 116 run, 70 skipped without it) | offline `rpmbuild` in the Fedora 41 build image |
++| The security banner in real GTK 3 under Xvfb, in the themes Adwaita, Adwaita:dark and HighContrast | `#1c1c1c` text on `#fff3cd` with a `#d39e00` border in the drawn pixels, contrast 15.38:1, for a held-back and an unknown status; with its CSS at theme priority or without its label rule it fails | Xvfb in the Fedora 41 GTK test image |
++| Fedora 41 RPM build, `%check` | PASS (124/124 with qubesadmin in the build image; 124 run, 70 skipped without it) | offline `rpmbuild` in the Fedora 41 build image |
+ | RPM payload, scriptlets and metadata | payload byte-identical to the sources; one `%post` for the lock and the timer; requires, provides and files equal those of 1.0-6, 1.0-8 and 1.1-1 together | `rpm -qp` in Fedora 41 |
+-| Install, upgrade and removal in Fedora 41 | first install: lock 640 root:qubes, timer enabled, `systemd-analyze verify` rc 0; upgrades from 1.0-4, 1.0-5, 1.0-6, 1.0-8 and 1.1-1 each end with the timer enabled | `rpm -i --nodeps`, `rpm -U --nodeps` and `rpm -e --nodeps` |
+-| Live bare-metal dom0 walkthrough of 1.1-2 | Not run | `qubes-virtgpu-manager` on dom0 `:0` |
++| Install, upgrade and removal in Fedora 41 | first install: lock 640 root:qubes, timer enabled, `systemd-analyze verify` rc 0; upgrades from 1.0-4, 1.0-5 and 1.1-2 each end with the timer enabled | `rpm -i --nodeps`, `rpm -U --nodeps` and `rpm -e --nodeps` |
++| Live bare-metal dom0 walkthrough of 1.1-3 | Not run | `qubes-virtgpu-manager` on dom0 `:0` |
+ | `setup-sys-gpu` on a live dom0 | Not run | `qubes-virtgpu-ctl setup-sys-gpu <BDF> --dry-run`, then without `--dry-run` and a reboot |
+ | `check-upstream` against a real UpdateVM | Not run | `sudo qubes-virtgpu-ctl check-upstream` |
+ 
+@@ -52,6 +54,6 @@ Both also show which domain runs the GPU servers: dom0, or the qube that dom0's
+ 
+ The unit tests use fakes for sysfs, `/proc`, `/boot`, `modules.alias`, `modules.builtin.modinfo`, `/etc/default/grub`, GRUB's configuration and the commands the backend runs. The tests of `setup-sys-gpu` use qubesadmin's real device classes over a fake of qubesd, and the window and CLI tests use test doubles for `qubesadmin` and GTK. The Intel video gating was checked on records and a fake sysfs, not on Intel hardware.
+ 
+-`check-upstream` has not run against a real UpdateVM: its parser was tested on dnf's `check-update` lines (`ops/upstream-security-sync.md`). Nor has the upgrade command run in a dom0. The installs ran in Fedora 41 containers without the Qubes packages that the package requires.
++`check-upstream` has not run against a real UpdateVM: its parser was tested on dnf's `check-update` lines (`ops/upstream-security-sync.md`). Nor has the upgrade command run in a dom0, nor the list of the newest official qubes-gui-daemon and its downgrade command. The installs ran in Fedora 41 containers without the Qubes packages that the package requires.
+ 
+ An upgrade from 1.0-6, the first build with the timer, turns the timer on again if it was turned off: that build was never released, and a build of the Intel video gating had the same version without the timer.
+-- 
+2.43.0
+

@@ -1,0 +1,107 @@
+From 86e08fd5b6b752c453ddb864cd2e2b060d50a4b9 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 7/9] tests: cover zero-copy buffers with GPU 3D
+
+Enabling GPU 3D sets gui-allow-gpu-buffers on the qube and on a
+disposable template, and the opt-out and disabling remove it. Video
+decoding and the Wayland agent leave it alone. NVIDIA passthrough drops
+it and puts it back after a failure, setup-examples sets it on both
+example qubes, and qubes-virtgpu-ctl passes the opt-out on.
+---
+ tests/test_backend.py   | 38 ++++++++++++++++++++++++++++++++++++++
+ tests/test_frontends.py | 22 ++++++++++++++++++++++
+ 2 files changed, 60 insertions(+)
+
+diff --git a/tests/test_backend.py b/tests/test_backend.py
+index 804561f..d1d7687 100644
+--- a/tests/test_backend.py
++++ b/tests/test_backend.py
+@@ -290,6 +290,39 @@ class TestGPUManagerBackend(unittest.TestCase):
+         self.assertTrue(st_dvm_v.video_dispvm_enabled)
+         self.assertEqual(self.dvm_gpu.features["video-decode-dispvm"], f"hw:{self.dvm_gpu.uuid}")
+ 
++    def test_gpu_3d_turns_on_zero_copy_buffers_and_disable_turns_them_off(self):
++        st = backend.set_gpu(self.app, "gpu-test", True)
++        self.assertEqual(self.gpu_test.features[backend.ZERO_COPY_FEATURE], "1")
++        self.assertTrue(st.zero_copy_enabled)
++        st = backend.set_gpu(self.app, "gpu-test", False)
++        self.assertNotIn(backend.ZERO_COPY_FEATURE, self.gpu_test.features)
++        self.assertFalse(st.zero_copy_enabled)
++        backend.set_gpu(self.app, "gpu-test", True)
++        st = backend.set_gpu(self.app, "gpu-test", True, zero_copy=False)
++        self.assertNotIn(backend.ZERO_COPY_FEATURE, self.gpu_test.features)
++        self.assertTrue(st.gpu_enabled)
++        self.assertFalse(st.zero_copy_enabled)
++        backend.set_gpu(self.app, "default-dvm-gpu", True)
++        self.assertEqual(self.dvm_gpu.features[backend.ZERO_COPY_FEATURE], "1")
++        other = FakeVM("video-only", "12121212-1212-4121-8121-121212121212")
++        self.app.add(other)
++        backend.set_video_decode(self.app, "video-only", True)
++        backend.set_wayland_agent(self.app, "video-only", True)
++        self.assertNotIn(backend.ZERO_COPY_FEATURE, other.features)
++
++    def test_nvidia_passthrough_drops_zero_copy_and_restores_it_after_a_failure(self):
++        self.gpu_test.features["virtio-gpu"] = f"native:{self.gpu_test.uuid}"
++        self.gpu_test.features[backend.ZERO_COPY_FEATURE] = "1"
++
++        def failing(cmd, check=True):
++            raise subprocess.CalledProcessError(1, cmd)
++
++        with self.assertRaises(subprocess.CalledProcessError):
++            self.passthrough("gpu-test", "01_00.0", runner=failing)
++        self.assertEqual(self.gpu_test.features[backend.ZERO_COPY_FEATURE], "1")
++        self.passthrough("gpu-test", "01_00.0")
++        self.assertNotIn(backend.ZERO_COPY_FEATURE, self.gpu_test.features)
++
+     def test_default_kernel_restored_as_default_not_pinned(self):
+         backend.set_gpu(self.app, "gpu-test", True)
+         self.assertEqual(self.gpu_test.features[backend.PREV_KERNEL_FEATURE], backend.PREV_KERNEL_DEFAULT)
+@@ -586,6 +619,11 @@ class TestGPUManagerBackend(unittest.TestCase):
+         self.assertFalse(any("--force-root" in cmd for cmd in calls))
+         return calls
+ 
++    def test_setup_examples_turn_on_zero_copy_for_both_example_qubes(self):
++        self.run_setup_examples(euid=0)
++        for qname in ("gpu-test", "default-dvm-gpu"):
++            self.assertEqual(self.app.domains[qname].features[backend.ZERO_COPY_FEATURE], "1")
++
+     def test_setup_examples_appmenus_per_desktop_user_as_root(self):
+         calls = self.run_setup_examples(euid=0)
+         appmenus = [cmd for cmd in calls if "qvm-appmenus" in cmd]
+diff --git a/tests/test_frontends.py b/tests/test_frontends.py
+index bb0cf76..95ddd40 100644
+--- a/tests/test_frontends.py
++++ b/tests/test_frontends.py
+@@ -239,6 +239,28 @@ class CLITests(unittest.TestCase):
+         self.assertIn("UpdateVM not running", out)
+         self.assertEqual(upstream.security_status(installed, stored[-1]).level, "held-back")
+ 
++    def test_enable_turns_on_zero_copy_unless_told_not_to(self):
++        self.qubesadmin.Qubes.side_effect = None
++        self.qubesadmin.Qubes.return_value = make_app()
++        calls = []
++        status = mock.Mock(
++            restart_needed=False, gpu_enabled=True, gpu_dispvm_enabled=False, video_enabled=False, wayland_enabled=False,
++            zero_copy_enabled=True,
++        )
++
++        def set_gpu(app, name, enabled, **kwargs):
++            calls.append((name, enabled, kwargs.get("zero_copy")))
++            return status
++
++        with mock.patch.object(backend, "set_gpu", set_gpu), mock.patch.object(
++            backend, "set_video_decode", lambda *a, **k: status
++        ), mock.patch.object(backend, "set_wayland_agent", lambda *a, **k: status):
++            for argv in (("enable", "gpu-test"), ("enable", "gpu-test", "--no-zerocopy"), ("disable", "gpu-test")):
++                rc, out, err = self.run_ctl(*argv)
++                self.assertEqual((rc, err), (0, ""))
++                self.assertIn(" zerocopy=True ", out)
++        self.assertEqual(calls, [("gpu-test", True, True), ("gpu-test", True, False), ("gpu-test", False, None)])
++
+     def test_enable_video_warns_on_a_host_without_verified_video(self):
+         self.qubesadmin.Qubes.side_effect = None
+         self.qubesadmin.Qubes.return_value = make_app()
+-- 
+2.43.0
+

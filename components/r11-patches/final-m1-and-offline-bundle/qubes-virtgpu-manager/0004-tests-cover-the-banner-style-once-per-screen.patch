@@ -1,0 +1,33 @@
+From 77f11be304418c2d45e29d3e0f033e61fd5be5b2 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:18:19 +0000
+Subject: [PATCH 4/5] tests: cover the banner style once per screen
+
+---
+ tests/test_frontends.py | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/tests/test_frontends.py b/tests/test_frontends.py
+index 95ddd40..46c5948 100644
+--- a/tests/test_frontends.py
++++ b/tests/test_frontends.py
+@@ -118,6 +118,16 @@ class GTKWindowTests(unittest.TestCase):
+         self.assertIn((self.gui.SECURITY_BANNER_CSS, gtk.STYLE_PROVIDER_PRIORITY_APPLICATION), styles)
+         self.assertIn(b"infobar." + self.gui.SECURITY_BANNER_CLASS.encode() + b" label", self.gui.SECURITY_BANNER_CSS)
+ 
++    def test_the_banner_style_is_added_once_per_screen(self):
++        gtk = sys.modules["gi.repository.Gtk"]
++        for _ in range(3):
++            self.window()
++        banner = [p for screen, p, _ in gtk.StyleContext.screen_providers if p.data == self.gui.SECURITY_BANNER_CSS]
++        self.assertEqual(len(banner), 1)
++        self.gui.add_security_banner_style("second-screen")
++        screens = [screen for screen, p, _ in gtk.StyleContext.screen_providers if p.data == self.gui.SECURITY_BANNER_CSS]
++        self.assertEqual(screens, ["default-screen", "second-screen"])
++
+     def test_hidden_banner_stays_hidden_after_show_all(self):
+         win = self.window()
+         win.show_all()
+-- 
+2.43.0
+

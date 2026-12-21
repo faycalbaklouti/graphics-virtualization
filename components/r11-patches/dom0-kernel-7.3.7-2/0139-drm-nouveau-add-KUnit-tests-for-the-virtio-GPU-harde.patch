@@ -1,0 +1,2509 @@
+From b6feff054de77f2ae123b98439e50b11ac1b97e7 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 21:05:51 +0000
+Subject: [PATCH 139/139] drm/nouveau: add KUnit tests for the virtio-GPU
+ hardening
+
+Test the checks of this series without a GPU. The tests cover the GET
+bounds, the fence page of each channel and the bounded idle wait. They
+cover the synchronous VM_BIND cleanup and the PTE kind checks in
+nouveau and in the MMU. They also cover the kill of a channel whose job
+can't be pushed, the two new parameters, and the refusal to export a
+NO_SHARE buffer.
+
+The tests of the idle wait run CHANNEL_FREE, GPUOBJ_FREE and the close
+of a file. In some of them a job of the channel times out during the
+wait, and in others a signal stops it. Other tests check that the kill
+of a channel with the other channels of its client leaves a later
+fault or timeout to count. The tests of the fence page also read it
+the way dma_fence_is_signaled() does, and check which channels wait for
+each other on the GPU. A synchronous VM_BIND that fails must not leak
+its job.
+
+The tests that need static functions are included at the end of the
+files that they test. The tests of the fence page and of VM_BIND
+replace the allocation of the page and of the job with the static
+stubs that the series added there. The test of a synchronous VM_BIND
+runs a real scheduler as a SCHED_FIFO task, on the CPU that runs the
+work of the scheduler. It would then see the cleanup of the job still
+pending if the call returned too early, also on SMP.
+
+The tests need KUnit built in. A kernel that builds KUnit as a module,
+as Fedora and Qubes OS do, thus carries no test code in nouveau.
+---
+ drivers/gpu/drm/nouveau/.kunitconfig          |   5 +
+ drivers/gpu/drm/nouveau/Kbuild                |   5 +
+ drivers/gpu/drm/nouveau/Kconfig               |  16 +
+ drivers/gpu/drm/nouveau/nouveau_abi16.c       |   4 +
+ drivers/gpu/drm/nouveau/nouveau_chan.c        |   4 +
+ drivers/gpu/drm/nouveau/nouveau_exec.c        |   4 +
+ drivers/gpu/drm/nouveau/nouveau_uvmm.c        |   4 +
+ drivers/gpu/drm/nouveau/nv84_fence.c          |   4 +
+ .../drm/nouveau/nvkm/subdev/mmu/vmmgh100.c    |   4 +
+ .../drm/nouveau/tests/nouveau_abi16_test.c    | 497 ++++++++++++++++++
+ .../gpu/drm/nouveau/tests/nouveau_chan_test.c |  95 ++++
+ .../gpu/drm/nouveau/tests/nouveau_exec_test.c | 226 ++++++++
+ drivers/gpu/drm/nouveau/tests/nouveau_kunit.c | 168 ++++++
+ drivers/gpu/drm/nouveau/tests/nouveau_kunit.h |  36 ++
+ .../drm/nouveau/tests/nouveau_prime_test.c    |  93 ++++
+ .../gpu/drm/nouveau/tests/nouveau_uvmm_test.c | 359 +++++++++++++
+ .../gpu/drm/nouveau/tests/nv84_fence_test.c   | 436 +++++++++++++++
+ .../gpu/drm/nouveau/tests/nvif_chan_test.c    | 157 ++++++
+ drivers/gpu/drm/nouveau/tests/nvkm_vmm_test.c | 190 +++++++
+ 19 files changed, 2307 insertions(+)
+ create mode 100644 drivers/gpu/drm/nouveau/.kunitconfig
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_abi16_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_chan_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_exec_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_kunit.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_kunit.h
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_prime_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nouveau_uvmm_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nv84_fence_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nvif_chan_test.c
+ create mode 100644 drivers/gpu/drm/nouveau/tests/nvkm_vmm_test.c
+
+diff --git a/drivers/gpu/drm/nouveau/.kunitconfig b/drivers/gpu/drm/nouveau/.kunitconfig
+new file mode 100644
+index 000000000..0a1959ef8
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/.kunitconfig
+@@ -0,0 +1,5 @@
++CONFIG_KUNIT=y
++CONFIG_PCI=y
++CONFIG_DRM=y
++CONFIG_DRM_NOUVEAU=y
++CONFIG_DRM_NOUVEAU_KUNIT_TEST=y
+diff --git a/drivers/gpu/drm/nouveau/Kbuild b/drivers/gpu/drm/nouveau/Kbuild
+index 385d24530..f4b7c23d1 100644
+--- a/drivers/gpu/drm/nouveau/Kbuild
++++ b/drivers/gpu/drm/nouveau/Kbuild
+@@ -71,4 +71,9 @@ nouveau-y += nv84_fence.o
+ nouveau-y += nvc0_fence.o
+ nouveau-y += gv100_fence.o
+ 
++# KUnit tests, and more at the end of the files that they test
++nouveau-$(CONFIG_DRM_NOUVEAU_KUNIT_TEST) += tests/nouveau_kunit.o
++nouveau-$(CONFIG_DRM_NOUVEAU_KUNIT_TEST) += tests/nouveau_prime_test.o
++nouveau-$(CONFIG_DRM_NOUVEAU_KUNIT_TEST) += tests/nvif_chan_test.o
++
+ obj-$(CONFIG_DRM_NOUVEAU) += nouveau.o
+diff --git a/drivers/gpu/drm/nouveau/Kconfig b/drivers/gpu/drm/nouveau/Kconfig
+index 739896f12..c04307ba0 100644
+--- a/drivers/gpu/drm/nouveau/Kconfig
++++ b/drivers/gpu/drm/nouveau/Kconfig
+@@ -104,6 +104,22 @@ config DRM_NOUVEAU_SVM
+ 	  Say Y here if you want to enable experimental support for
+ 	  Shared Virtual Memory (SVM).
+ 
++config DRM_NOUVEAU_KUNIT_TEST
++	bool "KUnit tests for nouveau" if !KUNIT_ALL_TESTS
++	depends on DRM_NOUVEAU && KUNIT=y
++	default KUNIT_ALL_TESTS
++	help
++	  Builds unit tests into the nouveau driver. They need no GPU and
++	  run when the driver is loaded.
++
++	  They need KUnit built in, so that a kernel that builds KUnit and
++	  its tests as modules carries no test code in its nouveau driver.
++
++	  For more information on KUnit and unit tests in general, please
++	  refer to the KUnit documentation in Documentation/dev-tools/kunit/.
++
++	  If in doubt, say "N".
++
+ config DRM_NOUVEAU_CH7006
+ 	tristate "Chrontel ch7006 TV encoder"
+ 	depends on DRM_NOUVEAU
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index 4aff303cd..c28f58343 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -982,3 +982,7 @@ nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size)
+ 	kfree(ioctl);
+ 	return ret;
+ }
++
++#if IS_ENABLED(CONFIG_DRM_NOUVEAU_KUNIT_TEST)
++#include "tests/nouveau_abi16_test.c"
++#endif
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.c b/drivers/gpu/drm/nouveau/nouveau_chan.c
+index 8ce594d4a..793890390 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.c
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.c
+@@ -731,3 +731,7 @@ nouveau_channels_init(struct nouveau_drm *drm)
+ 
+ 	return 0;
+ }
++
++#if IS_ENABLED(CONFIG_DRM_NOUVEAU_KUNIT_TEST)
++#include "tests/nouveau_chan_test.c"
++#endif
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.c b/drivers/gpu/drm/nouveau/nouveau_exec.c
+index 45162c977..461e06936 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.c
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.c
+@@ -418,3 +418,7 @@ nouveau_exec_ioctl_exec(struct drm_device *dev,
+ out:
+ 	return nouveau_abi16_put(abi16, ret);
+ }
++
++#if IS_ENABLED(CONFIG_DRM_NOUVEAU_KUNIT_TEST)
++#include "tests/nouveau_exec_test.c"
++#endif
+diff --git a/drivers/gpu/drm/nouveau/nouveau_uvmm.c b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+index d67634f65..6f8db1e6b 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_uvmm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+@@ -2065,3 +2065,7 @@ nouveau_uvmm_fini(struct nouveau_uvmm *uvmm)
+ 	drm_gpuvm_put(&uvmm->base);
+ 	mutex_unlock(&cli->mutex);
+ }
++
++#if IS_ENABLED(CONFIG_DRM_NOUVEAU_KUNIT_TEST)
++#include "tests/nouveau_uvmm_test.c"
++#endif
+diff --git a/drivers/gpu/drm/nouveau/nv84_fence.c b/drivers/gpu/drm/nouveau/nv84_fence.c
+index 078506b80..b98859e4a 100644
+--- a/drivers/gpu/drm/nouveau/nv84_fence.c
++++ b/drivers/gpu/drm/nouveau/nv84_fence.c
+@@ -244,3 +244,7 @@ nv84_fence_create(struct nouveau_drm *drm)
+ 
+ 	return 0;
+ }
++
++#if IS_ENABLED(CONFIG_DRM_NOUVEAU_KUNIT_TEST)
++#include "tests/nv84_fence_test.c"
++#endif
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c b/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c
+index a31718d64..f4d3a92bd 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c
+@@ -311,3 +311,7 @@ gh100_vmm_new(struct nvkm_mmu *mmu, bool managed, u64 addr, u64 size,
+ 	return gp100_vmm_new_(&gh100_vmm, mmu, managed, addr, size,
+ 			      argv, argc, key, name, pvmm);
+ }
++
++#if IS_ENABLED(CONFIG_DRM_NOUVEAU_KUNIT_TEST)
++#include "tests/nvkm_vmm_test.c"
++#endif
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_abi16_test.c b/drivers/gpu/drm/nouveau/tests/nouveau_abi16_test.c
+new file mode 100644
+index 000000000..c534ff01f
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_abi16_test.c
+@@ -0,0 +1,497 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The idle wait before a client's channel or one of its objects is freed,
++ * and the parameters that report the virtio-GPU hardening series. Included
++ * from nouveau_abi16.c, to reach its static functions.
++ */
++#include <kunit/test.h>
++#include <linux/firmware.h>
++#include <linux/sched/signal.h>
++#include <linux/workqueue.h>
++
++#include <subdev/gsp.h>
++
++#include "nouveau_kunit.h"
++
++#define NOUVEAU_ABI16_TEST_CHANS 3
++
++struct nouveau_abi16_test {
++	struct nouveau_kunit *nk;
++	struct nouveau_abi16 *abi16;
++	struct nouveau_abi16_chan *chan[NOUVEAU_ABI16_TEST_CHANS];
++	/* channels whose GPU never gets done with their fences */
++	unsigned long hung;
++	/* hung channels whose job times out once a wait for them begins */
++	unsigned long times_out;
++	atomic_t reads[NOUVEAU_ABI16_TEST_CHANS];
++	struct work_struct timeout_work;
++	struct nouveau_channel *timed_out;
++	unsigned int emits;
++	int emit_ret;
++};
++
++/*
++ * The test that runs. The fence callbacks also run in the worker that kills
++ * a channel, where kunit_get_current_test() finds no test.
++ */
++static struct nouveau_abi16_test *nouveau_abi16_test_running;
++
++static int
++nouveau_abi16_test_emit(struct nouveau_fence *fence)
++{
++	struct nouveau_abi16_test *t = nouveau_abi16_test_running;
++
++	t->emits++;
++	return t->emit_ret;
++}
++
++static u32
++nouveau_abi16_test_read(struct nouveau_channel *chan)
++{
++	struct nouveau_abi16_test *t = nouveau_abi16_test_running;
++	struct nouveau_fence_chan *fctx = chan->fence;
++
++	if (!test_bit(chan->chid, &t->hung))
++		return fctx->sequence;
++
++	/* The first read is in nouveau_fence_emit(), the second one waits */
++	if (test_bit(chan->chid, &t->times_out) &&
++	    atomic_inc_return(&t->reads[chan->chid]) == 2) {
++		t->timed_out = chan;
++		schedule_work(&t->timeout_work);
++	}
++	/* Done with no fence of the channel */
++	return 0;
++}
++
++static void
++nouveau_abi16_test_timeout_work(struct work_struct *work)
++{
++	struct nouveau_abi16_test *t = container_of(work, typeof(*t),
++						    timeout_work);
++
++	/* As nouveau_exec_job_timeout() does */
++	nouveau_channel_kill(t->timed_out, true);
++}
++
++static struct nouveau_abi16_chan *
++nouveau_abi16_test_chan(struct kunit *test, int chid)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_abi16_chan *chan;
++
++	/* Freed by CHANNEL_FREE, as nouveau's own are */
++	chan = kzalloc_obj(*chan);
++	KUNIT_ASSERT_NOT_NULL(test, chan);
++	INIT_LIST_HEAD(&chan->notifiers);
++	list_add_tail(&chan->head, &t->abi16->channels);
++
++	chan->chan = nouveau_kunit_channel_new(test, t->nk, chid);
++	__nouveau_kunit_fence_chan(test, chan->chan, nouveau_abi16_test_emit,
++				   nouveau_abi16_test_read);
++	return chan;
++}
++
++static int
++nouveau_abi16_test_init(struct kunit *test)
++{
++	struct nouveau_abi16_test *t;
++	int i;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	test->priv = t;
++	nouveau_abi16_test_running = t;
++	INIT_WORK(&t->timeout_work, nouveau_abi16_test_timeout_work);
++
++	t->nk = nouveau_kunit_new(test);
++	/* Freed by nouveau_abi16_fini(), as nouveau's own is */
++	t->abi16 = kzalloc_obj(*t->abi16);
++	KUNIT_ASSERT_NOT_NULL(test, t->abi16);
++	t->nk->cli->abi16 = t->abi16;
++	t->abi16->cli = t->nk->cli;
++	INIT_LIST_HEAD(&t->abi16->channels);
++	INIT_LIST_HEAD(&t->abi16->objects);
++
++	for (i = 0; i < NOUVEAU_ABI16_TEST_CHANS; i++)
++		t->chan[i] = nouveau_abi16_test_chan(test, i);
++	return 0;
++}
++
++static void
++nouveau_abi16_test_exit(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_abi16_chan *chan, *temp;
++	struct nouveau_abi16 *abi16;
++
++	if (!t)
++		return;
++
++	flush_work(&t->timeout_work);
++	abi16 = t->nk ? t->nk->cli->abi16 : NULL;
++	if (abi16) {
++		list_for_each_entry_safe(chan, temp, &abi16->channels, head) {
++			list_del(&chan->head);
++			nouveau_channel_del(&chan->chan);
++			kfree(chan);
++		}
++		kfree(abi16);
++		t->nk->cli->abi16 = NULL;
++	}
++	nouveau_abi16_test_running = NULL;
++}
++
++static int
++nouveau_abi16_test_free_channel(struct nouveau_abi16_test *t, int channel)
++{
++	struct drm_nouveau_channel_free req = { .channel = channel };
++
++	return nouveau_abi16_ioctl_channel_free(t->nk->dev, &req, t->nk->file);
++}
++
++/* Of an object the channel doesn't have: the idle wait runs anyway */
++static int
++nouveau_abi16_test_free_gpuobj(struct nouveau_abi16_test *t, int channel)
++{
++	struct drm_nouveau_gpuobj_free req = {
++		.channel = channel,
++		.handle = 0xbeef0201,
++	};
++
++	return nouveau_abi16_ioctl_gpuobj_free(t->nk->dev, &req, t->nk->file);
++}
++
++static void
++nouveau_abi16_test_idle(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++
++	KUNIT_EXPECT_EQ(test, 0, nouveau_abi16_chan_idle(t->abi16, t->chan[0]));
++	KUNIT_EXPECT_EQ(test, 1, t->emits);
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[0]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, t->nk->drm->kills.owners);
++}
++
++static void
++nouveau_abi16_test_idle_killed(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	atomic_set(&t->chan[0]->chan->killed, 1);
++	KUNIT_EXPECT_EQ(test, -ENODEV,
++			nouveau_abi16_chan_idle(t->abi16, t->chan[0]));
++	KUNIT_EXPECT_EQ(test, 0, t->emits);
++
++	/* Its work may still run in the address space of the file */
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.unlisted);
++}
++
++static void
++nouveau_abi16_test_idle_killed_while_waiting(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	/* The kill ends the wait as a done fence would */
++	__set_bit(0, &t->hung);
++	__set_bit(0, &t->times_out);
++	KUNIT_EXPECT_EQ(test, -ENODEV,
++			nouveau_abi16_chan_idle(t->abi16, t->chan[0]));
++	KUNIT_EXPECT_EQ(test, 1, t->emits);
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[2]->chan->killed));
++
++	/* Only the timeout counts */
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, t->chan[0]->chan->owner.tgid,
++			drm->kills.owner[0].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].timeouts);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owner[0].errors);
++}
++
++static void
++nouveau_abi16_test_idle_fails(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	t->emit_ret = -EIO;
++	KUNIT_EXPECT_EQ(test, -EIO,
++			nouveau_abi16_chan_idle(t->abi16, t->chan[0]));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[0]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[1]->chan->killed));
++
++	/* Only the channel that failed counts, as an error */
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, t->chan[0]->chan->owner.tgid,
++			drm->kills.owner[0].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owner[0].timeouts);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.unlisted);
++}
++
++static void
++nouveau_abi16_test_idle_no_memory(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++
++	t->emit_ret = -ENOMEM;
++	KUNIT_EXPECT_EQ(test, -ENOMEM,
++			nouveau_abi16_chan_idle(t->abi16, t->chan[0]));
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[0]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, t->nk->drm->kills.owners);
++}
++
++static void
++nouveau_abi16_test_idle_fatal_signal(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	int ret;
++
++	allow_signal(SIGKILL);
++	send_sig(SIGKILL, current, 1);
++	ret = nouveau_abi16_chan_idle(t->abi16, t->chan[0]);
++	flush_signals(current);
++	disallow_signal(SIGKILL);
++
++	/* No wait for work that may never end, and nothing killed */
++	KUNIT_EXPECT_EQ(test, -EINTR, ret);
++	KUNIT_EXPECT_EQ(test, 0, t->emits);
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[0]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[1]->chan->killed));
++}
++
++static void
++nouveau_abi16_test_channel_free(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++
++	KUNIT_EXPECT_EQ(test, 0, nouveau_abi16_test_free_channel(t, 0));
++	t->chan[0] = NULL;
++	KUNIT_EXPECT_EQ(test, 1, t->emits);
++	KUNIT_EXPECT_EQ(test, 2, list_count_nodes(&t->abi16->channels));
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, t->nk->drm->kills.owners);
++}
++
++static void
++nouveau_abi16_test_channel_free_killed_while_waiting(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++
++	__set_bit(0, &t->hung);
++	__set_bit(0, &t->times_out);
++	KUNIT_EXPECT_EQ(test, -ENODEV, nouveau_abi16_test_free_channel(t, 0));
++	t->chan[0] = NULL;
++	KUNIT_EXPECT_EQ(test, 2, list_count_nodes(&t->abi16->channels));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[2]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 1, t->nk->drm->kills.owners);
++}
++
++static void
++nouveau_abi16_test_channel_free_interrupted(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_fence *fence;
++	int ret;
++
++	/* Work that may still run when the channel is freed */
++	__set_bit(0, &t->hung);
++	KUNIT_ASSERT_EQ(test, 0, nouveau_fence_new(&fence, t->chan[0]->chan));
++
++	allow_signal(SIGUSR1);
++	send_sig(SIGUSR1, current, 1);
++	ret = nouveau_abi16_test_free_channel(t, 0);
++	flush_signals(current);
++	disallow_signal(SIGUSR1);
++	t->chan[0] = NULL;
++
++	/* The channel is gone all the same: the call can't be made again */
++	KUNIT_EXPECT_EQ(test, -EINTR, ret);
++	KUNIT_EXPECT_EQ(test, 2, list_count_nodes(&t->abi16->channels));
++	/* And its work fails */
++	KUNIT_EXPECT_EQ(test, -ENODEV, dma_fence_get_status(&fence->base));
++	nouveau_fence_unref(&fence);
++
++	/* Only interrupted: the other channels run on */
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, t->nk->drm->kills.owners);
++}
++
++static void
++nouveau_abi16_test_gpuobj_free_killed_while_waiting(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++
++	__set_bit(0, &t->hung);
++	__set_bit(0, &t->times_out);
++	KUNIT_EXPECT_EQ(test, -ENODEV, nouveau_abi16_test_free_gpuobj(t, 0));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[1]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan[2]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 3, list_count_nodes(&t->abi16->channels));
++}
++
++static void
++nouveau_abi16_test_gpuobj_free_interrupted(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	int ret;
++
++	__set_bit(0, &t->hung);
++	allow_signal(SIGUSR1);
++	send_sig(SIGUSR1, current, 1);
++	ret = nouveau_abi16_test_free_gpuobj(t, 0);
++	flush_signals(current);
++	disallow_signal(SIGUSR1);
++
++	/* Nothing changed yet, and the call can be made again */
++	KUNIT_EXPECT_EQ(test, -ERESTARTSYS, ret);
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[0]->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan[1]->chan->killed));
++}
++
++static void
++nouveau_abi16_test_fini_waits_once(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++
++	/* Each channel hangs, and its job times out when it is waited for */
++	t->hung = GENMASK(NOUVEAU_ABI16_TEST_CHANS - 1, 0);
++	t->times_out = t->hung;
++	nouveau_abi16_fini(t->abi16);
++	memset(t->chan, 0, sizeof(t->chan));
++
++	/* The first wait kills the other channels, which aren't waited for */
++	KUNIT_EXPECT_NULL(test, t->nk->cli->abi16);
++	KUNIT_EXPECT_EQ(test, 1, t->emits);
++	KUNIT_EXPECT_EQ(test, 1, t->nk->drm->kills.owners);
++}
++
++static void
++nouveau_abi16_test_kill_then_timeout(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nouveau_channel *chan1 = t->chan[1]->chan;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	/* A fault of channel 0, which counts */
++	nouveau_channel_kill(t->chan[0]->chan, false);
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++
++	/* Freeing it kills channel 1 too, which doesn't count */
++	KUNIT_EXPECT_EQ(test, -ENODEV, nouveau_abi16_test_free_channel(t, 0));
++	t->chan[0] = NULL;
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&chan1->killed));
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owners);
++
++	/* Then a job of channel 1 times out, which counts */
++	nouveau_channel_kill(chan1, true);
++	KUNIT_ASSERT_EQ(test, 2, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, chan1->owner.tgid, drm->kills.owner[1].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[1].timeouts);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owner[1].errors);
++}
++
++static int
++nouveau_abi16_test_getparam(struct nouveau_abi16_test *t, u64 param, u64 *value)
++{
++	struct drm_nouveau_getparam getparam = { .param = param };
++	int ret;
++
++	ret = nouveau_abi16_ioctl_getparam(t->nk->dev, &getparam, t->nk->file);
++	*value = getparam.value;
++	return ret;
++}
++
++static void
++nouveau_abi16_test_getparam_hardening(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	u64 value = 0;
++	int ret;
++
++	/* The numbers that a virtio-GPU host checks */
++	KUNIT_EXPECT_EQ(test, 0x51554201, NOUVEAU_GETPARAM_VIRTGPU_HARDENING);
++	ret = nouveau_abi16_test_getparam(t, 0x51554201, &value);
++	KUNIT_EXPECT_EQ(test, 0, ret);
++	KUNIT_EXPECT_EQ(test, 0x51554231, value);
++	KUNIT_EXPECT_EQ(test, NOUVEAU_VIRTGPU_HARDENING_REVISION, value);
++}
++
++static void
++nouveau_abi16_test_getparam_gsp_rm(struct kunit *test)
++{
++	struct nouveau_abi16_test *t = test->priv;
++	struct nvkm_device *device = t->nk->drm->nvkm;
++	u64 value = 1;
++	int ret;
++
++	ret = nouveau_abi16_test_getparam(t, NOUVEAU_GETPARAM_GSP_RM, &value);
++	KUNIT_EXPECT_EQ(test, 0, ret);
++	KUNIT_EXPECT_EQ(test, 0, value);
++
++	device->gsp = kunit_kzalloc(test, sizeof(*device->gsp), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, device->gsp);
++	ret = nouveau_abi16_test_getparam(t, NOUVEAU_GETPARAM_GSP_RM, &value);
++	KUNIT_EXPECT_EQ(test, 0, ret);
++	KUNIT_EXPECT_EQ(test, 0, value);
++
++	/* The GSP-RM firmware is loaded */
++	device->gsp->fws.rm = kunit_kzalloc(test, sizeof(struct firmware),
++					    GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, device->gsp->fws.rm);
++	ret = nouveau_abi16_test_getparam(t, NOUVEAU_GETPARAM_GSP_RM, &value);
++	KUNIT_EXPECT_EQ(test, 0, ret);
++	KUNIT_EXPECT_EQ(test, 1, value);
++}
++
++static void
++nouveau_abi16_test_getparam_unknown(struct kunit *test)
++{
++	static const u64 params[] = { 0x51554200, 0x51554202, 0x51554231,
++				      0x51554299 };
++	struct nouveau_abi16_test *t = test->priv;
++	unsigned int i;
++	u64 value;
++
++	for (i = 0; i < ARRAY_SIZE(params); i++)
++		KUNIT_EXPECT_EQ_MSG(test, -EINVAL,
++				    nouveau_abi16_test_getparam(t, params[i], &value),
++				    "param %#llx", params[i]);
++}
++
++static struct kunit_case nouveau_abi16_test_cases[] = {
++	KUNIT_CASE(nouveau_abi16_test_idle),
++	KUNIT_CASE(nouveau_abi16_test_idle_killed),
++	KUNIT_CASE(nouveau_abi16_test_idle_killed_while_waiting),
++	KUNIT_CASE(nouveau_abi16_test_idle_fails),
++	KUNIT_CASE(nouveau_abi16_test_idle_no_memory),
++	KUNIT_CASE(nouveau_abi16_test_idle_fatal_signal),
++	KUNIT_CASE(nouveau_abi16_test_channel_free),
++	KUNIT_CASE(nouveau_abi16_test_channel_free_killed_while_waiting),
++	KUNIT_CASE(nouveau_abi16_test_channel_free_interrupted),
++	KUNIT_CASE(nouveau_abi16_test_gpuobj_free_killed_while_waiting),
++	KUNIT_CASE(nouveau_abi16_test_gpuobj_free_interrupted),
++	KUNIT_CASE(nouveau_abi16_test_fini_waits_once),
++	KUNIT_CASE(nouveau_abi16_test_kill_then_timeout),
++	KUNIT_CASE(nouveau_abi16_test_getparam_hardening),
++	KUNIT_CASE(nouveau_abi16_test_getparam_gsp_rm),
++	KUNIT_CASE(nouveau_abi16_test_getparam_unknown),
++	{}
++};
++
++static struct kunit_suite nouveau_abi16_test_suite = {
++	.name = "nouveau_abi16",
++	.init = nouveau_abi16_test_init,
++	.exit = nouveau_abi16_test_exit,
++	.test_cases = nouveau_abi16_test_cases,
++};
++
++kunit_test_suite(nouveau_abi16_test_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_chan_test.c b/drivers/gpu/drm/nouveau/tests/nouveau_chan_test.c
+new file mode 100644
+index 000000000..eccf27ede
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_chan_test.c
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The count of a channel's kill in a devcoredump, which a kill with the
++ * other channels of its client doesn't use up. Included from
++ * nouveau_chan.c, to reach its static functions.
++ */
++#include <kunit/test.h>
++
++#include "nouveau_kunit.h"
++
++struct nouveau_chan_test {
++	struct nouveau_kunit *nk;
++	struct nouveau_channel *chan;
++};
++
++static int
++nouveau_chan_test_emit(struct nouveau_fence *fence)
++{
++	return 0;
++}
++
++static u32
++nouveau_chan_test_read(struct nouveau_channel *chan)
++{
++	return 0;
++}
++
++static int
++nouveau_chan_test_init(struct kunit *test)
++{
++	struct nouveau_chan_test *t;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	test->priv = t;
++
++	t->nk = nouveau_kunit_new(test);
++	t->chan = nouveau_kunit_channel(test, t->nk, 0);
++	nouveau_kunit_fence_chan(test, t->chan, nouveau_chan_test_emit,
++				 nouveau_chan_test_read);
++	return 0;
++}
++
++static void
++nouveau_chan_test_kill_event(struct kunit *test)
++{
++	struct nouveau_chan_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	KUNIT_EXPECT_EQ(test, NVIF_EVENT_DROP,
++			nouveau_channel_killed(&t->chan->kill, NULL, 0));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan->killed));
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, t->chan->owner.tgid, drm->kills.owner[0].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++
++	/* A channel's kill counts once */
++	nouveau_channel_killed(&t->chan->kill, NULL, 0);
++	nouveau_channel_kill(t->chan, true);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owner[0].timeouts);
++}
++
++static void
++nouveau_chan_test_kill_event_after_client_kill(struct kunit *test)
++{
++	struct nouveau_chan_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	/* Killed with the other channels of its client, which doesn't count */
++	__nouveau_channel_kill(t->chan);
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan->killed));
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owners);
++
++	/* Its work still ran into a fault, which counts */
++	nouveau_channel_killed(&t->chan->kill, NULL, 0);
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, t->chan->owner.tgid, drm->kills.owner[0].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++}
++
++static struct kunit_case nouveau_chan_test_cases[] = {
++	KUNIT_CASE(nouveau_chan_test_kill_event),
++	KUNIT_CASE(nouveau_chan_test_kill_event_after_client_kill),
++	{}
++};
++
++static struct kunit_suite nouveau_chan_test_suite = {
++	.name = "nouveau_chan",
++	.init = nouveau_chan_test_init,
++	.test_cases = nouveau_chan_test_cases,
++};
++
++kunit_test_suite(nouveau_chan_test_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_exec_test.c b/drivers/gpu/drm/nouveau/tests/nouveau_exec_test.c
+new file mode 100644
+index 000000000..08cad5a44
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_exec_test.c
+@@ -0,0 +1,226 @@
++// SPDX-License-Identifier: MIT
++/*
++ * A job that can't be pushed, whose channel must not run any further, and
++ * a job that times out. Included from nouveau_exec.c, to reach its static
++ * functions.
++ */
++#include <kunit/test-bug.h>
++#include <kunit/test.h>
++
++#include "nouveau_kunit.h"
++
++struct nouveau_exec_test {
++	struct nouveau_kunit *nk;
++	struct nouveau_channel *chan;
++	struct nvif_chan_func func;
++	struct nouveau_exec_job job;
++	struct drm_nouveau_exec_push push;
++	u32 ring[64];
++	u32 get;
++	unsigned int reads;
++	unsigned int pushes;
++	unsigned int emits;
++	int emit_ret;
++};
++
++static struct nouveau_exec_test *
++nouveau_exec_test_of(struct nvif_chan *chan)
++{
++	return kunit_get_current_test()->priv;
++}
++
++static u32
++nouveau_exec_test_read_get(struct nvif_chan *chan)
++{
++	struct nouveau_exec_test *t = nouveau_exec_test_of(chan);
++
++	t->reads++;
++	return t->get;
++}
++
++static void
++nouveau_exec_test_push(struct nvif_chan *chan, bool main, u64 addr, u32 size,
++		       bool no_prefetch)
++{
++	nouveau_exec_test_of(chan)->pushes++;
++}
++
++static int
++nouveau_exec_test_emit(struct nouveau_fence *fence)
++{
++	struct nouveau_exec_test *t = kunit_get_current_test()->priv;
++
++	t->emits++;
++	return t->emit_ret;
++}
++
++/* The GPU is done with no fence yet */
++static u32
++nouveau_exec_test_read(struct nouveau_channel *chan)
++{
++	return 0;
++}
++
++static void
++nouveau_exec_test_fini(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++
++	/* A fence that wasn't emitted, freed as nouveau_exec_job_free() does */
++	kfree(t->job.fence);
++}
++
++static int
++nouveau_exec_test_init(struct kunit *test)
++{
++	struct nouveau_exec_test *t;
++	struct nvif_chan *chan;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	test->priv = t;
++
++	t->nk = nouveau_kunit_new(test);
++	t->chan = nouveau_kunit_channel(test, t->nk, 0);
++	nouveau_kunit_fence_chan(test, t->chan, nouveau_exec_test_emit,
++				 nouveau_exec_test_read);
++
++	/* Room for one job in both rings */
++	t->func.gpfifo.read_get = nouveau_exec_test_read_get;
++	t->func.gpfifo.push = nouveau_exec_test_push;
++	chan = &t->chan->chan;
++	chan->func = &t->func;
++	chan->gpfifo.max = 7;
++	chan->gpfifo.free = 7;
++	chan->push.mem.object.map.ptr = t->ring;
++	chan->push.hw.max = ARRAY_SIZE(t->ring);
++	chan->push.bgn = t->ring;
++	chan->push.cur = t->ring;
++	chan->push.end = t->ring + 32;
++
++	t->push.va = SZ_1M;
++	t->push.va_len = SZ_4K;
++	t->job.base.cli = t->nk->cli;
++	t->job.chan = t->chan;
++	t->job.push.s = &t->push;
++	t->job.push.count = 1;
++	KUNIT_ASSERT_EQ(test, 0, nouveau_fence_create(&t->job.fence, t->chan));
++	return 0;
++}
++
++static void
++nouveau_exec_test_run(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++	struct nouveau_fence *fence = t->job.fence;
++	struct dma_fence *f;
++
++	f = nouveau_exec_job_run(&t->job.base);
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, f);
++	KUNIT_EXPECT_PTR_EQ(test, &fence->base, f);
++	KUNIT_EXPECT_NULL(test, t->job.fence);
++	KUNIT_EXPECT_EQ(test, 1, t->pushes);
++	KUNIT_EXPECT_EQ(test, 1, t->emits);
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&t->chan->killed));
++	dma_fence_put(f);
++}
++
++static void
++nouveau_exec_test_run_killed(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++
++	atomic_set(&t->chan->killed, 1);
++	KUNIT_EXPECT_EQ(test, -ENODEV,
++			PTR_ERR(nouveau_exec_job_run(&t->job.base)));
++	KUNIT_EXPECT_EQ(test, 0, t->reads);
++	KUNIT_EXPECT_EQ(test, 0, t->pushes);
++	KUNIT_EXPECT_EQ(test, 0, t->emits);
++}
++
++static void
++nouveau_exec_test_run_no_room(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	/* The ring is full, and its work wrote a GET past the end */
++	t->chan->chan.gpfifo.free = 0;
++	t->get = 8;
++	KUNIT_EXPECT_EQ(test, -EIO, PTR_ERR(nouveau_exec_job_run(&t->job.base)));
++	KUNIT_EXPECT_EQ(test, 0, t->pushes);
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan->killed));
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++}
++
++static void
++nouveau_exec_test_run_fence_fails(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	t->chan->dma.put = 2;
++	t->chan->dma.cur = 5;
++	t->emit_ret = -EIO;
++	KUNIT_EXPECT_EQ(test, -EIO, PTR_ERR(nouveau_exec_job_run(&t->job.base)));
++	KUNIT_EXPECT_NULL(test, t->job.fence);
++	KUNIT_EXPECT_EQ(test, 2, t->chan->dma.cur);
++
++	/* The job's pushes are in the ring, with no fence behind them */
++	KUNIT_EXPECT_EQ(test, 1, t->pushes);
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan->killed));
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++}
++
++static void
++nouveau_exec_test_timeout(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	KUNIT_EXPECT_EQ(test, DRM_GPU_SCHED_STAT_RESET,
++			nouveau_exec_job_timeout(&t->job.base));
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&t->chan->killed));
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].timeouts);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owner[0].errors);
++}
++
++static void
++nouveau_exec_test_timeout_after_client_kill(struct kunit *test)
++{
++	struct nouveau_exec_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++
++	/* Killed with the other channels of its client, which doesn't count */
++	__nouveau_channel_kill(t->chan);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owners);
++
++	/* The job that still ran times out, which counts */
++	KUNIT_EXPECT_EQ(test, DRM_GPU_SCHED_STAT_RESET,
++			nouveau_exec_job_timeout(&t->job.base));
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, t->chan->owner.tgid, drm->kills.owner[0].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].timeouts);
++}
++
++static struct kunit_case nouveau_exec_test_cases[] = {
++	KUNIT_CASE(nouveau_exec_test_run),
++	KUNIT_CASE(nouveau_exec_test_run_killed),
++	KUNIT_CASE(nouveau_exec_test_run_no_room),
++	KUNIT_CASE(nouveau_exec_test_run_fence_fails),
++	KUNIT_CASE(nouveau_exec_test_timeout),
++	KUNIT_CASE(nouveau_exec_test_timeout_after_client_kill),
++	{}
++};
++
++static struct kunit_suite nouveau_exec_test_suite = {
++	.name = "nouveau_exec",
++	.init = nouveau_exec_test_init,
++	.exit = nouveau_exec_test_fini,
++	.test_cases = nouveau_exec_test_cases,
++};
++
++kunit_test_suite(nouveau_exec_test_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_kunit.c b/drivers/gpu/drm/nouveau/tests/nouveau_kunit.c
+new file mode 100644
+index 000000000..2c407bb8b
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_kunit.c
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: MIT
++#include <kunit/device.h>
++#include <linux/dma-fence.h>
++
++#include <drm/drm_drv.h>
++
++#include "nouveau_kunit.h"
++
++#define NOUVEAU_KUNIT_CHANS 8
++
++static const struct file_operations nouveau_kunit_fops = {
++	.owner = THIS_MODULE,
++};
++
++static const struct drm_driver nouveau_kunit_driver = {
++	.driver_features = DRIVER_GEM,
++	.fops = &nouveau_kunit_fops,
++};
++
++KUNIT_DEFINE_ACTION_WRAPPER(nouveau_kunit_kills_fini,
++			    nouveau_channel_kills_fini, struct nouveau_drm *);
++
++struct nouveau_kunit *
++nouveau_kunit_new(struct kunit *test)
++{
++	struct nouveau_fence_priv *fence;
++	struct nouveau_kunit *nk;
++	struct nouveau_drm *drm;
++	struct device *parent;
++	int ret;
++
++	nk = kunit_kzalloc(test, sizeof(*nk), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, nk);
++
++	parent = kunit_device_register(test, "nouveau-kunit");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
++
++	nk->dev = __devm_drm_dev_alloc(parent, &nouveau_kunit_driver,
++				       sizeof(*nk->dev), 0);
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, nk->dev);
++
++	drm = kunit_kzalloc(test, sizeof(*drm), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, drm);
++	drm->dev = nk->dev;
++	nk->dev->dev_private = drm;
++	nk->drm = drm;
++	/* The client of the driver's own channels */
++	drm->client.drm = drm;
++
++	drm->nvkm = kunit_kzalloc(test, sizeof(*drm->nvkm), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, drm->nvkm);
++
++	drm->chan_total = NOUVEAU_KUNIT_CHANS;
++	drm->runl_nr = 1;
++	drm->runl = kunit_kzalloc(test, sizeof(*drm->runl), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, drm->runl);
++	drm->runl[0].chan_nr = NOUVEAU_KUNIT_CHANS;
++	drm->runl[0].context_base = dma_fence_context_alloc(NOUVEAU_KUNIT_CHANS);
++	spin_lock_init(&drm->ttm.bdev.lru_lock);
++
++	/* Fences without uevents, which need a channel object */
++	fence = kunit_kzalloc(test, sizeof(*fence), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, fence);
++	/* For nouveau_channel_del() */
++	fence->context_del = nouveau_kunit_fence_chan_del;
++	drm->fence = fence;
++
++	nouveau_channel_kills_init(drm);
++	ret = kunit_add_action_or_reset(test, nouveau_kunit_kills_fini, drm);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++
++	nk->cli = kunit_kzalloc(test, sizeof(*nk->cli), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, nk->cli);
++	nk->cli->drm = drm;
++	mutex_init(&nk->cli->mutex);
++	strscpy(nk->cli->name, "kunit");
++
++	nk->file = kunit_kzalloc(test, sizeof(*nk->file), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, nk->file);
++	nk->file->driver_priv = nk->cli;
++	return nk;
++}
++
++static void
++nouveau_kunit_channel_init(struct nouveau_kunit *nk,
++			   struct nouveau_channel *chan, int chid)
++{
++	chan->cli = nk->cli;
++	chan->vmm = &nk->cli->vmm;
++	chan->chid = chid;
++	/* Each channel of its own process, to tell their kills apart */
++	chan->owner.tgid = 1000 + chid;
++}
++
++struct nouveau_channel *
++nouveau_kunit_channel(struct kunit *test, struct nouveau_kunit *nk, int chid)
++{
++	struct nouveau_channel *chan;
++
++	KUNIT_ASSERT_LT(test, chid, NOUVEAU_KUNIT_CHANS);
++	chan = kunit_kzalloc(test, sizeof(*chan), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, chan);
++	nouveau_kunit_channel_init(nk, chan, chid);
++	return chan;
++}
++
++/* A channel that nouveau_channel_del() frees, as it frees nouveau's own */
++struct nouveau_channel *
++nouveau_kunit_channel_new(struct kunit *test, struct nouveau_kunit *nk,
++			  int chid)
++{
++	struct nouveau_channel *chan;
++
++	KUNIT_ASSERT_LT(test, chid, NOUVEAU_KUNIT_CHANS);
++	chan = kzalloc_obj(*chan);
++	KUNIT_ASSERT_NOT_NULL(test, chan);
++	nouveau_kunit_channel_init(nk, chan, chid);
++	return chan;
++}
++
++/* As the context_del() of nouveau's fence implementations */
++void
++nouveau_kunit_fence_chan_del(struct nouveau_channel *chan)
++{
++	struct nouveau_fence_chan *fctx = chan->fence;
++
++	nouveau_fence_context_del(fctx);
++	chan->fence = NULL;
++	nouveau_fence_context_free(fctx);
++}
++
++KUNIT_DEFINE_ACTION_WRAPPER(nouveau_kunit_fence_chan_release,
++			    nouveau_kunit_fence_chan_del,
++			    struct nouveau_channel *);
++
++/* A fence context that nouveau_kunit_fence_chan_del() frees */
++struct nouveau_fence_chan *
++__nouveau_kunit_fence_chan(struct kunit *test, struct nouveau_channel *chan,
++			   int (*emit)(struct nouveau_fence *),
++			   u32 (*read)(struct nouveau_channel *))
++{
++	struct nouveau_fence_chan *fctx;
++
++	/* Freed by its last reference, as for nouveau's own contexts */
++	fctx = kzalloc_obj(*fctx);
++	KUNIT_ASSERT_NOT_NULL(test, fctx);
++	nouveau_fence_context_new(chan, fctx);
++	fctx->emit = emit;
++	fctx->read = read;
++	chan->fence = fctx;
++	return fctx;
++}
++
++/* A fence context freed at the end of the test */
++struct nouveau_fence_chan *
++nouveau_kunit_fence_chan(struct kunit *test, struct nouveau_channel *chan,
++			 int (*emit)(struct nouveau_fence *),
++			 u32 (*read)(struct nouveau_channel *))
++{
++	struct nouveau_fence_chan *fctx;
++	int ret;
++
++	fctx = __nouveau_kunit_fence_chan(test, chan, emit, read);
++	ret = kunit_add_action_or_reset(test, nouveau_kunit_fence_chan_release,
++					chan);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	return fctx;
++}
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_kunit.h b/drivers/gpu/drm/nouveau/tests/nouveau_kunit.h
+new file mode 100644
+index 000000000..991992f8e
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_kunit.h
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef __NOUVEAU_KUNIT_H__
++#define __NOUVEAU_KUNIT_H__
++
++#include <kunit/test.h>
++
++#include "nouveau_drv.h"
++#include "nouveau_chan.h"
++#include "nouveau_fence.h"
++
++/* A device, client and file of nouveau's, with no GPU behind them */
++struct nouveau_kunit {
++	struct drm_device *dev;
++	struct nouveau_drm *drm;
++	struct nouveau_cli *cli;
++	struct drm_file *file;
++};
++
++struct nouveau_kunit *nouveau_kunit_new(struct kunit *test);
++struct nouveau_channel *nouveau_kunit_channel(struct kunit *test,
++					      struct nouveau_kunit *nk,
++					      int chid);
++struct nouveau_channel *nouveau_kunit_channel_new(struct kunit *test,
++						  struct nouveau_kunit *nk,
++						  int chid);
++struct nouveau_fence_chan *
++nouveau_kunit_fence_chan(struct kunit *test, struct nouveau_channel *chan,
++			 int (*emit)(struct nouveau_fence *),
++			 u32 (*read)(struct nouveau_channel *));
++struct nouveau_fence_chan *
++__nouveau_kunit_fence_chan(struct kunit *test, struct nouveau_channel *chan,
++			   int (*emit)(struct nouveau_fence *),
++			   u32 (*read)(struct nouveau_channel *));
++void nouveau_kunit_fence_chan_del(struct nouveau_channel *chan);
++
++#endif
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_prime_test.c b/drivers/gpu/drm/nouveau/tests/nouveau_prime_test.c
+new file mode 100644
+index 000000000..2809d66d8
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_prime_test.c
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The export of a buffer made with NOUVEAU_GEM_DOMAIN_NO_SHARE, which
++ * stays in the address space that it was made for.
++ */
++#include <kunit/test.h>
++#include <linux/dma-buf.h>
++#include <linux/file.h>
++
++#include <drm/drm_gem.h>
++
++#include "nouveau_bo.h"
++#include "nouveau_gem.h"
++#include "nouveau_kunit.h"
++
++static void
++nouveau_prime_test_free(struct drm_gem_object *obj)
++{
++	drm_gem_private_object_fini(obj);
++	kfree(nouveau_gem_object(obj));
++}
++
++static const struct drm_gem_object_funcs nouveau_prime_test_funcs = {
++	.free = nouveau_prime_test_free,
++};
++
++KUNIT_DEFINE_ACTION_WRAPPER(nouveau_prime_test_put, drm_gem_object_put,
++			    struct drm_gem_object *);
++
++/* A buffer that the export can lock and populate, with no TTM behind it */
++static struct drm_gem_object *
++nouveau_prime_test_bo(struct kunit *test, bool no_share)
++{
++	struct nouveau_kunit *nk = nouveau_kunit_new(test);
++	struct nouveau_bo *nvbo;
++	int ret;
++
++	/* Freed with its last reference, which an export may hold */
++	nvbo = kzalloc_obj(*nvbo);
++	KUNIT_ASSERT_NOT_NULL(test, nvbo);
++	drm_gem_private_object_init(nk->dev, &nvbo->bo.base, PAGE_SIZE);
++	nvbo->bo.base.funcs = &nouveau_prime_test_funcs;
++	nvbo->bo.bdev = &nk->drm->ttm.bdev;
++	nvbo->no_share = no_share;
++	ret = kunit_add_action_or_reset(test, nouveau_prime_test_put,
++					&nvbo->bo.base);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	return &nvbo->bo.base;
++}
++
++static void
++nouveau_prime_test_dma_buf_put(struct dma_buf *buf)
++{
++	if (IS_ERR(buf))
++		return;
++
++	dma_buf_put(buf);
++	/* Release it before the test ends, not in a later work item */
++	flush_delayed_fput();
++}
++
++static void
++nouveau_prime_test_no_share(struct kunit *test)
++{
++	struct dma_buf *buf;
++
++	buf = nouveau_gem_prime_export(nouveau_prime_test_bo(test, true), O_RDWR);
++	KUNIT_EXPECT_EQ(test, -EPERM, PTR_ERR_OR_ZERO(buf));
++	nouveau_prime_test_dma_buf_put(buf);
++}
++
++static void
++nouveau_prime_test_shared(struct kunit *test)
++{
++	struct dma_buf *buf;
++
++	buf = nouveau_gem_prime_export(nouveau_prime_test_bo(test, false), O_RDWR);
++	KUNIT_EXPECT_EQ(test, 0, PTR_ERR_OR_ZERO(buf));
++	nouveau_prime_test_dma_buf_put(buf);
++}
++
++static struct kunit_case nouveau_prime_test_cases[] = {
++	KUNIT_CASE(nouveau_prime_test_no_share),
++	KUNIT_CASE(nouveau_prime_test_shared),
++	{}
++};
++
++static struct kunit_suite nouveau_prime_test_suite = {
++	.name = "nouveau_prime",
++	.test_cases = nouveau_prime_test_cases,
++};
++
++kunit_test_suite(nouveau_prime_test_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nouveau_uvmm_test.c b/drivers/gpu/drm/nouveau/tests/nouveau_uvmm_test.c
+new file mode 100644
+index 000000000..eb3e182f8
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nouveau_uvmm_test.c
+@@ -0,0 +1,359 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The checks of a VM_BIND when it is submitted, and the return of a
++ * synchronous one. Included from nouveau_uvmm.c, to reach its static
++ * functions.
++ */
++#include <kunit/static_stub.h>
++#include <kunit/test.h>
++#include <linux/cpumask.h>
++#include <linux/sched.h>
++
++#include "nouveau_kunit.h"
++
++struct nouveau_uvmm_test {
++	struct nouveau_kunit *nk;
++	struct nouveau_uvmm uvmm;
++	struct nouveau_job job;
++	struct nouveau_bo bo;
++	u8 kind[256];
++	struct nouveau_sched *sched;
++	struct nouveau_uvmm_bind_job *bind_job;
++};
++
++/* The kinds of Turing, whose compressed kinds 0x08-0x0e map to others */
++static const u8 nouveau_uvmm_test_kinds[16] = {
++	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
++	0x06, 0x06, 0x02, 0x01, 0x03, 0x04, 0x05, 0x07,
++};
++
++static int
++nouveau_uvmm_test_init(struct kunit *test)
++{
++	struct nouveau_uvmm_test *t;
++	struct nvif_mmu *mmu;
++	int i;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	test->priv = t;
++
++	t->nk = nouveau_kunit_new(test);
++	t->uvmm.base.mm_range = 1ULL << 40;
++	mutex_init(&t->uvmm.mutex);
++	t->nk->cli->uvmm.ptr = &t->uvmm;
++	t->job.cli = t->nk->cli;
++
++	/* Past kind_nr each kind is its own, so a lookup there is defined */
++	for (i = 0; i < ARRAY_SIZE(t->kind); i++)
++		t->kind[i] = i < ARRAY_SIZE(nouveau_uvmm_test_kinds) ?
++			     nouveau_uvmm_test_kinds[i] : i;
++	mmu = &t->nk->cli->mmu;
++	mmu->kind = t->kind;
++	mmu->kind_nr = ARRAY_SIZE(nouveau_uvmm_test_kinds);
++	mmu->kind_inv = 0x07;
++
++	t->bo.bo.base.size = SZ_2M;
++	return 0;
++}
++
++struct nouveau_uvmm_test_bind {
++	enum vm_bind_op op;
++	u8 kind;
++	u64 addr;
++	u64 range;
++	u64 offset;
++	int ret;
++};
++
++static void
++nouveau_uvmm_test_validate(struct kunit *test, u32 domains, unsigned int page,
++			   const struct nouveau_uvmm_test_bind *binds,
++			   unsigned int count)
++{
++	struct nouveau_uvmm_test *t = test->priv;
++	unsigned int i;
++	int ret;
++
++	t->bo.valid_domains = domains;
++	t->bo.page = page;
++	for (i = 0; i < count; i++) {
++		const struct nouveau_uvmm_test_bind *b = &binds[i];
++		struct bind_job_op op = {
++			.op = b->op,
++			.flags = b->kind,
++			.va = { .addr = b->addr, .range = b->range },
++			.gem.offset = b->offset,
++		};
++
++		if (op.op == OP_MAP)
++			op.gem.obj = &t->bo.bo.base;
++		ret = bind_validate_op(&t->job, &op);
++		KUNIT_EXPECT_EQ_MSG(test, b->ret, ret, "bind %u: op %d kind %#x",
++				    i, b->op, b->kind);
++	}
++}
++
++static void
++nouveau_uvmm_test_kind_uncompressed(struct kunit *test)
++{
++	/* Any buffer, page size and alignment */
++	static const struct nouveau_uvmm_test_bind binds[] = {
++		{ OP_MAP, 0x00, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_MAP, 0x01, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_MAP, 0x06, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_MAP, 0x00, SZ_256M + SZ_4K, SZ_4K, SZ_4K, 0 },
++		{ OP_MAP, 0x06, SZ_256M + SZ_4K, SZ_4K, SZ_4K, 0 },
++	};
++
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_GART, 12, binds,
++				   ARRAY_SIZE(binds));
++}
++
++static void
++nouveau_uvmm_test_kind_unknown(struct kunit *test)
++{
++	/* A map that takes a compressed kind, but no unknown one */
++	static const struct nouveau_uvmm_test_bind binds[] = {
++		{ OP_MAP, 0x08, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_MAP, 0x07, SZ_256M, SZ_64K, 0, -EINVAL },
++		{ OP_MAP, 0x0f, SZ_256M, SZ_64K, 0, -EINVAL },
++		{ OP_MAP, 0x10, SZ_256M, SZ_64K, 0, -EINVAL },
++		{ OP_MAP, 0xff, SZ_256M, SZ_64K, 0, -EINVAL },
++	};
++
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_VRAM, 16, binds,
++				   ARRAY_SIZE(binds));
++}
++
++static const struct nouveau_uvmm_test_bind nouveau_uvmm_test_compressed = {
++	OP_MAP, 0x08, SZ_256M, SZ_128K, SZ_64K, 0
++};
++
++static const struct nouveau_uvmm_test_bind nouveau_uvmm_test_refused = {
++	OP_MAP, 0x08, SZ_256M, SZ_128K, SZ_64K, -EINVAL
++};
++
++static void
++nouveau_uvmm_test_kind_compressed_vram(struct kunit *test)
++{
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_VRAM, 16,
++				   &nouveau_uvmm_test_compressed, 1);
++
++	/* A buffer that may be evicted from VRAM */
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_GART, 16,
++				   &nouveau_uvmm_test_refused, 1);
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_VRAM |
++				   NOUVEAU_GEM_DOMAIN_GART, 16,
++				   &nouveau_uvmm_test_refused, 1);
++
++	/* A buffer in no domain of the GPU */
++	nouveau_uvmm_test_validate(test, 0, 16, &nouveau_uvmm_test_refused, 1);
++}
++
++static void
++nouveau_uvmm_test_kind_compressed_page(struct kunit *test)
++{
++	/* Compression tags only come with pages of 64 KiB and more */
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_VRAM, 12,
++				   &nouveau_uvmm_test_refused, 1);
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_VRAM, 17,
++				   &nouveau_uvmm_test_compressed, 1);
++}
++
++static void
++nouveau_uvmm_test_kind_compressed_alignment(struct kunit *test)
++{
++	static const struct nouveau_uvmm_test_bind binds[] = {
++		{ OP_MAP, 0x08, SZ_256M, SZ_128K, SZ_64K, 0 },
++		{ OP_MAP, 0x08, SZ_256M + SZ_4K, SZ_128K, SZ_64K, -EINVAL },
++		{ OP_MAP, 0x08, SZ_256M, SZ_128K + SZ_4K, SZ_64K, -EINVAL },
++		{ OP_MAP, 0x08, SZ_256M, SZ_128K, SZ_64K + SZ_4K, -EINVAL },
++	};
++
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_VRAM, 16, binds,
++				   ARRAY_SIZE(binds));
++}
++
++static void
++nouveau_uvmm_test_kind_only_on_map(struct kunit *test)
++{
++	static const struct nouveau_uvmm_test_bind binds[] = {
++		{ OP_MAP_SPARSE, 0x00, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_MAP_SPARSE, 0x06, SZ_256M, SZ_64K, 0, -EINVAL },
++		{ OP_UNMAP, 0x00, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_UNMAP, 0x06, SZ_256M, SZ_64K, 0, -EINVAL },
++		{ OP_UNMAP_SPARSE, 0x00, SZ_256M, SZ_64K, 0, 0 },
++		{ OP_UNMAP_SPARSE, 0x06, SZ_256M, SZ_64K, 0, -EINVAL },
++	};
++
++	nouveau_uvmm_test_validate(test, NOUVEAU_GEM_DOMAIN_GART, 12, binds,
++				   ARRAY_SIZE(binds));
++}
++
++static struct kunit_case nouveau_uvmm_test_kind_cases[] = {
++	KUNIT_CASE(nouveau_uvmm_test_kind_uncompressed),
++	KUNIT_CASE(nouveau_uvmm_test_kind_unknown),
++	KUNIT_CASE(nouveau_uvmm_test_kind_compressed_vram),
++	KUNIT_CASE(nouveau_uvmm_test_kind_compressed_page),
++	KUNIT_CASE(nouveau_uvmm_test_kind_compressed_alignment),
++	KUNIT_CASE(nouveau_uvmm_test_kind_only_on_map),
++	{}
++};
++
++static struct kunit_suite nouveau_uvmm_test_kind_suite = {
++	.name = "nouveau_uvmm_kind",
++	.init = nouveau_uvmm_test_init,
++	.test_cases = nouveau_uvmm_test_kind_cases,
++};
++
++static int
++nouveau_uvmm_test_bind_job_alloc(struct nouveau_uvmm_bind_job **pjob)
++{
++	struct nouveau_uvmm_test *t = kunit_get_current_test()->priv;
++	struct nouveau_uvmm_bind_job *job;
++
++	job = kzalloc_obj(*job);
++	if (!job)
++		return -ENOMEM;
++
++	kref_init(&job->kref);
++	/* The test's own reference, to look at the job after the call */
++	kref_get(&job->kref);
++	t->bind_job = job;
++	*pjob = job;
++	return 0;
++}
++
++static void
++nouveau_uvmm_test_bind_job_put(void *data)
++{
++	struct nouveau_uvmm_test *t = data;
++
++	if (t->bind_job)
++		nouveau_uvmm_bind_job_put(t->bind_job);
++}
++
++static void
++nouveau_uvmm_test_sched_destroy(void *data)
++{
++	struct nouveau_uvmm_test *t = data;
++
++	if (t->sched)
++		nouveau_sched_destroy(&t->sched);
++}
++
++static int
++nouveau_uvmm_test_bind_init(struct kunit *test)
++{
++	struct nouveau_uvmm_test *t;
++	int ret;
++
++	nouveau_uvmm_test_init(test);
++	t = test->priv;
++
++	ret = kunit_add_action_or_reset(test, nouveau_uvmm_test_bind_job_put, t);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	ret = nouveau_sched_create(&t->sched, t->nk->drm, NULL, 1);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	ret = kunit_add_action_or_reset(test, nouveau_uvmm_test_sched_destroy, t);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	kunit_activate_static_stub(test, nouveau_uvmm_bind_job_alloc,
++				   nouveau_uvmm_test_bind_job_alloc);
++	return 0;
++}
++
++/* A VM_BIND with no operations, which never touches the GPU's VA space */
++static int
++nouveau_uvmm_test_vm_bind(struct kunit *test, unsigned int flags)
++{
++	struct nouveau_uvmm_test *t = test->priv;
++	struct nouveau_uvmm_bind_job_args args = {
++		.file_priv = t->nk->file,
++		.sched = t->sched,
++		.flags = flags,
++	};
++
++	return nouveau_uvmm_vm_bind(&args);
++}
++
++static void
++nouveau_uvmm_test_bind_sync(struct kunit *test)
++{
++	struct nouveau_uvmm_test *t = test->priv;
++	bool done;
++	int ret;
++
++	/*
++	 * The scheduler's workqueue runs its work on the CPU that queued it,
++	 * here the test thread's. Woken by the job's fence, the test thread
++	 * then runs before the worker gets to free the job, unless the call
++	 * waits.
++	 */
++	ret = set_cpus_allowed_ptr(current, cpumask_of(raw_smp_processor_id()));
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	sched_set_fifo(current);
++	ret = nouveau_uvmm_test_vm_bind(test, 0);
++	done = completion_done(&t->bind_job->complete);
++	sched_set_normal(current, 0);
++	set_cpus_allowed_ptr(current, cpu_possible_mask);
++
++	KUNIT_EXPECT_EQ(test, 0, ret);
++	KUNIT_EXPECT_TRUE(test, done);
++
++	nouveau_sched_destroy(&t->sched);
++	KUNIT_EXPECT_EQ(test, 1, kref_read(&t->bind_job->kref));
++}
++
++static void
++nouveau_uvmm_test_bind_async(struct kunit *test)
++{
++	struct nouveau_uvmm_test *t = test->priv;
++	int ret;
++
++	ret = nouveau_uvmm_test_vm_bind(test, DRM_NOUVEAU_VM_BIND_RUN_ASYNC);
++	KUNIT_EXPECT_EQ(test, 0, ret);
++
++	nouveau_sched_destroy(&t->sched);
++	KUNIT_EXPECT_TRUE(test, completion_done(&t->bind_job->complete));
++	KUNIT_EXPECT_EQ(test, 1, kref_read(&t->bind_job->kref));
++}
++
++static void
++nouveau_uvmm_test_bind_sync_fails(struct kunit *test)
++{
++	struct nouveau_uvmm_test *t = test->priv;
++	/* An unmap with kind bits, which the submission refuses */
++	struct drm_nouveau_vm_bind_op op = {
++		.op = DRM_NOUVEAU_VM_BIND_OP_UNMAP,
++		.flags = 0x06,
++		.addr = SZ_256M,
++		.range = SZ_64K,
++	};
++	struct nouveau_uvmm_bind_job_args args = {
++		.file_priv = t->nk->file,
++		.sched = t->sched,
++		.op = { .s = &op, .count = 1 },
++	};
++
++	KUNIT_EXPECT_EQ(test, -EINVAL, nouveau_uvmm_vm_bind(&args));
++	KUNIT_EXPECT_TRUE(test, completion_done(&t->bind_job->complete));
++
++	/* Only the test's reference is left: the job isn't leaked */
++	KUNIT_EXPECT_EQ(test, 1, kref_read(&t->bind_job->kref));
++}
++
++static struct kunit_case nouveau_uvmm_test_bind_cases[] = {
++	KUNIT_CASE(nouveau_uvmm_test_bind_sync),
++	KUNIT_CASE(nouveau_uvmm_test_bind_sync_fails),
++	KUNIT_CASE(nouveau_uvmm_test_bind_async),
++	{}
++};
++
++static struct kunit_suite nouveau_uvmm_test_bind_suite = {
++	.name = "nouveau_uvmm_bind",
++	.init = nouveau_uvmm_test_bind_init,
++	.test_cases = nouveau_uvmm_test_bind_cases,
++};
++
++kunit_test_suites(&nouveau_uvmm_test_kind_suite, &nouveau_uvmm_test_bind_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nv84_fence_test.c b/drivers/gpu/drm/nouveau/tests/nv84_fence_test.c
+new file mode 100644
+index 000000000..a66049707
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nv84_fence_test.c
+@@ -0,0 +1,436 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The fence page of each channel, which the channel's own work can write.
++ * Included from nv84_fence.c, to reach its static functions.
++ */
++#include <kunit/static_stub.h>
++#include <kunit/test.h>
++
++#include "nouveau_kunit.h"
++
++struct nv84_fence_test {
++	struct nouveau_kunit *nk;
++	struct nv84_fence_priv *priv;
++	unsigned int emits;
++	unsigned int syncs;
++	u64 addr;
++	u32 seqno;
++};
++
++static int
++nv84_fence_test_page_new(struct nouveau_channel *chan,
++			 struct nv84_fence_chan *fctx)
++{
++	struct kunit *test = kunit_get_current_test();
++	struct nouveau_vma *vma;
++	struct nouveau_bo *bo;
++
++	bo = kunit_kzalloc(test, sizeof(*bo), GFP_KERNEL);
++	vma = kunit_kzalloc(test, sizeof(*vma), GFP_KERNEL);
++	if (!bo || !vma)
++		return -ENOMEM;
++
++	bo->kmap.virtual = kunit_kzalloc(test, PAGE_SIZE, GFP_KERNEL);
++	if (!bo->kmap.virtual)
++		return -ENOMEM;
++	bo->kmap.bo_kmap_type = ttm_bo_map_kmap;
++
++	/* A reference that nv84_fence_context_del() leaves to the test */
++	vma->refs = 2;
++	vma->addr = SZ_1M + chan->chid * PAGE_SIZE;
++
++	fctx->bo = bo;
++	fctx->vma = vma;
++	return 0;
++}
++
++static int
++nv84_fence_test_emit32(struct nouveau_channel *chan, u64 addr, u32 seqno)
++{
++	struct nv84_fence_test *t = kunit_get_current_test()->priv;
++
++	t->emits++;
++	t->addr = addr;
++	t->seqno = seqno;
++	return 0;
++}
++
++static int
++nv84_fence_test_sync32(struct nouveau_channel *chan, u64 addr, u32 seqno)
++{
++	struct nv84_fence_test *t = kunit_get_current_test()->priv;
++
++	t->syncs++;
++	t->addr = addr;
++	t->seqno = seqno;
++	return 0;
++}
++
++static void
++nv84_fence_test_chan_del(void *data)
++{
++	struct nouveau_channel *chan = data;
++	struct nv84_fence_chan *fctx = chan->fence;
++
++	/* The page isn't a real buffer, and the test frees it */
++	fctx->bo = NULL;
++	nv84_fence_context_del(chan);
++}
++
++static struct nouveau_channel *
++nv84_fence_test_chan_of(struct kunit *test, struct nouveau_cli *cli, int chid)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan = nouveau_kunit_channel(test, t->nk, chid);
++	struct nv84_fence_chan *fctx;
++	int ret;
++
++	chan->cli = cli;
++	chan->vmm = &cli->vmm;
++	KUNIT_ASSERT_EQ(test, 0, nv84_fence_context_new(chan));
++	ret = kunit_add_action_or_reset(test, nv84_fence_test_chan_del, chan);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++
++	fctx = chan->fence;
++	fctx->base.emit32 = nv84_fence_test_emit32;
++	fctx->base.sync32 = nv84_fence_test_sync32;
++	return chan;
++}
++
++/* A channel of a client's */
++static struct nouveau_channel *
++nv84_fence_test_chan(struct kunit *test, int chid)
++{
++	struct nv84_fence_test *t = test->priv;
++
++	return nv84_fence_test_chan_of(test, t->nk->cli, chid);
++}
++
++/* One of the driver's own channels, such as the copy engine's */
++static struct nouveau_channel *
++nv84_fence_test_driver_chan(struct kunit *test, int chid)
++{
++	struct nv84_fence_test *t = test->priv;
++
++	return nv84_fence_test_chan_of(test, &t->nk->drm->client, chid);
++}
++
++static u32 *
++nv84_fence_test_page(struct nouveau_channel *chan)
++{
++	struct nv84_fence_chan *fctx = chan->fence;
++
++	return fctx->bo->kmap.virtual;
++}
++
++static struct nouveau_fence *
++nv84_fence_test_fence(struct kunit *test, struct nouveau_channel *chan,
++		      u32 seqno)
++{
++	struct nouveau_fence *fence;
++
++	fence = kunit_kzalloc(test, sizeof(*fence), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, fence);
++	RCU_INIT_POINTER(fence->channel, chan);
++	fence->base.seqno = seqno;
++	return fence;
++}
++
++KUNIT_DEFINE_ACTION_WRAPPER(nv84_fence_test_destroy, nv84_fence_destroy,
++			    struct nouveau_drm *);
++
++static int
++nv84_fence_test_init(struct kunit *test)
++{
++	struct nv84_fence_test *t;
++	int ret;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	test->priv = t;
++
++	t->nk = nouveau_kunit_new(test);
++	KUNIT_ASSERT_EQ(test, 0, nv84_fence_create(t->nk->drm));
++	ret = kunit_add_action_or_reset(test, nv84_fence_test_destroy,
++					t->nk->drm);
++	KUNIT_ASSERT_EQ(test, 0, ret);
++	t->priv = t->nk->drm->fence;
++	/* Uevents need a channel object */
++	t->priv->base.uevent = false;
++
++	kunit_activate_static_stub(test, nv84_fence_page_new,
++				   nv84_fence_test_page_new);
++	return 0;
++}
++
++static void
++nv84_fence_test_page_starts_at_sequence(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++
++	/* Past 2^31, where a page of 0 would be ahead */
++	t->priv->sequence[3] = 0x80000005;
++	chan = nv84_fence_test_chan(test, 3);
++	fctx = chan->fence;
++
++	KUNIT_EXPECT_EQ(test, 0x80000005, fctx->base.sequence);
++	KUNIT_EXPECT_EQ(test, 0x80000005, *nv84_fence_test_page(chan));
++	KUNIT_EXPECT_EQ(test, 0x80000005, fctx->base.read(chan));
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(fctx->forged));
++}
++
++static void
++nv84_fence_test_sequence_carried_over(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan = nv84_fence_test_chan(test, 2);
++	struct nv84_fence_chan *fctx = chan->fence;
++
++	/* 41 fences emitted, then the channel is freed */
++	fctx->base.sequence = 41;
++	kunit_release_action(test, nv84_fence_test_chan_del, chan);
++	KUNIT_EXPECT_EQ(test, 41, t->priv->sequence[2]);
++
++	/* The next channel of that ID goes on in the same fence context */
++	chan = nv84_fence_test_chan(test, 2);
++	fctx = chan->fence;
++	KUNIT_EXPECT_EQ(test, 41, fctx->base.sequence);
++	KUNIT_EXPECT_EQ(test, 41, *nv84_fence_test_page(chan));
++}
++
++static void
++nv84_fence_test_read(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++	u32 *page;
++
++	t->priv->sequence[0] = 10;
++	chan = nv84_fence_test_chan(test, 0);
++	fctx = chan->fence;
++	page = nv84_fence_test_page(chan);
++
++	*page = 7;
++	KUNIT_EXPECT_EQ(test, 7, fctx->base.read(chan));
++	*page = 10;
++	KUNIT_EXPECT_EQ(test, 10, fctx->base.read(chan));
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(fctx->forged));
++}
++
++static void
++nv84_fence_test_read_ahead(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++	u32 *page;
++
++	t->priv->sequence[0] = 10;
++	chan = nv84_fence_test_chan(test, 0);
++	fctx = chan->fence;
++	page = nv84_fence_test_page(chan);
++
++	/* Fences 11 and 12 emitted, and the GPU is done with 11 */
++	fctx->base.sequence = 12;
++	*page = 11;
++	KUNIT_EXPECT_EQ(test, 11, fctx->base.read(chan));
++
++	/* Fence 13 isn't emitted yet: the work wrote the page */
++	*page = 13;
++	KUNIT_EXPECT_EQ(test, 11, fctx->base.read(chan));
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fctx->forged));
++
++	*page = 12;
++	KUNIT_EXPECT_EQ(test, 12, fctx->base.read(chan));
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fctx->forged));
++}
++
++static void
++nv84_fence_test_read_older(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++	u32 *page;
++
++	t->priv->sequence[0] = 10;
++	chan = nv84_fence_test_chan(test, 0);
++	fctx = chan->fence;
++	page = nv84_fence_test_page(chan);
++
++	/* Fences 11 and 12 emitted, and the GPU is done with 11 */
++	fctx->base.sequence = 12;
++	*page = 11;
++	KUNIT_EXPECT_EQ(test, 11, fctx->base.read(chan));
++
++	/*
++	 * An older sequence, as a reader without the fence lock may store
++	 * after another reader stored a newer one
++	 */
++	*page = 10;
++	KUNIT_EXPECT_EQ(test, 10, fctx->base.read(chan));
++
++	/* The work wrote the page: the highest sequence read stands */
++	*page = 13;
++	KUNIT_EXPECT_EQ(test, 11, fctx->base.read(chan));
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fctx->forged));
++}
++
++static void
++nv84_fence_test_signaled_without_lock(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++	struct nouveau_fence *fence;
++	u32 *page;
++
++	t->priv->sequence[0] = 10;
++	chan = nv84_fence_test_chan(test, 0);
++	fctx = chan->fence;
++	page = nv84_fence_test_page(chan);
++
++	KUNIT_ASSERT_EQ(test, 0, nouveau_fence_new(&fence, chan));
++	KUNIT_EXPECT_EQ(test, 11, fence->base.seqno);
++
++	/* dma_fence_is_signaled() reads the page without the fence lock */
++	*page = 12;
++	KUNIT_EXPECT_FALSE(test, dma_fence_is_signaled(&fence->base));
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fctx->forged));
++
++	*page = 11;
++	KUNIT_EXPECT_TRUE(test, dma_fence_is_signaled(&fence->base));
++	nouveau_fence_unref(&fence);
++}
++
++static void
++nv84_fence_test_emit(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++
++	t->priv->sequence[1] = 10;
++	chan = nv84_fence_test_chan(test, 1);
++	fctx = chan->fence;
++
++	*nv84_fence_test_page(chan) = 9;
++	KUNIT_EXPECT_EQ(test, 0,
++			nv84_fence_emit(nv84_fence_test_fence(test, chan, 11)));
++	*nv84_fence_test_page(chan) = 10;
++	KUNIT_EXPECT_EQ(test, 0,
++			nv84_fence_emit(nv84_fence_test_fence(test, chan, 11)));
++
++	/* Into the channel's own page */
++	KUNIT_EXPECT_EQ(test, 2, t->emits);
++	KUNIT_EXPECT_EQ(test, fctx->vma->addr, t->addr);
++	KUNIT_EXPECT_EQ(test, 11, t->seqno);
++	KUNIT_EXPECT_EQ(test, 0, atomic_read(&chan->killed));
++}
++
++static void
++nv84_fence_test_emit_page_ahead(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_drm *drm = t->nk->drm;
++	struct nouveau_channel *chan;
++
++	t->priv->sequence[1] = 10;
++	chan = nv84_fence_test_chan(test, 1);
++
++	*nv84_fence_test_page(chan) = 11;
++	KUNIT_EXPECT_EQ(test, -ENODEV,
++			nv84_fence_emit(nv84_fence_test_fence(test, chan, 11)));
++	KUNIT_EXPECT_EQ(test, 0, t->emits);
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&chan->killed));
++
++	/* An error of the channel's process in the devcoredump */
++	KUNIT_ASSERT_EQ(test, 1, drm->kills.owners);
++	KUNIT_EXPECT_EQ(test, chan->owner.tgid, drm->kills.owner[0].id.tgid);
++	KUNIT_EXPECT_EQ(test, 1, drm->kills.owner[0].errors);
++	KUNIT_EXPECT_EQ(test, 0, drm->kills.owner[0].timeouts);
++}
++
++static void
++nv84_fence_test_emit_after_forged_read(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *chan;
++	struct nv84_fence_chan *fctx;
++
++	t->priv->sequence[1] = 10;
++	chan = nv84_fence_test_chan(test, 1);
++	fctx = chan->fence;
++
++	*nv84_fence_test_page(chan) = 11;
++	fctx->base.read(chan);
++	/* Put back before the next fence */
++	*nv84_fence_test_page(chan) = 10;
++	KUNIT_EXPECT_EQ(test, -ENODEV,
++			nv84_fence_emit(nv84_fence_test_fence(test, chan, 11)));
++	KUNIT_EXPECT_EQ(test, 0, t->emits);
++	KUNIT_EXPECT_EQ(test, 1, atomic_read(&chan->killed));
++}
++
++static void
++nv84_fence_test_sync(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *prev = nv84_fence_test_driver_chan(test, 4);
++	struct nouveau_channel *chan = nv84_fence_test_driver_chan(test, 5);
++	struct nv84_fence_chan *pfctx = prev->fence;
++	struct nouveau_fence *fence = nv84_fence_test_fence(test, prev, 3);
++
++	/* Of the driver's own channels, which live as long as the device */
++	KUNIT_EXPECT_EQ(test, 0, nv84_fence_sync(fence, prev, chan));
++	KUNIT_EXPECT_EQ(test, 1, t->syncs);
++	KUNIT_EXPECT_EQ(test, pfctx->vma->addr, t->addr);
++	KUNIT_EXPECT_EQ(test, 3, t->seqno);
++}
++
++static void
++nv84_fence_test_sync_client(struct kunit *test)
++{
++	struct nv84_fence_test *t = test->priv;
++	struct nouveau_channel *prev = nv84_fence_test_chan(test, 4);
++	struct nouveau_channel *chan = nv84_fence_test_chan(test, 5);
++	struct nouveau_channel *driver = nv84_fence_test_driver_chan(test, 6);
++	struct nouveau_fence *fence = nv84_fence_test_fence(test, prev, 3);
++	struct nouveau_fence *dfence = nv84_fence_test_fence(test, driver, 3);
++
++	/* The client can free the channel, and its page, first */
++	KUNIT_EXPECT_EQ(test, -EOPNOTSUPP, nv84_fence_sync(fence, prev, chan));
++
++	/* The page of another address space isn't mapped */
++	KUNIT_EXPECT_EQ(test, -EOPNOTSUPP, nv84_fence_sync(fence, prev, driver));
++	KUNIT_EXPECT_EQ(test, -EOPNOTSUPP, nv84_fence_sync(dfence, driver, chan));
++
++	/* So each of them waits on the CPU */
++	KUNIT_EXPECT_EQ(test, 0, t->syncs);
++}
++
++static struct kunit_case nv84_fence_test_cases[] = {
++	KUNIT_CASE(nv84_fence_test_page_starts_at_sequence),
++	KUNIT_CASE(nv84_fence_test_sequence_carried_over),
++	KUNIT_CASE(nv84_fence_test_read),
++	KUNIT_CASE(nv84_fence_test_read_ahead),
++	KUNIT_CASE(nv84_fence_test_read_older),
++	KUNIT_CASE(nv84_fence_test_signaled_without_lock),
++	KUNIT_CASE(nv84_fence_test_emit),
++	KUNIT_CASE(nv84_fence_test_emit_page_ahead),
++	KUNIT_CASE(nv84_fence_test_emit_after_forged_read),
++	KUNIT_CASE(nv84_fence_test_sync),
++	KUNIT_CASE(nv84_fence_test_sync_client),
++	{}
++};
++
++static struct kunit_suite nv84_fence_test_suite = {
++	.name = "nouveau_nv84_fence",
++	.init = nv84_fence_test_init,
++	.test_cases = nv84_fence_test_cases,
++};
++
++kunit_test_suite(nv84_fence_test_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nvif_chan_test.c b/drivers/gpu/drm/nouveau/tests/nvif_chan_test.c
+new file mode 100644
+index 000000000..576a69d83
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nvif_chan_test.c
+@@ -0,0 +1,157 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The GET pointers that nvif reads from memory that a channel's own work
++ * can write.
++ */
++#include <kunit/test.h>
++
++#include <nvif/chan.h>
++
++struct nvif_chan_test {
++	struct nvif_chan chan;
++	struct nvif_chan_func func;
++	u32 get[2];
++	unsigned int reads;
++	u32 push[64];
++};
++
++static u32
++nvif_chan_test_read_get(struct nvif_chan *chan)
++{
++	struct nvif_chan_test *t = container_of(chan, typeof(*t), chan);
++	unsigned int i = min_t(unsigned int, t->reads, ARRAY_SIZE(t->get) - 1);
++
++	t->reads++;
++	return t->get[i];
++}
++
++static void
++nvif_chan_test_kick(struct nvif_push *push)
++{
++}
++
++/* A push buffer of max dwords and a GPFIFO of 8 entries, both full */
++static struct nvif_chan_test *
++nvif_chan_test_new(struct kunit *test, u32 max, u32 cur)
++{
++	struct nvif_chan_test *t;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	KUNIT_ASSERT_LE(test, max, ARRAY_SIZE(t->push));
++
++	t->func.push.read_get = nvif_chan_test_read_get;
++	t->func.gpfifo.read_get = nvif_chan_test_read_get;
++	t->chan.func = &t->func;
++
++	t->chan.push.mem.object.map.ptr = t->push;
++	t->chan.push.hw.max = max;
++	t->chan.push.bgn = t->push + cur;
++	t->chan.push.cur = t->push + cur;
++	t->chan.push.end = t->push + cur;
++	t->chan.push.kick = nvif_chan_test_kick;
++
++	t->chan.gpfifo.max = 7;
++	t->chan.gpfifo.cur = 3;
++	t->chan.gpfifo.free = 0;
++	return t;
++}
++
++static void
++nvif_chan_test_push_get_past_end(struct kunit *test)
++{
++	static const u32 gets[] = { 33, 40, U32_MAX };
++	struct nvif_chan_test *t;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(gets); i++) {
++		t = nvif_chan_test_new(test, 32, 16);
++		t->get[0] = gets[i];
++		KUNIT_EXPECT_EQ_MSG(test, -EIO, nvif_chan_dma_wait(&t->chan, 4),
++				    "GET %u", gets[i]);
++	}
++}
++
++static void
++nvif_chan_test_push_get_at_end(struct kunit *test)
++{
++	struct nvif_chan_test *t = nvif_chan_test_new(test, 32, 16);
++
++	/* The GPU read the whole buffer */
++	t->get[0] = 32;
++	KUNIT_EXPECT_EQ(test, 0, nvif_chan_dma_wait(&t->chan, 4));
++	KUNIT_EXPECT_PTR_EQ(test, t->chan.push.bgn, t->push + 16);
++	KUNIT_EXPECT_PTR_EQ(test, t->chan.push.end, t->push + 31);
++}
++
++static void
++nvif_chan_test_push_get_past_end_after_wrap(struct kunit *test)
++{
++	struct nvif_chan_test *t = nvif_chan_test_new(test, 32, 30);
++
++	/* No room at the end: wait for the GPU to leave the start */
++	t->get[0] = 0;
++	t->get[1] = U32_MAX;
++	KUNIT_EXPECT_EQ(test, -EIO, nvif_chan_dma_wait(&t->chan, 4));
++}
++
++static void
++nvif_chan_test_push_wraps(struct kunit *test)
++{
++	struct nvif_chan_test *t = nvif_chan_test_new(test, 32, 30);
++
++	t->get[0] = 0;
++	t->get[1] = 8;
++	KUNIT_EXPECT_EQ(test, 0, nvif_chan_dma_wait(&t->chan, 4));
++	KUNIT_EXPECT_PTR_EQ(test, t->chan.push.bgn, &t->push[0]);
++	KUNIT_EXPECT_PTR_EQ(test, t->chan.push.end, t->push + 7);
++}
++
++static void
++nvif_chan_test_gpfifo_get_past_end(struct kunit *test)
++{
++	static const u32 gets[] = { 8, 11, U32_MAX };
++	struct nvif_chan_test *t;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(gets); i++) {
++		t = nvif_chan_test_new(test, 32, 0);
++		t->get[0] = gets[i];
++		KUNIT_EXPECT_EQ_MSG(test, -EIO,
++				    nvif_chan_gpfifo_wait(&t->chan, 2, 0),
++				    "GET %u", gets[i]);
++	}
++}
++
++static void
++nvif_chan_test_gpfifo_get_in_ring(struct kunit *test)
++{
++	struct nvif_chan_test *t = nvif_chan_test_new(test, 32, 0);
++
++	t->get[0] = 7;
++	KUNIT_EXPECT_EQ(test, 0, nvif_chan_gpfifo_wait(&t->chan, 2, 0));
++	KUNIT_EXPECT_EQ(test, 3, t->chan.gpfifo.free);
++
++	/* The GPU fetched every entry */
++	t = nvif_chan_test_new(test, 32, 0);
++	t->get[0] = 3;
++	KUNIT_EXPECT_EQ(test, 0, nvif_chan_gpfifo_wait(&t->chan, 2, 0));
++	KUNIT_EXPECT_EQ(test, 7, t->chan.gpfifo.free);
++}
++
++static struct kunit_case nvif_chan_test_cases[] = {
++	KUNIT_CASE(nvif_chan_test_push_get_past_end),
++	KUNIT_CASE(nvif_chan_test_push_get_at_end),
++	KUNIT_CASE(nvif_chan_test_push_get_past_end_after_wrap),
++	KUNIT_CASE(nvif_chan_test_push_wraps),
++	KUNIT_CASE(nvif_chan_test_gpfifo_get_past_end),
++	KUNIT_CASE(nvif_chan_test_gpfifo_get_in_ring),
++	{}
++};
++
++static struct kunit_suite nvif_chan_test_suite = {
++	.name = "nouveau_nvif_chan",
++	.test_cases = nvif_chan_test_cases,
++};
++
++kunit_test_suite(nvif_chan_test_suite);
+diff --git a/drivers/gpu/drm/nouveau/tests/nvkm_vmm_test.c b/drivers/gpu/drm/nouveau/tests/nvkm_vmm_test.c
+new file mode 100644
+index 000000000..879725cec
+--- /dev/null
++++ b/drivers/gpu/drm/nouveau/tests/nvkm_vmm_test.c
+@@ -0,0 +1,190 @@
++// SPDX-License-Identifier: MIT
++/*
++ * The compressed kinds that the MMU takes for a page. Included from
++ * nvkm/subdev/mmu/vmmgh100.c, to reach its static functions.
++ */
++#include <kunit/test.h>
++#include <linux/firmware.h>
++
++#include <nvif/ifc00d.h>
++#include <subdev/gsp.h>
++
++struct nvkm_vmm_test {
++	struct nvkm_device device;
++	struct nvkm_gsp gsp;
++	struct firmware rm;
++	struct nvkm_mmu_func mmu_func;
++	struct nvkm_mmu mmu;
++	struct nvkm_vmm vmm;
++	struct nvkm_memory_func memory_func;
++	struct nvkm_memory memory;
++	enum nvkm_memory_target target;
++	struct nvkm_vmm_page page;
++	struct nvkm_vmm_map map;
++};
++
++static enum nvkm_memory_target
++nvkm_vmm_test_target(struct nvkm_memory *memory)
++{
++	return container_of(memory, struct nvkm_vmm_test, memory)->target;
++}
++
++static int
++nvkm_vmm_test_init(struct kunit *test)
++{
++	struct nvkm_vmm_func *vmm_func;
++	struct nvkm_vmm_test *t;
++
++	t = kunit_kzalloc(test, sizeof(*t), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, t);
++	test->priv = t;
++
++	/* A Turing GPU that GSP-RM runs */
++	t->device.card_type = TU100;
++	t->gsp.fws.rm = &t->rm;
++	t->device.gsp = &t->gsp;
++
++	t->mmu_func.kind = tu102_mmu_kind;
++	t->mmu.func = &t->mmu_func;
++	t->mmu.subdev.device = &t->device;
++
++	vmm_func = kunit_kzalloc(test, sizeof(*vmm_func), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, vmm_func);
++	vmm_func->aper = gf100_vmm_aper;
++	t->vmm.func = vmm_func;
++	t->vmm.mmu = &t->mmu;
++	t->vmm.name = "kunit";
++
++	t->memory_func.target = nvkm_vmm_test_target;
++	t->memory.func = &t->memory_func;
++	t->map.memory = &t->memory;
++	t->map.page = &t->page;
++	return 0;
++}
++
++static void
++nvkm_vmm_test_map(struct kunit *test, enum nvkm_memory_target target,
++		  u8 shift, u8 type)
++{
++	struct nvkm_vmm_test *t = test->priv;
++
++	t->target = target;
++	t->page.shift = shift;
++	t->page.type = type;
++	t->map.next = 0;
++	t->map.type = 0;
++	t->map.ctag = 0;
++}
++
++static int
++nvkm_vmm_test_gp100(struct kunit *test, u8 kind)
++{
++	struct nvkm_vmm_test *t = test->priv;
++	struct gp100_vmm_map_v0 args = { .kind = kind };
++
++	return gp100_vmm_valid(&t->vmm, &args, sizeof(args), &t->map);
++}
++
++static int
++nvkm_vmm_test_gh100(struct kunit *test, u8 kind)
++{
++	struct nvkm_vmm_test *t = test->priv;
++
++	return gh100_vmm_valid(&t->vmm, false, false, kind, 0, &t->map);
++}
++
++static u8
++nvkm_vmm_test_gp100_kind(struct kunit *test)
++{
++	struct nvkm_vmm_test *t = test->priv;
++
++	return t->map.type >> 56;
++}
++
++static void
++nvkm_vmm_test_gp100_uncompressed(struct kunit *test)
++{
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_HOST, 12, NVKM_VMM_PAGE_SxHx);
++	KUNIT_EXPECT_EQ(test, 0, nvkm_vmm_test_gp100(test, 0x06));
++	KUNIT_EXPECT_EQ(test, 0x06, nvkm_vmm_test_gp100_kind(test));
++
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, 0, nvkm_vmm_test_gp100(test, 0x06));
++	KUNIT_EXPECT_EQ(test, 0x06, nvkm_vmm_test_gp100_kind(test));
++}
++
++static void
++nvkm_vmm_test_gp100_compressed(struct kunit *test)
++{
++	struct nvkm_vmm_test *t = test->priv;
++
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, 0, nvkm_vmm_test_gp100(test, 0x08));
++	KUNIT_EXPECT_EQ(test, 0x08, nvkm_vmm_test_gp100_kind(test));
++	KUNIT_EXPECT_NE(test, 0, t->map.ctag);
++
++	/* A buffer evicted from VRAM keeps its map's kind */
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_HOST, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gp100(test, 0x08));
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_HOST, 12, NVKM_VMM_PAGE_SxHx);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gp100(test, 0x08));
++
++	/* Pages with no compression tags */
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 12, NVKM_VMM_PAGE_SVHx);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gp100(test, 0x08));
++}
++
++static void
++nvkm_vmm_test_gp100_no_gsp(struct kunit *test)
++{
++	struct nvkm_vmm_test *t = test->priv;
++
++	/* Without GSP-RM, the uncompressed kind is used instead */
++	t->device.gsp = NULL;
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_HOST, 12, NVKM_VMM_PAGE_SxHx);
++	KUNIT_EXPECT_EQ(test, 0, nvkm_vmm_test_gp100(test, 0x08));
++	KUNIT_EXPECT_EQ(test, 0x06, nvkm_vmm_test_gp100_kind(test));
++	KUNIT_EXPECT_EQ(test, 0, t->map.ctag);
++}
++
++static void
++nvkm_vmm_test_gp100_invalid(struct kunit *test)
++{
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gp100(test, 0x07));
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gp100(test, 0x0f));
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gp100(test, 0x10));
++}
++
++static void
++nvkm_vmm_test_gh100_compressed(struct kunit *test)
++{
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_HOST, 12, NVKM_VMM_PAGE_SxHx);
++	KUNIT_EXPECT_EQ(test, 0, nvkm_vmm_test_gh100(test, 0x06));
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, 0, nvkm_vmm_test_gh100(test, 0x08));
++
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_HOST, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gh100(test, 0x08));
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 12, NVKM_VMM_PAGE_SVHx);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gh100(test, 0x08));
++	nvkm_vmm_test_map(test, NVKM_MEM_TARGET_VRAM, 16, NVKM_VMM_PAGE_SVxC);
++	KUNIT_EXPECT_EQ(test, -EINVAL, nvkm_vmm_test_gh100(test, 0x07));
++}
++
++static struct kunit_case nvkm_vmm_test_cases[] = {
++	KUNIT_CASE(nvkm_vmm_test_gp100_uncompressed),
++	KUNIT_CASE(nvkm_vmm_test_gp100_compressed),
++	KUNIT_CASE(nvkm_vmm_test_gp100_no_gsp),
++	KUNIT_CASE(nvkm_vmm_test_gp100_invalid),
++	KUNIT_CASE(nvkm_vmm_test_gh100_compressed),
++	{}
++};
++
++static struct kunit_suite nvkm_vmm_test_suite = {
++	.name = "nouveau_vmm_kind",
++	.init = nvkm_vmm_test_init,
++	.test_cases = nvkm_vmm_test_cases,
++};
++
++kunit_test_suite(nvkm_vmm_test_suite);
+-- 
+2.43.0
+

@@ -1,0 +1,1177 @@
+From 1dc9688d854ee7a8d672ff3c950171b845c1f5f9 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:36:47 +0000
+Subject: [PATCH 04/10] Test the DMA-BUF export socket
+
+The unit tests serve the socket with a test double of the blobs of the
+renderer. They check which blobs are exported, the answers to malformed
+requests and to a failed export, read-only buffers, the peers that may
+connect, and peers that never read or that end their connections.
+
+The tests of the server binary pass the socket as systemd passes it.
+The server refuses it without the qube or when it does not listen, and
+starts as before without it. Export requests get their answers between
+the commands of the guest and after a reset.
+---
+ vhost-device-gpu/src/device.rs       |  28 ++
+ vhost-device-gpu/src/export.rs       | 449 +++++++++++++++++++++++++++
+ vhost-device-gpu/src/lib.rs          |  46 +++
+ vhost-device-gpu/src/listen_fds.rs   |  37 +++
+ vhost-device-gpu/src/renderer.rs     |  35 +++
+ vhost-device-gpu/tests/common/mod.rs |  76 ++++-
+ vhost-device-gpu/tests/export.rs     | 243 +++++++++++++++
+ vhost-device-gpu/tests/vhost_user.rs | 115 ++++++-
+ 8 files changed, 1023 insertions(+), 6 deletions(-)
+ create mode 100644 vhost-device-gpu/tests/export.rs
+
+diff --git a/vhost-device-gpu/src/device.rs b/vhost-device-gpu/src/device.rs
+index df69a44..2813b08 100644
+--- a/vhost-device-gpu/src/device.rs
++++ b/vhost-device-gpu/src/device.rs
+@@ -1384,6 +1384,34 @@ impl VhostUserGpuBackend {
+     }
+ }
+ 
++#[cfg(test)]
++mod export_event_tests {
++    use super::*;
++
++    /// The events of the export socket come after the ones that the event loop reserves for the
++    /// queues, and each connection's event names its own slot.
++    #[test]
++    fn each_export_connection_has_an_event_of_its_own() {
++        assert!(usize::from(EXPORT_EVENT) > NUM_QUEUES);
++        for slot in 0..MAX_CONNECTIONS {
++            let event = EXPORT_CONNECTION_EVENT + u16::try_from(slot).unwrap();
++            assert_eq!(export_connection(event), Some(slot));
++        }
++        let past = EXPORT_CONNECTION_EVENT + u16::try_from(MAX_CONNECTIONS).unwrap();
++        for event in [
++            CONTROL_QUEUE,
++            CURSOR_QUEUE,
++            POLL_EVENT,
++            START_EVENT,
++            RESET_EVENT,
++            EXPORT_EVENT,
++            past,
++        ] {
++            assert_eq!(export_connection(event), None, "{event}");
++        }
++    }
++}
++
+ #[cfg(all(test, feature = "cross-domain"))]
+ mod tests {
+     use std::{io, os::unix::net::UnixStream, thread, time::Duration};
+diff --git a/vhost-device-gpu/src/export.rs b/vhost-device-gpu/src/export.rs
+index a3eadc8..e4a99a0 100644
+--- a/vhost-device-gpu/src/export.rs
++++ b/vhost-device-gpu/src/export.rs
+@@ -273,3 +273,452 @@ impl ResourceTable for Table<'_> {
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::{
++        cell::Cell,
++        collections::BTreeMap,
++        os::{
++            fd::FromRawFd as _,
++            unix::{
++                fs::MetadataExt as _,
++                net::{UnixDatagram, UnixListener},
++            },
++        },
++        path::{Path, PathBuf},
++        sync::mpsc,
++        thread,
++        time::Duration,
++    };
++
++    use qubes_dmabuf_export::{
++        layout::{BLOB_FLAG_USE_CROSS_DEVICE, BLOB_FLAG_USE_SHAREABLE, FOURCC_XRGB8888},
++        protocol::{
++            Plane, Request, Response, Status, HELLO_LEN, MAX_FDS, REQUEST_LEN,
++            RESPONSE_FLAG_READ_ONLY, RESPONSE_LEN,
++        },
++        sys,
++    };
++    use virtio_bindings::virtio_gpu::VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE;
++
++    use super::*;
++
++    /// How long a test waits for a call that must return at once.
++    const BOUND: Duration = Duration::from_secs(10);
++
++    /// The size and the flags of a blob and, if the renderer can export it, its buffer.
++    type Blob = (u64, u32, Option<OwnedFd>);
++
++    /// TEST DOUBLE of the renderer's blobs, each with a memfd for its buffer. It counts the
++    /// exports.
++    #[derive(Default)]
++    struct FakeBlobs {
++        blobs: BTreeMap<u32, Blob>,
++        exports: Cell<usize>,
++    }
++
++    impl FakeBlobs {
++        fn with<const N: usize>(blobs: [(u32, Blob); N]) -> Self {
++            Self {
++                blobs: blobs.into_iter().collect(),
++                exports: Cell::new(0),
++            }
++        }
++
++        fn buffer(&self, resource_id: u32) -> &OwnedFd {
++            self.blobs[&resource_id].2.as_ref().unwrap()
++        }
++    }
++
++    impl Blobs for FakeBlobs {
++        fn blob(&self, resource_id: u32) -> Option<(u64, u32)> {
++            let (size, flags, _) = self.blobs.get(&resource_id)?;
++            Some((*size, *flags))
++        }
++
++        fn export(&self, resource_id: u32) -> Result<OwnedFd, RutabagaError> {
++            self.exports.set(self.exports.get() + 1);
++            let buffer = self
++                .blobs
++                .get(&resource_id)
++                .and_then(|blob| blob.2.as_ref());
++            Ok(buffer
++                .ok_or(RutabagaError::InvalidResourceId)?
++                .try_clone()
++                .unwrap())
++        }
++    }
++
++    /// A memfd of `size` bytes, a stand-in for a GPU buffer.
++    fn memfd(size: u64) -> OwnedFd {
++        // SAFETY: memfd_create() reads the NUL-terminated name and returns a new descriptor.
++        let fd = unsafe { libc::memfd_create(c"blob".as_ptr(), libc::MFD_CLOEXEC) };
++        assert!(fd >= 0, "memfd_create: {}", io::Error::last_os_error());
++        // SAFETY: nothing else owns the new descriptor.
++        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
++        file.set_len(size).unwrap();
++        file.into()
++    }
++
++    /// The device and the inode of the file of `fd`.
++    fn inode(fd: &OwnedFd) -> (u64, u64) {
++        let metadata = File::from(fd.try_clone().unwrap()).metadata().unwrap();
++        (metadata.dev(), metadata.ino())
++    }
++
++    /// A policy that lets this process connect.
++    fn me() -> PeerPolicy {
++        PeerPolicy {
++            // SAFETY: geteuid() only returns the effective user ID of this process.
++            uids: vec![unsafe { libc::geteuid() }],
++            gids: Vec::new(),
++        }
++    }
++
++    /// The export socket of domain 7, the qube test-qube, listening at `dir`/export.sock.
++    fn served(dir: &Path, policy: PeerPolicy) -> (Export, PathBuf) {
++        let path = dir.join("export.sock");
++        let listener = sys::listen_seqpacket(&path, 0o600, None).unwrap();
++        let config = ExportConfig::with_policy(listener, 7, "test-qube", policy).unwrap();
++        (Export::new(config).unwrap(), path)
++    }
++
++    /// What a peer finds on its connection.
++    #[derive(Debug)]
++    enum Next {
++        Hello(Hello),
++        Closed,
++        Nothing,
++    }
++
++    fn next(peer: &OwnedFd) -> Next {
++        let mut buf = [0u8; HELLO_LEN + 1];
++        match sys::recv_with_fds(peer.as_fd(), &mut buf, 0) {
++            Ok(received) if received.len == 0 => Next::Closed,
++            Ok(received) => Next::Hello(Hello::decode(&buf[..received.len]).unwrap()),
++            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Next::Nothing,
++            Err(e) if e.raw_os_error() == Some(libc::ECONNRESET) => Next::Closed,
++            Err(e) => panic!("{e}"),
++        }
++    }
++
++    /// A peer that connected and got its hello, and the slot of its connection.
++    fn peer(export: &mut Export, path: &Path) -> (usize, OwnedFd) {
++        let peer = sys::connect_seqpacket(path).unwrap();
++        let accepted = export.accept();
++        assert_eq!(accepted.len(), 1, "{accepted:?}");
++        assert!(matches!(next(&peer), Next::Hello(_)));
++        (accepted[0].0, peer)
++    }
++
++    /// A request for the 16x16 XRGB8888 pixels at the start of `resource_id`: 1024 bytes.
++    fn request(resource_id: u32) -> Request {
++        let mut request = Request {
++            resource_id,
++            width: 16,
++            height: 16,
++            fourcc: FOURCC_XRGB8888,
++            num_planes: 1,
++            ..Default::default()
++        };
++        request.planes[0] = Plane {
++            offset: 0,
++            stride: 64,
++        };
++        request
++    }
++
++    /// The answer to `bytes` with `fds`, which the peer sends and the worker serves in `slot`.
++    fn answer(
++        export: &mut Export,
++        slot: usize,
++        peer: &OwnedFd,
++        blobs: &dyn Blobs,
++        bytes: &[u8],
++        fds: &[BorrowedFd<'_>],
++    ) -> (Response, Vec<OwnedFd>) {
++        sys::send_with_fds(peer.as_fd(), bytes, fds).unwrap();
++        export.serve(slot, blobs);
++        let mut buf = [0u8; RESPONSE_LEN + 1];
++        let received = sys::recv_with_fds(peer.as_fd(), &mut buf, MAX_FDS).unwrap();
++        (
++            Response::decode(&buf[..received.len]).unwrap(),
++            received.fds,
++        )
++    }
++
++    fn ask(
++        export: &mut Export,
++        slot: usize,
++        peer: &OwnedFd,
++        blobs: &dyn Blobs,
++        resource_id: u32,
++    ) -> (Response, Vec<OwnedFd>) {
++        let request = request(resource_id).encode();
++        answer(export, slot, peer, blobs, &request, &[])
++    }
++
++    /// The hello tells the peer the domain ID and the name of the qube, which qubes-guid checks.
++    #[test]
++    fn the_hello_names_the_qube() {
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        let peer = sys::connect_seqpacket(&path).unwrap();
++        assert_eq!(export.accept().len(), 1);
++        let Next::Hello(hello) = next(&peer) else {
++            panic!("no hello");
++        };
++        assert_eq!((hello.domid, hello.name()), (7, b"test-qube".as_slice()));
++    }
++
++    /// Only a blob that the guest created shareable or cross-device reaches the renderer's export,
++    /// and its answer carries the renderer's buffer.
++    #[test]
++    fn only_blobs_that_the_guest_created_shareable_are_exported() {
++        let blobs = FakeBlobs::with([
++            (1, (4096, 0, Some(memfd(4096)))),
++            (
++                2,
++                (4096, VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE, Some(memfd(4096))),
++            ),
++            (3, (4096, BLOB_FLAG_USE_SHAREABLE, Some(memfd(4096)))),
++            (4, (4096, BLOB_FLAG_USE_CROSS_DEVICE, Some(memfd(4096)))),
++            (5, (512, BLOB_FLAG_USE_SHAREABLE, Some(memfd(512)))),
++        ]);
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        let (slot, peer) = peer(&mut export, &path);
++        for (resource, status) in [
++            (9, Status::NoSuchResource),
++            (1, Status::NotShareable),
++            (2, Status::NotShareable),
++        ] {
++            let (response, fds) = ask(&mut export, slot, &peer, &blobs, resource);
++            assert_eq!(
++                (response.status, fds.len()),
++                (status, 0),
++                "resource {resource}"
++            );
++        }
++        assert_eq!(
++            blobs.exports.get(),
++            0,
++            "a blob that is not shareable was exported"
++        );
++        for resource in [3, 4] {
++            let (response, fds) = ask(&mut export, slot, &peer, &blobs, resource);
++            assert_eq!(
++                (response.status, response.bo_size, fds.len()),
++                (Status::Ok, 4096, 1),
++                "resource {resource}"
++            );
++            assert_eq!(inode(&fds[0]), inode(blobs.buffer(resource)));
++        }
++        // The layout of the request does not fit the blob.
++        let (response, fds) = ask(&mut export, slot, &peer, &blobs, 5);
++        assert_eq!((response.status, fds.len()), (Status::BadLayout, 0));
++        assert_eq!(blobs.exports.get(), 3);
++    }
++
++    /// The answer says whether the renderer's buffer is read-only, as its descriptor is.
++    #[test]
++    fn the_answer_says_whether_the_buffer_is_read_only() {
++        let writable = memfd(4096);
++        let read_only: OwnedFd = File::open(format!("/proc/self/fd/{}", writable.as_raw_fd()))
++            .unwrap()
++            .into();
++        let blobs = FakeBlobs::with([
++            (1, (4096, BLOB_FLAG_USE_SHAREABLE, Some(writable))),
++            (2, (4096, BLOB_FLAG_USE_SHAREABLE, Some(read_only))),
++        ]);
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        let (slot, peer) = peer(&mut export, &path);
++        let (response, _) = ask(&mut export, slot, &peer, &blobs, 1);
++        assert_eq!(
++            (response.status, response.flags & RESPONSE_FLAG_READ_ONLY),
++            (Status::Ok, 0)
++        );
++        let (response, fds) = ask(&mut export, slot, &peer, &blobs, 2);
++        assert_eq!(
++            (response.status, response.flags & RESPONSE_FLAG_READ_ONLY),
++            (Status::Ok, RESPONSE_FLAG_READ_ONLY)
++        );
++        // SAFETY: fcntl() only reads the status flags of an open descriptor.
++        let flags = unsafe { libc::fcntl(fds[0].as_raw_fd(), libc::F_GETFL) };
++        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
++    }
++
++    /// A shareable blob that the renderer cannot export is answered EXPORT_FAILED, and the
++    /// connection goes on.
++    #[test]
++    fn a_blob_that_the_renderer_cannot_export_is_answered_export_failed() {
++        let blobs = FakeBlobs::with([(1, (4096, BLOB_FLAG_USE_SHAREABLE, None))]);
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        let (slot, peer) = peer(&mut export, &path);
++        let (response, fds) = ask(&mut export, slot, &peer, &blobs, 1);
++        assert_eq!((response.status, fds.len()), (Status::ExportFailed, 0));
++        assert_eq!(blobs.exports.get(), 1);
++        let (response, _) = ask(&mut export, slot, &peer, &blobs, 9);
++        assert_eq!(response.status, Status::NoSuchResource);
++    }
++
++    /// A malformed request, and a request that comes with a descriptor, get BAD_REQUEST without
++    /// an export, and the connection goes on.
++    #[test]
++    fn a_malformed_request_gets_bad_request_and_the_connection_goes_on() {
++        let blobs = FakeBlobs::with([(1, (4096, BLOB_FLAG_USE_SHAREABLE, Some(memfd(4096))))]);
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        let (slot, peer) = peer(&mut export, &path);
++        let good = request(1).encode();
++        let long = [good.as_slice(), &[0]].concat();
++        let mut magic = good;
++        magic[0] ^= 1;
++        let extra = memfd(1);
++        for (what, bytes, fds) in [
++            ("short", &good[..REQUEST_LEN - 1], vec![]),
++            ("long", long.as_slice(), vec![]),
++            ("bad magic", magic.as_slice(), vec![]),
++            ("with a descriptor", good.as_slice(), vec![extra.as_fd()]),
++        ] {
++            let (response, received) = answer(&mut export, slot, &peer, &blobs, bytes, &fds);
++            assert_eq!(
++                (response.status, received.len()),
++                (Status::BadRequest, 0),
++                "{what}"
++            );
++        }
++        assert_eq!(blobs.exports.get(), 0);
++        let (response, _) = ask(&mut export, slot, &peer, &blobs, 1);
++        assert_eq!(response.status, Status::Ok);
++    }
++
++    /// A peer that sends requests and never reads the answers cannot hold the worker: once an
++    /// answer does not go out at once, the connection ends.
++    #[test]
++    fn a_peer_that_never_reads_cannot_hold_the_worker() {
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        let (slot, peer) = peer(&mut export, &path);
++        let sender = peer.try_clone().unwrap();
++        let request = request(9).encode();
++        let (done, finished) = mpsc::channel();
++        thread::spawn(move || {
++            let blobs = FakeBlobs::default();
++            let mut answered = 0;
++            // Each request leaves one more answer unread.
++            while answered < 100_000 && sys::send_with_fds(sender.as_fd(), &request, &[]).is_ok() {
++                export.serve(slot, &blobs);
++                answered += 1;
++            }
++            done.send((answered, export)).ok();
++        });
++        let (answered, export) = finished
++            .recv_timeout(BOUND)
++            .expect("the worker waited for a peer that does not read");
++        assert!(answered > 1);
++        assert!(
++            export.connections[slot].is_none(),
++            "the connection stayed after {answered} answers"
++        );
++        drop(peer);
++    }
++
++    /// accept() returns at once when no peer waits: the listener does not block the worker.
++    #[test]
++    fn accept_returns_at_once_when_no_peer_waits() {
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, _path) = served(dir.path(), me());
++        let (done, accepted) = mpsc::channel();
++        thread::spawn(move || done.send(export.accept().len()).ok());
++        let accepted = accepted
++            .recv_timeout(BOUND)
++            .expect("accept() waited for a peer");
++        assert_eq!(accepted, 0);
++    }
++
++    /// A peer that went away before its hello and the peers past the limit are refused, and the
++    /// others do not wait for that; a connection that its peer closed frees its slot.
++    #[test]
++    fn refused_peers_keep_no_other_peer_waiting() {
++        let dir = tempfile::tempdir().unwrap();
++        let (mut export, path) = served(dir.path(), me());
++        drop(sys::connect_seqpacket(&path).unwrap());
++        let mut peers: Vec<OwnedFd> = (0..MAX_CONNECTIONS + 2)
++            .map(|_| sys::connect_seqpacket(&path).unwrap())
++            .collect();
++        let accepted = export.accept();
++        assert_eq!(accepted.len(), MAX_CONNECTIONS, "{accepted:?}");
++        for peer in &peers[..MAX_CONNECTIONS] {
++            assert!(matches!(next(peer), Next::Hello(_)));
++        }
++        for peer in &peers[MAX_CONNECTIONS..] {
++            let next = next(peer);
++            assert!(matches!(next, Next::Closed), "a refused peer: {next:?}");
++        }
++        let (slot, _) = accepted[0];
++        drop(peers.remove(0));
++        export.serve(slot, &FakeBlobs::default());
++        let again = sys::connect_seqpacket(&path).unwrap();
++        let accepted = export.accept();
++        assert_eq!(
++            accepted.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
++            [slot]
++        );
++        assert!(matches!(next(&again), Next::Hello(_)));
++    }
++
++    /// The socket must listen for sequential packets, and the name be one that a hello can carry.
++    #[test]
++    fn the_socket_must_listen_for_sequential_packets_and_the_name_fit_the_hello() {
++        let dir = tempfile::tempdir().unwrap();
++        let (datagram, _peer) = UnixDatagram::pair().unwrap();
++        let stream = UnixListener::bind(dir.path().join("stream.sock")).unwrap();
++        for (what, socket) in [
++            ("datagram", OwnedFd::from(datagram)),
++            ("stream", stream.into()),
++        ] {
++            let config = ExportConfig::with_policy(socket, 7, "test-qube", me());
++            assert!(
++                matches!(config, Err(ExportConfigError::Socket(_))),
++                "{what}"
++            );
++        }
++        let path = dir.path().join("export.sock");
++        let listener = || sys::listen_seqpacket(&path, 0o600, None).unwrap();
++        for name in ["", "two words", &"q".repeat(32)] {
++            let config = ExportConfig::with_policy(listener(), 7, name, me());
++            assert!(
++                matches!(config, Err(ExportConfigError::QubeName(_))),
++                "{name:?}"
++            );
++        }
++        assert!(ExportConfig::with_policy(listener(), 7, &"q".repeat(31), me()).is_ok());
++    }
++
++    /// Root, the users whose primary group is qubes and the other members of qubes may take
++    /// buffers; without group qubes, only root.
++    #[test]
++    fn root_and_group_qubes_may_take_buffers() {
++        let groups = "root:x:0:\nqubes:x:98:user,other\nuser:x:1000:\n";
++        let users = "root:x:0:0::/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/bash\n\
++                     other:x:1001:1001:::\nguest:x:1002:98:::\nnobody:x:65534:65534:::\n";
++        let policy = peer_policy("qubes", groups, users);
++        assert_eq!(policy.gids, [98]);
++        for (uid, gid) in [(0, 0), (1000, 1000), (1001, 1001), (1002, 98)] {
++            assert!(policy.allows(uid, gid), "{uid}:{gid}");
++        }
++        assert!(!policy.allows(65534, 65534));
++        for groups in ["root:x:0:\n", "qubes-other:x:99:user\nqubes:x:none:user\n"] {
++            let policy = peer_policy("qubes", groups, users);
++            assert!(policy.gids.is_empty(), "{groups:?}");
++            assert!(
++                policy.allows(0, 0) && !policy.allows(1000, 1000),
++                "{groups:?}"
++            );
++        }
++    }
++}
+diff --git a/vhost-device-gpu/src/lib.rs b/vhost-device-gpu/src/lib.rs
+index 423e774..fc28153 100644
+--- a/vhost-device-gpu/src/lib.rs
++++ b/vhost-device-gpu/src/lib.rs
+@@ -1183,4 +1183,50 @@ mod tests {
+             assert_matches!(config, Err(GpuConfigError::NativeOnly), "{capset}");
+         }
+     }
++
++    /// The hello of the export socket names the qube: the socket goes with the qube's domain ID
++    /// and name, and must listen for sequential packets. The qube alone changes nothing.
++    #[test]
++    #[cfg(feature = "native-contexts")]
++    fn an_export_socket_goes_with_its_qube() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("export.sock");
++        let listener = || qubes_dmabuf_export::sys::listen_seqpacket(&path, 0o600, None).unwrap();
++        let drm = || GpuConfigBuilder::default().set_capset(GpuCapset::DRM);
++        let qube = || (7, "work".to_owned());
++        assert_matches!(
++            drm().set_export_socket(listener()).build(),
++            Err(GpuConfigError::ExportWithoutQube)
++        );
++        let (datagram, _peer) = UnixDatagram::pair().unwrap();
++        let (domid, name) = qube();
++        assert_matches!(
++            drm()
++                .set_export_socket(datagram.into())
++                .set_qube(domid, name)
++                .build(),
++            Err(GpuConfigError::Export(ExportConfigError::Socket(_)))
++        );
++        assert_matches!(
++            drm()
++                .set_export_socket(listener())
++                .set_qube(7, "two words".to_owned())
++                .build(),
++            Err(GpuConfigError::Export(ExportConfigError::QubeName(_)))
++        );
++        // With its qube, the configuration goes on to the GPU device.
++        let (domid, name) = qube();
++        assert_matches!(
++            drm()
++                .set_export_socket(listener())
++                .set_qube(domid, name)
++                .build(),
++            Err(GpuConfigError::NoGpuDevice)
++        );
++        let (domid, name) = qube();
++        assert_matches!(
++            drm().set_qube(domid, name).build(),
++            Err(GpuConfigError::NoGpuDevice)
++        );
++    }
+ }
+diff --git a/vhost-device-gpu/src/listen_fds.rs b/vhost-device-gpu/src/listen_fds.rs
+index f697be3..5fa3936 100644
+--- a/vhost-device-gpu/src/listen_fds.rs
++++ b/vhost-device-gpu/src/listen_fds.rs
+@@ -145,4 +145,41 @@ mod tests {
+             );
+         }
+     }
++
++    /// The grant device and the DMA-BUF export socket come in either order, each at most once,
++    /// and no other descriptor comes.
++    #[test]
++    fn each_passed_descriptor_has_a_name_of_its_own() {
++        let allowed = ["gntdev", "dmabuf-export"];
++        let names = |names: &[&str]| {
++            names
++                .iter()
++                .map(|name| name.to_string())
++                .collect::<Vec<_>>()
++        };
++        for passed in [
++            &["gntdev"][..],
++            &["dmabuf-export"],
++            &["gntdev", "dmabuf-export"],
++            &["dmabuf-export", "gntdev"],
++        ] {
++            assert_eq!(
++                check_names(&names(passed), &allowed),
++                Ok(passed.to_vec()),
++                "{passed:?}"
++            );
++        }
++        for refused in [
++            &["xenbus"][..],
++            &["unknown"],
++            &["gntdev", "gntdev"],
++            &["dmabuf-export", "gntdev", "dmabuf-export"],
++            &["gntdev", "listen"],
++        ] {
++            assert!(
++                check_names(&names(refused), &allowed).is_err(),
++                "{refused:?}"
++            );
++        }
++    }
+ }
+diff --git a/vhost-device-gpu/src/renderer.rs b/vhost-device-gpu/src/renderer.rs
+index a057ad6..825e073 100644
+--- a/vhost-device-gpu/src/renderer.rs
++++ b/vhost-device-gpu/src/renderer.rs
+@@ -1305,6 +1305,41 @@ mod tests {
+         assert_eq!(paths[0].path, PathBuf::from(format!("/proc/self/fd/{raw}")));
+     }
+ 
++    /// The export socket sees the flags of a host blob only: a blob of guest memory has no GPU
++    /// buffer to share, whatever the guest created it with. Only native contexts export a blob's
++    /// DMA-BUF.
++    #[test]
++    fn the_export_socket_sees_the_flags_of_host_blobs_only() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
++        let vring = VringRwLock::new(GuestMemoryAtomic::new(mem.clone()), 8).unwrap();
++        let config = GpuConfigBuilder::default()
++            .set_capset(GpuCapset::CROSS_DOMAIN)
++            .build()
++            .unwrap();
++        let mut renderer = Renderer::new(&vring, &config).unwrap();
++        renderer
++            .resource_create_blob(
++                0,
++                8,
++                0,
++                0x1000,
++                VIRTIO_GPU_BLOB_MEM_GUEST,
++                VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE,
++                vec![(GuestAddress(0x2000), 0x1000)],
++                &mem,
++            )
++            .unwrap();
++        assert_eq!(Blobs::blob(&renderer, 8), Some((0x1000, 0)));
++        assert_eq!(Blobs::blob(&renderer, 9), None);
++        // The record of a host blob, as one of a native context's.
++        renderer.resources.get_mut(&8).unwrap().blob_mem = VIRTIO_GPU_BLOB_MEM_HOST3D;
++        assert_eq!(
++            Blobs::blob(&renderer, 8),
++            Some((0x1000, VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE))
++        );
++        assert!(Blobs::export(&renderer, 8).is_err());
++    }
++
+     #[test]
+     fn contexts_get_only_an_offered_capset() {
+         let mut renderer = mapped_blob(RUTABAGA_MAP_ACCESS_RW);
+diff --git a/vhost-device-gpu/tests/common/mod.rs b/vhost-device-gpu/tests/common/mod.rs
+index 33a3d31..eae9a68 100644
+--- a/vhost-device-gpu/tests/common/mod.rs
++++ b/vhost-device-gpu/tests/common/mod.rs
+@@ -1,11 +1,23 @@
+ // SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
+-//! What more than one test binary uses.
++//! What more than one test binary uses. Each binary uses only some of it.
++#![allow(dead_code)]
+ 
+ use std::{
++    fs, io,
++    os::{
++        fd::{AsRawFd as _, OwnedFd},
++        unix::process::CommandExt as _,
++    },
+     path::{Path, PathBuf},
+     process::Command,
+ };
+ 
++use qubes_dmabuf_export::{
++    layout::FOURCC_XRGB8888,
++    protocol::{Plane, Request},
++};
++use qubes_virtgpu_host::export::{peer_policy, EXPORT_GROUP};
++
+ /// Builds the TEST DOUBLE of the grant device's ioctl() (tests/gntdev-double.c) into `dir`.
+ pub fn gntdev_double(dir: &Path) -> PathBuf {
+     let library = dir.join("libgntdev-double.so");
+@@ -21,3 +33,65 @@ pub fn gntdev_double(dir: &Path) -> PathBuf {
+     assert!(status.success(), "cc: {status}");
+     library
+ }
++
++/// The most descriptors that pass_descriptors() passes.
++const MAX_PASSED: usize = 4;
++
++/// Gives the program that `command` runs `fds` as the service manager passes descriptors: from
++/// descriptor 3 on, in order. The caller sets LISTEN_PID, LISTEN_FDS and LISTEN_FDNAMES.
++pub fn pass_descriptors(command: &mut Command, fds: &[&OwnedFd]) {
++    assert!(fds.len() <= MAX_PASSED);
++    let mut raw = [-1; MAX_PASSED];
++    for (raw, fd) in raw.iter_mut().zip(fds) {
++        *raw = fd.as_raw_fd();
++    }
++    let count = fds.len();
++    // SAFETY: the closure runs in the child between fork and exec, and calls only fcntl() and
++    // dup2(), which are async-signal-safe, and allocates nothing. It copies each descriptor out of
++    // the way first, so that no descriptor is a target that an earlier one replaces; the copies
++    // close at exec.
++    unsafe {
++        command.pre_exec(move || {
++            let mut copies = [-1; MAX_PASSED];
++            for (copy, fd) in copies.iter_mut().zip(&raw[..count]) {
++                *copy = libc::fcntl(*fd, libc::F_DUPFD_CLOEXEC, 100);
++                if *copy == -1 {
++                    return Err(io::Error::last_os_error());
++                }
++            }
++            for (target, copy) in (3..).zip(&copies[..count]) {
++                if libc::dup2(*copy, target) == -1 {
++                    return Err(io::Error::last_os_error());
++                }
++            }
++            Ok(())
++        });
++    }
++}
++
++/// Whether the server lets this process take GPU buffers from its export socket: root and group
++/// qubes may.
++pub fn may_take_buffers() -> bool {
++    let groups = fs::read_to_string("/etc/group").unwrap();
++    let users = fs::read_to_string("/etc/passwd").unwrap();
++    // SAFETY: geteuid() and getegid() only return IDs of this process.
++    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
++    peer_policy(EXPORT_GROUP, &groups, &users).allows(uid, gid)
++}
++
++/// A request to the export socket for the 16x16 XRGB8888 pixels at the start of `resource_id`.
++pub fn export_request(resource_id: u32) -> Request {
++    let mut request = Request {
++        resource_id,
++        width: 16,
++        height: 16,
++        fourcc: FOURCC_XRGB8888,
++        num_planes: 1,
++        ..Default::default()
++    };
++    request.planes[0] = Plane {
++        offset: 0,
++        stride: 64,
++    };
++    request
++}
+diff --git a/vhost-device-gpu/tests/export.rs b/vhost-device-gpu/tests/export.rs
+new file mode 100644
+index 0000000..cde92c6
+--- /dev/null
++++ b/vhost-device-gpu/tests/export.rs
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: Apache-2.0 OR BSD-3-Clause
++//! Starts the server binary with a DMA-BUF export socket, passed as systemd passes the socket of
++//! qubes-virtgpu-dmabuf@.socket, and talks to it as qubes-guid does. The server serves cross-domain
++//! contexts here, which need no GPU and export no DMA-BUF, so only its refusals are checked.
++#![cfg(feature = "cross-domain")]
++
++mod common;
++
++use std::{
++    fs::File,
++    os::{
++        fd::{AsFd as _, AsRawFd as _, OwnedFd},
++        unix::net::{UnixDatagram, UnixStream},
++    },
++    path::Path,
++    process::{Child, Command, Stdio},
++    sync::mpsc,
++    thread,
++    time::Duration,
++};
++
++use common::{export_request, may_take_buffers, pass_descriptors};
++use qubes_dmabuf_export::{
++    protocol::{Hello, Status, HELLO_LEN},
++    server::MAX_CONNECTIONS,
++    sys, Answer, Client,
++};
++
++const SERVER: &str = env!("CARGO_BIN_EXE_qubes-virtgpu-host");
++
++/// FileDescriptorName= of qubes-virtgpu-dmabuf@.socket.
++const EXPORT: &str = "dmabuf-export";
++
++/// How long a test waits for the server, in milliseconds where the protocol's calls take them.
++const STEP: Duration = Duration::from_secs(10);
++const STEP_MS: i32 = 10_000;
++
++/// A listening export socket at `path`, as systemd creates it.
++fn listener(path: &Path) -> OwnedFd {
++    sys::listen_seqpacket(path, 0o600, None).unwrap()
++}
++
++/// The server for cross-domain contexts on `dir`/gpu.sock with `args`, given `fds` named
++/// `names` as the service manager passes them.
++fn server(dir: &Path, fds: &[&OwnedFd], names: &str, args: &[&str]) -> Command {
++    let script = r#"export LISTEN_PID=$$ LISTEN_FDS=$1 LISTEN_FDNAMES=$2; shift 2; exec "$@""#;
++    let mut command = Command::new("sh");
++    command
++        .args(["-c", script, "sh"])
++        .arg(fds.len().to_string())
++        .arg(names)
++        .args([SERVER, "--socket-path"])
++        .arg(dir.join("gpu.sock"))
++        .args(["--capset", "cross-domain"])
++        .args(args)
++        .env("XDG_RUNTIME_DIR", dir)
++        .stdin(Stdio::null())
++        .stdout(Stdio::null());
++    pass_descriptors(&mut command, fds);
++    command
++}
++
++/// A server that runs, killed when the test ends.
++struct Running(Child);
++
++impl Drop for Running {
++    fn drop(&mut self) {
++        if self.0.kill().is_ok() {
++            let _ = self.0.wait();
++        }
++    }
++}
++
++/// Starts `command`, a server whose notification socket is `dir`/notify, and waits until it is
++/// ready.
++fn ready(mut command: Command, dir: &Path) -> Running {
++    let path = dir.join("notify");
++    let notify = UnixDatagram::bind(&path).unwrap();
++    notify.set_read_timeout(Some(STEP)).unwrap();
++    let server = Running(
++        command
++            .env("NOTIFY_SOCKET", &path)
++            .stderr(Stdio::null())
++            .spawn()
++            .unwrap(),
++    );
++    let mut message = [0; 16];
++    let len = notify
++        .recv(&mut message)
++        .expect("the server did not get ready");
++    assert_eq!(&message[..len], b"READY=1");
++    server
++}
++
++/// Runs `command`, a server that must end within STEP: its exit status and its errors.
++fn ended(mut command: Command) -> (Option<i32>, String) {
++    let child = command.stderr(Stdio::piped()).spawn().unwrap();
++    let pid = child.id();
++    let (done, output) = mpsc::channel();
++    thread::spawn(move || done.send(child.wait_with_output().unwrap()));
++    let Ok(output) = output.recv_timeout(STEP) else {
++        // SAFETY: kill() only sends a signal to the server, which the waiter has not reaped.
++        unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGKILL) };
++        panic!("the server did not end");
++    };
++    (
++        output.status.code(),
++        String::from_utf8_lossy(&output.stderr).into_owned(),
++    )
++}
++
++/// The hello on `peer`, if one comes within STEP.
++fn hello(peer: &OwnedFd) -> Option<Hello> {
++    if !sys::wait_readable(peer.as_fd(), STEP_MS).unwrap() {
++        return None;
++    }
++    let mut buf = [0; HELLO_LEN + 1];
++    let received = sys::recv_with_fds(peer.as_fd(), &mut buf, 0).unwrap();
++    Hello::decode(&buf[..received.len])
++}
++
++/// Whether the server ends the connection of `peer` within STEP.
++fn closed_by_the_server(peer: &OwnedFd) -> bool {
++    sys::wait_readable(peer.as_fd(), STEP_MS).unwrap()
++        && sys::recv_with_fds(peer.as_fd(), &mut [0; 64], 0)
++            .map_or(true, |received| received.len == 0)
++}
++
++/// The server takes the export socket that systemd passes and serves it as the qube's: the hello
++/// names the qube, a blob that the qube does not have is refused, and the server listens for the
++/// frontend too.
++#[test]
++fn the_server_serves_the_export_socket_that_systemd_passes() {
++    assert!(may_take_buffers(), "run as root or in group qubes");
++    let dir = tempfile::tempdir().unwrap();
++    let export = dir.path().join("export.sock");
++    let socket = listener(&export);
++    let args = ["--domid", "42", "--qube-name", "test-qube"];
++    let _server = ready(server(dir.path(), &[&socket], EXPORT, &args), dir.path());
++    let mut client = Client::connect(&export, STEP_MS).unwrap();
++    assert_eq!(
++        (client.hello().domid, client.hello().name()),
++        (42, b"test-qube".as_slice())
++    );
++    let answer = client.export(export_request(1), STEP_MS).unwrap();
++    assert!(
++        matches!(answer, Answer::Refused(Status::NoSuchResource)),
++        "{answer:?}"
++    );
++    UnixStream::connect(dir.path().join("gpu.sock")).unwrap();
++}
++
++/// A peer may end its connection, also by closing its socket at once: the server ends the
++/// connection too, frees its slot and goes on serving.
++#[test]
++fn the_server_ends_the_connections_that_their_peers_end() {
++    assert!(may_take_buffers(), "run as root or in group qubes");
++    let dir = tempfile::tempdir().unwrap();
++    let export = dir.path().join("export.sock");
++    let socket = listener(&export);
++    let args = ["--domid", "42", "--qube-name", "test-qube"];
++    let _server = ready(server(dir.path(), &[&socket], EXPORT, &args), dir.path());
++    for _ in 0..=MAX_CONNECTIONS {
++        let peer = sys::connect_seqpacket(&export).unwrap();
++        assert!(hello(&peer).is_some(), "no slot for a new peer");
++        // SAFETY: shutdown() only ends the sending side of this peer's own socket.
++        unsafe { libc::shutdown(peer.as_raw_fd(), libc::SHUT_WR) };
++        assert!(
++            closed_by_the_server(&peer),
++            "the server kept a connection that its peer ended"
++        );
++    }
++    let gone = sys::connect_seqpacket(&export).unwrap();
++    assert!(hello(&gone).is_some());
++    drop(gone);
++    let mut client = Client::connect(&export, STEP_MS).unwrap();
++    let answer = client.export(export_request(1), STEP_MS).unwrap();
++    assert!(
++        matches!(answer, Answer::Refused(Status::NoSuchResource)),
++        "{answer:?}"
++    );
++    UnixStream::connect(dir.path().join("gpu.sock")).unwrap();
++}
++
++/// Without the qube's domain ID and name, the server has no hello to give: it does not start.
++#[test]
++fn the_server_refuses_an_export_socket_without_its_qube() {
++    let dir = tempfile::tempdir().unwrap();
++    let socket = listener(&dir.path().join("export.sock"));
++    let (code, stderr) = ended(server(dir.path(), &[&socket], EXPORT, &[]));
++    assert_eq!(code, Some(1), "{stderr}");
++    assert!(
++        stderr.contains("without --domid and --qube-name"),
++        "{stderr}"
++    );
++    assert!(!dir.path().join("gpu.sock").exists());
++}
++
++/// The server refuses an export socket that is no listening sequential-packet socket, and a second
++/// one.
++#[test]
++fn the_server_takes_one_listening_export_socket() {
++    let dir = tempfile::tempdir().unwrap();
++    let args = ["--domid", "1", "--qube-name", "q"];
++    let null: OwnedFd = File::open("/dev/null").unwrap().into();
++    let (code, stderr) = ended(server(dir.path(), &[&null], EXPORT, &args));
++    assert_eq!(code, Some(1), "{stderr}");
++    assert!(
++        stderr.contains("not a listening sequential-packet Unix socket"),
++        "{stderr}"
++    );
++    let first = listener(&dir.path().join("first.sock"));
++    let second = listener(&dir.path().join("second.sock"));
++    let names = format!("{EXPORT}:{EXPORT}");
++    let (code, stderr) = ended(server(dir.path(), &[&first, &second], &names, &args));
++    assert_eq!(code, Some(1), "{stderr}");
++    assert!(stderr.contains("not at most one of each"), "{stderr}");
++    assert!(!dir.path().join("gpu.sock").exists());
++}
++
++/// A qube without an export socket, as in a driver domain, starts as before, also with its domain
++/// ID and name.
++#[test]
++fn a_server_without_an_export_socket_starts_as_before() {
++    let dir = tempfile::tempdir().unwrap();
++    let mut command = Command::new(SERVER);
++    command
++        .arg("--socket-path")
++        .arg(dir.path().join("gpu.sock"))
++        .args([
++            "--capset",
++            "cross-domain",
++            "--domid",
++            "5",
++            "--qube-name",
++            "q",
++        ])
++        .env("XDG_RUNTIME_DIR", dir.path())
++        .stdin(Stdio::null())
++        .stdout(Stdio::null());
++    let _server = ready(command, dir.path());
++    UnixStream::connect(dir.path().join("gpu.sock")).unwrap();
++}
+diff --git a/vhost-device-gpu/tests/vhost_user.rs b/vhost-device-gpu/tests/vhost_user.rs
+index 4bced65..4be9283 100644
+--- a/vhost-device-gpu/tests/vhost_user.rs
++++ b/vhost-device-gpu/tests/vhost_user.rs
+@@ -28,7 +28,8 @@ use std::{
+     time::{Duration, Instant},
+ };
+ 
+-use common::gntdev_double;
++use common::{export_request, gntdev_double, may_take_buffers, pass_descriptors};
++use qubes_dmabuf_export::{protocol::Status, sys, Answer, Client};
+ use qubes_virtgpu_host::protocol::{
+     virtio_gpu_cmd_submit, virtio_gpu_ctrl_hdr, virtio_gpu_ctx_create, virtio_gpu_ctx_resource,
+     virtio_gpu_get_capset, virtio_gpu_get_capset_info, virtio_gpu_mem_entry,
+@@ -410,13 +411,19 @@ impl FrontendDouble {
+     /// Starts the server with `args`, connects once it is ready, takes ownership and negotiates
+     /// the protocol features, once for the connection.
+     fn start(args: &[&str]) -> Self {
+-        Self::spawn(args, GuestMemory::new(), false, None)
++        Self::spawn(args, GuestMemory::new(), false, None, None)
+     }
+ 
+     /// Starts the server as start() does, with at most `limit` bytes of address space, as in a
+     /// dom0 with little memory.
+     fn start_with_address_space(args: &[&str], limit: u64) -> Self {
+-        Self::spawn(args, GuestMemory::new(), false, Some(limit))
++        Self::spawn(args, GuestMemory::new(), false, Some(limit), None)
++    }
++
++    /// Starts the server as start() does, with `export` as the DMA-BUF export socket that systemd
++    /// passes.
++    fn start_with_export(args: &[&str], export: &OwnedFd) -> Self {
++        Self::spawn(args, GuestMemory::new(), false, None, Some(export))
+     }
+ 
+     /// Starts the server as start() does, with the guest's memory as grants, and /dev/zero as
+@@ -424,10 +431,16 @@ impl FrontendDouble {
+     /// passed as systemd passes the real one.
+     #[cfg(feature = "xen")]
+     fn start_with_grants(args: &[&str]) -> Self {
+-        Self::spawn(args, GuestMemory::grants(), true, None)
++        Self::spawn(args, GuestMemory::grants(), true, None, None)
+     }
+ 
+-    fn spawn(args: &[&str], mem: GuestMemory, grant_device: bool, limit: Option<u64>) -> Self {
++    fn spawn(
++        args: &[&str],
++        mem: GuestMemory,
++        grant_device: bool,
++        limit: Option<u64>,
++        export: Option<&OwnedFd>,
++    ) -> Self {
+         let dir = tempfile::tempdir().unwrap();
+         let socket = dir.path().join("gpu.sock");
+         let notify_path = dir.path().join("notify");
+@@ -453,6 +466,18 @@ impl FrontendDouble {
+                 .arg(format!(r#"ulimit -v {} && exec "$0" "$@""#, limit >> 10))
+                 .arg(SERVER);
+         }
++        if let Some(export) = export {
++            // LISTEN_FDNAMES=dmabuf-export on descriptor 3, as qubes-virtgpu-dmabuf@.socket names
++            // it.
++            command = Command::new("sh");
++            command
++                .arg("-c")
++                .arg(r#"export LISTEN_PID=$$ && exec "$0" "$@""#)
++                .arg(SERVER)
++                .env("LISTEN_FDS", "1")
++                .env("LISTEN_FDNAMES", "dmabuf-export");
++            pass_descriptors(&mut command, &[export]);
++        }
+         let server = command
+             .arg("--socket-path")
+             .arg(&socket)
+@@ -2084,6 +2109,86 @@ fn a_host_blob_is_mapped_only_if_the_guest_created_it_mappable() {
+     assert_eq!(frontend.response().0, OK_MAP_INFO, "{}", frontend.log());
+ }
+ 
++#[cfg(feature = "cross-domain")]
++/// The worker answers the DMA-BUF export socket between the guest's commands: export requests and
++/// guest commands that come at once all get their answers, and a reset forgets the blobs that the
++/// socket sees. Cross-domain contexts export no DMA-BUF, so a shareable blob of one gets
++/// EXPORT_FAILED.
++#[test]
++fn export_requests_and_guest_commands_interleave() {
++    assert!(may_take_buffers(), "run as root or in group qubes");
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("export.sock");
++    let export = sys::listen_seqpacket(&path, 0o600, None).unwrap();
++    let args = [
++        "--capset",
++        "cross-domain",
++        "--domid",
++        "3",
++        "--qube-name",
++        "three",
++    ];
++    let mut frontend = FrontendDouble::start_with_export(&args, &export);
++    frontend.activate();
++    frontend.cross_domain_context(1, 1);
++    // CROSS_DOMAIN_CMD_INIT with the query ring and no channel.
++    let init = [1, 0, 0].map(u32::to_le_bytes).concat();
++    let init = submit(1, &cross_domain_cmd(CROSS_DOMAIN_CMD_INIT, &init));
++    assert_eq!(
++        frontend.command(&init, HDR_LEN),
++        OK_NODATA,
++        "{}",
++        frontend.log()
++    );
++    for (resource, blob_flags) in [(2, 0), (3, VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE)] {
++        let (blob_id, size) = frontend.cross_domain_image(1);
++        let blob = host_blob_with_flags(1, resource, blob_id, size, blob_flags);
++        assert_eq!(
++            frontend.command(&blob, HDR_LEN),
++            OK_NODATA,
++            "{}",
++            frontend.log()
++        );
++    }
++    let mut client = Client::connect(&path, 10_000).unwrap();
++    let asked = thread::spawn(move || {
++        let mut answers = Vec::new();
++        for resource in [2, 3, 99].into_iter().cycle().take(300) {
++            let answer = client.export(export_request(resource), 10_000).unwrap();
++            let Answer::Refused(status) = answer else {
++                panic!("resource {resource}: {answer:?}");
++            };
++            answers.push((resource, status));
++        }
++        (client, answers)
++    });
++    for _ in 0..300 {
++        assert_eq!(
++            frontend.command(&capset_info(0), CAPSET_INFO_LEN),
++            OK_CAPSET_INFO,
++            "{}",
++            frontend.log()
++        );
++    }
++    let (mut client, answers) = asked.join().unwrap();
++    assert_eq!(answers.len(), 300);
++    for (resource, status) in answers {
++        let expected = match resource {
++            2 => Status::NotShareable,
++            3 => Status::ExportFailed,
++            _ => Status::NoSuchResource,
++        };
++        assert_eq!(status, expected, "resource {resource}");
++    }
++    frontend.reset();
++    frontend.activate();
++    let answer = client.export(export_request(2), 10_000).unwrap();
++    assert!(
++        matches!(answer, Answer::Refused(Status::NoSuchResource)),
++        "{answer:?}"
++    );
++}
++
+ /// A host blob takes no guest memory: a native context's shared memory that names a guest page
+ /// is refused, and ATTACH_BACKING of a guest page to a context's shared memory is refused.
+ #[test]
+-- 
+2.43.0
+

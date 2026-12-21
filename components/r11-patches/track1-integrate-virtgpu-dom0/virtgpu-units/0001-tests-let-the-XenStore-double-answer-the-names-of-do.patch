@@ -1,0 +1,106 @@
+From 4c77279aff521c47374bb23221b86178d72b9a0f Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:53:34 +0000
+Subject: [PATCH 1/6] tests: let the XenStore double answer the names of
+ domains
+
+The test double of XenStore gives each domain that a test makes a name,
+and records each read with the mount namespace that it came from. The
+launcher reads no name yet, so every test passes as before, also on the
+r10-rc5 launcher.
+---
+ units/test_qubes_virtgpu_launch.py            | 22 +++++++++++++++++--
+ ...test_qubes_virtgpu_launch_driver_domain.py | 11 +++++++++-
+ 2 files changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/units/test_qubes_virtgpu_launch.py b/units/test_qubes_virtgpu_launch.py
+index b4859ac..2e7a912 100644
+--- a/units/test_qubes_virtgpu_launch.py
++++ b/units/test_qubes_virtgpu_launch.py
+@@ -6,6 +6,8 @@ kernel; xen.lowlevel.xc is a module that answers domain_getinfo from a list
+ that the test sets, and xen.lowlevel.xs one that keeps no node. The
+ notification socket is a real AF_UNIX datagram
+ socket, so the stored descriptors arrive through real SCM_RIGHTS messages.
++The test double of XenStore answers the name of each domain that the test
++sets, and nothing else.
+ """
+ 
+ # pytest fixtures are arguments named like the fixture, and the test names
+@@ -139,9 +141,23 @@ class Host:  # pylint: disable=too-many-instance-attributes
+         def fake_setns(fd, nstype):
+             assert fd in self.namespaces
+             self.events.append(("setns", nstype))
++            self.entered = True
+ 
++        def fake_read(_xs, _transaction, path):
++            self.xs_reads.append((path, self.entered))
++            return self.names.get(path)
++
++        self.tmp_path = tmp_path
+         self.namespaces = set()
++        self.entered = False  # the service manager's mount namespace
++        self.names = {}  # XenStore path -> name
++        self.xs_reads = []  # (path, entered) for each read of XenStore
+         self.listeners = []
++        monkeypatch.setattr(Xs, "read", fake_read)
++        # raising=False: the launcher before the export socket has no name
++        monkeypatch.setattr(
++            launch, "QUBE_NAME_FILE", str(tmp_path / "qube-{}.env"), raising=False
++        )
+         monkeypatch.setattr(os, "open", fake_open)
+         monkeypatch.setattr(os, "setns", fake_setns)
+         monkeypatch.setattr(launch.fcntl, "ioctl", fake_ioctl)
+@@ -162,11 +178,13 @@ class Host:  # pylint: disable=too-many-instance-attributes
+         # systemd's ID of the unit's start, which the frontend's mark holds
+         monkeypatch.setenv("INVOCATION_ID", "0123456789abcdef0123456789abcdef")
+ 
+-    def qube(self, xid, recorded=UUID, running=UUID, dying=False):
+-        """qubesd's record for XID, and the domain that Xen has there"""
++    def qube(self, xid, recorded=UUID, running=UUID, dying=False, name=b"work-gpu"):
++        """qubesd's record for XID, and the domain that Xen has there, with
++        its NAME in XenStore"""
+         if recorded:
+             (self.records / str(xid)).write_text(recorded + "\n")
+         if running:
++            self.names[f"/local/domain/{xid}/name"] = name
+             Xc.domains = sorted(
+                 Xc.domains + [domain(xid, running, dying)],
+                 key=lambda d: d["domid"],
+diff --git a/units/test_qubes_virtgpu_launch_driver_domain.py b/units/test_qubes_virtgpu_launch_driver_domain.py
+index bbc75c1..6a18e23 100644
+--- a/units/test_qubes_virtgpu_launch_driver_domain.py
++++ b/units/test_qubes_virtgpu_launch_driver_domain.py
+@@ -78,13 +78,21 @@ class Xc:  # pylint: disable=too-few-public-methods
+         return found[:max_doms]
+ 
+ 
++class Xs:  # pylint: disable=too-few-public-methods
++    """Test double of xen.lowlevel.xs.xs for dom0's mode: every domain has
++    the name work-gpu"""
++
++    def read(self, _transaction, path):
++        return b"work-gpu" if path.endswith("/name") else None
++
++
+ def _fake_xen():
+     xen = types.ModuleType("xen")
+     lowlevel = types.ModuleType("xen.lowlevel")
+     xc = types.ModuleType("xen.lowlevel.xc")
+     xs = types.ModuleType("xen.lowlevel.xs")
+     xc.xc, xc.Error = Xc, type("XcError", (RuntimeError,), {})
+-    xs.xs, xs.Error = object, type("XsError", (RuntimeError,), {})
++    xs.xs, xs.Error = Xs, type("XsError", (RuntimeError,), {})
+     xen.lowlevel, lowlevel.xc, lowlevel.xs = lowlevel, xc, xs
+     return {
+         "xen": xen,
+@@ -161,6 +169,7 @@ class Host:  # pylint: disable=too-many-instance-attributes
+             ("VIDEO_SOCKET_DIR", self.video_dir),
+             ("RUNS_DIR", self.runs),
+             ("CONTROL_DIR", self.control),
++            ("QUBE_NAME_FILE", tmp_path / "qube-{}.env"),
+         ):
+             # raising=False: the round-1 launcher has no CONTROL_DIR (pre-fix runs)
+             monkeypatch.setattr(module, name, str(path), raising=False)
+-- 
+2.43.0
+

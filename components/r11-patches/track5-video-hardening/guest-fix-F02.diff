@@ -1,0 +1,170 @@
+--- src/qubes-virtgpu-video-guest-1.0/decode-check.c	2026-12-18 00:39:01.003487885 +0000
++++ /srv/qubes-lab/runs/virtgpu-r10.2/video-multi/src/guest/qubes-virtgpu-video-guest-1.0/decode-check.c	2026-12-18 00:39:01.238483191 +0000
+@@ -314,7 +314,7 @@
+ 	int cap_on;
+ 	struct v4l2_pix_format_mplane fmt;
+ 	struct v4l2_rect vis;
+-	int change, await_change, stop_sent, finished;
++	int change, await_change, stop_sent, eos, finished;
+ 	size_t pictures;
+ };
+ 
+@@ -658,6 +658,9 @@
+ 		if (ev.type == V4L2_EVENT_SOURCE_CHANGE) {
+ 			s->change = 1;
+ 			progress(s);
++		} else if (ev.type == V4L2_EVENT_EOS) {
++			s->eos = 1;
++			progress(s);
+ 		}
+ 	}
+ 	return 0;
+@@ -679,10 +682,26 @@
+ 		r = teardown_capture(s);
+ 		if (r)
+ 			return r;
++		/* STREAMOFF(CAPTURE) ended the drain of an earlier STOP: run() sends STOP again. */
++		s->stop_sent = 0;
++		s->eos = 0;
+ 	}
+ 	return setup_capture(s);
+ }
+ 
++/*
++ * After the LAST buffer of a resolution, either a SOURCE_CHANGE starts the next one or, after
++ * STOP, the EOS of the drain ends the stream. Either event can arrive after the LAST buffer.
++ */
++static int after_events(struct session *s)
++{
++	if (s->await_change && !s->change && s->stop_sent && s->eos) {
++		s->finished = 1;
++		return 0;
++	}
++	return handle_change(s);
++}
++
+ static int dequeue_output(struct session *s)
+ {
+ 	while (s->out_queued) {
+@@ -731,21 +750,10 @@
+ 			progress(s);
+ 		}
+ 		if (b.flags & V4L2_BUF_FLAG_LAST) {
+-			/*
+-			 * The SOURCE_CHANGE of a resolution change can arrive after the poll() that
+-			 * returned this buffer, so read the pending events before taking LAST as the
+-			 * end of the stream. Before STOP, LAST can only mean a resolution change.
+-			 */
++			/* Nothing more is dequeued from CAPTURE until the event that tells why. */
++			s->await_change = 1;
+ 			progress(s);
+-			r = drain_events(s);
+-			if (r)
+-				return r;
+-			if (s->change || !s->stop_sent) {
+-				s->await_change = 1;
+-				return handle_change(s);
+-			}
+-			s->finished = 1;
+-			return 0;
++			return after_events(s);
+ 		}
+ 		r = queue_capture(s, b.index);
+ 		if (r)
+@@ -804,7 +812,8 @@
+ 		if (s->next_unit == s->in->count && s->cap_on && !s->await_change && !s->stop_sent) {
+ 			struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_STOP };
+ 
+-			if (xioctl(s->fd, VIDIOC_DECODER_CMD, &cmd) < 0)
++			/* EBUSY: the drain of an earlier STOP still runs, and covers these units. */
++			if (xioctl(s->fd, VIDIOC_DECODER_CMD, &cmd) < 0 && errno != EBUSY)
+ 				return ioctl_error(s, "VIDIOC_DECODER_CMD(STOP)");
+ 			s->stop_sent = 1;
+ 		}
+@@ -829,7 +838,7 @@
+ 		if (p.revents & POLLPRI) {
+ 			r = drain_events(s);
+ 			if (!r)
+-				r = handle_change(s);
++				r = after_events(s);
+ 			if (r)
+ 				return r;
+ 		}
+--- src/test/mock-v4l2.c	2026-12-18 00:39:01.006487825 +0000
++++ /srv/qubes-lab/runs/virtgpu-r10.2/video-multi/src/guest/test/mock-v4l2.c	2026-12-18 00:39:01.240483151 +0000
+@@ -7,7 +7,8 @@
+  * are longer than the picture and padded with junk. Like the guest virtio-media driver it
+  * answers POLLIN before CAPTURE streams, and POLLOUT with no OUTPUT buffer queued, with
+  * EPOLLERR; it makes the SOURCE_CHANGE of a resolution change visible only after the poll()
+- * that returned the LAST buffer; and it marks a refused unit with V4L2_BUF_FLAG_ERROR, sets
++ * that returned the LAST buffer; it ends a drain on STREAMOFF of either queue, as the V4L2
++ * stateful decoder interface says; and it marks a refused unit with V4L2_BUF_FLAG_ERROR, sets
+  * EPOLLERR and fails later ioctls with EIO. Every protocol violation goes to QVM_MOCK_REPORT.
+  *
+  * QVM_MOCK_DEVICES  /dev/videoN=driver,...; "uvcvideo" is a capture device, any other a decoder
+@@ -1093,6 +1094,8 @@
+ 		return fail(EIO);
+ 	if (on && !(capture ? s->n_cap : s->n_out))
+ 		return fail(EINVAL);
++	if (!on)
++		s->stop = 0;
+ 	if (capture) {
+ 		s->cap_on = on;
+ 		s->last_dequeued = 0;
+--- src/test/mutate.py	2026-12-18 00:39:01.008487785 +0000
++++ /srv/qubes-lab/runs/virtgpu-r10.2/video-multi/src/guest/test/mutate.py	2026-12-18 00:39:01.240483151 +0000
+@@ -8,8 +8,9 @@
+     'nocompare': ('if (memcmp(d, fr->sha256, sizeof(d)))', 'if (0)'),
+     'pollin': ('if (s->cap_on && !s->await_change)\n', 'if (1)\n'),
+     'pollout': ('if (s->out_queued)\n', 'if (1)\n'),
+-    'nodrain': ('progress(s);\n\t\t\tr = drain_events(s);', 'progress(s);\n\t\t\tr = 0;'),
+-    'nowait': ('if (s->change || !s->stop_sent) {', 'if (s->change) {'),
++    'nowait': ('s->await_change && !s->change && s->stop_sent && s->eos', 's->await_change && !s->change'),
++    'noeos': ('s->stop_sent && s->eos', 's->stop_sent'),
++    'norestop': ('\t\ts->stop_sent = 0;\n\t\ts->eos = 0;\n', ''),
+     'pollerr': ('return ended(s, "poll", 0);', 'return fail(EXIT_INTERFACE, "poll: EPOLLERR");'),
+     'qbufeio': ('return ioctl_error(s, "VIDIOC_QBUF(CAPTURE)");',
+                 'return fail(EXIT_INTERFACE, "VIDIOC_QBUF(CAPTURE) failed");'),
+--- src/test/tests.sh	2026-12-18 00:39:01.010487745 +0000
++++ /srv/qubes-lab/runs/virtgpu-r10.2/video-multi/src/guest/test/tests.sh	2026-12-18 00:41:32.303465588 +0000
+@@ -302,9 +302,6 @@
+ 	expect "every picture hash equals refdec's" hashes_match "$s"
+ 	expect "two resolution changes" summary_is drcs 2
+ 	expect "no poll or protocol violations" clean
+-	NAME=control-drc-$s-nodrain
+-	run "" "$D4" 30 "$BIN/mutant-nodrain" --file "$REFS/$s.ivf"
+-	control "every picture hash equals refdec's" hashes_match "$s"
+ 	NAME=drc-late-$s
+ 	run drc-late,outbufs=1 "$D4" 30 "$TOOL" --file "$REFS/$s.ivf"
+ 	expect "exit status 0" rc_is 0
+@@ -314,6 +311,19 @@
+ 	NAME=control-drc-late-$s-nowait
+ 	run drc-late,outbufs=1 "$D4" 30 "$BIN/mutant-nowait" --file "$REFS/$s.ivf"
+ 	control "every picture hash equals refdec's" hashes_match "$s"
++	# Four OUTPUT buffers: STOP goes out before the last resolution change.
++	NAME=drc-late-stop-$s
++	run drc-late "$D4" 30 "$TOOL" --file "$REFS/$s.ivf"
++	expect "exit status 0" rc_is 0
++	expect "every picture hash equals refdec's" hashes_match "$s"
++	expect "two resolution changes" summary_is drcs 2
++	expect "no poll or protocol violations" clean
++	NAME=control-drc-late-stop-$s-noeos
++	run drc-late "$D4" 30 "$BIN/mutant-noeos" --file "$REFS/$s.ivf"
++	control "every picture hash equals refdec's" hashes_match "$s"
++	NAME=control-drc-late-stop-$s-norestop
++	run drc-late "$D4" 30 "$BIN/mutant-norestop" --file "$REFS/$s.ivf"
++	control "exit status 0" rc_is 0
+ done
+ REFS=/b/refs
+ 
+--- scripts/04-build.sh	2026-12-18 00:39:01.011487725 +0000
++++ /srv/qubes-lab/runs/virtgpu-r10.2/video-multi/build/guest/scripts/04-build.sh	2026-12-18 00:39:01.242483111 +0000
+@@ -32,7 +32,7 @@
+ fi
+ echo "mock: built, $(grep -c 'warning:' "$W/mock.txt" || true) warnings"
+ 
+-for m in padding nocompare pollin pollout nodrain nowait pollerr qbufeio nodeadline nosysfs; do
++for m in padding nocompare pollin pollout nowait noeos norestop pollerr qbufeio nodeadline nosysfs; do
+ 	d=$W/mutant-$m
+ 	cp -r "$P" "$d"
+ 	python3 /src/test/mutate.py "$P/decode-check.c" "$d/decode-check.c" "$m"

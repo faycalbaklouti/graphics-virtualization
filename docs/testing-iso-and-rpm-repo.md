@@ -1,10 +1,19 @@
-# Testing ISO and signed update repository for GPU acceleration on Qubes OS R4.3.2 (`r10.2`)
+# Testing ISO and signed update repository for GPU acceleration on Qubes OS R4.3.2 (`r11`)
 
 This testing ISO installs Qubes OS R4.3.2 with opt-in GPU acceleration ready to try. After Initial Setup, it creates a GPU template, an example GPU qube and a GPU disposable template. A settings app in dom0 turns GPU features on or off for each qube. Updates come from a signed package repository on GitHub, with a mirror on Radicle.
 
-Install it only on a dedicated test machine. The ISO replaces the Xen hypervisor, the dom0 kernel, libvirt and `qubes-core-dom0` with builds signed by this project's lab keys. None of these patches is merged upstream.
+Install it only on a dedicated test machine. The ISO replaces the Xen hypervisor, the dom0 kernel, libvirt, `qubes-core-dom0` and the Qubes GUI daemon with builds signed by this project's lab keys. None of these patches is merged upstream.
 
 Every other qube keeps its stock settings and gets no GPU access. That covers the sys qubes, vault, default-dvm and every qube you create yourself.
+
+## What changed since `r10.2`
+
+- The GPU server runs the AMD, Intel and NVIDIA native contexts in Rust and no longer links virglrenderer.
+- GPU windows reach the dom0 X server without a CPU copy, through GUI protocol 1.10 and DRI3. This is the default, and it doesn't need the Wayland agent.
+- When the kernel blames a qube for a GPU hang, dom0 blocks only that qube, even when other GPU qubes run on the same GPU.
+- A separate GPU driver domain, `sys-gpu`, can be set up as an opt-in. It doesn't render yet (see below).
+- Repository metadata is signed on every channel, and the ISO and its checksum files carry PGP signatures.
+- `qubes-virtgpu-ctl check-upstream` and a daily timer warn when official Qubes security updates are waiting behind the lab builds.
 
 ## What the ISO installs
 
@@ -12,69 +21,76 @@ The ISO is built from the official Qubes OS R4.3.2 ISO, whose signature checks o
 
 | Package | Version | What it does |
 |---|---|---|
-| `xen-hypervisor` | `4.19.6-7.virtgpulab3.fc41` | Xen 4.19.6 with the memory-lending patches for GPU buffers |
-| `kernel-latest` | `7.3.7-1.qubes.virtgpulab4.fc41` | dom0 kernel with the lending changes in privcmd and gntdev, and the NVIDIA native-context changes |
-| `libvirt` | `10.5.0-3.virtgpulab2~r10rc4.fc41` | Qubes libvirt that passes the virtio GPU to a PVH qube |
-| `qubes-core-dom0` | `4.3.53-1.virtgpulab5.fc41` | gives opted-in PVH qubes a virtio GPU and adds the disposable opt-in |
-| `qubes-virtgpu-dom0` | `0^20261215.1100-1.r10rc5.virtgpulab1.fc41` | the sandboxed GPU server and frontend that run for each GPU qube |
-| `qubes-virtgpu-vm-kernel` | `7.4.0~rc4^next20261127-5.virtgpulab1.fc41` | guest kernel with the virtio-GPU driver, used only by GPU qubes |
-| `qubes-video-host` | `0^20261217.0100-1.r10.2.virtgpulab1.fc41` | sandboxed AV1 and VP9 hardware video decoder service |
-| `qubes-video-va-radeonsi`, `qubes-video-va-intel` | `25.0.7-1.fc41`, `1.0-1.fc41` | the private AMD and Intel VA-API drivers of that service |
-| `qubes-virtgpu-manager` | `1.0-5.fc41` | the GPU & Video Acceleration app and the `qubes-virtgpu-ctl` command |
-| `qubes-virtgpu-lab-repo` | `1.0-13.fc41` | repository settings, the two lab keys with their first-boot import, and `qubes-virtgpu-setup-template` |
-| `qubes-virtgpu-lab-offline-vm-repo` | `1.0-3.fc41` | signed Fedora 44 GPU packages for offline setup, and the first-boot service |
+| `xen-hypervisor` | `4.19.6-9.virtgpulab4.fc41` | Xen 4.19.6 with the memory-lending patches for GPU buffers, including lending from a driver domain |
+| `kernel-latest` | `7.3.7-2.qubes.virtgpulab5.fc41` | dom0 kernel with the lending changes in privcmd and gntdev and the GPU hang blame changes |
+| `libvirt` | `10.5.0-3.virtgpulab4.fc41` | Qubes libvirt that passes the virtio GPU to a PVH qube |
+| `qubes-core-dom0` | `4.3.53-1.virtgpulab6.fc41` | gives opted-in PVH qubes a virtio GPU, adds the disposable opt-in and the GPU backend domain setting |
+| `qubes-gui-daemon`, `qubes-gui-dom0` | `4.4.0-2.t2zc2` | GUI daemon that imports GPU buffers with DRI3 |
+| `qubes-virtgpu-dom0` | `0^20261221.0728-1.r11.virtgpulab1.fc41` | the sandboxed Rust GPU server and frontend that run for each GPU qube |
+| `qubes-virtgpu-vm-kernel` | `7.4.0~rc4^next20261127-6.virtgpulab1.fc41` | guest kernel with the virtio-GPU driver, used only by GPU qubes |
+| `qubes-video-host` | `0^20261218.1800-1.r11.virtgpulab1.fc41` | sandboxed AV1 and VP9 hardware video decoder service |
+| `qubes-video-va-radeonsi`, `qubes-video-va-intel` | `25.0.7-2.fc41`, `1.0-2.fc41` | the private AMD and Intel VA-API drivers of that service |
+| `qubes-virtgpu-manager` | `1.1-4.fc41` | the GPU & Video Acceleration app and the `qubes-virtgpu-ctl` command |
+| `qubes-virtgpu-lab-repo` | `1.0-19.fc41` on the ISO, `1.0-20.fc41` after the first online update | repository settings, the two lab keys with their first-boot import, and `qubes-virtgpu-setup-template` |
+| `qubes-virtgpu-lab-offline-vm-repo` | `1.0-4.fc41` | signed Fedora 44 GPU packages for offline setup, and the first-boot service |
+
+The CI-only software renderer package, `qubes-virtgpu-ci-llvmpipe`, is not on the ISO.
 
 After Initial Setup, the first-boot service creates three qubes from packages stored on the ISO:
 
 | Qube | Kind | Setup |
 |---|---|---|
-| `fedora-44-gpu` | template | clone of `fedora-44-xfce` with the GPU build of Mesa (`26.2.8-1.fc44.gpuvirtio4`), the test tools, the guest video tools, the optional Wayland agent and the repository settings |
+| `fedora-44-gpu` | template | clone of `fedora-44-xfce` with the GPU build of Mesa (`26.2.8-1.fc44.gpuvirtio4`), the zero-copy GUI agent, the test tools, the guest video tools and the repository settings |
 | `gpu-test` | app qube | GPU on, default net qube, listed in the Qubes menu |
 | `default-dvm-gpu` | disposable template | GPU on for its unnamed disposables, listed as `Disposable: default-dvm-gpu` in the Qubes menu |
 
-On an AMD or Intel GPU, first boot also turns on hardware video decoding for `gpu-test` and `default-dvm-gpu`. The Intel decoder is experimental and hasn't been tested with a real Intel GPU. Turn it off in the app unless you want to test it.
+On an AMD GPU, first boot also turns on hardware video decoding for `gpu-test` and `default-dvm-gpu`. The Intel decoder is off by default because it hasn't run on Intel hardware yet.
 
 ## Download and check the ISO
 
-GitHub limits release files to 2 GiB, so the 8.35 GiB ISO comes in six parts. Download these files from the prerelease [`virtgpu-test-r10.2-iso`](https://github.com/faycalbaklouti/graphics-virtualization/releases/tag/virtgpu-test-r10.2-iso) into one folder:
+GitHub limits release files to 2 GiB, so the ISO comes in six parts. Download these files from the prerelease [`virtgpu-test-r11-iso`](https://github.com/faycalbaklouti/graphics-virtualization/releases/tag/virtgpu-test-r11-iso) into one folder:
 
 - the six parts, from `.part.00` to `.part.05`
-- `Qubes-R4.3.2-virtgpu-r10.2-testing-x86_64.iso.sha256`
+- `SHA256SUMS.parts` and `SHA256SUMS.parts.asc`
+- `Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.sha256` and its `.asc`
+- `Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.asc`
 - `RPM-GPG-KEY-virtgpu-lab` and `RPM-GPG-KEY-virtgpu-lab.fingerprint`
-- `SHA256SUMS.parts`
 
-Then check the parts, join them and check the result:
+Check the keys first. `gpg --show-keys RPM-GPG-KEY-virtgpu-lab` should show these fingerprints:
+
+```text
+7406 F760 8848 0BD9 E8FA  7D24 BFE7 78D7 F452 0614  Qubes virtio-GPU lab packages (r9/r10-rc5)
+DCC9 B959 0A63 C23A A334  D414 D7C2 2BBA 30E4 355C  Qubes virtio-GPU Lab Repo Signing Key (repo metadata and updates)
+```
+
+Then import them into a separate keyring, check the signatures, check the parts, join them and check the result:
 
 ```sh
+mkdir -m 700 gnupg-virtgpu
+gpg --homedir gnupg-virtgpu --import RPM-GPG-KEY-virtgpu-lab
+gpg --homedir gnupg-virtgpu --verify SHA256SUMS.parts.asc SHA256SUMS.parts
+gpg --homedir gnupg-virtgpu --verify Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.sha256.asc Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.sha256
 sha256sum -c SHA256SUMS.parts
-cat Qubes-R4.3.2-virtgpu-r10.2-testing-x86_64.iso.part.* > Qubes-R4.3.2-virtgpu-r10.2-testing-x86_64.iso
-sha256sum -c Qubes-R4.3.2-virtgpu-r10.2-testing-x86_64.iso.sha256
+cat Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.part.* > Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso
+sha256sum -c Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.sha256
+gpg --homedir gnupg-virtgpu --verify Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso.asc Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso
 ```
 
-Every line must end in `OK`. The joined ISO has this SHA-256:
+Each `gpg --verify` must report a good signature from the lab signing key `30E4355C`, and every `sha256sum` line must end in `OK`. The joined ISO is 8,965,079,040 bytes with this SHA-256:
 
 ```text
-b7aa4dc1863eab3b493378b5384e80dc0a663f9206978ec4f2ea1082d741caa4  Qubes-R4.3.2-virtgpu-r10.2-testing-x86_64.iso
+3326554568b210555c51f4c276cb63f4971482ddcd840752b023334d9ad650a8  Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso
 ```
 
-The keyring holds the two lab keys. `gpg --show-keys RPM-GPG-KEY-virtgpu-lab` should show these fingerprints:
-
-```text
-7406 F760 8848 0BD9 E8FA  7D24 BFE7 78D7 F452 0614  Qubes virtio-GPU lab packages (r9 off-host)
-DCC9 B959 0A63 C23A A334  D414 D7C2 2BBA 30E4 355C  Qubes virtio-GPU Lab Repo Signing Key
-```
-
-The image is about 9 GB, so it needs a USB stick of at least 16 GB. Replace `/dev/sdX` with the stick and check it twice, because `dd` overwrites whatever it gets:
+The image needs a USB stick of at least 16 GB. Replace `/dev/sdX` with the stick and check it twice, because `dd` overwrites whatever it gets:
 
 ```sh
-sudo dd if=Qubes-R4.3.2-virtgpu-r10.2-testing-x86_64.iso of=/dev/sdX bs=1M status=progress conv=fsync
+sudo dd if=Qubes-R4.3.2-virtgpu-r11-testing-x86_64.iso of=/dev/sdX bs=1M status=progress conv=fsync
 ```
-
-If your system has `checkisomd5`, it can also check the ISO file before you write it.
 
 ## Install and first boot
 
-Boot the test machine from the stick in UEFI or legacy BIOS mode. Both modes show the same menu, and its default entry, "Test media and install Qubes OS R4.3.2 (virtgpu-lab r10.2 testing)", checks the stick before the installer starts. Install as usual, then go through Initial Setup.
+Boot the test machine from the stick in UEFI or legacy BIOS mode. Both modes show the same menu, and its default entry checks the stick before the installer starts. Install as usual, then go through Initial Setup.
 
 The ISO adds no automatic install script. Stock Qubes OS can still run an OEM install, but only when a separate disk labelled `QUBES_OEM` is attached.
 
@@ -83,13 +99,15 @@ On first boot, two one-shot services run by themselves:
 1. `qubes-virtgpu-lab-key-import.service` imports the two lab keys into the dom0 RPM database once and leaves a stamp file, so it doesn't run again.
 2. `qubes-virtgpu-firstboot-examples.service` runs after Initial Setup. It builds the three GPU qubes from the packages on the ISO, without downloading anything, and adds their menu entries for your desktop user. If the fedora-44-xfce template or sys-firewall is missing, it does nothing and tries again on the next boot.
 
-The second service can take a while. In the test virtual machine, the test harness gave it 15 minutes after Initial Setup and stopped that boot while dnf was still installing packages. The service leaves no stamp until it succeeds, so it ran again on the next boot and finished there. The "Setup / Repair Example Qubes" button in the app runs the same setup by hand.
+The second service can take a while. It leaves no stamp until it succeeds, so an interrupted run starts again on the next boot. The "Setup / Repair Example Qubes" button in the app runs the same setup by hand.
 
 ## Turn GPU features on and off
 
-Open GPU & Video Acceleration from the Qubes menu, or run `qubes-virtgpu-manager` in a dom0 terminal. Its window shows the GPU that dom0 found, its driver and how many hardware video slots are in use. Each qube has three switches: GPU 3D, HW Video and Wayland.
+Open GPU & Video Acceleration from the Qubes menu, or run `qubes-virtgpu-manager` in a dom0 terminal. Its window shows the GPU that dom0 found, its driver, how many hardware video slots are in use, and whether the check for official security updates has run. Each qube has three switches: GPU 3D, HW Video and Wayland.
 
 Changes take effect the next time the qube starts. The GPU switch works only for PVH qubes.
+
+GPU windows use the zero-copy X11 path by default, set by the qube feature `gui-allow-gpu-buffers=1`. Dom0 imports the qube's GPU buffer with DRI3 and the GUI daemon makes no CPU copy. Leave the Wayland switch off unless you want to test the experimental agent. With Wayland on, frames are copied as before, because the dom0 side of a Wayland import waits on Qubes' own dom0 Wayland work.
 
 Some switches open a warning before they change anything:
 
@@ -106,8 +124,6 @@ Sensitive qubes are hidden until you tick "Sensitive qubes", and changing one sh
 - Whonix qubes, qubes that provide network, and the update proxy
 - the qubes set as the default disposable, update, clock or management qube
 
-A qube with GPU access can try to attack the host GPU driver. These qubes hold your network, your secrets or your updates, so the app keeps them off.
-
 The same controls work on the command line:
 
 ```sh
@@ -121,11 +137,37 @@ qubes-virtgpu-ctl setup-examples
 
 Turning off the last GPU feature of a qube restores its kernel setting: the kernel it had before, or the default kernel if it used the default.
 
-When dom0 blames a qube for a GPU hang, it blocks that qube from the GPU. The qube then starts without the GPU until you press Unblock in the app or run `qubes-virtgpu-ctl unblock`.
+When the kernel blames a qube for a GPU hang, dom0 stops that qube's GPU server and blocks the qube from the GPU. Other GPU qubes keep running. The blocked qube then starts without the GPU until you press Unblock in the app or run `qubes-virtgpu-ctl unblock`.
 
 ## Disposables
 
 Unnamed disposables started from `default-dvm-gpu` get the GPU, and hardware video decoding when the template has it on. Named disposables, disposables that aren't PVH, clones and restored backups get nothing. Only dom0 can set these features, so a qube can't opt itself in.
+
+## GPU driver domain (`sys-gpu`, opt-in, doesn't render yet)
+
+By default, the GPU driver and the GPU servers run in dom0. `r11` adds the parts that move them into a separate qube, `sys-gpu`, which gets the GPU by PCI passthrough. Dom0 then loads no GPU driver. This setup is off unless you run it:
+
+```sh
+sudo qubes-virtgpu-ctl setup-sys-gpu --set-default
+```
+
+It keeps the GPU driver off in dom0's boot settings, hides the GPU from dom0, creates `sys-gpu` from a template with `qubes-virtgpu-driver-domain` 1.0-3, and makes `sys-gpu` the GPU backend of the GPU qubes. Reboot afterwards.
+
+On the AMD test machine, dom0 came up with no GPU driver loaded and `sys-gpu` booted with the GPU and the Xen devices it needs. No render node appeared inside it. The integrated GPU has no option ROM inside an HVM qube, and that is still the blocker. That machine ran the earlier libvirt `virtgpulab3` and `qubes-virtgpu-driver-domain` `1.0-2`: a GPU qube backed by `sys-gpu` failed at a libvirt check that refused a non-empty `video-decode` setting, and `/proc/xen` wasn't mounted. This ISO ships `virtgpulab4` and `1.0-3` with unit-tested fixes for both, not yet run on hardware. A discrete GPU wasn't tested, so try `sys-gpu` only if you want to help debug it. Undoing it by hand hasn't been tested; reinstalling is the clean way back.
+
+## Security updates
+
+This repository holds back official updates. It sets `priority=10`, so dnf prefers its builds of Xen, the dom0 kernel, libvirt and `qubes-core-dom0` over newer official ones. An official Qubes security fix for any of them reaches this machine only after this project publishes a signed rebuild.
+
+To see what is waiting, run:
+
+```sh
+sudo qubes-virtgpu-ctl check-upstream
+```
+
+It runs `qubes-dom0-update` against the official Qubes repositories, through the update qube, and reports newer versions of the held-back packages. `qubes-virtgpu-upstream-check.timer` runs the same check once a day, and the app and `qubes-virtgpu-ctl status` show the result. If the check fails, for example because the update qube isn't running, they say so instead of reporting that nothing is waiting.
+
+To run normal Qubes updates without the lab repository, add `--disablerepo=virtgpu-lab` to `qubes-dom0-update`.
 
 ## Try it out
 
@@ -140,25 +182,20 @@ sudo dnf install alacritty glmark2 vulkan-tools supertuxkart
 qvm-shutdown --wait fedora-44-gpu
 ```
 
-Firefox comes with the template. A policy file there turns on WebRender and WebGL, and a profile script sets `MOZ_X11_EGL=1` in qubes that have a GPU render node. Under Wayland it also sets `MOZ_ENABLE_WAYLAND=1`. VSCodium isn't in Fedora, so get it from the RPM repository of the VSCodium project if you want to test an Electron app.
-
-Hardware video decoding shows up in the qube as `/dev/video0`. So far only the check tool uses it. Browsers need VA-API, and nothing connects VA-API to `/dev/video0` yet.
+Firefox comes with the template, with WebRender and WebGL on in qubes that have a GPU render node. Hardware video decoding shows up in the qube as `/dev/video0`. So far only the check tool uses it. Browsers need VA-API, and nothing connects VA-API to `/dev/video0` yet.
 
 ## Updates from GitHub and Radicle
 
-The ISO ships version 1.0-13 of `qubes-virtgpu-lab-repo`, and the live repository has 1.0-14, which adds one text file. Try a signed dom0 update:
+Try a signed dom0 update:
 
 ```sh
 sudo qubes-dom0-update --disablerepo='*' --enablerepo=virtgpu-lab --action=upgrade
 rpm -q qubes-virtgpu-lab-repo
-cat /usr/share/qubes-virtgpu-lab/UPDATE-CHANNEL.txt
 ```
 
-The download goes through the update qube, and dnf checks both the package signatures and the signed repository metadata. Templates update the usual way, with `sudo dnf upgrade` in `fedora-44-gpu` or with the Qubes update tool.
+The download goes through the update qube. dnf checks the package signatures and the signed repository metadata (`repo_gpgcheck=1`) on every channel, including the Fedora 44 dependencies of the Wayland agent. Templates update the usual way, with `sudo dnf upgrade` in `fedora-44-gpu` or with the Qubes update tool.
 
-This repository holds back official updates. It sets `priority=10`, so dnf prefers its builds of Xen, the dom0 kernel, libvirt and `qubes-core-dom0` over newer official ones. An official Qubes security fix for any of them reaches this machine only after this project publishes a signed rebuild.
-
-Both enabled channels also fail closed. If neither GitHub nor a Radicle seed in the list answers, the update stops. To run normal Qubes updates without it, add `--disablerepo=virtgpu-lab` to `qubes-dom0-update`.
+Both mirrors fail closed. If neither GitHub nor a Radicle seed in the list answers, the update stops.
 
 To test the Radicle mirror alone, set the `baseurl=` line in `/etc/yum.repos.d/virtgpu-lab.repo` to a Radicle seed and reinstall the package:
 
@@ -169,7 +206,7 @@ sudo qubes-dom0-update --clean --disablerepo='*' --enablerepo=virtgpu-lab --acti
 
 Edit the file instead of passing the address with `--setopt`. The tool forwards that option to the local dom0 step, where this repository doesn't exist.
 
-Public Radicle seeds serve single files of up to about 10 MiB over HTTPS, and 12 of the 63 packages are larger. Metadata and small packages load from either mirror, but the large packages come from GitHub. A git clone from Radicle gets everything:
+Public Radicle seeds serve single files of up to about 10 MiB over HTTPS, so the large packages come from GitHub. A git clone from Radicle gets everything:
 
 ```sh
 git -c http.version=HTTP/1.1 clone https://iris.radicle.network/z2oKbtLCdwgWpZMHynqjsjGujsjj9.git qubes-virtgpu-rpm
@@ -177,40 +214,28 @@ cd qubes-virtgpu-rpm
 sha256sum --strict -c SHA256SUMS
 ```
 
-The test clone matched all 89 checksum entries. Its first try over HTTP/2 failed when the seed reset the stream, so the test uses HTTP/1.1.
-
 | Mirror | Address | Commit tested |
 |---|---|---|
-| GitHub | https://github.com/faycalbaklouti/qubes-virtgpu-rpm | `ce3358664356c04d33e596d98a4debab0cc44dbe` |
-| Radicle | `rad:z2oKbtLCdwgWpZMHynqjsjGujsjj9` | `7c61cb47c39772a1d58d4b2ddf5ab4f6e7b3305a` |
+| GitHub | https://github.com/faycalbaklouti/qubes-virtgpu-rpm | `7afd5654bd037ffebfd968643e24d400a4f96cf9` |
+| Radicle | `rad:z2oKbtLCdwgWpZMHynqjsjGujsjj9` | `cbdd2ba8361d558c57a42165638ca4fcdd94d183` |
 
-Both mirrors carry the same files. The commit hashes differ because GitHub stores the guest kernel package, its one file over 100 MB, in Git LFS.
-
-| Channel | Packages | Default |
-|---|---|---|
-| `r4.3/dom0-fc41/` | 39 signed dom0 packages | on, package and metadata signatures checked |
-| `r4.3/vm-fc44/` | 17 signed Fedora 44 template packages | on, package and metadata signatures checked |
-| `r4.3/fedora-fc44-agent-deps/` | 7 unmodified Fedora 44 packages for the Wayland agent | off, package signatures checked with the Fedora 44 key, metadata unsigned |
+Both mirrors carry the same files. The commit hashes differ because GitHub stores its files over 100 MB in Git LFS.
 
 ## GPU support by vendor
 
 | Vendor | 3D (OpenGL and Vulkan) | Hardware video decoding |
 |---|---|---|
-| AMD (`amdgpu`) | tested on bare metal with one GPU, the integrated Radeon of a Ryzen 7 9700X (`1002:13c0`) | AV1 and VP9, tested on the same GPU |
-| Intel (`i915`, `xe`) | tested on bare metal with a Gen9.5 UHD Graphics P630 (`8086:3e9a`) using `r10-rc5`, Gen12 and newer untested | experimental, with unit, corpus and fuzz tests only, never run on Intel hardware |
-| NVIDIA (`nouveau`) | tested on bare metal with a Tesla T4 (`10de:1eb8`) using `r10-rc5` | not in dom0, because `nouveau` has no NVDEC decoding on Turing and newer and proprietary NVIDIA drivers never run in dom0 |
+| AMD (`amdgpu`) | `r11` tested on bare metal with one GPU, the integrated Radeon of a Ryzen 7 9700X (`1002:13c0`) | AV1 and VP9, tested on the same GPU |
+| Intel (`i915`, `xe`) | `r11` built and unit-tested, not run on hardware; `r10-rc5` ran on a Gen9.5 UHD Graphics P630 (`8086:3e9a`) | off by default, unit, corpus and fuzz tests only, never run on Intel hardware |
+| NVIDIA (`nouveau`) | `r11` built and unit-tested, not run on hardware; `r10-rc5` ran on a Tesla T4 (`10de:1eb8`) | not in dom0, because `nouveau` has no NVDEC decoding on Turing and newer and proprietary NVIDIA drivers never run in dom0 |
 
-For NVIDIA video decoding, NVIDIA Passthrough in the app gives one dedicated HVM qube the whole GPU. The same helper runs as `qubes-virtgpu-ctl nvidia-passthrough`. It accepts only a detected NVIDIA display device that doesn't show the dom0 boot display. It refuses disposables, sets `maxmem` to 0 and undoes its changes if the attach fails.
-
-On the Tesla T4, a passthrough qube with NVIDIA's own driver drew the Vulkan test images, set up by hand before this helper existed. The helper itself has unit tests only, and video decoding in a passthrough qube hasn't been tested.
+For NVIDIA video decoding, NVIDIA Passthrough in the app gives one dedicated HVM qube the whole GPU. The same helper runs as `qubes-virtgpu-ctl nvidia-passthrough`. It has unit tests only.
 
 ## Go back to stock Qubes OS
 
 Reinstall from the official Qubes OS R4.3.2 ISO. It's the clean way back from a test machine.
 
-Removing the packages by hand hasn't been tested on a system installed from this ISO. Section 6 of the r10 guide did it for the r10 packages, and the replay in [`evidence/replay-amd-20261216/REPLAY.md`](../evidence/replay-amd-20261216/REPLAY.md) shows each step. It turns GPU features off, removes the lab-only packages and syncs back to the stock Qubes packages. Then it boots the stock kernel and removes the lab kernel, the repository and the lab keys.
-
-On this ISO, the app, the Intel video driver, the offline bundle and the three example qubes come on top of that. The last step also removes the stamp directory of the first-boot services:
+To go back for one qube, turn its GPU features off in the app or with `qubes-virtgpu-ctl disable QUBE`. The clean-install test did this and turned the features on again. Removing the packages by hand hasn't been tested on a system installed from this ISO. The r10 removal steps in [`evidence/replay-amd-20261216/REPLAY.md`](../evidence/replay-amd-20261216/REPLAY.md) show the order. On this ISO, also remove the lab keys and the stamp directory of the first-boot services:
 
 ```sh
 sudo rpm -e gpg-pubkey-f4520614 gpg-pubkey-30e4355c
@@ -219,12 +244,10 @@ sudo rm -rf /var/lib/qubes-virtgpu-lab
 
 ## What was tested
 
-The clean install from this ISO ran in a nested UEFI KVM virtual machine without a GPU. First boot created the three qubes and their menu entries for the desktop user. Every other qube stayed without GPU access, and live updates from GitHub and Radicle installed and verified.
+The clean install from this ISO ran in a nested UEFI KVM virtual machine without a GPU. First boot imported the keys and created the three qubes and their menu entries for the desktop user. The template had the zero-copy GUI agent and no Wayland agent, no sensitive qube got the GPU, and turning a qube's features off and on again worked. Live updates from GitHub and Radicle installed with good signatures. Records: [`evidence/testing-iso-r11-20261221/`](../evidence/testing-iso-r11-20261221/e2e-r11/logs/clean-install-firstboot-and-updates.txt).
 
-The GPU tests ran on bare-metal AMD, on an existing R4.3.2 install upgraded from the live repository. They ran before the fixes from the first review, on earlier builds: the screenshots show manager 1.0-4, and the template still had Mesa `amdvirtio2` instead of the shipped `gpuvirtio4`. The disposable test also used the earlier `qubes-core-dom0`, without the checks that `virtgpulab5` adds for named and non-PVH disposables.
+The GPU tests ran on bare-metal AMD with KSM off, on the `r11` dom0 packages before the last fixes (libvirt `virtgpulab3`, `qubes-virtgpu-driver-domain` `1.0-2`, `qubes-virtgpu-manager` `1.1-2`): OpenGL and Vulkan through the Rust server, zero-copy windows, GPU hang blame with two GPU qubes, AV1 and VP9 decoding, memory lending, and the `sys-gpu` boot. Results and screenshots: [`evidence/live-r11-amd-20261221/`](../evidence/live-r11-amd-20261221/README.md).
 
-On that machine, `gpu-test` and an unnamed disposable both drew with OpenGL and Vulkan on the GPU and decoded AV1 and VP9 bit for bit. With KSM off, the glmark2 2023.01 benchmark scored 1108 at 640x480 over three scenes, and its build scene ran at 1,200 FPS (score 1199) at 480x360. Screenshots show the app, Alacritty with vkcube and glmark2, Firefox with a WebGL2 page, VSCodium, SuperTuxKart and the disposable.
+Not tested: this ISO on a machine with a GPU, `r11` on Intel or NVIDIA hardware, a rendering `sys-gpu`, the NVIDIA passthrough helper, manual removal, and Radicle seeds other than `iris.radicle.network`.
 
-Not tested: this ISO on a machine with a GPU, Intel video decoding with a real Intel GPU, the NVIDIA passthrough helper, manual removal, and the Radicle seeds other than `iris.radicle.network`. The manager 1.0-5 changes have unit tests but no new screenshots. Results, logs and screenshots: [`evidence/testing-iso-r10.2-20261218/`](../evidence/testing-iso-r10.2-20261218/README.md).
-
-Written with AI assistance: Gemini 4 Neon and Claude Opus 5.5 built and tested the release, Claude Opus 5.5 wrote this guide, and Gemini 4 Neon ran both reviews.
+Written with AI assistance: the release was built and tested by AI agents, Claude Opus 5.5 wrote this guide, and the packages were reviewed by Gemini 4 Neon, Gemini 4 Carbon and GPT 6.3 Astra.

@@ -1,0 +1,136 @@
+From 01cda84c67f66f58ff6fbe1e211d6b89eeab9f71 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:53:34 +0000
+Subject: [PATCH 3/6] tests: check the qube's name for the export socket's
+ hello
+
+The server action writes the name that XenStore has, read from the
+mount namespace of the service manager and only for the qube of the
+record. It refuses a name that no qube can have or that the hello cannot
+hold, and does not follow a link in place of the file. The other roles
+and a server in a driver domain write no name.
+---
+ ...test_qubes_virtgpu_launch_driver_domain.py | 16 ++++
+ units/test_qubes_virtgpu_launch_qube_name.py  | 83 +++++++++++++++++++
+ 2 files changed, 99 insertions(+)
+ create mode 100644 units/test_qubes_virtgpu_launch_qube_name.py
+
+diff --git a/units/test_qubes_virtgpu_launch_driver_domain.py b/units/test_qubes_virtgpu_launch_driver_domain.py
+index 6a18e23..28ce531 100644
+--- a/units/test_qubes_virtgpu_launch_driver_domain.py
++++ b/units/test_qubes_virtgpu_launch_driver_domain.py
+@@ -314,6 +314,22 @@ def test_server_gets_gntdev_by_dom0s_record(host, capsys):
+     assert host.all_closed()
+ 
+ 
++def test_a_driver_domain_writes_no_qube_name(host):
++    # dom0 shows the qube's windows: a DMA-BUF cannot leave the driver domain
++    host.record()
++    assert main("server", "42") == 0
++    assert not (host.tmp_path / "qube-42.env").exists()
++
++
++def test_dom0s_mode_writes_the_qube_name(dom0_host):
++    dom0_host.record()
++    Xc.domains = [xen_domain(42, UUID)]
++    assert launch_dom0.main(["qubes-virtgpu-launch", "server", "42"]) == 0
++    path = dom0_host.tmp_path / "qube-42.env"
++    assert path.is_file()
++    assert path.read_bytes() == b"QUBE_NAME=work-gpu\n"
++
++
+ def test_frontend_gets_its_devices_and_writes_no_mark(host, capsys):
+     sock = host.filter()
+     host.record()
+diff --git a/units/test_qubes_virtgpu_launch_qube_name.py b/units/test_qubes_virtgpu_launch_qube_name.py
+new file mode 100644
+index 0000000..1641e7d
+--- /dev/null
++++ b/units/test_qubes_virtgpu_launch_qube_name.py
+@@ -0,0 +1,83 @@
++"""Tests of the qube's name that the launcher writes for the hello of the GPU
++server's DMA-BUF export socket, with the test doubles of
++test_qubes_virtgpu_launch.py: qubes-guid takes the server's buffers only if
++the hello names the qube that it shows.
++"""
++
++# pytest fixtures are arguments named like the fixture, and the test names
++# say what each test checks.
++# pylint: disable=redefined-outer-name,missing-function-docstring,unused-import
++
++import pytest
++
++from test_qubes_virtgpu_launch import OTHER_UUID, host, launch  # noqa: F401
++
++
++def name_file(host, xid=42):
++    """Where the test points the launcher's QUBE_NAME_FILE"""
++    return host.tmp_path / f"qube-{xid}.env"
++
++
++def test_the_server_gets_the_name_of_its_qube_from_xenstore(host):
++    host.qube(42, name=b"work-gpu")
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert name_file(host).is_file()
++    assert name_file(host).read_bytes() == b"QUBE_NAME=work-gpu\n"
++    # From the mount namespace of the service manager, which has XenStore
++    assert host.xs_reads == [("/local/domain/42/name", True)]
++    assert host.stored() == [("gntdev", "/dev/xen/gntdev")]
++    assert host.all_closed()
++
++
++@pytest.mark.parametrize(
++    "name",
++    [
++        None,
++        b"",
++        b"two words",
++        b"q" * 32,
++        b"1qube",
++        b"-qube",
++        b"a/b",
++        b"work\nQUBE_NAME=other",
++    ],
++    ids=["none", "empty", "space", "32-bytes", "digit", "dash", "slash", "line"],
++)
++def test_a_domain_without_the_name_of_a_qube_gets_no_server(host, name):
++    host.qube(42, name=name)
++    assert launch.main(["launch", "server", "42"]) == 1
++    assert host.stored() == [] and host.all_closed()
++    assert not name_file(host).exists()
++
++
++def test_a_name_of_31_bytes_fits_the_hello(host):
++    host.qube(42, name=b"q" * 31)
++    assert launch.main(["launch", "server", "42"]) == 0
++    assert name_file(host).is_file()
++    assert name_file(host).read_bytes() == b"QUBE_NAME=" + b"q" * 31 + b"\n"
++
++
++def test_the_name_is_read_only_for_the_qube_of_the_record(host):
++    host.qube(42, running=OTHER_UUID)
++    assert launch.main(["launch", "server", "42"]) == 1
++    assert host.xs_reads == [] and not name_file(host).exists()
++
++
++def test_a_link_in_place_of_the_file_is_not_followed(host):
++    target = host.tmp_path / "target"
++    target.write_bytes(b"kept\n")
++    name_file(host).symlink_to(target)
++    host.qube(42)
++    assert launch.main(["launch", "server", "42"]) == 1
++    assert target.read_bytes() == b"kept\n"
++    assert host.stored() == [] and host.all_closed()
++
++
++@pytest.mark.parametrize("kind", ["xenstore", "frontend"])
++def test_the_other_roles_write_no_name(host, kind):
++    if kind == "frontend":
++        host.filter()
++    host.qube(42)
++    assert launch.main(["launch", kind, "42"]) == 0
++    assert not name_file(host).exists()
++    assert host.xs_reads == []
+-- 
+2.43.0
+

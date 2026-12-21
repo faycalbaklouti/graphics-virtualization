@@ -1,0 +1,513 @@
+From 41ee8926f3a8b5c40819760812ca27afe34602fd Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:17:58 +0000
+Subject: [PATCH] libxl: let a GPU driver domain serve a PVH virtio GPU
+
+Add three libvirt patches: <backenddomain> in <video> (parsed, formatted
+and validated), its use as the backend_domname of a PVH domain's virtio
+GPU, and their tests.  With the Xen packages that carry the lending
+backend change (LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN), a GPU driver
+domain such as sys-gpu can then serve the device instead of dom0.
+Without them a backend domain is refused.
+---
+ ...w-a-backend-domain-for-video-devices.patch |  82 +++++
+ ...ackend-domain-serve-a-PVH-virtio-GPU.patch |  80 +++++
+ ...the-backend-domain-of-a-video-device.patch | 295 ++++++++++++++++++
+ libvirt.spec.in                               |   3 +
+ 4 files changed, 460 insertions(+)
+ create mode 100644 0023-conf-allow-a-backend-domain-for-video-devices.patch
+ create mode 100644 0024-libxl-let-a-backend-domain-serve-a-PVH-virtio-GPU.patch
+ create mode 100644 0025-tests-cover-the-backend-domain-of-a-video-device.patch
+
+diff --git a/0023-conf-allow-a-backend-domain-for-video-devices.patch b/0023-conf-allow-a-backend-domain-for-video-devices.patch
+new file mode 100644
+index 0000000..30df7f6
+--- /dev/null
++++ b/0023-conf-allow-a-backend-domain-for-video-devices.patch
+@@ -0,0 +1,82 @@
++From 8cff8544dc846de43e03876b061c16a923b8c442 Mon Sep 17 00:00:00 2001
++From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++Date: Fri, 18 Dec 2026 11:14:30 +0000
++Subject: [PATCH 23/25] conf: allow a backend domain for video devices
++
++Xen can run the backend of a device in a driver domain instead of dom0.
++Disks and network interfaces already name such a domain with
++<backenddomain name='...'/>; a virtio GPU served from a GPU driver
++domain needs the same.
++
++Parse, format and validate an optional <backenddomain> element in
++<video>, stored in the new domain_name field of virDomainVideoDef, as
++for disks and interfaces.  Only the libxl driver uses it.
++---
++ src/conf/domain_conf.c            | 4 ++++
++ src/conf/domain_conf.h            | 1 +
++ src/conf/schemas/domaincommon.rng | 8 ++++++++
++ 3 files changed, 13 insertions(+)
++
++diff --git a/src/conf/domain_conf.c b/src/conf/domain_conf.c
++index 2e7cfb1..aa44019 100644
++--- a/src/conf/domain_conf.c
+++++ b/src/conf/domain_conf.c
++@@ -3408,6 +3408,7 @@ virDomainVideoDefClear(virDomainVideoDef *def)
++     if (def->driver)
++         VIR_FREE(def->driver->vhost_user_binary);
++     VIR_FREE(def->driver);
+++    g_free(def->domain_name);
++     virObjectUnref(def->privateData);
++ 
++     memset(def, 0, sizeof(*def));
++@@ -13178,6 +13179,8 @@ virDomainVideoDefParseXML(virDomainXMLOption *xmlopt,
++ 
++     def->driver = virDomainVideoDriverDefParseXML(node, ctxt);
++ 
+++    def->domain_name = virXPathString("string(./backenddomain/@name)", ctxt);
+++
++     return g_steal_pointer(&def);
++ }
++ 
++@@ -25811,6 +25814,7 @@ virDomainVideoDefFormat(virBuffer *buf,
++         virBufferAddLit(buf, "/>\n");
++     }
++ 
+++    virBufferEscapeString(buf, "<backenddomain name='%s'/>\n", def->domain_name);
++     virDomainDeviceInfoFormat(buf, &def->info, flags);
++ 
++     virBufferAdjustIndent(buf, -2);
++diff --git a/src/conf/domain_conf.h b/src/conf/domain_conf.h
++index 2ea41bd..5e1bc00 100644
++--- a/src/conf/domain_conf.h
+++++ b/src/conf/domain_conf.h
++@@ -1847,6 +1847,7 @@ struct _virDomainVideoDef {
++     virDomainDeviceInfo info;
++     virDomainVirtioOptions *virtio;
++     virDomainVideoBackendType backend;
+++    char *domain_name; /* backend domain name */
++ };
++ 
++ /* graphics console modes */
++diff --git a/src/conf/schemas/domaincommon.rng b/src/conf/schemas/domaincommon.rng
++index e8c5f9e..97330bf 100644
++--- a/src/conf/schemas/domaincommon.rng
+++++ b/src/conf/schemas/domaincommon.rng
++@@ -4809,6 +4809,14 @@
++             </optional>
++           </element>
++         </optional>
+++        <optional>
+++          <element name="backenddomain">
+++            <attribute name="name">
+++              <ref name="objectNameWithSlash"/>
+++            </attribute>
+++            <empty/>
+++          </element>
+++        </optional>
++         <optional>
++           <ref name="alias"/>
++         </optional>
++-- 
++2.43.0
++
+diff --git a/0024-libxl-let-a-backend-domain-serve-a-PVH-virtio-GPU.patch b/0024-libxl-let-a-backend-domain-serve-a-PVH-virtio-GPU.patch
+new file mode 100644
+index 0000000..93e32b5
+--- /dev/null
++++ b/0024-libxl-let-a-backend-domain-serve-a-PVH-virtio-GPU.patch
+@@ -0,0 +1,80 @@
++From 34abea193a4492d741ba5a91eb02277f0c7f3a9b Mon Sep 17 00:00:00 2001
++From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++Date: Fri, 18 Dec 2026 11:14:31 +0000
++Subject: [PATCH 24/25] libxl: let a backend domain serve a PVH virtio GPU
++
++Pass the backend domain of a PVH domain's virtio video device to libxl
++as the backend_domname of its virtio GPU, so that a GPU driver domain
++can serve the device.  libxl then makes that domain the guest's lending
++backend in Xen before it adds the device.
++
++A libxl without LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN would add the
++device without that, and its backend could not serve it, so a backend
++domain is refused there.  So is a backend domain on any other video
++device, which the driver would otherwise ignore.
++---
++ src/libxl/libxl_conf.c | 27 +++++++++++++++++++++++++--
++ 1 file changed, 25 insertions(+), 2 deletions(-)
++
++diff --git a/src/libxl/libxl_conf.c b/src/libxl/libxl_conf.c
++index a0629a8..ca1d43f 100644
++--- a/src/libxl/libxl_conf.c
+++++ b/src/libxl/libxl_conf.c
++@@ -2392,8 +2392,9 @@ libxlMakePCIList(virDomainDef *def, libxl_domain_config *d_config)
++ /*
++  * A PVH domain has no emulated display adapter. A virtio video device becomes
++  * a virtio GPU on the virtio-mmio transport, served by a vhost-user backend
++- * through the toolstack domain. Only libxl can place the device in the guest
++- * physical address space, so without that support the device is refused
+++ * through the toolstack domain, or through the domain that <backenddomain>
+++ * names, such as a GPU driver domain. Only libxl can place the device in the
+++ * guest physical address space, so without that support the device is refused
++  * instead of being dropped.
++  */
++ static int
++@@ -2450,6 +2451,14 @@ libxlMakeVideoPVH(virDomainDef *def,
++ # endif
++     }
++ 
+++# ifndef LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN
+++    if (video->domain_name) {
+++        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+++                       _("a backend domain for virtio video of PVH domains requires libxl support for virtio backends outside the toolstack domain"));
+++        return -1;
+++    }
+++# endif
+++
++     d_config->virtios = g_renew(libxl_device_virtio, d_config->virtios,
++                                 d_config->num_virtios + 1);
++     virtio = &d_config->virtios[d_config->num_virtios++];
++@@ -2459,6 +2468,8 @@ libxlMakeVideoPVH(virDomainDef *def,
++     virtio->transport = LIBXL_VIRTIO_TRANSPORT_MMIO;
++     /* Share guest memory only through grants, also with a dom0 backend */
++     libxl_defbool_set(&virtio->grant_usage, true);
+++    /* A GPU driver domain may serve the device instead of dom0 */
+++    virtio->backend_domname = g_strdup(video->domain_name);
++ # ifdef LIBXL_HAVE_DEVICE_VIRTIO_SHM
++     /* A fixed size, 1 GiB, not one the configuration chooses */
++     if (video->blob == VIR_TRISTATE_SWITCH_ON)
++@@ -2479,6 +2490,18 @@ libxlMakeVideo(virDomainDef *def, libxl_domain_config *d_config)
++ {
++     libxl_domain_build_info *b_info = &d_config->b_info;
++     int dm_type = libxlDomainGetEmulatorType(def);
+++    size_t i;
+++
+++    /* Only the virtio GPU of a PVH domain can be served by another domain */
+++    for (i = 0; i < def->nvideos; i++) {
+++        if (def->videos[i]->domain_name &&
+++            (d_config->c_info.type != LIBXL_DOMAIN_TYPE_PVH ||
+++             def->videos[i]->type != VIR_DOMAIN_VIDEO_TYPE_VIRTIO)) {
+++            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+++                           _("only the virtio video device of a PVH domain can have a backend domain"));
+++            return -1;
+++        }
+++    }
++ 
++     if (d_config->c_info.type == LIBXL_DOMAIN_TYPE_PVH)
++         return libxlMakeVideoPVH(def, d_config);
++-- 
++2.43.0
++
+diff --git a/0025-tests-cover-the-backend-domain-of-a-video-device.patch b/0025-tests-cover-the-backend-domain-of-a-video-device.patch
+new file mode 100644
+index 0000000..e0c7e94
+--- /dev/null
++++ b/0025-tests-cover-the-backend-domain-of-a-video-device.patch
+@@ -0,0 +1,295 @@
++From 49690a006ce217a55a29e11bf62219a748fffbed Mon Sep 17 00:00:00 2001
++From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
++Date: Fri, 18 Dec 2026 11:14:31 +0000
++Subject: [PATCH 25/25] tests: cover the backend domain of a video device
++
++genericxml2xmltest: the <backenddomain> of a video device survives a
++parse and format round trip.  libxlxml2domconfigtest: a virtio GPU with
++blob resources and <backenddomain name='sys-gpu'/> becomes a libxl virtio
++device with backend_domname "sys-gpu" and otherwise the configuration of
++virtio-gpu-pvh-blob, and an HVM domain's video device with a backend
++domain is refused.
++---
++ .../device-backenddomain.xml                  |   4 +
++ .../video-hvm-backend.xml                     |  40 +++++++
++ .../virtio-gpu-pvh-backend.json               | 104 ++++++++++++++++++
++ .../virtio-gpu-pvh-backend.xml                |  70 ++++++++++++
++ tests/libxlxml2domconfigtest.c                |   6 +
++ 5 files changed, 224 insertions(+)
++ create mode 100644 tests/libxlxml2domconfigdata/video-hvm-backend.xml
++ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json
++ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml
++
++diff --git a/tests/genericxml2xmlindata/device-backenddomain.xml b/tests/genericxml2xmlindata/device-backenddomain.xml
++index 8e89c7f..2d5759b 100644
++--- a/tests/genericxml2xmlindata/device-backenddomain.xml
+++++ b/tests/genericxml2xmlindata/device-backenddomain.xml
++@@ -26,5 +26,9 @@
++       <source bridge='br0'/>
++       <backenddomain name='foo'/>
++     </interface>
+++    <video>
+++      <model type='virtio' heads='1' primary='yes'/>
+++      <backenddomain name='baz'/>
+++    </video>
++   </devices>
++ </domain>
++diff --git a/tests/libxlxml2domconfigdata/video-hvm-backend.xml b/tests/libxlxml2domconfigdata/video-hvm-backend.xml
++new file mode 100644
++index 0000000..f51206b
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/video-hvm-backend.xml
++@@ -0,0 +1,40 @@
+++<domain type='xen'>
+++  <name>test-hvm</name>
+++  <description>None</description>
+++  <uuid>2147d599-9cc6-c0dc-92ab-4064b5446e9b</uuid>
+++  <memory>1048576</memory>
+++  <currentMemory>1048576</currentMemory>
+++  <vcpu>4</vcpu>
+++  <on_poweroff>destroy</on_poweroff>
+++  <on_reboot>restart</on_reboot>
+++  <on_crash>destroy</on_crash>
+++  <clock offset='utc'/>
+++  <os>
+++    <type>hvm</type>
+++    <loader>/usr/lib/xen/boot/hvmloader</loader>
+++    <boot dev='hd'/>
+++  </os>
+++  <features>
+++    <apic/>
+++    <acpi/>
+++    <pae/>
+++  </features>
+++  <devices>
+++    <emulator>/bin/true</emulator>
+++    <disk type='file' device='disk'>
+++      <driver name='qemu'/>
+++      <source file='/var/lib/xen/images/test-hvm.img'/>
+++      <target dev='hda'/>
+++    </disk>
+++    <interface type='bridge'>
+++      <source bridge='br0'/>
+++      <mac address='00:16:3e:66:12:b4'/>
+++      <script path='/etc/xen/scripts/vif-bridge'/>
+++    </interface>
+++    <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0'/>
+++    <video>
+++      <model type='cirrus' vram='16384' heads='1' primary='yes'/>
+++      <backenddomain name='sys-gpu'/>
+++    </video>
+++  </devices>
+++</domain>
++diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json
++new file mode 100644
++index 0000000..2d9651b
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json
++@@ -0,0 +1,104 @@
+++{
+++    "c_info": {
+++        "type": "pvh",
+++        "name": "gpu-work",
+++        "uuid": "1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21"
+++    },
+++    "b_info": {
+++        "max_vcpus": 2,
+++        "avail_vcpus": [
+++            0,
+++            1
+++        ],
+++        "tsc_mode": "native",
+++        "max_memkb": 4096000,
+++        "target_memkb": 409600,
+++        "shadow_memkb": 1234,
+++        "disable_migrate": "True",
+++        "cpuid": {
+++            "cpuid": [
+++                {
+++                    "leaf": 2147483649,
+++                    "ecx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx0xx"
+++                },
+++                {
+++                    "leaf": 2147483655,
+++                    "edx": "xxxxxxxxxxxxxxxxxxxxxxx1xxxxxxxx"
+++                }
+++            ],
+++            "msr": [
+++
+++            ]
+++        },
+++        "sched_params": {
+++
+++        },
+++        "kernel": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz",
+++        "cmdline": "systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048",
+++        "ramdisk": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs",
+++        "nested_hvm": "False",
+++        "type.pvh": {
+++
+++        },
+++        "arch_arm": {
+++
+++        },
+++        "arch_x86": {
+++
+++        }
+++    },
+++    "disks": [
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-root-snap",
+++            "vdev": "xvda",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-private-snap",
+++            "vdev": "xvdb",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-volatile",
+++            "vdev": "xvdc",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "readwrite": 1,
+++            "trusted": "False"
+++        },
+++        {
+++            "backend_domname": "dom0",
+++            "pdev_path": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img",
+++            "vdev": "xvdd",
+++            "backend": "phy",
+++            "format": "raw",
+++            "script": "/etc/xen/scripts/qubes-block",
+++            "removable": 1,
+++            "trusted": "False"
+++        }
+++    ],
+++    "virtios": [
+++        {
+++            "backend_domname": "sys-gpu",
+++            "type": "virtio,device16",
+++            "transport": "mmio",
+++            "grant_usage": "True",
+++            "shm_size": 1073741824
+++        }
+++    ]
+++}
++diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml
++new file mode 100644
++index 0000000..a921067
++--- /dev/null
+++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml
++@@ -0,0 +1,70 @@
+++<domain type="xen">
+++  <name>gpu-work</name>
+++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
+++  <memory unit="MiB">4000</memory>
+++  <currentMemory unit="MiB">400</currentMemory>
+++  <vcpu placement="static">2</vcpu>
+++  <cpu mode="host-passthrough">
+++    <!-- disable nested HVM -->
+++    <feature name="vmx" policy="disable"/>
+++    <feature name="svm" policy="disable"/>
+++    <!-- let the guest know the TSC is safe to use (no migration) -->
+++    <feature name="invtsc" policy="require"/>
+++  </cpu>
+++  <os>
+++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
+++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
+++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
+++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
+++  </os>
+++  <features>
+++    <pae/>
+++    <acpi/>
+++    <apic/>
+++    <viridian/>
+++  </features>
+++  <clock offset="utc" adjustment="reset">
+++    <timer name="tsc" mode="native"/>
+++  </clock>
+++  <on_poweroff>destroy</on_poweroff>
+++  <on_reboot>destroy</on_reboot>
+++  <on_crash>destroy</on_crash>
+++  <devices>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
+++      <target dev="xvda"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
+++      <target dev="xvdb"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
+++      <target dev="xvdc"/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <disk type="block" device="disk">
+++      <driver name="phy"/>
+++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
+++      <target dev="xvdd"/>
+++      <readonly/>
+++      <backenddomain name="dom0"/>
+++      <script path="/etc/xen/scripts/qubes-block"/>
+++    </disk>
+++    <video>
+++      <model type="virtio" blob="on"/>
+++      <backenddomain name="sys-gpu"/>
+++    </video>
+++    <console type="pty">
+++      <target type="xen" port="0"/>
+++    </console>
+++  </devices>
+++</domain>
++diff --git a/tests/libxlxml2domconfigtest.c b/tests/libxlxml2domconfigtest.c
++index d3c1674..7375638 100644
++--- a/tests/libxlxml2domconfigtest.c
+++++ b/tests/libxlxml2domconfigtest.c
++@@ -200,6 +200,7 @@ mymain(void)
++ 
++     DO_TEST("basic-pv");
++     DO_TEST("basic-hvm");
+++    DO_TEST_UNSUPPORTED("video-hvm-backend");
++     DO_TEST("efi-hvm");
++ # ifdef WITH_XEN_PVH
++     DO_TEST("basic-pvh");
++@@ -211,6 +212,11 @@ mymain(void)
++     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-blob");
++ #   endif
++     DO_TEST("virtio-gpu-pvh-blob-off");
+++#   ifdef LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN
+++    DO_TEST("virtio-gpu-pvh-backend");
+++#   else
+++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-backend");
+++#   endif
++     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-heads");
++     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-low-gm");
++     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-high-gm");
++-- 
++2.43.0
++
+diff --git a/libvirt.spec.in b/libvirt.spec.in
+index 1413050..a9baaa4 100644
+--- a/libvirt.spec.in
++++ b/libvirt.spec.in
+@@ -360,6 +360,9 @@ Patch0019: 0019-PCI-detect-root-bus-via-sysfs-for-Arrow-Lake.patch
+ Patch0020: 0020-libxl-add-a-virtio-GPU-to-PVH-domains.patch
+ Patch0021: 0021-libxl-give-a-PVH-virtio-GPU-with-blob-resources-a-me.patch
+ Patch0022: 0022-libxl-refuse-the-GVT-g-video-settings-for-a-PVH-virt.patch
++Patch0023: 0023-conf-allow-a-backend-domain-for-video-devices.patch
++Patch0024: 0024-libxl-let-a-backend-domain-serve-a-PVH-virtio-GPU.patch
++Patch0025: 0025-tests-cover-the-backend-domain-of-a-video-device.patch
+ 
+ Requires: libvirt-daemon = %{epoch}:%{version}-%{release}
+ %if %{with_network}
+-- 
+2.43.0
+

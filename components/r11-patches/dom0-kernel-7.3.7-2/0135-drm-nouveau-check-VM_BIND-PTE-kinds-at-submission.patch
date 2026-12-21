@@ -1,0 +1,121 @@
+From f24b8d736754235a5933f7596716e7991b649829 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:48:54 +0000
+Subject: [PATCH 135/139] drm/nouveau: check VM_BIND PTE kinds at submission
+
+VM_BIND takes the PTE kind of a map from the low byte of its flags.
+Nothing checks the kind until the job runs. A map of a kind that the
+GPU refuses fails there, and nouveau_uvmm_sm() drops the error. The
+VM_BIND has returned 0 already at that point. The range stays unmapped
+while the caller counts it as mapped.
+
+A compressed kind is worse. With GSP-RM, gp100_vmm_valid() fills in the
+compression tag line for any target and page size. gh100_vmm_valid()
+doesn't look at compression at all. A buffer in system memory then gets
+a compressed PTE, and so does a buffer mapped with 4 KiB pages. Only
+VRAM has compression tags, and only in pages of 64 KiB and more.
+
+Check the kind when the job is submitted. Refuse a kind that the MMU
+doesn't know. Refuse a compressed kind unless VRAM is the only domain
+of the buffer, or for a map that isn't aligned to 64 KiB. Refuse kind
+bits on any operation but a map. A buffer evicted from VRAM reaches both
+validation functions with the kind of its map. So both also refuse a
+compressed kind without VRAM and a page with compression tags. Without
+GSP-RM, gp100 still falls back to the uncompressed kind as before.
+---
+ drivers/gpu/drm/nouveau/nouveau_uvmm.c        | 28 +++++++++++++++++++
+ .../drm/nouveau/nvkm/subdev/mmu/vmmgh100.c    |  7 +++++
+ .../drm/nouveau/nvkm/subdev/mmu/vmmgp100.c    |  7 +++++
+ 3 files changed, 42 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_uvmm.c b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+index f34e818b0..d67634f65 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_uvmm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+@@ -1064,12 +1064,35 @@ nouveau_uvmm_bind_job_put(struct nouveau_uvmm_bind_job *job)
+ 	kref_put(&job->kref, nouveau_uvmm_bind_job_free);
+ }
+ 
++/*
++ * The map of a kind that the GPU refuses fails only when the job runs, where
++ * the error is lost. A compressed kind needs compression tags, which only
++ * VRAM has, in pages of 64 KiB and more.
++ */
++static bool
++bind_validate_kind(struct nouveau_cli *cli, struct bind_job_op *op, u8 kind)
++{
++	struct nouveau_bo *nvbo = nouveau_gem_object(op->gem.obj);
++	struct nvif_mmu *mmu = &cli->mmu;
++
++	if (!nvif_mmu_kind_valid(mmu, kind))
++		return false;
++
++	if (!kind || mmu->kind[kind] == kind)
++		return true;
++
++	return nvbo->valid_domains == NOUVEAU_GEM_DOMAIN_VRAM &&
++	       nvbo->page >= 16 &&
++	       !((op->va.addr | op->va.range | op->gem.offset) & (SZ_64K - 1));
++}
++
+ static int
+ bind_validate_op(struct nouveau_job *job,
+ 		 struct bind_job_op *op)
+ {
+ 	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(job->cli);
+ 	struct drm_gem_object *obj = op->gem.obj;
++	u8 kind = op->flags & 0xff;
+ 
+ 	if (op->op == OP_MAP) {
+ 		if (op->gem.offset & ~PAGE_MASK)
+@@ -1080,6 +1103,11 @@ bind_validate_op(struct nouveau_job *job,
+ 
+ 		if (op->va.range > (obj->size - op->gem.offset))
+ 			return -EINVAL;
++
++		if (!bind_validate_kind(job->cli, op, kind))
++			return -EINVAL;
++	} else if (kind) {
++		return -EINVAL;
+ 	}
+ 
+ 	return nouveau_uvmm_validate_range(uvmm, op->va.addr, op->va.range);
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c b/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c
+index 5614df343..a31718d64 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgh100.c
+@@ -243,6 +243,13 @@ gh100_vmm_valid(struct nvkm_vmm *vmm, bool ro, bool priv, u8 kind, u8 comp,
+ 		return -EINVAL;
+ 	}
+ 
++	/* Only VRAM has compression tags, in large pages. */
++	if (kindm[kind] != kind &&
++	    (target != NVKM_MEM_TARGET_VRAM || !(page->type & NVKM_VMM_PAGE_COMP))) {
++		VMM_DEBUG(vmm, "comp %d %02x", target, page->type);
++		return -EINVAL;
++	}
++
+ 	if (priv) {
+ 		if (ro) {
+ 			if (vol)
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c b/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c
+index ed15a4475..938149e62 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/mmu/vmmgp100.c
+@@ -474,6 +474,13 @@ gp100_vmm_valid(struct nvkm_vmm *vmm, void *argv, u32 argc,
+ 		 * compbit backing store.
+ 		 */
+ 		if (nvkm_gsp_rm(device->gsp)) {
++			/* Only VRAM has compression tags, in large pages. */
++			if (target != NVKM_MEM_TARGET_VRAM ||
++			    !(page->type & NVKM_VMM_PAGE_COMP)) {
++				VMM_DEBUG(vmm, "comp %d %02x", target, page->type);
++				return -EINVAL;
++			}
++
+ 			/* Turing GPUs require PTE_COMPTAGLINE to be filled,
+ 			 * in addition to specifying a compressed kind.
+ 			 */
+-- 
+2.43.0
+

@@ -1,0 +1,55 @@
+=== PART 2: TRACK 4 ZERO-FRAMING GPU HANG + BLAME + NOTIFIER ON BARE-METAL AMD ===
+Updated 'gpu-a': gpu=True dispvm=False video=False wayland=False
+GUILTY=gpu-a xid=11 spid=7968 | INNOCENT=gpu-test xid=6 spid=5743
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+HANG_TRIGGER_START=2026-12-21T08:54:16Z
+HANG_PROBE_RENDERER: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+DISPATCHING_INFINITE_COMPUTE_SHADER
+GLFINISH_RETURNED dt=2.06s err=0x0
+--- POST-HANG FEATURES & UNITS ---
+GUILTY_BLOCKED=2026-12-21T08:54:18Z gpu-hang
+INNOCENT_BLOCKED=NONE
+GUILTY_HOST_ACTIVE=failed
+INNOCENT_HOST_ACTIVE=active
+--- OBSERVER JOURNAL SINCE HANG ---
+Dec 21 08:54:18 dom0 qubes-virtgpu-launch[5740]: qubes-virtgpu-launch: the kernel reports a GPU reset on /devices/pci0000:00/0000:00:08.1/0000:08:00.0/drm/card1 (WEDGED=none): reading the hang records
+Dec 21 08:54:18 dom0 qubes-virtgpu-launch[5740]: qubes-virtgpu-launch: amdgpu devcd1 at 488.865: process 7968 (started 477593245550 ns, user 63354, cgroup 16825): the kernel blames run e17fa72f9b6d4b868cde8f9c13eaf094 of the qube 5ac8dfa4-ca6b-4c30-99bd-cc0e222af789, whose server was killed; blocking the qube from the GPU
+Dec 21 08:54:18 dom0 qubes-virtgpu-launch[5740]: qubes-virtgpu-launch: gpu-blocked of uuid:5ac8dfa4-ca6b-4c30-99bd-cc0e222af789: done
+--- GUILTY HOST JOURNAL SINCE HANG ---
+Dec 21 08:54:18 dom0 systemd[1]: qubes-virtgpu-host@11.service: Main process exited, code=killed, status=9/KILL
+Dec 21 08:54:18 dom0 qubes-virtgpu-launch[8072]: qubes-virtgpu-launch: qubes-virtgpu-host@11.service ended (server-crash SIGKILL: GPU jobs still ran at its end, or it was killed): the observer asked qubesd to block the qube 5ac8dfa4-ca6b-4c30-99bd-cc0e222af789: amdgpu devcd1 at 488.865: process 7968 (started 477593245550 ns, user 63354, cgroup 16825)
+Dec 21 08:54:18 dom0 systemd[1]: qubes-virtgpu-host@11.service: Failed with result 'signal'.
+Dec 21 08:54:18 dom0 systemd[1]: Stopped qubes-virtgpu-host@11.service - virtio-GPU server for Xen domain 11.
+--- NOTIFIER JOURNAL SINCE HANG ---
+-- No entries --
+--- KERNEL DMESG RING TIMEOUT / BLAME ---
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: Dumping IP State
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: Dumping IP State Completed
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: [drm] AMDGPU device coredump file has been created
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: [drm] Check your /sys/class/drm/card1/device/devcoredump/data
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: ring gfx_0.0.0 timeout, signaled seq=75, emitted seq=76
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0:  Process qubes-virtgpu-h pid 7968 thread vring_worker pid 7969
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: Starting gfx_0.0.0 ring reset
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: Ring gfx_0.0.0 reset succeeded
+Dec 21 08:54:18 dom0 kernel: amdgpu 0000:08:00.0: [drm] device wedged, but no recovery needed
+--- INNOCENT BYSTANDER STILL RENDERS ---
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+--- RESTART BLOCKED GUILTY QUBE (MUST HAVE NO /dev/dri) ---
+ls: cannot access '/dev/dri': No such file or directory
+--- UNBLOCK GUILTY QUBE & RECOVER ---
+Cleared all block on 'gpu-a'
+AFTER_UNBLOCK_FEATURE=NONE
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff

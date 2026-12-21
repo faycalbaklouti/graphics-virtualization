@@ -1,0 +1,126 @@
+From 1cceb8ad8e6e8511657c3435a07e59614f8d8b47 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 1/9] tests: add styles and a list call to the test doubles
+
+The GTK test double gets style contexts, CSS providers and Gdk. The
+runner of the security-update tests answers a list call of
+qubes-dom0-update. Tests can then check the style of a window, and a
+check that also lists packages. Every test passes unchanged.
+---
+ tests/fake_modules.py  | 41 ++++++++++++++++++++++++++++++++++++++++-
+ tests/test_upstream.py |  6 ++++--
+ 2 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/tests/fake_modules.py b/tests/fake_modules.py
+index 3bacb90..785cdc5 100644
+--- a/tests/fake_modules.py
++++ b/tests/fake_modules.py
+@@ -45,6 +45,7 @@ class Widget:
+         self.text = ""
+         self.markup = ""
+         self.message_type = None
++        self.style = StyleContext()
+ 
+     def __getattr__(self, name):
+         if name.startswith("set_"):
+@@ -111,6 +112,37 @@ class Widget:
+     def connect(self, *args):
+         return 0
+ 
++    def get_style_context(self):
++        return self.style
++
++
++class StyleContext:
++    """A widget's style classes, and in SCREEN_PROVIDERS the providers that
++    the window adds for the screen, with their priority"""
++
++    screen_providers = []
++
++    def __init__(self):
++        self.classes = set()
++
++    def add_class(self, name):
++        self.classes.add(name)
++
++    def has_class(self, name):
++        return name in self.classes
++
++    @classmethod
++    def add_provider_for_screen(cls, screen, provider, priority):
++        cls.screen_providers.append((screen, provider, priority))
++
++
++class CssProvider:
++    def __init__(self):
++        self.data = None
++
++    def load_from_data(self, data):
++        self.data = data
++
+ 
+ class InfoBar(Widget):
+     def __init__(self, *args, **kwargs):
+@@ -145,6 +177,10 @@ def gi_modules():
+         setattr(gtk, name, type(name, (Widget,), {}))
+     gtk.InfoBar = InfoBar
+     gtk.SizeGroup = SizeGroup
++    gtk.StyleContext = type("StyleContext", (StyleContext,), {"screen_providers": []})
++    gtk.CssProvider = CssProvider
++    gtk.STYLE_PROVIDER_PRIORITY_THEME = 200
++    gtk.STYLE_PROVIDER_PRIORITY_APPLICATION = 600
+     gtk.Orientation = ns(VERTICAL=0, HORIZONTAL=1)
+     gtk.SizeGroupMode = ns(HORIZONTAL=1)
+     gtk.PolicyType = ns(NEVER=0, AUTOMATIC=1)
+@@ -162,8 +198,10 @@ def gi_modules():
+     glib.idle_add = lambda func, *args: func(*args)
+     pango = types.ModuleType("gi.repository.Pango")
+     pango.EllipsizeMode = ns(END=3)
++    gdk = types.ModuleType("gi.repository.Gdk")
++    gdk.Screen = ns(get_default=lambda: "default-screen")
+     repository = types.ModuleType("gi.repository")
+-    repository.Gtk, repository.GLib, repository.Pango = gtk, glib, pango
++    repository.Gtk, repository.Gdk, repository.GLib, repository.Pango = gtk, gdk, glib, pango
+     gi = types.ModuleType("gi")
+     gi.require_version = lambda name, version: None
+     gi.repository = repository
+@@ -171,6 +209,7 @@ def gi_modules():
+         "gi": gi,
+         "gi.repository": repository,
+         "gi.repository.Gtk": gtk,
++        "gi.repository.Gdk": gdk,
+         "gi.repository.GLib": glib,
+         "gi.repository.Pango": pango,
+     }
+diff --git a/tests/test_upstream.py b/tests/test_upstream.py
+index f0c0fe8..a93286e 100644
+--- a/tests/test_upstream.py
++++ b/tests/test_upstream.py
+@@ -169,11 +169,13 @@ class StatusTests(unittest.TestCase):
+ 
+ 
+ class CheckAndCacheTests(unittest.TestCase):
+-    def runner(self, returncode, stdout="", stderr=""):
++    def runner(self, returncode, stdout="", stderr="", listed=(0, "")):
+         calls = []
+ 
+         def run(cmd, **kwargs):
+             calls.append((cmd, kwargs))
++            if "--action=list" in cmd:
++                return subprocess.CompletedProcess(cmd, listed[0], listed[1], "")
+             return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+ 
+         return run, calls
+@@ -247,7 +249,7 @@ class CheckAndCacheTests(unittest.TestCase):
+         self.assertEqual(found["kernel-latest"], ["1000:7.3.7-1.virtgpulab2.fc41", "1000:7.3.6-1.fc41"])
+         self.assertNotIn("libvirt-libs", found)
+         self.assertNotIn("package", found)
+-        self.assertEqual(calls[0][0][-4:], list(upstream.TRACKED))
++        self.assertEqual(calls[0][0][-len(upstream.TRACKED):], list(upstream.TRACKED))
+ 
+ 
+ if __name__ == "__main__":
+-- 
+2.43.0
+

@@ -1,0 +1,604 @@
+From 7bedcac77ecbe9d5c88b7337bc8c1ad4b4d22d61 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:38:24 +0000
+Subject: [PATCH] tests: cover the backend attribute of qubes:video-decode
+
+libxlxml2domconfigtest: a PVH domain whose virtio GPU and video decoder
+sys-gpu serves becomes two libxl virtio devices with backend_domname
+"sys-gpu". An empty backend, a second attribute, a backend attribute in
+a namespace, a newline in the name and an HVM domain with a backend are
+refused.
+---
+ .../video-decode-hvm-backend.xml              |  35 ++++++
+ .../video-decode-pvh-backend-empty.xml        |  73 ++++++++++++
+ .../video-decode-pvh-backend-extra.xml        |  73 ++++++++++++
+ .../video-decode-pvh-backend-newline.xml      |  73 ++++++++++++
+ .../video-decode-pvh-backend-ns.xml           |  73 ++++++++++++
+ .../video-decode-pvh-backend.json             | 110 ++++++++++++++++++
+ .../video-decode-pvh-backend.xml              |  73 ++++++++++++
+ tests/libxlxml2domconfigtest.c                |  10 ++
+ 8 files changed, 520 insertions(+)
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-hvm-backend.xml
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-pvh-backend-empty.xml
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-pvh-backend-extra.xml
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-pvh-backend-newline.xml
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-pvh-backend-ns.xml
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-pvh-backend.json
+ create mode 100644 tests/libxlxml2domconfigdata/video-decode-pvh-backend.xml
+
+diff --git a/tests/libxlxml2domconfigdata/video-decode-hvm-backend.xml b/tests/libxlxml2domconfigdata/video-decode-hvm-backend.xml
+new file mode 100644
+index 0000000..e5b9570
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-hvm-backend.xml
+@@ -0,0 +1,35 @@
++<domain type='xen'>
++  <name>XenGuest2</name>
++  <uuid>c7a5fdb2-cdaf-9455-926a-d65c16db1809</uuid>
++  <metadata>
++    <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1" backend="sys-gpu"/>
++  </metadata>
++  <memory unit='KiB'>592896</memory>
++  <currentMemory unit='KiB'>403456</currentMemory>
++  <vcpu placement='static'>1</vcpu>
++  <os>
++    <type arch='x86_64' machine='xenfv'>hvm</type>
++    <acpi>
++      <table type='slic'>/path/to/slic.dat</table>
++    </acpi>
++  </os>
++  <features>
++    <acpi/>
++    <apic/>
++    <pae/>
++  </features>
++  <clock offset='variable' adjustment='0' basis='utc'/>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>restart</on_crash>
++  <devices>
++    <disk type='block' device='disk'>
++      <driver name='phy' type='raw'/>
++      <source dev='/dev/HostVG/XenGuest2'/>
++      <target dev='hda' bus='ide'/>
++      <address type='drive' controller='0' bus='0' target='0' unit='0'/>
++    </disk>
++    <input type='mouse' bus='ps2'/>
++    <input type='keyboard' bus='ps2'/>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/video-decode-pvh-backend-empty.xml b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-empty.xml
+new file mode 100644
+index 0000000..f14d100
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-empty.xml
+@@ -0,0 +1,73 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <metadata>
++    <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1" backend=""/>
++  </metadata>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio" blob="on"/>
++      <backenddomain name="sys-gpu"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/video-decode-pvh-backend-extra.xml b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-extra.xml
+new file mode 100644
+index 0000000..2db9b6d
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-extra.xml
+@@ -0,0 +1,73 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <metadata>
++    <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1" backend="sys-gpu" codec="av1"/>
++  </metadata>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio" blob="on"/>
++      <backenddomain name="sys-gpu"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/video-decode-pvh-backend-newline.xml b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-newline.xml
+new file mode 100644
+index 0000000..7f134c9
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-newline.xml
+@@ -0,0 +1,73 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <metadata>
++    <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1" backend="sys&#10;gpu"/>
++  </metadata>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio" blob="on"/>
++      <backenddomain name="sys-gpu"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/video-decode-pvh-backend-ns.xml b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-ns.xml
+new file mode 100644
+index 0000000..4283c6a
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-pvh-backend-ns.xml
+@@ -0,0 +1,73 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <metadata>
++    <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1" qubes:backend="sys-gpu"/>
++  </metadata>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio" blob="on"/>
++      <backenddomain name="sys-gpu"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/video-decode-pvh-backend.json b/tests/libxlxml2domconfigdata/video-decode-pvh-backend.json
+new file mode 100644
+index 0000000..3238161
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-pvh-backend.json
+@@ -0,0 +1,110 @@
++{
++    "c_info": {
++        "type": "pvh",
++        "name": "gpu-work",
++        "uuid": "1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21"
++    },
++    "b_info": {
++        "max_vcpus": 2,
++        "avail_vcpus": [
++            0,
++            1
++        ],
++        "tsc_mode": "native",
++        "max_memkb": 4096000,
++        "target_memkb": 409600,
++        "shadow_memkb": 1234,
++        "disable_migrate": "True",
++        "cpuid": {
++            "cpuid": [
++                {
++                    "leaf": 2147483649,
++                    "ecx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx0xx"
++                },
++                {
++                    "leaf": 2147483655,
++                    "edx": "xxxxxxxxxxxxxxxxxxxxxxx1xxxxxxxx"
++                }
++            ],
++            "msr": [
++
++            ]
++        },
++        "sched_params": {
++
++        },
++        "kernel": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz",
++        "cmdline": "systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048",
++        "ramdisk": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs",
++        "nested_hvm": "False",
++        "type.pvh": {
++
++        },
++        "arch_arm": {
++
++        },
++        "arch_x86": {
++
++        }
++    },
++    "disks": [
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-root-snap",
++            "vdev": "xvda",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-private-snap",
++            "vdev": "xvdb",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-volatile",
++            "vdev": "xvdc",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img",
++            "vdev": "xvdd",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "trusted": "False"
++        }
++    ],
++    "virtios": [
++        {
++            "backend_domname": "sys-gpu",
++            "type": "virtio,device16",
++            "transport": "mmio",
++            "grant_usage": "True",
++            "shm_size": 1073741824
++        },
++        {
++            "backend_domname": "sys-gpu",
++            "type": "virtio,device48",
++            "transport": "mmio",
++            "grant_usage": "True"
++        }
++    ]
++}
+diff --git a/tests/libxlxml2domconfigdata/video-decode-pvh-backend.xml b/tests/libxlxml2domconfigdata/video-decode-pvh-backend.xml
+new file mode 100644
+index 0000000..49e6f57
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-decode-pvh-backend.xml
+@@ -0,0 +1,73 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <metadata>
++    <qubes:video-decode xmlns:qubes="https://qubes-os.org/libvirt/xen/1" backend="sys-gpu"/>
++  </metadata>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio" blob="on"/>
++      <backenddomain name="sys-gpu"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigtest.c b/tests/libxlxml2domconfigtest.c
+index 6a68782..2d84b9c 100644
+--- a/tests/libxlxml2domconfigtest.c
++++ b/tests/libxlxml2domconfigtest.c
+@@ -229,6 +229,16 @@ mymain(void)
+     DO_TEST_UNSUPPORTED("video-decode-pvh-child");
+     DO_TEST_UNSUPPORTED("video-decode-pvh-other");
+     DO_TEST_UNSUPPORTED("video-decode-hvm");
++#   ifdef LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN
++    DO_TEST("video-decode-pvh-backend");
++#   else
++    DO_TEST_UNSUPPORTED("video-decode-pvh-backend");
++#   endif
++    DO_TEST_UNSUPPORTED("video-decode-pvh-backend-empty");
++    DO_TEST_UNSUPPORTED("video-decode-pvh-backend-extra");
++    DO_TEST_UNSUPPORTED("video-decode-pvh-backend-ns");
++    DO_TEST_UNSUPPORTED("video-decode-pvh-backend-newline");
++    DO_TEST_UNSUPPORTED("video-decode-hvm-backend");
+ #  else
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh");
+     DO_TEST_UNSUPPORTED("video-decode-pvh");
+-- 
+2.43.0
+

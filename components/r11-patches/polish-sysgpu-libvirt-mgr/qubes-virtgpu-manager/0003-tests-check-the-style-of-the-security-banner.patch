@@ -1,0 +1,33 @@
+From 1ebfbf8c49e35fb18c0fdf98e87af82eddfaebb8 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 3/9] tests: check the style of the security banner
+
+The banner has a style class of its own, and the window adds the CSS of
+that class for the screen at application priority.
+---
+ tests/test_frontends.py | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/tests/test_frontends.py b/tests/test_frontends.py
+index 7b207c4..bb0cf76 100644
+--- a/tests/test_frontends.py
++++ b/tests/test_frontends.py
+@@ -110,6 +110,14 @@ class GTKWindowTests(unittest.TestCase):
+         win.refresh()
+         self.assertFalse(win.security_bar.get_visible())
+ 
++    def test_security_banner_has_its_own_style_over_the_theme(self):
++        win = self.window()
++        gtk = sys.modules["gi.repository.Gtk"]
++        self.assertTrue(win.security_bar.get_style_context().has_class(self.gui.SECURITY_BANNER_CLASS))
++        styles = [(provider.data, priority) for _, provider, priority in gtk.StyleContext.screen_providers]
++        self.assertIn((self.gui.SECURITY_BANNER_CSS, gtk.STYLE_PROVIDER_PRIORITY_APPLICATION), styles)
++        self.assertIn(b"infobar." + self.gui.SECURITY_BANNER_CLASS.encode() + b" label", self.gui.SECURITY_BANNER_CSS)
++
+     def test_hidden_banner_stays_hidden_after_show_all(self):
+         win = self.window()
+         win.show_all()
+-- 
+2.43.0
+

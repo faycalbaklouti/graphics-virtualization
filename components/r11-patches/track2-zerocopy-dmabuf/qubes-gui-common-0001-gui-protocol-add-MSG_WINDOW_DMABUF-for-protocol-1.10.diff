@@ -1,0 +1,114 @@
+diff --git a/include/qubes-gui-protocol.h b/include/qubes-gui-protocol.h
+index 613f104..8f4ba20 100644
+--- a/include/qubes-gui-protocol.h
++++ b/include/qubes-gui-protocol.h
+@@ -59,6 +59,11 @@
+  *  - configurable maximum clipboard size per VM and/or GUIVM.
+  * 1.9:
+  *  - introduce MSG_CLIPBOARD_DATA_IMAGE, a raw RGBA bitmap
++ * 1.10:
++ *  - gui-daemon sends struct msg_dmabuf_offer right after struct msg_xconf
++ *  - introduce MSG_WINDOW_DMABUF: the agent uses one of the qube's virtio-gpu
++ *    resources as a window image, instead of shared memory
++ *  - gui-daemon answers MSG_WINDOW_DMABUF with MSG_WINDOW_DMABUF_ACK
+  */
+ 
+ #ifdef _WIN32
+@@ -70,7 +75,7 @@
+ /* version of protocol described in this file, used as gui-daemon protocol
+  * version; specific agent defines own version which them support */
+ #define QUBES_GUID_PROTOCOL_VERSION_MAJOR 1
+-#define QUBES_GUID_PROTOCOL_VERSION_MINOR 9
++#define QUBES_GUID_PROTOCOL_VERSION_MINOR 10
+ #define QUBES_GUID_PROTOCOL_VERSION (QUBES_GUID_PROTOCOL_VERSION_MAJOR << 16 | QUBES_GUID_PROTOCOL_VERSION_MINOR)
+ 
+ /* Before this version, MSG_CLIPBOARD_DATA passed the length in the window field */
+@@ -91,6 +96,10 @@
+ /* Minimum version for MSG_CLIPBOARD_DATA_IMAGE */
+ #define QUBES_GUID_MIN_CLIPBOARD_IMAGE 0x00010009
+ 
++/* Minimum version for msg_dmabuf_offer, MSG_WINDOW_DMABUF and
++ * MSG_WINDOW_DMABUF_ACK */
++#define QUBES_GUID_MIN_WINDOW_DMABUF 0x0001000A
++
+ //arbitrary
+ #define MAX_CLIPBOARD_SIZE 65000              // protocol 1.7 or older
+ 
+@@ -180,6 +189,8 @@ enum {
+     MSG_CURSOR,
+     MSG_WINDOW_DUMP_ACK,
+     MSG_CLIPBOARD_DATA_IMAGE,
++    MSG_WINDOW_DMABUF,
++    MSG_WINDOW_DMABUF_ACK,
+     MSG_MAX,
+ };
+ /* Agent -> Daemon, Daemon -> Agent */
+@@ -352,4 +363,68 @@ struct msg_window_dump_grant_refs {
+     uint32_t refs[0];
+ };
+ 
++/* DRM fourcc codes (drm_fourcc.h) a window image can have */
++#define QUBES_DMABUF_FOURCC_XRGB8888 0x34325258 /* 'X', 'R', '2', '4' */
++#define QUBES_DMABUF_FOURCC_ARGB8888 0x34325241 /* 'A', 'R', '2', '4' */
++#define QUBES_DMABUF_FOURCC_XBGR8888 0x34324258 /* 'X', 'B', '2', '4' */
++#define QUBES_DMABUF_FOURCC_ABGR8888 0x34324241 /* 'A', 'B', '2', '4' */
++
++/* bits of msg_dmabuf_offer.formats */
++#define QUBES_DMABUF_FORMAT_XRGB8888 (1u << 0)
++#define QUBES_DMABUF_FORMAT_ARGB8888 (1u << 1)
++#define QUBES_DMABUF_FORMAT_XBGR8888 (1u << 2)
++#define QUBES_DMABUF_FORMAT_ABGR8888 (1u << 3)
++
++#define QUBES_DMABUF_MAX_PLANES 4
++
++/* Daemon -> Agent, during the handshake: sent without msg_hdr right after
++ * struct msg_xconf, if both sides support QUBES_GUID_MIN_WINDOW_DMABUF.
++ * max_buffers is how many windows may use MSG_WINDOW_DMABUF at the same
++ * time; 0 means the daemon does not accept MSG_WINDOW_DMABUF from this qube.
++ * formats is a mask of QUBES_DMABUF_FORMAT_* the daemon accepts. */
++struct msg_dmabuf_offer {
++    uint32_t max_buffers;
++    uint32_t formats;
++} __attribute__((may_alias));
++
++/* Agent -> Daemon: use virtio-gpu resource resource_id of this qube's GPU
++ * device as the window image, instead of MSG_WINDOW_DUMP. Sizes are in
++ * pixels, offset and stride in bytes. The only modifier accepted is
++ * DRM_FORMAT_MOD_LINEAR (0), which has one plane; fields of planes after
++ * num_planes must be 0. The daemon answers with MSG_WINDOW_DMABUF_ACK, and
++ * after a successful answer MSG_SHMIMAGE updates the window from this buffer,
++ * as it does after MSG_WINDOW_DUMP. */
++struct msg_window_dmabuf {
++    uint32_t resource_id;
++    uint32_t width;
++    uint32_t height;
++    uint32_t fourcc;
++    uint32_t modifier_hi;
++    uint32_t modifier_lo;
++    uint32_t num_planes;
++    struct {
++        uint32_t offset;
++        uint32_t stride;
++    } planes[QUBES_DMABUF_MAX_PLANES];
++} __attribute__((may_alias));
++
++/* Daemon -> Agent: status of the last MSG_WINDOW_DMABUF for hdr.window. The
++ * daemon also sends a non-zero status on its own when the window can no
++ * longer use its GPU buffer (when it becomes a tray icon). On any status
++ * other than QUBES_DMABUF_OK the window has no image until the agent sends
++ * MSG_WINDOW_DUMP (or MSG_WINDOW_DMABUF again). */
++struct msg_window_dmabuf_ack {
++    uint32_t status;
++} __attribute__((may_alias));
++
++enum {
++    QUBES_DMABUF_OK,
++    QUBES_DMABUF_ERR_NOT_OFFERED, /* not offered, or format not offered */
++    QUBES_DMABUF_ERR_LIMIT,       /* max_buffers windows already use one */
++    QUBES_DMABUF_ERR_REFUSED,     /* not a shareable resource of this qube,
++                                     or the layout does not fit it */
++    QUBES_DMABUF_ERR_IMPORT,      /* the daemon could not use the buffer */
++    QUBES_DMABUF_ERR_WINDOW,      /* this window cannot use a GPU buffer */
++};
++
+ #endif /* QUBES_GUI_PROTOCOL_H */

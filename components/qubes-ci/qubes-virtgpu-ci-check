@@ -1,0 +1,62 @@
+#!/bin/sh
+# CI ONLY, package qubes-virtgpu-ci-llvmpipe. The checks that the CI units of
+# Xen domain XID run before they serve it, in place of the product launcher:
+#   binding      qubesd recorded a GPU instance for XID, and Xen says domain XID
+#                is that qube (/run/qubes-virtio-gpu/XID holds the qube's UUID,
+#                /local/domain/XID/vm is /vm/<UUID>)
+#   server       binding, then let the server's group open the grant device
+#   wait-socket  wait up to 10 s for the server's socket
+# Every mode first refuses a machine without the CI marker file.
+set -eu
+
+MARKER=/etc/qubes-virtgpu-ci/ci-machine
+RECORD_DIR=${QUBES_VIRTGPU_CI_RECORD_DIR:-/run/qubes-virtio-gpu}
+SOCKET_DIR=${QUBES_VIRTGPU_CI_SOCKET_DIR:-/run/qubes-virtgpu}
+GNTDEV=${QUBES_VIRTGPU_CI_GNTDEV:-/dev/xen/gntdev}
+GROUP=qubes-virtgpu-ci
+
+die() {
+    echo "qubes-virtgpu-ci-check: $*" >&2
+    exit 1
+}
+
+[ $# -eq 2 ] || die "usage: qubes-virtgpu-ci-check binding|server|wait-socket XID"
+mode=$1
+xid=$2
+case $xid in
+    '' | 0* | *[!0-9]*) die "not a domain ID: $xid" ;;
+esac
+[ "${#xid}" -le 5 ] && [ "$xid" -lt 32752 ] || die "not a domain ID: $xid"
+[ -f "${QUBES_VIRTGPU_CI_MARKER:-$MARKER}" ] || die "not a CI test machine: $MARKER is missing"
+
+binding() {
+    [ -f "$RECORD_DIR/$xid" ] || die "qubesd recorded no GPU instance for domain $xid"
+    uuid=$(cut -d' ' -f1 "$RECORD_DIR/$xid")
+    case $uuid in
+        '' | *[!0-9a-f-]*) die "the record of domain $xid holds no UUID" ;;
+    esac
+    [ "${#uuid}" -eq 36 ] || die "the record of domain $xid holds no UUID"
+    vm=$(xenstore-read "/local/domain/$xid/vm") || die "Xen has no domain $xid"
+    [ "$vm" = "/vm/$uuid" ] || die "domain $xid is $vm, not the qube that qubesd recorded ($uuid)"
+}
+
+case $mode in
+    binding)
+        binding
+        ;;
+    server)
+        binding
+        setfacl -m "g:$GROUP:rw" "$GNTDEV"
+        ;;
+    wait-socket)
+        i=0
+        while [ ! -S "$SOCKET_DIR/$xid/gpu.sock0" ]; do
+            i=$((i + 1))
+            [ "$i" -le 100 ] || die "the server of domain $xid has no socket after 10 s"
+            sleep 0.1
+        done
+        ;;
+    *)
+        die "unknown mode: $mode"
+        ;;
+esac

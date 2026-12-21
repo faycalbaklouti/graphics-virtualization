@@ -1,0 +1,318 @@
+From 0516e2816ec611a89b9f9dc684d8637b9e366205 Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:42:06 +0000
+Subject: [PATCH 09/11] x86/mm: tear down MMIO lent from I/O memory the lender
+ loses
+
+A lender may lend MMIO within its I/O memory permissions.  When
+XEN_DOMCTL_iomem_permission takes part of them away, for example
+before a device is assigned to another domain, the borrowers keep the
+MMIO lent from it, and so share the device with its next owner.
+
+Record in each window how many lent frames are MMIO, and the bounds of
+their MFNs since it last held none.  XEN_DOMCTL_iomem_permission now
+tears down every window into which the domain lent MMIO from the range
+it loses, and fails the window's fault requests in flight as unmapping
+it does, before it returns.  The teardown may pause borrowers, so it
+runs with the domctl lock, and when it is preempted the domctl is
+continued.  A domain may now always take I/O memory away from itself,
+also when it holds only part of the range: it loses what it holds, and
+a continued denial of memory that is already gone still finishes.
+mem_lending_map() checks the permission again under the borrower's
+IOREQ Server lock, under which the teardown runs, so that no frame from
+the range is installed after it.
+
+Assisted-by: OmO:claude-opus-5-5
+Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+---
+ docs/designs/memory-lending.md | 18 ++++++-
+ xen/arch/x86/mm/mem_lending.c  | 99 ++++++++++++++++++++++++++++++++--
+ xen/common/domctl.c            | 28 +++++++++-
+ xen/include/xen/mem_lending.h  | 11 ++++
+ 4 files changed, 149 insertions(+), 7 deletions(-)
+
+diff --git a/docs/designs/memory-lending.md b/docs/designs/memory-lending.md
+index 290d9e2e25..42abe70144 100644
+--- a/docs/designs/memory-lending.md
++++ b/docs/designs/memory-lending.md
+@@ -111,7 +111,10 @@ cannot lend into its own window.
+   refused.
+ * Any other frame is lent as MMIO.  In this version only the hardware
+   domain may do that, for frames inside its I/O memory permissions that are
+-  neither RAM nor read-only MMIO.  No reference is taken.
++  neither RAM nor read-only MMIO.  No reference is taken.  The permission is
++  checked again under the borrower's IOREQ Server lock, and a lender which
++  loses part of its permissions loses its windows that hold MMIO (see
++  "Teardown").
+ * The two cases are told apart again when a frame is revoked: a lent frame
+   is RAM if and only if it is a valid page owned by the lender.  This cannot
+   change while Xen holds the reference.
+@@ -217,6 +220,15 @@ pass may be preempted and continues where it stopped.
+ * When the lender dies the borrower's lending server stays until the
+   borrower is destroyed, as for any IOREQ Server whose emulator died, but
+   its window is gone and fault requests in flight have been failed.
++* When `XEN_DOMCTL_iomem_permission` takes I/O memory away from a domain,
++  every window into which that domain lent MMIO from that memory is torn
++  down, and its fault requests in flight are failed as when it is unmapped,
++  before the domctl returns, so that no other domain keeps access to memory
++  of a device that may be assigned elsewhere next.  A window keeps the
++  bounds of the MMIO lent into it since it last held none, and it is torn
++  down when they meet the range.  This runs with the domctl lock and may be
++  continued.  A domain may always take I/O memory away from itself, also
++  when it holds only part of the range.  The lender's servers stay.
+ * A borrower can destroy its own lender only after the FLASK policy or
+   labels changed, as the XSM check refuses such a borrower when the window
+   is set up.  The pass then runs on a vCPU of the borrower: it pauses the
+@@ -290,4 +302,8 @@ While a window exists:
+ * Arm, shadow paging, nested virtualization and altp2m.
+ * Lending MMIO by a domain other than the hardware domain: that needs an
+   extension of the I/O memory permission model.
++* Taking MMIO away from a lender by any other means than
++  `XEN_DOMCTL_iomem_permission`: removing only the lender's own mapping with
++  `XEN_DOMCTL_memory_mapping` leaves what it lent from that range in place,
++  as the lender keeps its permission.
+ * Live migration and save/restore of a borrower.
+diff --git a/xen/arch/x86/mm/mem_lending.c b/xen/arch/x86/mm/mem_lending.c
+index 7cc647507e..ecc7ecaa22 100644
+--- a/xen/arch/x86/mm/mem_lending.c
++++ b/xen/arch/x86/mm/mem_lending.c
+@@ -58,6 +58,7 @@ enum lend_close_reason {
+     LEND_CLOSE_BORROWER,
+     LEND_CLOSE_LENDER,
+     LEND_CLOSE_FAILED,
++    LEND_CLOSE_IOMEM,
+ };
+ 
+ struct lend_window {
+@@ -71,6 +72,9 @@ struct lend_window {
+     spinlock_t lock;            /* serialises state changes of the frames */
+     enum lend_state state;
+     unsigned long filled;       /* frames which hold a lending type */
++    unsigned long nr_mmio;      /* lent frames which are MMIO */
++    unsigned long mmio_first;   /* MFNs: bounds of the MMIO lent since */
++    unsigned long mmio_last;    /*   nr_mmio was last 0 */
+     unsigned long revoked;      /* teardown: frames revoked so far */
+     uint64_t epoch;             /* revoke epoch */
+     uint64_t requests;          /* fault requests sent */
+@@ -251,20 +255,22 @@ static void lend_put_page(struct page_info *page, bool typed)
+ /*
+  * Drop what lending a frame took.  A lent frame is RAM if and only if it is a
+  * page owned by the lender, which cannot change while the reference is held.
+- * Nothing was taken for MMIO.
++ * Nothing was taken for MMIO.  Returns whether the frame was RAM.
+  */
+-static void lend_put_frame(const struct lend_window *w, mfn_t mfn, bool rw)
++static bool lend_put_frame(const struct lend_window *w, mfn_t mfn, bool rw)
+ {
+     struct page_info *page;
+ 
+     if ( !mfn_valid(mfn) )
+-        return;
++        return false;
+ 
+     page = mfn_to_page(mfn);
+     if ( page_get_owner(page) != w->lender )
+-        return;
++        return false;
+ 
+     lend_put_page(page, rw && !paging_mode_translate(w->lender));
++
++    return true;
+ }
+ 
+ /*
+@@ -354,7 +360,8 @@ static int lend_revoke_chunk(struct lend_window *w, unsigned long gfn,
+                    cleared);
+ 
+     for ( i = 0; i < cleared; i++ )
+-        lend_put_frame(w, w->retire_mfn[i], test_bit(i, w->retire_rw));
++        if ( !lend_put_frame(w, w->retire_mfn[i], test_bit(i, w->retire_rw)) )
++            w->nr_mmio--;
+ 
+     if ( rc )
+     {
+@@ -627,6 +634,13 @@ int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
+     if ( w->lender != currd )
+         goto unlock;
+ 
++    /*
++     * Taking I/O memory away from the lender tears down its windows holding
++     * MMIO under this lock (mem_lending_iomem_denied()): check again here.
++     */
++    if ( !page && !iomem_access_permitted(currd, mfn_x(mfn), mfn_x(mfn)) )
++        goto unlock;
++
+     rc = -EINVAL;
+     if ( gfn_x(gfn) - w->first_gfn >= w->nr )
+         goto unlock;
+@@ -659,6 +673,14 @@ int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
+         TRACE_TIME(TRC_MEM_LEND_MAP, (uint32_t)w->id, LEND_TRC64(gfn_x(gfn)),
+                    LEND_TRC64(mfn_x(mfn)), (page ? 0 : 1) | (flags << 8),
+                    (uint32_t)w->epoch);
++        /* MMIO: count it, and widen the bounds of what was lent. */
++        if ( !page )
++        {
++            if ( !w->nr_mmio++ )
++                w->mmio_first = w->mmio_last = mfn_x(mfn);
++            w->mmio_first = min(w->mmio_first, mfn_x(mfn));
++            w->mmio_last = max(w->mmio_last, mfn_x(mfn));
++        }
+         page = NULL;
+     }
+ 
+@@ -1085,3 +1107,70 @@ int mem_lending_domain_teardown(struct domain *d)
+ 
+     return 0;
+ }
++
++/*
++ * d may no longer access I/O memory [first_mfn, last_mfn]: tear down every
++ * window into which it lent MMIO from that range, so that no other domain
++ * keeps access to it, and fail the fault requests in flight for the window,
++ * as unmapping it does.  Windows are taken one at a time in the order of
++ * their IDs, each under its borrower's IOREQ Server lock, under which
++ * mem_lending_map() checks the access again and the MMIO bounds change.  A
++ * window being torn down may hold MMIO whatever its bounds say, and its
++ * teardown is completed too.  The caller holds the domctl lock: a teardown
++ * may pause the borrower, which may be the current domain (FLASK).
++ */
++int mem_lending_iomem_denied(struct domain *d, unsigned long first_mfn,
++                             unsigned long last_mfn)
++{
++    uint64_t after = 0;
++
++    for ( ; ; )
++    {
++        struct lend_window *w;
++        struct domain *b = NULL;
++        int rc = 0;
++
++        spin_lock(&lend_lock);
++        list_for_each_entry ( w, &lend_windows, list )
++            if ( w->lender == d && w->id > after )
++            {
++                after = w->id;
++                b = w->borrower;
++                get_knownalive_domain(b);
++                break;
++            }
++        spin_unlock(&lend_lock);
++
++        if ( !b )
++            return 0;
++
++        /* As in mem_lending_domain_teardown(). */
++        if ( b != current->domain )
++            rspin_lock(&b->ioreq_server.lock);
++        else if ( !rspin_trylock(&b->ioreq_server.lock) )
++        {
++            put_domain(b);
++            return -ERESTART;
++        }
++
++        /* b has one window at most, which may have gone or been replaced. */
++        w = b->arch.hvm.lend;
++        if ( w && w->lender == d &&
++             (w->state == LEND_CLOSING ||
++              (w->nr_mmio && w->mmio_first <= last_mfn &&
++               w->mmio_last >= first_mfn)) )
++        {
++            struct ioreq_server *s = w->s;
++
++            rc = lend_window_teardown(w, LEND_CLOSE_IOMEM);
++            if ( !rc )
++                ioreq_server_lend_quiesce(s);
++        }
++
++        rspin_unlock(&b->ioreq_server.lock);
++        put_domain(b);
++
++        if ( rc )
++            return rc;
++    }
++}
+diff --git a/xen/common/domctl.c b/xen/common/domctl.c
+index b1a56600c6..f5f7daf481 100644
+--- a/xen/common/domctl.c
++++ b/xen/common/domctl.c
+@@ -19,6 +19,7 @@
+ #include <xen/trace.h>
+ #include <xen/console.h>
+ #include <xen/iocap.h>
++#include <xen/mem_lending.h>
+ #include <xen/rcupdate.h>
+ #include <xen/guest_access.h>
+ #include <xen/bitmap.h>
+@@ -416,7 +417,13 @@ long do_domctl(XEN_GUEST_HANDLE_PARAM(xen_domctl_t) u_domctl)
+ 
+         iocaps_double_lock(d, true);
+ 
+-        if ( !iomem_access_permitted(current->domain,
++        /*
++         * A domain may always take I/O memory away from itself, also when
++         * it holds only part of the range, and when the teardown below is
++         * continued after the memory has gone.
++         */
++        if ( (allow || d != current->domain) &&
++             !iomem_access_permitted(current->domain,
+                                      mfn, mfn + nr_mfns - 1) )
+             ret = -EPERM;
+         else if ( allow )
+@@ -425,6 +432,25 @@ long do_domctl(XEN_GUEST_HANDLE_PARAM(xen_domctl_t) u_domctl)
+             ret = iomem_deny_access(d, mfn, mfn + nr_mfns - 1);
+ 
+         iocaps_double_unlock(d, true);
++
++        /*
++         * No other domain may keep MMIO which d lent from that memory.  The
++         * teardown may pause the borrowers: as other domctls which pause
++         * domains, it runs with the domctl lock.
++         */
++        if ( IS_ENABLED(CONFIG_MEM_LENDING) && !ret && !allow )
++        {
++            if ( !domctl_lock_acquire() )
++                ret = -ERESTART;
++            else
++            {
++                ret = mem_lending_iomem_denied(d, mfn, mfn + nr_mfns - 1);
++                domctl_lock_release();
++            }
++        }
++        if ( ret == -ERESTART )
++            ret = hypercall_create_continuation(
++                __HYPERVISOR_domctl, "h", u_domctl);
+         goto domctl_out_unlock_rcuonly;
+     }
+ 
+diff --git a/xen/include/xen/mem_lending.h b/xen/include/xen/mem_lending.h
+index 9404504588..12fbb7e928 100644
+--- a/xen/include/xen/mem_lending.h
++++ b/xen/include/xen/mem_lending.h
+@@ -33,6 +33,10 @@ int mem_lending_domain_teardown(struct domain *d);
+ bool mem_lending_torn_down(const struct domain *d);
+ bool mem_lending_had_window(const struct domain *d);
+ 
++/* d lost access to I/O memory [first_mfn, last_mfn]. */
++int mem_lending_iomem_denied(struct domain *d, unsigned long first_mfn,
++                             unsigned long last_mfn);
++
+ /* XENMAPSPACE_lend: lend the caller's frame idx at gfn of d. */
+ int mem_lending_map(struct domain *d, unsigned int flags, unsigned long idx,
+                     gfn_t gfn);
+@@ -98,6 +102,13 @@ static inline bool mem_lending_had_window(const struct domain *d)
+     return false;
+ }
+ 
++static inline int mem_lending_iomem_denied(struct domain *d,
++                                           unsigned long first_mfn,
++                                           unsigned long last_mfn)
++{
++    return 0;
++}
++
+ static inline int mem_lending_map(struct domain *d, unsigned int flags,
+                                   unsigned long idx, gfn_t gfn)
+ {
+-- 
+2.43.0
+

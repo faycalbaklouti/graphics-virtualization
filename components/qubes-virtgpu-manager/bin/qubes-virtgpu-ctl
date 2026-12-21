@@ -11,7 +11,7 @@ import sys
 import qubesadmin
 import qubesadmin.exc
 
-from qubes_virtgpu_manager import backend
+from qubes_virtgpu_manager import backend, upstream
 
 
 def main(argv=None) -> int:
@@ -34,6 +34,11 @@ def main(argv=None) -> int:
     p_en.add_argument("--video-only", action="store_true", help="Enable hardware video decode only")
     p_en.add_argument("--wayland", action="store_true", help="Also enable GPU Wayland GUI agent")
     p_en.add_argument("--allow-sensitive", action="store_true", help="Allow modifying sensitive qubes")
+    p_en.add_argument(
+        "--no-zerocopy",
+        action="store_true",
+        help="With GPU 3D, copy the qube's windows through grants instead of zero-copy GPU buffers",
+    )
 
     p_dis = sub.add_parser("disable", help="Disable GPU/video/Wayland features on a qube")
     p_dis.add_argument("qube")
@@ -52,6 +57,11 @@ def main(argv=None) -> int:
     p_ex_src.add_argument("--offline-first", action="store_true", help="Install template packages from the offline bundle (default)")
     p_ex_src.add_argument("--online-only", action="store_true", help="Fetch template packages from live repo instead of offline bundle")
 
+    sub.add_parser(
+        "check-upstream",
+        help="As root: ask the UpdateVM which official Qubes OS security updates the lab builds hold back",
+    )
+
     p_nv = sub.add_parser("nvidia-passthrough", help="Configure a dedicated HVM qube for NVIDIA PCI passthrough (3D + NVDEC)")
     p_nv.add_argument("qube")
     p_nv.add_argument("pci_bdf", help="PCI BDF such as 01_00.0 or 0000:01:00.0")
@@ -61,14 +71,34 @@ def main(argv=None) -> int:
         help="Allow the GPU that shows dom0's boot display (only if dom0 uses another GPU)",
     )
 
+    p_sg = sub.add_parser(
+        "setup-sys-gpu",
+        help="Prepare a GPU driver domain that serves other qubes' virtio GPUs, and hide the GPU from dom0; run it again after dom0's reboot to finish",
+    )
+    p_sg.add_argument("bdf", help="PCI BDF of the GPU in dom0, such as 03:00.0")
+    p_sg.add_argument("--name", default=backend.SYS_GPU_NAME, help="Driver domain to create or reuse (default: sys-gpu)")
+    p_sg.add_argument("--template", help=f"Template of a new driver domain (default: {backend.BASE_TEMPLATE})")
+    p_sg.add_argument(
+        "--set-default",
+        action="store_true",
+        help="Also make it dom0's default GPU backend domain, last, after dom0's reboot, once pciback holds the GPU and the qube or its template announces qubes.VirtGPUControl",
+    )
+    p_sg.add_argument("--force", action="store_true", help="Also take dom0's boot VGA device, or leave dom0 no GPU with a display connected")
+    p_sg.add_argument("--dry-run", action="store_true", help="Change nothing and print the plan")
+
     args = parser.parse_args(argv)
-    app = qubesadmin.Qubes()
 
     try:
+        app = qubesadmin.Qubes()
         if args.cmd == "status":
             info = backend.detect_host_gpu(app)
+            gpu_backend = backend.gpu_backend(app)
+            security = upstream.security_status(upstream.installed_evrs(), upstream.load())
             if args.as_json:
-                print(json.dumps(info.to_dict(), indent=2))
+                out = info.to_dict()
+                out["gpu_backend"] = gpu_backend.to_dict()
+                out["upstream_security"] = security.to_dict()
+                print(json.dumps(out, indent=2))
             else:
                 print(f"Host GPU:          {info.vendor_name} ({info.pci_id or 'none'}) driver={info.driver or 'none'}")
                 print(f"Render node:       {info.render_node or 'none'}")
@@ -80,7 +110,16 @@ def main(argv=None) -> int:
                     print(f"GPU hang alarm:    ACTIVE ({info.gpu_hang_alarm})")
                 if info.nvidia_pci_devices:
                     print(f"NVIDIA PCI GPUs:   {', '.join(info.nvidia_pci_devices)}")
+                print(f"GPU backend:       {gpu_backend.describe()}")
+                print(f"Security updates:  {security.message}")
             return 0
+
+        if args.cmd == "check-upstream":
+            check = upstream.run_check()
+            stored = upstream.merge(upstream.load(), check)
+            upstream.store(stored)
+            print(upstream.security_status(upstream.installed_evrs(), stored).message)
+            return 0 if check.ok else 1
 
         if args.cmd == "list":
             rows = backend.list_qubes(app, include_sensitive=args.all)
@@ -102,18 +141,25 @@ def main(argv=None) -> int:
                         flags.append("VIDEO-BLOCKED")
                     if r.is_sensitive:
                         flags.append("sensitive")
+                    if r.gpu_backend_override:
+                        flags.append(f"backend={r.gpu_backend_override}")
                     print(f"{r.name:20s} {role:14s} {gpu_s:7s} {vid_s:7s} {wl_s:8s} {', '.join(flags) or 'halted'}")
             return 0
 
         if args.cmd == "enable":
             if not args.video_only:
-                st = backend.set_gpu(app, args.qube, True, allow_sensitive=args.allow_sensitive)
+                st = backend.set_gpu(
+                    app, args.qube, True, allow_sensitive=args.allow_sensitive, zero_copy=not args.no_zerocopy
+                )
             if args.video or args.video_only:
+                host = backend.detect_host_gpu(app)
+                if not host.video_decode_supported:
+                    print(f"warning: {host.video_decode_note}", file=sys.stderr)
                 st = backend.set_video_decode(app, args.qube, True, allow_sensitive=args.allow_sensitive)
             if args.wayland:
                 st = backend.set_wayland_agent(app, args.qube, True, allow_sensitive=args.allow_sensitive)
             note = " (restart qube to apply)" if st.restart_needed else ""
-            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} dispvm={st.gpu_dispvm_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
+            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} dispvm={st.gpu_dispvm_enabled} zerocopy={st.zero_copy_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
             return 0
 
         if args.cmd == "disable":
@@ -127,7 +173,7 @@ def main(argv=None) -> int:
                 st = backend.set_wayland_agent(app, args.qube, False, allow_sensitive=args.allow_sensitive)
             assert st is not None
             note = " (restart qube to apply)" if st.restart_needed else ""
-            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
+            print(f"Updated '{args.qube}': gpu={st.gpu_enabled} zerocopy={st.zero_copy_enabled} video={st.video_enabled} wayland={st.wayland_enabled}{note}")
             return 0
 
         if args.cmd == "unblock":
@@ -147,6 +193,18 @@ def main(argv=None) -> int:
         if args.cmd == "nvidia-passthrough":
             backend.configure_nvidia_passthrough(app, args.qube, args.pci_bdf, allow_boot_vga=args.allow_boot_vga)
             print(f"Configured NVIDIA PCI passthrough on '{args.qube}' ({args.pci_bdf})")
+            return 0
+
+        if args.cmd == "setup-sys-gpu":
+            backend.setup_sys_gpu(
+                app,
+                args.bdf,
+                name=args.name,
+                template=args.template,
+                set_default=args.set_default,
+                force=args.force,
+                dry_run=args.dry_run,
+            )
             return 0
 
     except (

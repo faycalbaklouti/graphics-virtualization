@@ -1,0 +1,91 @@
+From d56aa6b23197e43050efd6567b97ad89b2b0b4e1 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:32:51 +0000
+Subject: [PATCH 2/3] tests: check that the units of driver-domain mode need
+ xenfs
+
+Every unit whose Exec lines run the launcher in driver-domain mode must
+require proc-xen.mount and start after it, and the mount unit must mount
+xenfs at /proc/xen.
+---
+ tests/test_units.py | 68 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 68 insertions(+)
+ create mode 100644 tests/test_units.py
+
+diff --git a/tests/test_units.py b/tests/test_units.py
+new file mode 100644
+index 0000000..f9ce4a0
+--- /dev/null
++++ b/tests/test_units.py
+@@ -0,0 +1,68 @@
++"""Tests of the units: every unit that runs the launcher in driver-domain
++mode, which reads /proc/xen/capabilities, starts after xenfs is mounted
++there, and fails without it.
++"""
++
++# pylint: disable=missing-function-docstring
++
++import pathlib
++
++import pytest
++
++UNITS = pathlib.Path(__file__).resolve().parent.parent / "units"
++LAUNCHER = "/usr/libexec/qubes-virtgpu/qubes-virtgpu-launch --driver-domain"
++MOUNT = "proc-xen.mount"
++
++
++def sections(path):
++    result = {}
++    current = None
++    for line in path.read_text(encoding="utf-8").splitlines():
++        line = line.strip()
++        if not line or line[0] in "#;":
++            continue
++        if line.startswith("[") and line.endswith("]"):
++            current = result.setdefault(line[1:-1], [])
++            continue
++        key, _, value = line.partition("=")
++        current.append((key.strip(), value.strip()))
++    return result
++
++
++def values(unit, section, key):
++    return [
++        word
++        for name, value in unit.get(section, [])
++        if name == key
++        for word in value.split()
++    ]
++
++
++def driver_domain_units():
++    found = []
++    for path in sorted(UNITS.glob("*.service")):
++        commands = [value for key, value in sections(path).get("Service", []) if key.startswith("Exec")]
++        if any(LAUNCHER in command for command in commands):
++            found.append(path.name)
++    return found
++
++
++def test_the_units_of_this_package_run_the_launcher_in_driver_domain_mode():
++    assert driver_domain_units()
++
++
++@pytest.mark.parametrize("name", driver_domain_units())
++def test_a_unit_of_driver_domain_mode_needs_xenfs_and_starts_after_it(name):
++    unit = sections(UNITS / name)
++    assert MOUNT in values(unit, "Unit", "Requires")
++    assert MOUNT in values(unit, "Unit", "After")
++
++
++def test_the_mount_unit_mounts_xenfs_at_proc_xen():
++    mount = sections(UNITS / MOUNT)
++    assert values(mount, "Mount", "Where") == ["/proc/xen"]
++    assert values(mount, "Mount", "What") == ["xenfs"]
++    assert values(mount, "Mount", "Type") == ["xenfs"]
++    assert set(values(mount, "Mount", "Options")[0].split(",")) == {"nosuid", "nodev", "noexec"}
++    assert values(mount, "Unit", "ConditionPathExists") == ["/sys/hypervisor/type"]
++    assert values(mount, "Unit", "DefaultDependencies") == ["no"]
+-- 
+2.43.0
+

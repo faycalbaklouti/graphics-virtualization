@@ -1,0 +1,295 @@
+From 49690a006ce217a55a29e11bf62219a748fffbed Mon Sep 17 00:00:00 2001
+From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:14:31 +0000
+Subject: [PATCH 25/25] tests: cover the backend domain of a video device
+
+genericxml2xmltest: the <backenddomain> of a video device survives a
+parse and format round trip.  libxlxml2domconfigtest: a virtio GPU with
+blob resources and <backenddomain name='sys-gpu'/> becomes a libxl virtio
+device with backend_domname "sys-gpu" and otherwise the configuration of
+virtio-gpu-pvh-blob, and an HVM domain's video device with a backend
+domain is refused.
+---
+ .../device-backenddomain.xml                  |   4 +
+ .../video-hvm-backend.xml                     |  40 +++++++
+ .../virtio-gpu-pvh-backend.json               | 104 ++++++++++++++++++
+ .../virtio-gpu-pvh-backend.xml                |  70 ++++++++++++
+ tests/libxlxml2domconfigtest.c                |   6 +
+ 5 files changed, 224 insertions(+)
+ create mode 100644 tests/libxlxml2domconfigdata/video-hvm-backend.xml
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json
+ create mode 100644 tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml
+
+diff --git a/tests/genericxml2xmlindata/device-backenddomain.xml b/tests/genericxml2xmlindata/device-backenddomain.xml
+index 8e89c7f..2d5759b 100644
+--- a/tests/genericxml2xmlindata/device-backenddomain.xml
++++ b/tests/genericxml2xmlindata/device-backenddomain.xml
+@@ -26,5 +26,9 @@
+       <source bridge='br0'/>
+       <backenddomain name='foo'/>
+     </interface>
++    <video>
++      <model type='virtio' heads='1' primary='yes'/>
++      <backenddomain name='baz'/>
++    </video>
+   </devices>
+ </domain>
+diff --git a/tests/libxlxml2domconfigdata/video-hvm-backend.xml b/tests/libxlxml2domconfigdata/video-hvm-backend.xml
+new file mode 100644
+index 0000000..f51206b
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/video-hvm-backend.xml
+@@ -0,0 +1,40 @@
++<domain type='xen'>
++  <name>test-hvm</name>
++  <description>None</description>
++  <uuid>2147d599-9cc6-c0dc-92ab-4064b5446e9b</uuid>
++  <memory>1048576</memory>
++  <currentMemory>1048576</currentMemory>
++  <vcpu>4</vcpu>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>restart</on_reboot>
++  <on_crash>destroy</on_crash>
++  <clock offset='utc'/>
++  <os>
++    <type>hvm</type>
++    <loader>/usr/lib/xen/boot/hvmloader</loader>
++    <boot dev='hd'/>
++  </os>
++  <features>
++    <apic/>
++    <acpi/>
++    <pae/>
++  </features>
++  <devices>
++    <emulator>/bin/true</emulator>
++    <disk type='file' device='disk'>
++      <driver name='qemu'/>
++      <source file='/var/lib/xen/images/test-hvm.img'/>
++      <target dev='hda'/>
++    </disk>
++    <interface type='bridge'>
++      <source bridge='br0'/>
++      <mac address='00:16:3e:66:12:b4'/>
++      <script path='/etc/xen/scripts/vif-bridge'/>
++    </interface>
++    <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0'/>
++    <video>
++      <model type='cirrus' vram='16384' heads='1' primary='yes'/>
++      <backenddomain name='sys-gpu'/>
++    </video>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json
+new file mode 100644
+index 0000000..2d9651b
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.json
+@@ -0,0 +1,104 @@
++{
++    "c_info": {
++        "type": "pvh",
++        "name": "gpu-work",
++        "uuid": "1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21"
++    },
++    "b_info": {
++        "max_vcpus": 2,
++        "avail_vcpus": [
++            0,
++            1
++        ],
++        "tsc_mode": "native",
++        "max_memkb": 4096000,
++        "target_memkb": 409600,
++        "shadow_memkb": 1234,
++        "disable_migrate": "True",
++        "cpuid": {
++            "cpuid": [
++                {
++                    "leaf": 2147483649,
++                    "ecx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx0xx"
++                },
++                {
++                    "leaf": 2147483655,
++                    "edx": "xxxxxxxxxxxxxxxxxxxxxxx1xxxxxxxx"
++                }
++            ],
++            "msr": [
++
++            ]
++        },
++        "sched_params": {
++
++        },
++        "kernel": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz",
++        "cmdline": "systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048",
++        "ramdisk": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs",
++        "nested_hvm": "False",
++        "type.pvh": {
++
++        },
++        "arch_arm": {
++
++        },
++        "arch_x86": {
++
++        }
++    },
++    "disks": [
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-root-snap",
++            "vdev": "xvda",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-private-snap",
++            "vdev": "xvdb",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/dev/qubes_dom0/vm-gpu-work-volatile",
++            "vdev": "xvdc",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "readwrite": 1,
++            "trusted": "False"
++        },
++        {
++            "backend_domname": "dom0",
++            "pdev_path": "/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img",
++            "vdev": "xvdd",
++            "backend": "phy",
++            "format": "raw",
++            "script": "/etc/xen/scripts/qubes-block",
++            "removable": 1,
++            "trusted": "False"
++        }
++    ],
++    "virtios": [
++        {
++            "backend_domname": "sys-gpu",
++            "type": "virtio,device16",
++            "transport": "mmio",
++            "grant_usage": "True",
++            "shm_size": 1073741824
++        }
++    ]
++}
+diff --git a/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml
+new file mode 100644
+index 0000000..a921067
+--- /dev/null
++++ b/tests/libxlxml2domconfigdata/virtio-gpu-pvh-backend.xml
+@@ -0,0 +1,70 @@
++<domain type="xen">
++  <name>gpu-work</name>
++  <uuid>1cb7a1a4-0f8b-4a59-9f0e-5c3c2a4d7e21</uuid>
++  <memory unit="MiB">4000</memory>
++  <currentMemory unit="MiB">400</currentMemory>
++  <vcpu placement="static">2</vcpu>
++  <cpu mode="host-passthrough">
++    <!-- disable nested HVM -->
++    <feature name="vmx" policy="disable"/>
++    <feature name="svm" policy="disable"/>
++    <!-- let the guest know the TSC is safe to use (no migration) -->
++    <feature name="invtsc" policy="require"/>
++  </cpu>
++  <os>
++    <type arch="x86_64" machine="xenpvh">xenpvh</type>
++    <kernel>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/vmlinuz</kernel>
++    <initrd>/var/lib/qubes/vm-kernels/6.18.64-1.fc41/initramfs</initrd>
++    <cmdline>systemd.machine_id=1cb7a1a40f8b4a599f0e5c3c2a4d7e21 root=/dev/mapper/dmroot ro nomodeset console=hvc0 rd_NO_PLYMOUTH rd.plymouth.enable=0 plymouth.enable=0 xen_privcmd.unrestricted swiotlb=2048</cmdline>
++  </os>
++  <features>
++    <pae/>
++    <acpi/>
++    <apic/>
++    <viridian/>
++  </features>
++  <clock offset="utc" adjustment="reset">
++    <timer name="tsc" mode="native"/>
++  </clock>
++  <on_poweroff>destroy</on_poweroff>
++  <on_reboot>destroy</on_reboot>
++  <on_crash>destroy</on_crash>
++  <devices>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-root-snap"/>
++      <target dev="xvda"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-private-snap"/>
++      <target dev="xvdb"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/dev/qubes_dom0/vm-gpu-work-volatile"/>
++      <target dev="xvdc"/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <disk type="block" device="disk">
++      <driver name="phy"/>
++      <source dev="/var/lib/qubes/vm-kernels/6.18.64-1.fc41/modules.img"/>
++      <target dev="xvdd"/>
++      <readonly/>
++      <backenddomain name="dom0"/>
++      <script path="/etc/xen/scripts/qubes-block"/>
++    </disk>
++    <video>
++      <model type="virtio" blob="on"/>
++      <backenddomain name="sys-gpu"/>
++    </video>
++    <console type="pty">
++      <target type="xen" port="0"/>
++    </console>
++  </devices>
++</domain>
+diff --git a/tests/libxlxml2domconfigtest.c b/tests/libxlxml2domconfigtest.c
+index d3c1674..7375638 100644
+--- a/tests/libxlxml2domconfigtest.c
++++ b/tests/libxlxml2domconfigtest.c
+@@ -200,6 +200,7 @@ mymain(void)
+ 
+     DO_TEST("basic-pv");
+     DO_TEST("basic-hvm");
++    DO_TEST_UNSUPPORTED("video-hvm-backend");
+     DO_TEST("efi-hvm");
+ # ifdef WITH_XEN_PVH
+     DO_TEST("basic-pvh");
+@@ -211,6 +212,11 @@ mymain(void)
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-blob");
+ #   endif
+     DO_TEST("virtio-gpu-pvh-blob-off");
++#   ifdef LIBXL_HAVE_PVH_VIRTIO_BACKEND_DOMAIN
++    DO_TEST("virtio-gpu-pvh-backend");
++#   else
++    DO_TEST_UNSUPPORTED("virtio-gpu-pvh-backend");
++#   endif
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-heads");
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-low-gm");
+     DO_TEST_UNSUPPORTED("virtio-gpu-pvh-high-gm");
+-- 
+2.43.0
+

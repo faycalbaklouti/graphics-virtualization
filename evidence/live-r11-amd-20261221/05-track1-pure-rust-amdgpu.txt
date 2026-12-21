@@ -1,0 +1,145 @@
+=== ENABLE GPU + VIDEO VIA qubes-virtgpu-ctl ===
+Updated 'gpu-test': gpu=True dispvm=False video=True wayland=False
+Host GPU:          AMD Radeon (1002:13c0) driver=amdgpu
+Render node:       /dev/dri/renderD128
+3D native context: available
+HW video decode:   available
+Video note:        AMD VCN validated AV1/VP9 decode ready (qubes-video-host + radeonsi)
+Video slots used:  0/2
+GPU backend:       dom0 (default)
+Security updates:  The check for official Qubes OS security updates has not run. Lab builds of Xen, the kernel, libvirt and qubes-core-dom0 hold such updates back. Run: sudo qubes-virtgpu-ctl check-upstream
+menu-items              org.mozilla.firefox.desktop Alacritty.desktop xfce4-terminal.desktop thunar.desktop qubes-virtgpu-check.desktop
+virtio-gpu              native:123501fb-5c32-4946-ab20-f7cd78efc764
+virtio-gpu-prev-kernel  6.18.51-1.fc41
+video-decode            hw:123501fb-5c32-4946-ab20-f7cd78efc764
+virtio-video            
+GPU_TEST_XID=6 GPU_OFF_XID=7
+--- DOM0 UNITS FOR gpu-test ---
+qubes-virtgpu-dmabuf@6.socket: active
+qubes-virtgpu-host@6.service: active
+qubes-video-host@6.service: active
+qubes-virtgpu-xenstore@6.service: active
+xen-vhost-frontend@6.service: active
+--- DOM0 UNITS FOR gpu-off (CONTROL: MUST BE INACTIVE) ---
+qubes-virtgpu-host@7.service: inactive
+qubes-video-host@7.service: inactive
+xen-vhost-frontend@7.service: inactive
+--- SERVER PROCESS SANDBOX & ZERO VIRGL MAPS ---
+SERVER_PID=5743
+Name:	qubes-virtgpu-h
+Uid:	64346	64346	64346	64346
+Gid:	987	987	987	987
+Groups:	105 987 
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+MAPS_VIRGL_COUNT=0
+--- ROOT-ONLY LAUNCH DIR & DMABUF SOCKET PERMS ---
+700 root:root /run/qubes-virtgpu-launch
+600 root:root /run/qubes-virtgpu-launch/qube-6.env
+755 root:root /run/qubes-virtgpu-dmabuf
+660 root:qubes /run/qubes-virtgpu-dmabuf/6.sock
+--- GUEST gpu-off CONTROL (MUST HAVE NO /dev/dri) ---
+ls: cannot access '/dev/dri': No such file or directory
+--- GUEST gpu-test /dev/dri & render-check --native ---
+crw-rw----+ 1 root video 81, 0 Dec 21 08:49 /dev/video0
+
+/dev/dri:
+total 0
+drwxr-xr-x.  3 root root        100 Dec 21 08:49 .
+drwxr-xr-x. 19 root root       4000 Dec 21 08:49 ..
+drwxr-xr-x.  2 root root         80 Dec 21 08:49 by-path
+crw-rw----+  1 root video  226,   0 Dec 21 08:49 card0
+crw-rw-rw-.  1 root render 226, 128 Dec 21 08:49 renderD128
+virtio capset mask: 0x40
+Mesa driver: virtio_gpu
+GL renderer: AMD Radeon Graphics (radeonsi, raphael_mendocino, ACO, DRM 3.64, 7.4.0-rc4-next-20261127-virtgpu-guest)
+RGBA8: ff0000ff 00ff00ff
+--- GUEST gpu-test vulkaninfo --summary (RADV / NOT llvmpipe) ---
+	vendorID           = 0x1002
+	deviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	deviceName         = AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)
+	driverName         = radv
+	driverInfo         = Mesa 26.2.8
+	vendorID           = 0x10005
+	deviceType         = PHYSICAL_DEVICE_TYPE_CPU
+	deviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+	driverName         = llvmpipe
+	driverInfo         = Mesa 26.2.8 (LLVM 22.1.8)
+--- GUEST gpu-test vk-nonce-present (2 nonces + dom0 xwd capture) ---
+usage: vk-nonce-present [--driver anv|nvk|radv] [--wayland] NONCE...
+       vk-nonce-present --expect NONCE > expected.ppm
+NONCE is a decimal number from 0 to 4294967295, and adjacent nonces must differ. For
+each nonce the program draws the
+nonce's 256x128 image with RADV, presents it in an X11 window, prints
+"PRESENTED nonce=NONCE" once the window shows it, and waits for a line "ACK" on
+stdin. --expect writes the same image, computed on the CPU, as a binary PPM. Run with
+MESA_VK_WSI_DEBUG=sw for CPU presentation. --wayland presents in a Wayland window
+instead and prints PRESENTED once the compositor reports the frame presented.
+--driver selects the native Mesa Vulkan driver: radv (default, 0x1002), anv (Intel,
+--- DOM0 SERVER JOURNAL ---
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::device] Reset device called
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::device] Num queues called
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::device] Num queues called
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::device] Handle event called
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::renderer] Reset: contexts {}, resources []
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::device] Num queues called
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z DEBUG qubes_virtgpu_host::device] Num queues called
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]: [2026-12-13T21:52:12Z INFO  rutabaga_gfx::virgl_renderer] drm: drm_renderer_fini:146:
+Dec 13 21:52:12 dom0 qubes-virtgpu-host[8281]:     
+Dec 13 21:52:12 dom0 systemd[1]: qubes-virtgpu-host@6.service: Deactivated successfully.
+-- Boot 9816f4e158bb4b48adb1cbf01897cc66 --
+Dec 15 11:01:26 dom0 systemd[1]: Starting qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6...
+Dec 15 11:01:26 dom0 qubes-virtgpu-launch[7748]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service runs as process 7740 with workers [7741]: run 1ae321e20eb842d2a3760f85683e4cc9 of the qube 21b66695-3744-4d46-baa9-5181281d7575
+Dec 15 11:01:27 dom0 systemd[1]: Started qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6.
+Dec 15 11:01:40 dom0 qubes-virtgpu-launch[7946]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service ended (stopped): the kernel blamed none of its GPU work
+Dec 15 11:01:40 dom0 systemd[1]: qubes-virtgpu-host@6.service: Deactivated successfully.
+-- Boot c9beb79d235c4eb1a2fce197fb1db80e --
+Dec 16 00:17:11 dom0 systemd[1]: Starting qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6...
+Dec 16 00:17:11 dom0 qubes-virtgpu-launch[7840]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service runs as process 7832 with workers [7833]: run ae49439b91d349d8b6312e7dab80049c of the qube 72f81afc-bf45-4b7a-8747-2279fed8ca5d
+Dec 16 00:17:11 dom0 systemd[1]: Started qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6.
+Dec 16 00:17:24 dom0 qubes-virtgpu-launch[8011]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service ended (stopped): the kernel blamed none of its GPU work
+Dec 16 00:17:24 dom0 systemd[1]: qubes-virtgpu-host@6.service: Deactivated successfully.
+-- Boot 552b5a6ed98044babc7b5d44b6a63528 --
+Dec 18 06:40:44 dom0 systemd[1]: Starting qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6...
+Dec 18 06:40:45 dom0 qubes-virtgpu-launch[9038]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service runs as process 9030 with workers [9031]: run 5ca362e20d9043c08a8ce5cf966e7860 of the qube ee82f201-3338-41e0-bc98-a3791f3ac4cf
+Dec 18 06:40:45 dom0 systemd[1]: Started qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6.
+Dec 18 06:41:14 dom0 qubes-virtgpu-launch[9240]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service ended (stopped): the kernel blamed none of its GPU work
+Dec 18 06:41:14 dom0 systemd[1]: qubes-virtgpu-host@6.service: Deactivated successfully.
+Dec 18 06:41:14 dom0 systemd[1]: Stopped qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6.
+Dec 18 06:41:14 dom0 systemd[1]: qubes-virtgpu-host@6.service: Consumed 1.387s CPU time, 10.7M memory peak.
+-- Boot e98462ddb31842b59aa7df7d8afaaade --
+Dec 21 08:49:06 dom0 systemd[1]: Starting qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6...
+Dec 21 08:49:07 dom0 qubes-virtgpu-launch[5750]: qubes-virtgpu-launch: qubes-virtgpu-host@6.service runs as process 5743, started at tick 17743, user 64346, cgroup 10783: run 1aeab076f4af4b32bcfacd494c2ecd73 of the qube 123501fb-5c32-4946-ab20-f7cd78efc764
+Dec 21 08:49:07 dom0 systemd[1]: Started qubes-virtgpu-host@6.service - virtio-GPU server for Xen domain 6.
+--- TRACK 5 REBUILT AMD VIDEO HOST STATUS & SANDBOX ---
+VIDEO_PID=5760
+Name:	qubes-video-hos
+Uid:	65514	65514	65514	65514
+Gid:	65514	65514	65514	65514
+Groups:	65514 
+CapEff:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Dec 18 06:40:45 dom0 qubes-video-host[9044]: libva info: Trying to open /usr/lib64/qubes-video-host/dri/radeonsi_drv_video.so
+Dec 18 06:40:45 dom0 qubes-video-host[9044]: libva info: Found init function __vaDriverInit_1_22
+Dec 18 06:40:45 dom0 qubes-video-host[9044]: libva info: va_openDriver() returns 0
+Dec 18 06:40:45 dom0 qubes-video-host[9044]: [WARN  cros_codecs::vaapi_params::av1] Film grain is not officially supported yet.
+Dec 18 06:40:45 dom0 qubes-video-host[9044]: [WARN  cros_codecs::vaapi_params::av1] Film grain is not officially supported yet.
+Dec 18 06:40:45 dom0 qubes-video-host[9044]: [INFO  qubes_video_host::product] Gates passed: video job timeout 2s, profiles [Av1Main, Vp9Profile0, Vp9Profile2], known-answer decodes repeated 0 times
+Dec 18 06:40:45 dom0 systemd[1]: Started qubes-video-host@6.service - Video decoder for Xen domain 6.
+Dec 18 06:40:52 dom0 qubes-video-host[9044]: [INFO  qvh_backend::va] session 0 closed: Counters { access_units_received: 3, rejected: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], rejected_access_units: 0, pictures_planned: 3, existing_frames_shown: 0 }
+Dec 18 06:40:53 dom0 qubes-video-host[9044]: [INFO  qvh_backend::va] session 0 closed: Counters { access_units_received: 3, rejected: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], rejected_access_units: 0, pictures_planned: 3, existing_frames_shown: 0 }
+Dec 18 06:41:14 dom0 qubes-video-host[9044]: [INFO  qubes_video_host::service] The connection ended (Closed): draining
+Dec 18 06:41:14 dom0 qubes-virtgpu-launch[9243]: qubes-virtgpu-launch: qubes-video-host@6.service ended (stopped): nothing to do
+Dec 18 06:41:14 dom0 systemd[1]: qubes-video-host@6.service: Deactivated successfully.
+-- Boot e98462ddb31842b59aa7df7d8afaaade --
+Dec 21 08:49:07 dom0 systemd[1]: Starting qubes-video-host@6.service - Video decoder for Xen domain 6...
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: VA-API version 1.22.0
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: User environment variable requested driver 'radeonsi'
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: Trying to open /usr/lib64/qubes-video-host/dri/radeonsi_drv_video.so
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: Found init function __vaDriverInit_1_22
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: libva info: va_openDriver() returns 0
+Dec 21 08:49:07 dom0 qubes-video-host[5760]: [INFO  qubes_video_host::product] Gates passed on amdgpu with VA driver 25.0.7: video job timeout 2s, profiles [Av1Main, Vp9Profile0, Vp9Profile2], known-answer decodes repeated 0 times
+Dec 21 08:49:07 dom0 systemd[1]: Started qubes-video-host@6.service - Video decoder for Xen domain 6.

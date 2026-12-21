@@ -1,0 +1,13 @@
+[Unit]
+Description=Check for official Qubes OS security updates that virtio-GPU lab builds hold back
+Documentation=man:qubes-dom0-update(1)
+After=qubesd.service
+Requires=qubesd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/qubes-virtgpu-ctl check-upstream
+StateDirectory=qubes-virtgpu-manager
+StateDirectoryMode=0755
+TimeoutStartSec=30min
+Nice=10

@@ -1,0 +1,88 @@
+diff --git a/lib/src/buffer/av1.rs b/lib/src/buffer/av1.rs
+index 3c0c814..0ce120e 100644
+--- a/lib/src/buffer/av1.rs
++++ b/lib/src/buffer/av1.rs
+@@ -1173,3 +1173,36 @@ impl EncTileGroupBufferAV1 {
+         &mut self.0
+     }
+ }
++
++impl PictureParameterBufferAV1 {
++    /// Returns the inner FFI type, for a reader that checks the finished buffer.
++    pub fn inner(&self) -> &bindings::VADecPictureParameterBufferAV1 {
++        self.inner.as_ref()
++    }
++
++    /// Returns the `seq_info_fields` bit-fields.
++    pub fn seq_info_fields(&self) -> &bindings::_VADecPictureParameterBufferAV1__bindgen_ty_1__bindgen_ty_1 {
++        // SAFETY: both members of the union are plain integer bits of the same size, so every
++        // value of the union is a valid value of the bit-field member.
++        unsafe { &self.inner.seq_info_fields.fields }
++    }
++
++    /// Returns the `pic_info_fields` bit-fields.
++    pub fn pic_info_fields(&self) -> &bindings::_VADecPictureParameterBufferAV1__bindgen_ty_2__bindgen_ty_1 {
++        // SAFETY: as for `seq_info_fields`.
++        unsafe { &self.inner.pic_info_fields.bits }
++    }
++
++    /// Returns the `film_grain_info_fields` bit-fields.
++    pub fn film_grain_info_fields(&self) -> &bindings::_VAFilmGrainStructAV1__bindgen_ty_1__bindgen_ty_1 {
++        // SAFETY: as for `seq_info_fields`.
++        unsafe { &self.inner.film_grain_info.film_grain_info_fields.bits }
++    }
++}
++
++impl SliceParameterBufferAV1 {
++    /// Returns the tile entries of the buffer.
++    pub fn inner(&self) -> &[bindings::VASliceParameterBufferAV1] {
++        self.0.as_ref()
++    }
++}
+diff --git a/lib/src/buffer/vp9.rs b/lib/src/buffer/vp9.rs
+index e2626a3..6085818 100644
+--- a/lib/src/buffer/vp9.rs
++++ b/lib/src/buffer/vp9.rs
+@@ -428,3 +428,12 @@ impl EncPictureParameterBufferVP9 {
+         &mut self.0
+     }
+ }
++
++impl SliceParameterBufferVP9 {
++    /// Returns the segment flags of segment `segment`, which must be below 8.
++    pub fn segment_flags(&self, segment: usize) -> &bindings::_VASegmentParameterVP9__bindgen_ty_1__bindgen_ty_1 {
++        // SAFETY: both members of the union are plain integer bits of the same size, so every
++        // value of the union is a valid value of the bit-field member.
++        unsafe { &self.0.seg_param[segment].segment_flags.fields }
++    }
++}
+diff --git a/lib/src/display.rs b/lib/src/display.rs
+index d3527c4..a20ea15 100644
+--- a/lib/src/display.rs
++++ b/lib/src/display.rs
+@@ -352,3 +352,25 @@ impl Drop for Display {
+         }
+     }
+ }
++
++impl Display {
++    /// Initializes a `Display` on a DRM device that is already open, for a process that cannot
++    /// open the device by path. The `Display` keeps `fd` open while it is in use.
++    pub fn from_drm_fd(fd: std::os::fd::OwnedFd) -> Result<Rc<Self>, OpenDrmDisplayError> {
++        let file = File::from(fd);
++
++        // SAFETY: `file` holds a valid file descriptor and the returned pointer is checked for
++        // NULL afterwards.
++        let display = unsafe { bindings::vaGetDisplayDRM(file.as_raw_fd()) };
++        if display.is_null() {
++            return Err(OpenDrmDisplayError::VaGetDisplayDrm);
++        }
++
++        let mut major = 0i32;
++        let mut minor = 0i32;
++        // SAFETY: `display` is not NULL. The `File` closes the DRM fd on drop.
++        unsafe { va_check!(bindings::vaInitialize(display, &mut major, &mut minor)) }
++            .map(|()| Rc::new(Self { handle: display, drm_file: file }))
++            .map_err(OpenDrmDisplayError::VaInitialize)
++    }
++}

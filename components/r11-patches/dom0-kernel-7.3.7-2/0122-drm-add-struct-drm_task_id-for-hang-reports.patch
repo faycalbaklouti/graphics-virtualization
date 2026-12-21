@@ -1,0 +1,323 @@
+From 5a1d90d4ab87106c9855d1c705871e4bc4679cba Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:23 +0000
+Subject: [PATCH 122/128] drm: add struct drm_task_id for hang reports
+
+Hang reports name the guilty process by its PID and command name. A PID
+names another process once the first one is gone, and a process may set
+its command name to anything, the name of another process included. A
+service that acts on such a report may then act on the wrong process,
+for example when it stops the GPU client that hung the GPU.
+
+struct drm_task_id holds the thread group ID, the real user ID, the
+start time of the thread group leader and the ID of the task's cgroup.
+Only the kernel sets them. No two processes of a boot share both the
+thread group ID and the start time, and no two cgroups share an ID. The
+children of a process start in its cgroup, so the cgroup also names a
+service whose process forked. /proc/<pid>/stat gives the same start time
+in clock ticks, and the cgroup ID is the inode number of its directory.
+
+drm_task_id_init() fills it from a task, and DRM_TASK_ID_FMT and
+DRM_TASK_ID_ARGS() print it. drm_task_id_note() marks it shared when a
+task of another cgroup or user uses the object it describes. A report
+then names no owner that may not have done the work. drm_task_id_copy()
+reads the shared bit once for a report. A KUnit suite tests the helpers
+and the format.
+---
+ drivers/gpu/drm/drm_drv.c                |  50 ++++++++++
+ drivers/gpu/drm/tests/Makefile           |   1 +
+ drivers/gpu/drm/tests/drm_task_id_test.c | 118 +++++++++++++++++++++++
+ include/drm/drm_device.h                 |  56 +++++++++++
+ include/drm/drm_drv.h                    |   3 +
+ 5 files changed, 228 insertions(+)
+ create mode 100644 drivers/gpu/drm/tests/drm_task_id_test.c
+
+diff --git a/drivers/gpu/drm/drm_drv.c b/drivers/gpu/drm/drm_drv.c
+index c808958a2..ac2040fe1 100644
+--- a/drivers/gpu/drm/drm_drv.c
++++ b/drivers/gpu/drm/drm_drv.c
+@@ -27,7 +27,10 @@
+  */
+ 
+ #include <linux/bitops.h>
++#include <linux/cgroup.h>
+ #include <linux/cgroup_dmem.h>
++#include <linux/cred.h>
++#include <linux/user_namespace.h>
+ #include <linux/debugfs.h>
+ #include <linux/export.h>
+ #include <linux/fs.h>
+@@ -610,6 +613,53 @@ int drm_dev_wedged_event(struct drm_device *dev, unsigned long method,
+ }
+ EXPORT_SYMBOL(drm_dev_wedged_event);
+ 
++/**
++ * drm_task_id_init - record the identity of a task's process
++ * @id: where to record it
++ * @task: a task of the process: current, or one that the caller keeps alive
++ *
++ * Fills @id for a report of a GPU hang that names the process later: unlike
++ * its PID, @id can't come to name another process, and unlike its command
++ * name, the process can't change it.
++ */
++void drm_task_id_init(struct drm_task_id *id, struct task_struct *task)
++{
++	id->tgid = task_tgid_nr(task);
++	id->uid = from_kuid_munged(&init_user_ns, task_uid(task));
++	rcu_read_lock();
++	/* An exec in another thread makes that one the leader, with this time */
++	id->start_boottime = READ_ONCE(task->group_leader)->start_boottime;
++#ifdef CONFIG_CGROUPS
++	id->cgroup = cgroup_id(task_dfl_cgroup(task));
++#else
++	id->cgroup = 0;
++#endif
++	rcu_read_unlock();
++	id->shared = false;
++}
++EXPORT_SYMBOL(drm_task_id_init);
++
++/**
++ * drm_task_id_note - note a task that uses the object that @id names
++ * @id: the identity recorded when the object was made
++ * @task: the task that uses the object now, usually current
++ *
++ * Marks @id shared if @task runs in another cgroup or as another user than
++ * the task that @id names, for example after the file of the object was
++ * passed to another process: a report can then name no owner for sure.
++ */
++void drm_task_id_note(struct drm_task_id *id, struct task_struct *task)
++{
++	struct drm_task_id user;
++
++	if (READ_ONCE(id->shared))
++		return;
++	drm_task_id_init(&user, task);
++	if (user.cgroup != id->cgroup || user.uid != id->uid)
++		WRITE_ONCE(id->shared, true);
++}
++EXPORT_SYMBOL(drm_task_id_note);
++
+ /*
+  * DRM internal mount
+  * We want to be able to allocate our own "struct address_space" to control
+diff --git a/drivers/gpu/drm/tests/Makefile b/drivers/gpu/drm/tests/Makefile
+index e7193b49c..1db4a5390 100644
+--- a/drivers/gpu/drm/tests/Makefile
++++ b/drivers/gpu/drm/tests/Makefile
+@@ -24,6 +24,7 @@ obj-$(CONFIG_DRM_KUNIT_TEST) += \
+ 	drm_probe_helper_test.o \
+ 	drm_rect_test.o \
+ 	drm_sysfb_modeset_test.o \
++	drm_task_id_test.o \
+ 	drm_fixp_test.o \
+ 	drm_kunit_edid.o
+ 
+diff --git a/drivers/gpu/drm/tests/drm_task_id_test.c b/drivers/gpu/drm/tests/drm_task_id_test.c
+new file mode 100644
+index 000000000..1bffdc64a
+--- /dev/null
++++ b/drivers/gpu/drm/tests/drm_task_id_test.c
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: MIT
++/*
++ * Test cases for struct drm_task_id
++ */
++
++#include <kunit/test.h>
++
++#include <linux/cgroup.h>
++#include <linux/cred.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/user_namespace.h>
++
++#include <drm/drm_device.h>
++#include <drm/drm_drv.h>
++
++static void drm_test_task_id_init(struct kunit *test)
++{
++	struct drm_task_id id;
++
++	memset(&id, 0xff, sizeof(id));
++	drm_task_id_init(&id, current);
++
++	KUNIT_EXPECT_EQ(test, id.tgid, task_tgid_nr(current));
++	KUNIT_EXPECT_EQ(test, id.uid,
++			from_kuid_munged(&init_user_ns, current_uid()));
++	KUNIT_EXPECT_EQ(test, id.start_boottime,
++			current->group_leader->start_boottime);
++#ifdef CONFIG_CGROUPS
++	rcu_read_lock();
++	KUNIT_EXPECT_EQ(test, id.cgroup, cgroup_id(task_dfl_cgroup(current)));
++	rcu_read_unlock();
++#else
++	KUNIT_EXPECT_EQ(test, id.cgroup, 0);
++#endif
++	KUNIT_EXPECT_FALSE(test, id.shared);
++}
++
++static void drm_test_task_id_note(struct kunit *test)
++{
++	struct drm_task_id id;
++
++	drm_task_id_init(&id, current);
++	drm_task_id_note(&id, current);
++	KUNIT_EXPECT_FALSE(test, id.shared);
++
++	/* Another process of the same cgroup and user */
++	id.tgid ^= 1;
++	id.start_boottime ^= 1;
++	drm_task_id_note(&id, current);
++	KUNIT_EXPECT_FALSE(test, id.shared);
++
++	drm_task_id_init(&id, current);
++	id.uid ^= 1;
++	drm_task_id_note(&id, current);
++	KUNIT_EXPECT_TRUE(test, id.shared);
++
++	drm_task_id_init(&id, current);
++	id.cgroup ^= 1;
++	drm_task_id_note(&id, current);
++	KUNIT_EXPECT_TRUE(test, id.shared);
++
++	/* A later use by the owner does not undo it */
++	id.cgroup ^= 1;
++	drm_task_id_note(&id, current);
++	KUNIT_EXPECT_TRUE(test, id.shared);
++}
++
++static void drm_test_task_id_copy(struct kunit *test)
++{
++	struct drm_task_id id, copy;
++
++	drm_task_id_init(&id, current);
++	id.uid ^= 1;
++	drm_task_id_note(&id, current);
++	memset(&copy, 0, sizeof(copy));
++	drm_task_id_copy(&copy, &id);
++
++	KUNIT_EXPECT_EQ(test, copy.tgid, id.tgid);
++	KUNIT_EXPECT_EQ(test, copy.uid, id.uid);
++	KUNIT_EXPECT_EQ(test, copy.start_boottime, id.start_boottime);
++	KUNIT_EXPECT_EQ(test, copy.cgroup, id.cgroup);
++	KUNIT_EXPECT_TRUE(test, copy.shared);
++}
++
++static void drm_test_task_id_format(struct kunit *test)
++{
++	const struct drm_task_id id = {
++		.tgid = 4194303,
++		.uid = 4294967294u,
++		.start_boottime = U64_MAX,
++		.cgroup = U64_MAX - 1,
++		.shared = true,
++	};
++	char buf[128];
++
++	snprintf(buf, sizeof(buf), DRM_TASK_ID_FMT, DRM_TASK_ID_ARGS(&id));
++	KUNIT_EXPECT_STREQ(test, buf,
++			   "tgid 4194303 start_boottime 18446744073709551615 uid 4294967294 cgroup 18446744073709551614 shared 1");
++}
++
++static struct kunit_case drm_task_id_tests[] = {
++	KUNIT_CASE(drm_test_task_id_init),
++	KUNIT_CASE(drm_test_task_id_note),
++	KUNIT_CASE(drm_test_task_id_copy),
++	KUNIT_CASE(drm_test_task_id_format),
++	{ }
++};
++
++static struct kunit_suite drm_task_id_test_suite = {
++	.name = "drm_task_id",
++	.test_cases = drm_task_id_tests,
++};
++
++kunit_test_suite(drm_task_id_test_suite);
++
++MODULE_DESCRIPTION("Test cases for struct drm_task_id");
++MODULE_LICENSE("GPL");
+diff --git a/include/drm/drm_device.h b/include/drm/drm_device.h
+index 768a8dae8..1d9e545be 100644
+--- a/include/drm/drm_device.h
++++ b/include/drm/drm_device.h
+@@ -48,6 +48,62 @@ struct drm_wedge_task_info {
+ 	char comm[TASK_COMM_LEN];
+ };
+ 
++/**
++ * struct drm_task_id - identity of a process, for reports of GPU hangs
++ *
++ * A PID may name another process once the first one is gone, and a command
++ * name is whatever the process set. No two processes of a boot share both
++ * @tgid and @start_boottime, no two cgroups of a boot share @cgroup, the
++ * children of a process start in its cgroup, and only the kernel sets any of
++ * the fields.
++ */
++struct drm_task_id {
++	/** @tgid: thread group ID, in the initial PID namespace */
++	pid_t tgid;
++	/** @uid: real user ID, in the initial user namespace */
++	uid_t uid;
++	/**
++	 * @start_boottime: start of the thread group leader, in nanoseconds of
++	 * CLOCK_BOOTTIME; /proc/<pid>/stat gives it in clock ticks
++	 */
++	u64 start_boottime;
++	/**
++	 * @cgroup: ID of the task's cgroup on the default hierarchy, the inode
++	 * number of its directory; 0 without cgroups
++	 */
++	u64 cgroup;
++	/**
++	 * @shared: a task of another cgroup or user used the object since,
++	 * see drm_task_id_note()
++	 */
++	bool shared;
++};
++
++/* printf format and arguments for a struct drm_task_id in a report */
++#define DRM_TASK_ID_FMT \
++	"tgid %d start_boottime %llu uid %u cgroup %llu shared %d"
++#define DRM_TASK_ID_ARGS(id) (id)->tgid, (id)->start_boottime, (id)->uid, \
++	(id)->cgroup, (id)->shared
++
++/**
++ * drm_task_id_copy - copy the identity of a live object for a report
++ * @dst: the copy
++ * @src: the identity, which drm_task_id_note() may mark shared meanwhile
++ *
++ * Only @src->shared changes after the object is made. The submission that
++ * marks it shared precedes, through the locks that queue the work, the
++ * handling of a hang of that work.
++ */
++static inline void drm_task_id_copy(struct drm_task_id *dst,
++				    const struct drm_task_id *src)
++{
++	dst->tgid = src->tgid;
++	dst->uid = src->uid;
++	dst->start_boottime = src->start_boottime;
++	dst->cgroup = src->cgroup;
++	dst->shared = READ_ONCE(src->shared);
++}
++
+ /**
+  * enum switch_power_state - power state of drm device
+  */
+diff --git a/include/drm/drm_drv.h b/include/drm/drm_drv.h
+index b23830494..6ef97cc6c 100644
+--- a/include/drm/drm_drv.h
++++ b/include/drm/drm_drv.h
+@@ -483,6 +483,9 @@ void drm_put_dev(struct drm_device *dev);
+ bool drm_dev_enter(struct drm_device *dev, int *idx);
+ void drm_dev_exit(int idx);
+ void drm_dev_unplug(struct drm_device *dev);
++void drm_task_id_init(struct drm_task_id *id, struct task_struct *task);
++void drm_task_id_note(struct drm_task_id *id, struct task_struct *task);
++
+ int drm_dev_wedged_event(struct drm_device *dev, unsigned long method,
+ 			 struct drm_wedge_task_info *info);
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,36 @@
+From bfbaa2764b34ccd9661b1268efa581e960564c14 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 9/9] Release qubes-virtgpu-manager 1.1-3
+
+---
+ qubes-virtgpu-manager.spec | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/qubes-virtgpu-manager.spec b/qubes-virtgpu-manager.spec
+index 6f6ca96..df21aa0 100644
+--- a/qubes-virtgpu-manager.spec
++++ b/qubes-virtgpu-manager.spec
+@@ -1,6 +1,6 @@
+ Name:           qubes-virtgpu-manager
+ Version:        1.1
+-Release:        2%{?dist}
++Release:        3%{?dist}
+ Summary:        Native Qubes OS dom0 GUI and CLI for opt-in GPU and hardware video acceleration
+ License:        GPL-2.0-or-later
+ URL:            https://github.com/faycalbaklouti/graphics-virtualization
+@@ -83,6 +83,11 @@ systemctl --no-reload preset qubes-virtgpu-upstream-check.timer > /dev/null 2>&1
+ %ghost %{_sharedstatedir}/qubes-virtgpu-manager/upstream-check.json
+ 
+ %changelog
++* Mon Dec 21 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.1-3
++- The security update banner shows dark text on amber in every theme
++- check-upstream also tracks the lab builds of qubes-core-admin-client and of qubes-gui-daemon, which outranks R4.3's builds by version: an official R4.3 qubes-gui-daemon newer than 4.3.21 is reported as held back
++- Enabling GPU 3D on a qube also turns on zero-copy GPU buffers (gui-allow-gpu-buffers), and disabling it turns them off; qubes-virtgpu-ctl enable --no-zerocopy keeps the grant copy
++
+ * Sun Dec 20 2026 virtgpu-lab <virtgpu-lab-repo@users.noreply.github.com> - 1.1-2
+ - Warn in the window and in qubes-virtgpu-ctl status when official Qubes OS security updates of Xen, the kernel, libvirt or qubes-core-dom0 are newer than the lab builds, with the command that installs them for the whole pinned family; check-upstream and a timer ask the UpdateVM four times a day, and a failed check keeps the updates that the last successful one found
+ - Count an official kernel installed beside a lab one as installed, read only well-formed check results from the cache, and stop a check after 20 minutes
+-- 
+2.43.0
+

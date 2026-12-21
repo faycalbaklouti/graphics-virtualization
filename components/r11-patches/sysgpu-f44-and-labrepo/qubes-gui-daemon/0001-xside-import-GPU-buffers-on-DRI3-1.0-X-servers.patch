@@ -1,0 +1,133 @@
+From f437afdfb9b05ca5e127952049705dc1304991f2 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:33:36 +0000
+Subject: [PATCH] xside: import GPU buffers on DRI3 1.0 X servers
+
+The amdgpu X driver answers DRI3 1.0, and so does modesetting on a
+device whose kernel driver has no framebuffer modifiers. qubes-guid
+imported GPU buffers only with PixmapFromBuffers from DRI3 1.2, so on
+these X servers every GPU buffer went through MIT-SHM and a CPU copy of
+each frame.
+
+DRI3 1.0 has PixmapFromBuffer, which takes no offset, a 16-bit stride
+and a 32-bit size. Use it for the buffers that it can describe, and keep
+MIT-SHM for the others.
+---
+ gui-daemon/dmabuf.c |  6 ++++++
+ gui-daemon/dmabuf.h |  4 ++++
+ gui-daemon/xside.c  | 30 +++++++++++++++++++++++-------
+ gui-daemon/xside.h  |  4 +++-
+ 4 files changed, 36 insertions(+), 8 deletions(-)
+
+diff --git a/gui-daemon/dmabuf.c b/gui-daemon/dmabuf.c
+index fd8139a..53bc2c2 100644
+--- a/gui-daemon/dmabuf.c
++++ b/gui-daemon/dmabuf.c
+@@ -59,6 +59,12 @@ uint32_t qubes_dmabuf_format_bit(uint32_t fourcc)
+     }
+ }
+ 
++bool qubes_dmabuf_fits_dri3_1_0(const struct dmabuf_image *image)
++{
++    return image->layout.offset == 0 && image->layout.stride <= UINT16_MAX &&
++        image->size <= UINT32_MAX;
++}
++
+ static uint64_t layout_end(const struct dmabuf_layout *layout)
+ {
+     return (uint64_t)layout->offset +
+diff --git a/gui-daemon/dmabuf.h b/gui-daemon/dmabuf.h
+index 3f7d5e7..d629f3d 100644
+--- a/gui-daemon/dmabuf.h
++++ b/gui-daemon/dmabuf.h
+@@ -40,6 +40,10 @@ struct dmabuf_image {
+ /* QUBES_DMABUF_FORMAT_* bit of an allowed fourcc, or 0 */
+ uint32_t qubes_dmabuf_format_bit(uint32_t fourcc);
+ 
++/* true if the DRI3 1.0 request PixmapFromBuffer can describe the buffer: it
++ * takes no offset, a 16-bit stride and a 32-bit size */
++bool qubes_dmabuf_fits_dri3_1_0(const struct dmabuf_image *image);
++
+ /* NULL if untrusted_msg is valid (and *layout is filled), otherwise what is
+  * wrong with it */
+ const char *qubes_dmabuf_validate(const struct msg_window_dmabuf *untrusted_msg,
+diff --git a/gui-daemon/xside.c b/gui-daemon/xside.c
+index fcacf85..6ed0d80 100644
+--- a/gui-daemon/xside.c
++++ b/gui-daemon/xside.c
+@@ -4424,18 +4424,25 @@ static uint32_t import_dmabuf(Ghandles *g, struct windowdata *vm_window)
+     xcb_generic_error_t *error;
+     int32_t fd;
+ 
+-    if (g->have_dri3) {
++    if (g->have_dri3 == 2 ||
++        (g->have_dri3 == 1 && qubes_dmabuf_fits_dri3_1_0(image))) {
+         xcb_pixmap_t pixmap = xcb_generate_id(g->cb_connection);
++        xcb_void_cookie_t cookie;
+         if (pixmap == (xcb_pixmap_t)-1)
+             errx(1, "xcb_generate_id failed");
+         /* xcb closes the descriptor once it is sent */
+         if ((fd = fcntl(image->fd, F_DUPFD_CLOEXEC, 3)) < 3)
+             err(1, "fcntl(F_DUPFD_CLOEXEC)");
+-        error = xcb_request_check(g->cb_connection,
+-            xcb_dri3_pixmap_from_buffers_checked(g->cb_connection, pixmap,
+-                g->root_win, 1, layout->width, layout->height,
++        if (g->have_dri3 == 2)
++            cookie = xcb_dri3_pixmap_from_buffers_checked(g->cb_connection,
++                pixmap, g->root_win, 1, layout->width, layout->height,
+                 layout->stride, layout->offset, 0, 0, 0, 0, 0, 0,
+-                24, 32, 0 /* DRM_FORMAT_MOD_LINEAR */, &fd));
++                24, 32, 0 /* DRM_FORMAT_MOD_LINEAR */, &fd);
++        else
++            cookie = xcb_dri3_pixmap_from_buffer_checked(g->cb_connection,
++                pixmap, g->root_win, (uint32_t)image->size, layout->width,
++                layout->height, (uint16_t)layout->stride, 24, 32, fd);
++        error = xcb_request_check(g->cb_connection, cookie);
+         if (!error) {
+             vm_window->dmabuf_pixmap = pixmap;
+             return QUBES_DMABUF_OK;
+@@ -4445,6 +4452,11 @@ static uint32_t import_dmabuf(Ghandles *g, struct windowdata *vm_window)
+                     "failed with X error %d, trying MIT-SHM\n",
+                     vm_window->remote_winid, error->error_code);
+         free(error);
++    } else if (g->have_dri3 == 1 && g->log_level > 0) {
++        fprintf(stderr, "DRI3 1.0 cannot describe the GPU buffer of window "
++                "0x%lx (offset %" PRIu32 ", stride %" PRIu32 ", size %" PRIu64
++                "), trying MIT-SHM\n", vm_window->remote_winid,
++                layout->offset, layout->stride, image->size);
+     }
+     /* the X server requires offset + stride * height within the segment */
+     if (g->shm_major_opcode &&
+@@ -4721,8 +4733,12 @@ static struct msg_dmabuf_offer offer_gpu_buffers(Ghandles *g)
+     if (dri3 && dri3->present) {
+         version = xcb_dri3_query_version_reply(g->cb_connection,
+             xcb_dri3_query_version(g->cb_connection, 1, 2), NULL);
+-        g->have_dri3 = version && (version->major_version > 1 ||
+-                                   version->minor_version >= 2);
++        if (!version)
++            g->have_dri3 = 0;
++        else if (version->major_version > 1 || version->minor_version >= 2)
++            g->have_dri3 = 2;
++        else
++            g->have_dri3 = version->major_version == 1;
+         free(version);
+     }
+     offer.max_buffers = QUBES_DMABUF_MAX_WINDOWS;
+diff --git a/gui-daemon/xside.h b/gui-daemon/xside.h
+index 9dc703e..2c4f004 100644
+--- a/gui-daemon/xside.h
++++ b/gui-daemon/xside.h
+@@ -287,7 +287,9 @@ struct _global_handles {
+     int xen_dir_fd; /* file descriptor to /dev/xen */
+     bool permit_subwindows : 1; /* Permit subwindows */
+     bool allow_gpu_buffers; /* accept MSG_WINDOW_DMABUF (option allow_gpu_buffers) */
+-    bool have_dri3; /* DRI3 1.2: GPU buffers become X pixmaps without a copy */
++    uint8_t have_dri3; /* GPU buffers become X pixmaps without a copy: 2 with
++                          DRI3 1.2, 1 with DRI3 1.0 (PixmapFromBuffer) for
++                          buffers qubes_dmabuf_fits_dri3_1_0() accepts, 0 never */
+     int dmabuf_sock; /* export socket of the qube's GPU server, -1 if none */
+     struct msg_dmabuf_offer dmabuf_offer; /* what the agent was offered */
+     uint32_t dmabuf_windows; /* windows that hold a GPU buffer */
+-- 
+2.43.0
+

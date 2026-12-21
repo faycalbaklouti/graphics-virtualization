@@ -1,0 +1,215 @@
+--- 4.19.6-7/1303-x86-hvm-memory-lending-servers-and-lending-windows.patch
++++ 4.19.6-9/1303-x86-hvm-memory-lending-servers-and-lending-windows.patch
+@@ -1,4 +1,4 @@
+-From bbd91ced8a93d4ceab2a4d7da1a193e67347b98d Mon Sep 17 00:00:00 2001
++From 5eecdc2f80d819e6c9950040e79c72378998a108 Mon Sep 17 00:00:00 2001
+ From: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+ Date: Wed, 9 Dec 2026 14:26:40 +0000
+ Subject: [PATCH 1303/1308] x86/hvm: memory lending servers and lending windows
+@@ -22,67 +22,74 @@
+   vCPU's port is bound to the emulator, so that a request always reaches
+   the lender.
+ 
+-XEN_DMOP_IO_RANGE_LEND registers the server's lending window, a range of
+-at most 1GiB of unpopulated, translated frames below the guest's
+-physical address width, overlapping no MMIO range of any IOREQ Server
+-and no MMIO range Xen emulates (the local APIC page also at its default
+-address).  The borrower must use HAP and may not
+-be the control or hardware domain, dying or a memory sharing fork, have
+-been created with the IOMMU, nested virtualization or altp2m enabled, or
+-have log-dirty mode, memory sharing or paging enabled.  A domain and a
+-server have at most one window each.
+-Every frame of the window is written as p2m_lent_absent at 4k, which
+-also allocates the window's leaf page tables; this is preemptible.
++XEN_DMOP_IO_RANGE_LEND registers the lending window of the server.  The
++window is a range of at most 1GiB of unpopulated, translated frames
++below the physical address width of the guest.  It overlaps no MMIO
++range of any IOREQ Server and no MMIO range that Xen emulates.  The
++local APIC page counts at its default address too.  The borrower must
++use HAP.  It may not be the control or hardware domain, and it may not
++be dying or a memory sharing fork.  It may not have been created with
++the IOMMU, nested virtualization or altp2m enabled.  Log-dirty mode,
++memory sharing and paging must be off.  A domain and a server have at
++most one window each.  Every frame of the window is written as
++p2m_lent_absent at 4k, which also allocates the leaf page tables of the
++window.  This step is preemptible.
+ 
+-While a window exists only the lending code may change p2m entries
+-inside it: p2m_set_entry() refuses everything else for the whole range,
+-the EPT and NPT set_entry hooks refuse it again for code which calls
+-them directly (memory sharing forks, mem_access), and the physmap paths
+-which do work before reaching p2m_set_entry() (p2m_add_page(),
+-p2m_remove_page(), set_typed_p2m_entry(), p2m_add_foreign() and
+-xenmem_add_to_physmap_one()) refuse it up front.  Other servers cannot
+-register MMIO ranges overlapping it.  Enabling log-dirty mode, memory
+-sharing and paging is refused.  These checks are not atomic with the
+-window's own: a race can leave such a mode enabled next to a window, but
+-it can then neither read a lent frame nor change an entry of the window.
+-Device assignment and altp2m need the IOMMU and altp2m to be enabled
+-when the domain is created, so they never reach a borrower.
++While a window exists, only the lending code may change p2m entries
++inside it:
++
++- p2m_set_entry() refuses every other change for the whole range;
++- the EPT and NPT set_entry hooks refuse it again for code which calls
++  them directly, such as memory sharing forks and mem_access;
++- the physmap paths which do work before they reach p2m_set_entry()
++  refuse it up front: p2m_add_page(), p2m_remove_page(),
++  set_typed_p2m_entry(), p2m_add_foreign() and
++  xenmem_add_to_physmap_one().
++
++Other servers cannot register MMIO ranges that overlap the window.
++Enabling log-dirty mode, memory sharing and paging is refused.  These
++checks are not atomic with those of the window.  A race can therefore
++leave such a mode enabled next to a window.  The mode can then neither
++read a lent frame nor change an entry of the window.  Device assignment
++and altp2m need the IOMMU and altp2m to be enabled when the domain is
++created, so they never reach a borrower.
+ 
+ Unmapping the window, destroying the server and the death of either
+-domain tear the window down: it is fenced, the range is returned to
+-unpopulated space and its leaf tables to the paging pool, and the
+-window is freed after a pause of the borrower has made sure that no
+-vCPU still looks at it (only its other vCPUs when the borrower itself
+-destroys its lender, possible only after a FLASK policy or label change;
+-its IOREQ Server lock is then only tried, and the destroy restarts while
+-it is busy).
+-arch_domain_teardown() does this for windows
+-lent into and by the dying domain, before its IOREQ Servers, event
+-channels and p2m are torn down.  Registration checks that the borrower
+-is not dying under the lock that this search takes, so that no window
+-can appear after it.  Once the borrower is dying, creating a lending
+-server, acquiring the page of a lending server, enabling it and mapping
+-a lending window fail with -ESRCH: Xen tears the window down itself.
+-Until it has, unmapping the window and destroying the server work as
+-usual; afterwards they fail with -ESRCH, as does destroying a server
+-which is gone from a domain which had a lending window.  Ordinary IOREQ
+-Servers see the results of a stock Xen.  Nothing can be lent yet; a
+-later patch revokes lent frames first.
++domain tear the window down.  The window is fenced first.  Its range
++returns to unpopulated space, and its leaf tables return to the paging
++pool.  The window is freed after a pause of the borrower has made sure
++that no vCPU still looks at it.  When the borrower itself destroys its
++lender, only its other vCPUs are paused.  That is possible only after a
++change of the FLASK policy or label.  The IOREQ Server lock of the
++borrower is then only tried, and the destroy restarts while that lock is
++busy.  arch_domain_teardown() does this for windows lent into and by
++the dying domain, before its IOREQ Servers, event channels and p2m are
++torn down.  Registration checks that the borrower is not dying under the
++lock that this search takes, so that no window can appear after it.
++Once the borrower is dying, four operations fail with -ESRCH: creating a
++lending server, acquiring its page, enabling it and mapping a lending
++window.  Xen tears the window down itself.  Until it has done so,
++unmapping the window and destroying the server work as usual.
++Afterwards they fail with -ESRCH.  So does destroying a server that is
++gone from a domain which had a lending window.  Ordinary IOREQ Servers
++see the results of a stock Xen.  Nothing can be lent yet.  A later
++patch revokes lent frames first.
+ 
+ The VGA and HPET base addresses move to headers so that the window can
+ be checked against them.
+ 
+-[ Backport to Xen 4.19.6 (Qubes R4.3 qubes-vmm-xen v4.19.6-7) of commit
++[ Backport to Xen 4.19.6 (Qubes R4.3 qubes-vmm-xen v4.19.6-9) of commit
+ 8e99f83a80f9 of the memory-lending series on Xen staging 2886b63d36d2.
+ Xen 4.19 keeps the HVM options in arch/x86/Kconfig and has no
+-hvm/Kconfig: MEM_LENDING is placed after MEM_SHARING there, with
+-`depends on HVM && IOREQ_SERVER` for staging's `if HVM` block plus
+-`depends on IOREQ_SERVER`. Context-only conflicts: the include lists of
+-domain.c and hvm.c, stdvga.c, asm/hvm/io.h (4.19's vPCI MSI structures
+-stay) and mm/Makefile (4.19's CONFIG_MEM_ACCESS line stays). ]
++hvm/Kconfig.  The new option follows MEM_SHARING in that file.  There it
++also depends on HVM, which staging gets from an enclosing `if HVM`
++block.  Context-only conflicts: the include lists of domain.c and hvm.c,
++stdvga.c, asm/hvm/io.h (4.19's vPCI MSI structures stay) and
++mm/Makefile (4.19's CONFIG_MEM_ACCESS line stays).  In
++p2m_pt_set_entry() the window check now follows the gfn bounds check of
++XSA-538. ]
+ 
+ Assisted-by: OmO:claude-opus-5-5
+-Co-authored-by: sisyphus-dev-ai <sisyphus-dev-ai@users.noreply.github.com>
+ ---
+  xen/arch/x86/Kconfig                  |  14 +
+  xen/arch/x86/domain.c                 |   7 +-
+@@ -136,7 +143,7 @@
+  	bool "Require NX (No eXecute) support"
+  	help
+ diff --git a/xen/arch/x86/domain.c b/xen/arch/x86/domain.c
+-index fb413d4ab2..28b22a0b3a 100644
++index b36d7470b5..d3bbcedf2b 100644
+ --- a/xen/arch/x86/domain.c
+ +++ b/xen/arch/x86/domain.c
+ @@ -14,6 +14,7 @@
+@@ -900,12 +907,12 @@
+       * the caller must make sure:
+       * 1. passing valid gfn and mfn at order boundary.
+ diff --git a/xen/arch/x86/mm/p2m-pt.c b/xen/arch/x86/mm/p2m-pt.c
+-index aef7b1a711..fd0a92b5bc 100644
++index be45502e33..9e24061fbe 100644
+ --- a/xen/arch/x86/mm/p2m-pt.c
+ +++ b/xen/arch/x86/mm/p2m-pt.c
+-@@ -615,6 +615,10 @@ p2m_pt_set_entry(struct p2m_domain *p2m, gfn_t gfn_, mfn_t mfn,
+-     if ( !sve )
+-         return -EOPNOTSUPP;
++@@ -618,6 +618,10 @@ p2m_pt_set_entry(struct p2m_domain *p2m, gfn_t gfn_, mfn_t mfn,
++     if ( gfn >> (L4_PAGETABLE_SHIFT + PAGETABLE_ORDER - PAGE_SHIFT) )
++         return -EINVAL;
+  
+ +    /* Only the lending code may change entries of a lending window. */
+ +    if ( unlikely(p2m_lend_write_refused(p2m, gfn, 1UL << page_order)) )
+@@ -1420,10 +1427,10 @@
+          break;
+      }
+ diff --git a/xen/common/memory.c b/xen/common/memory.c
+-index 027fdac9fb..25c27725f7 100644
++index 25961d0f61..b54f892f0b 100644
+ --- a/xen/common/memory.c
+ +++ b/xen/common/memory.c
+-@@ -1132,14 +1132,21 @@ static long xatp_permission_check(struct domain *d, unsigned int space)
++@@ -1127,14 +1127,21 @@ static long xatp_permission_check(struct domain *d, unsigned int space)
+      return xsm_add_to_physmap(XSM_TARGET, current->domain, d);
+  }
+  
+@@ -1449,7 +1456,7 @@
+  #endif
+  
+      return nr;
+-@@ -1152,7 +1159,7 @@ static unsigned int ioreq_server_max_frames(const struct domain *d)
++@@ -1147,7 +1154,7 @@ static unsigned int ioreq_server_max_frames(const struct domain *d)
+   * property of the domain), and describe the full resource (i.e. mapping the
+   * result of this call will be the entire resource).
+   */
+@@ -1458,7 +1465,7 @@
+                                          unsigned int type, unsigned int id)
+  {
+      switch ( type )
+-@@ -1161,7 +1168,7 @@ static unsigned int resource_max_frames(const struct domain *d,
++@@ -1156,7 +1163,7 @@ static unsigned int resource_max_frames(const struct domain *d,
+          return gnttab_resource_max_frames(d, id);
+  
+      case XENMEM_resource_ioreq_server:
+@@ -1467,7 +1474,7 @@
+  
+      case XENMEM_resource_vmtrace_buf:
+          return d->vmtrace_size >> PAGE_SHIFT;
+-@@ -1194,7 +1201,12 @@ static int acquire_ioreq_server(struct domain *d,
++@@ -1189,7 +1196,12 @@ static int acquire_ioreq_server(struct domain *d,
+  
+          rc = ioreq_server_get_frame(d, id, frame + i, &mfn);
+          if ( rc )
+@@ -1480,7 +1487,7 @@
+  
+          mfn_list[i] = mfn_x(mfn);
+      }
+-@@ -1371,6 +1383,12 @@ static int acquire_resource(
++@@ -1366,6 +1378,12 @@ static int acquire_resource(
+              }
+          }
+  
+@@ -1652,5 +1659,5 @@
+ +
+ +#endif /* XEN_MEM_LENDING_H */
+ -- 
+-2.47.3
++2.43.0
+ 

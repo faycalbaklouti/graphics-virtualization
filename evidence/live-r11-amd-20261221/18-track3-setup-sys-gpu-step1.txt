@@ -1,0 +1,52 @@
+=== RUN qubes-virtgpu-ctl setup-sys-gpu --template fedora-44-sys-gpu 08:00.0 ===
+Generating grub configuration file ...
+Found linux image: /boot/vmlinuz-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+Found initrd image: /boot/initramfs-7.3.7-2.qubes.virtgpulab5.fc41.x86_64.img
+fgrep: warning: fgrep is obsolescent; using grep -F
+Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.img
+fgrep: warning: fgrep is obsolescent; using grep -F
+Found linux image: /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64
+Found initrd image: /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img
+fgrep: warning: fgrep is obsolescent; using grep -F
+fgrep: warning: fgrep is obsolescent; using grep -F
+Adding boot menu entry for UEFI Firmware Settings ...
+done
+Generating grub configuration file ...
+Found linux image: /boot/vmlinuz-7.3.7-2.qubes.virtgpulab5.fc41.x86_64
+Found initrd image: /boot/initramfs-7.3.7-2.qubes.virtgpulab5.fc41.x86_64.img
+fgrep: warning: fgrep is obsolescent; using grep -F
+Found linux image: /boot/vmlinuz-7.3.7-1.qubes.virtgpulab4.fc41.x86_64
+Found initrd image: /boot/initramfs-7.3.7-1.qubes.virtgpulab4.fc41.x86_64.img
+fgrep: warning: fgrep is obsolescent; using grep -F
+Found linux image: /boot/vmlinuz-6.18.51-1.qubes.fc41.x86_64
+Found initrd image: /boot/initramfs-6.18.51-1.qubes.fc41.x86_64.img
+fgrep: warning: fgrep is obsolescent; using grep -F
+fgrep: warning: fgrep is obsolescent; using grep -F
+Adding boot menu entry for UEFI Firmware Settings ...
+done
+setup-sys-gpu: 08:00.0 (dom0:00_08.1-00_00.0, 0x1002:0x13c0::p030000) is a GPU that amdgpu drives (PCI class 0x030000); dom0 is to keep amdgpu off
+setup-sys-gpu: step 1/5: create sys-gpu as an HVM AppVM of fedora-44-sys-gpu with 4096 MiB of fixed memory (maxmem 0) and no netvm: qvm-create --class AppVM --template fedora-44-sys-gpu --label red -- sys-gpu
+setup-sys-gpu: step 2/5: assign 08:00.0 (0x1002:0x13c0::p030000) to sys-gpu, by its port and its identity, as required for its every start
+setup-sys-gpu: step 3/5: back up /etc/default/grub, and set its GRUB_CMDLINE_LINUX to "rd.lvm.lv=qubes_dom0/root rd.lvm.lv=qubes_dom0/swap plymouth.ignore-serial-consoles console=hvc0 systemd.run=/boot/lab-deadman.sh systemd.run_success_action=none systemd.run_failure_action=none systemd.unit=graphical.target systemd.wants=kernel-command-line.service lab.deadman_sec=1500 lab.deadman_lease=1800 panic=30 rd.emergency=reboot rd.shell=0 rd.qubes.hide_pci=08:00.0 module_blacklist=amdgpu"
+setup-sys-gpu: the old /etc/default/grub is in /etc/default/grub.qubes-virtgpu-backup.fkZaix1M
+setup-sys-gpu: step 4/5: have grub2-mkconfig write a new /boot/grub2/grub.cfg, check that each of its kernel lines hides 08:00.0, keeps amdgpu off and leaves dom0 a display, and put it in place
+setup-sys-gpu: step 5/5: have grub2-mkconfig write a new /boot/efi/EFI/qubes/grub.cfg, check that each of its kernel lines hides 08:00.0, keeps amdgpu off and leaves dom0 a display, and put it in place
+setup-sys-gpu: then install qubes-virtgpu-driver-domain in the template fedora-44-sys-gpu, and reboot dom0, which gives 08:00.0 away only at boot. After the reboot, 'lspci -k -s 08:00.0' in dom0 names pciback as the kernel driver in use, and 'lsmod' lists no amdgpu.
+setup-sys-gpu: reboot needed: run this command again after the reboot, which checks that pciback holds 08:00.0 and sets sys-gpu's gpu-driver-domain
+=== SET sys-gpu KERNEL TO 7.3.7-2.virtgpulab5.fc41 (LENDING + AMDGPU) ===
+kernel                -  7.3.7-2.virtgpulab5.fc41
+kernelopts            D  
+maxmem                -  0
+memory                -  4096
+netvm                 -  None
+template              -  fedora-44-sys-gpu
+template_for_dispvms  D  False
+virt_mode             -  hvm
+=== VERIFY GRUB ENTRY 0 HAS hide_pci + module_blacklist=amdgpu + deadman ===
+saved_entry=0
+boot_success=1
+boot_indeterminate=0
+BootNext: 0000
+Boot0000* Qubes lab	HD(1,GPT,4bf2a84f-a33c-4b15-b586-3af049457879,0x800,0x12c000)/\EFI\qubes\grubx64.efi
+SYSGPU_STEP1_READY_TO_REBOOT

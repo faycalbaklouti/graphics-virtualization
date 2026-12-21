@@ -1,0 +1,246 @@
+From dd86cae8f20dc66c5d357a8bde293d2a0153c6d6 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:48:21 +0000
+Subject: [PATCH 4/9] check-upstream: track the GUI daemon and admin client
+
+The lab builds of qubes-core-admin-client and of qubes-gui-daemon
+replace R4.3 packages too, so their official security updates must be
+reported as well. qubes-core-admin-client works as the other families.
+The lab build of qubes-gui-daemon, 4.4.0, comes from the main branch of
+Qubes and outranks every R4.3 build by version. So dnf never offers an
+official update over it, and the check-update of the check cannot see
+one. The check now also lists the newest official qubes-gui-daemon with
+every lab repository off. The lab build includes the fixes of 4.3.21.
+A newer official build is reported as held back. Its command downgrades
+the family to the official builds.
+---
+ qubes_virtgpu_manager/upstream.py | 131 +++++++++++++++++++++---------
+ 1 file changed, 91 insertions(+), 40 deletions(-)
+
+diff --git a/qubes_virtgpu_manager/upstream.py b/qubes_virtgpu_manager/upstream.py
+index 77b66ae..3c16130 100644
+--- a/qubes_virtgpu_manager/upstream.py
++++ b/qubes_virtgpu_manager/upstream.py
+@@ -2,10 +2,12 @@
+ 
+ The lab repository rebuilds a few dom0 packages with its patches and pins
+ them with priority=10, so dnf keeps them even when Qubes OS publishes a newer
+-version. ``qubes-virtgpu-ctl check-upstream`` asks dnf in the UpdateVM, with
+-the lab repository disabled, which official updates exist, and stores the
+-answer; ``held_back`` compares it with what is installed. A failed check
+-keeps the updates that the last successful one found.
++version; a few others outrank R4.3's builds by version alone (OVERRIDES).
++``qubes-virtgpu-ctl check-upstream`` asks dnf in the UpdateVM, with the lab
++repository disabled, which official updates exist and which official build
++of each OVERRIDES package is the newest, and stores the answer;
++``held_back`` compares it with what is installed. A failed check keeps the
++updates that the last successful one found.
+ """
+ 
+ from __future__ import annotations
+@@ -26,16 +28,28 @@ TRACKED = {
+     "kernel-latest": "Linux kernel (kernel-latest)",
+     "libvirt-libs": "libvirt",
+     "qubes-core-dom0": "qubes-core-dom0",
++    "qubes-core-admin-client": "qubes-core-admin-client",
++    "qubes-gui-daemon": "qubes-gui-daemon",
+ }
+-#: The patterns that the lab repository pins (includepkgs= of [virtgpu-lab]
+-#: in virtgpu-lab.repo), per tracked package: upgrading them all replaces
+-#: every lab build of that family
++#: The packages of each tracked family, by name and pattern: those that the
++#: lab repository pins (includepkgs= of [virtgpu-lab] in virtgpu-lab.repo)
++#: and the lab's other builds. Upgrading them all, or for OVERRIDES
++#: downgrading them, replaces every lab build of that family
+ FAMILIES = {
+     "xen-hypervisor": ("xen", "xen-*", "python3-xen", "python3-xen-*"),
+     "kernel-latest": ("kernel-latest", "kernel-latest-*"),
+     "libvirt-libs": ("libvirt", "libvirt-*"),
+     "qubes-core-dom0": ("qubes-core-dom0", "qubes-core-dom0-*"),
++    "qubes-core-admin-client": ("qubes-core-admin-client", "python3-qubesadmin"),
++    "qubes-gui-daemon": (
++        "qubes-gui-daemon", "qubes-gui-daemon-*", "qubes-gui-dom0", "qubes-audio-daemon", "qubes-audio-dom0",
++    ),
+ }
++#: Lab builds made from Qubes' main branch, whose version outranks every R4.3
++#: build, and the newest R4.3 release whose fixes each one includes: dnf
++#: offers no R4.3 update over them, so the check lists the newest official
++#: build itself
++OVERRIDES = {"qubes-gui-daemon": "4.3.21"}
+ LAB_REPO = "virtgpu-lab"
+ SECURITY_TESTING_REPO = "qubes-dom0-security-testing"
+ CHECK_COMMAND = (
+@@ -44,6 +58,15 @@ CHECK_COMMAND = (
+     "--disablerepo=" + LAB_REPO,
+     "--enablerepo=" + SECURITY_TESTING_REPO,
+ )
++#: With every lab repository off, the newest available build of a package is
++#: the official one
++LIST_COMMAND = (
++    "qubes-dom0-update",
++    "--action=list",
++    "--available",
++    "--disablerepo=" + LAB_REPO + "*",
++    "--enablerepo=" + SECURITY_TESTING_REPO,
++)
+ #: The UpdateVM downloads all repository metadata for the check
+ CHECK_TIMEOUT = 20 * 60
+ CACHE_PATH = "/var/lib/qubes-virtgpu-manager/upstream-check.json"
+@@ -52,7 +75,8 @@ CACHE_FORMAT = 1
+ #: nothing reliable about current updates
+ MAX_AGE = datetime.timedelta(hours=48)
+ 
+-LAB_TAG = re.compile(r"\.virtgpulab[0-9]+(?:~[0-9A-Za-z]+)?")
++#: The release tag of a lab build; t2zc: the zero-copy window builds
++LAB_TAG = re.compile(r"\.(?:virtgpulab|t2zc)[0-9]+(?:~[0-9A-Za-z]+)?")
+ DIST_TAG = re.compile(r"\.fc[0-9]+$")
+ #: The fields of an update, as dnf's check-update lists them and as the cache
+ #: stores them
+@@ -203,13 +227,11 @@ def now_utc() -> datetime.datetime:
+     return datetime.datetime.now(datetime.timezone.utc)
+ 
+ 
+-def run_check(runner=subprocess.run) -> UpstreamCheck:
+-    """Run qubes-dom0-update --check-only with the lab repository disabled:
+-    exit status 0 means no update, 100 updates, anything else an error"""
+-    checked = now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
++def dom0_update(command, ok_statuses, runner=subprocess.run) -> Tuple[Optional[subprocess.CompletedProcess], str]:
++    """Run qubes-dom0-update: its process, or None and why it failed"""
+     try:
+         proc = runner(
+-            list(CHECK_COMMAND),
++            list(command),
+             stdout=subprocess.PIPE,
+             stderr=subprocess.PIPE,
+             text=True,
+@@ -217,19 +239,29 @@ def run_check(runner=subprocess.run) -> UpstreamCheck:
+             timeout=CHECK_TIMEOUT,
+         )
+     except subprocess.TimeoutExpired:
+-        return UpstreamCheck(
+-            checked=checked, ok=False, error="qubes-dom0-update did not finish in {} minutes".format(CHECK_TIMEOUT // 60)
+-        )
++        return None, "qubes-dom0-update did not finish in {} minutes".format(CHECK_TIMEOUT // 60)
+     except OSError as exc:
+-        return UpstreamCheck(checked=checked, ok=False, error=str(exc))
+-    if proc.returncode == 0:
+-        return UpstreamCheck(checked=checked, ok=True)
+-    if proc.returncode == 100:
+-        return UpstreamCheck(checked=checked, ok=True, updates=parse_check_output(proc.stdout))
++        return None, str(exc)
++    if proc.returncode in ok_statuses:
++        return proc, ""
+     tail = " ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-3:])
+-    return UpstreamCheck(
+-        checked=checked, ok=False, error="qubes-dom0-update exited {}: {}".format(proc.returncode, tail)
+-    )
++    return None, "qubes-dom0-update exited {}: {}".format(proc.returncode, tail)
++
++
++def run_check(runner=subprocess.run) -> UpstreamCheck:
++    """Run qubes-dom0-update --check-only with the lab repository disabled:
++    exit status 0 means no update, 100 updates, anything else an error; then
++    list the newest official build of each OVERRIDES package"""
++    checked = now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
++    proc, error = dom0_update(CHECK_COMMAND, (0, 100), runner)
++    if proc is None:
++        return UpstreamCheck(checked=checked, ok=False, error=error)
++    updates = parse_check_output(proc.stdout) if proc.returncode == 100 else []
++    proc, error = dom0_update(LIST_COMMAND + tuple(OVERRIDES), (0,), runner)
++    if proc is None:
++        return UpstreamCheck(checked=checked, ok=False, error=error)
++    updates += [u for u in parse_check_output(proc.stdout) if u.name in OVERRIDES]
++    return UpstreamCheck(checked=checked, ok=True, updates=updates)
+ 
+ 
+ def merge(previous: Optional[UpstreamCheck], latest: UpstreamCheck) -> UpstreamCheck:
+@@ -300,7 +332,8 @@ def held_back(installed: Dict[str, List[str]], updates: List[Update]) -> List[He
+     """Official updates of a package with a lab build installed that are
+     newer than every installed build of it, lab builds counted as the build
+     they were made from (an installonly kernel keeps the lab build installed
+-    beside the official one)"""
++    beside the official one); of OVERRIDES, official builds newer than the
++    R4.3 release that the lab build includes"""
+     held = []
+     order = functools.cmp_to_key(evr_compare)
+     for update in updates:
+@@ -308,21 +341,39 @@ def held_back(installed: Dict[str, List[str]], updates: List[Update]) -> List[He
+         lab = sorted((evr for evr in evrs if is_lab_build(evr)), key=order)
+         if update.name not in TRACKED or not lab:
+             continue
+-        if evr_compare(DIST_TAG.sub("", update.evr), max((base_evr(evr) for evr in evrs), key=order)) > 0:
++        if update.name in OVERRIDES:
++            newer = rpmvercmp(split_evr(update.evr)[1], OVERRIDES[update.name]) > 0
++        else:
++            newer = evr_compare(DIST_TAG.sub("", update.evr), max((base_evr(evr) for evr in evrs), key=order)) > 0
++        if newer:
+             held.append(HeldBack(update.name, TRACKED[update.name], lab[-1], update.evr, update.repo))
+     return held
+ 
+ 
+ def upgrade_command(held: List[HeldBack]) -> str:
+-    """The command that installs the official updates of each held-back
+-    package's whole pinned family instead of the lab builds"""
+-    cmd = ["sudo", "qubes-dom0-update", "--disablerepo=" + LAB_REPO]
+-    if any(h.repo == SECURITY_TESTING_REPO for h in held):
+-        cmd.append("--enablerepo=" + SECURITY_TESTING_REPO)
+-    cmd.append("--action=upgrade")
+-    for name in sorted({h.name for h in held}):
+-        cmd.extend(FAMILIES[name])
+-    return " ".join(shlex.quote(part) for part in cmd)
++    """The commands that install the official builds of each held-back
++    package's whole family instead of the lab builds: an upgrade past the
++    pinned ones, and with every lab repository off a downgrade below those
++    that outrank R4.3 (OVERRIDES)"""
++    commands = []
++    for action, disable, override in (("upgrade", LAB_REPO, False), ("downgrade", LAB_REPO + "*", True)):
++        group = [h for h in held if (h.name in OVERRIDES) == override]
++        if not group:
++            continue
++        cmd = ["sudo", "qubes-dom0-update", "--disablerepo=" + disable]
++        if any(h.repo == SECURITY_TESTING_REPO for h in group):
++            cmd.append("--enablerepo=" + SECURITY_TESTING_REPO)
++        cmd.append("--action=" + action)
++        for name in sorted({h.name for h in group}):
++            cmd.extend(FAMILIES[name])
++        commands.append(" ".join(shlex.quote(part) for part in cmd))
++    return " && ".join(commands)
++
++
++def families(conjunction: str) -> str:
++    """The tracked families by label, for messages: A, B and C"""
++    labels = list(TRACKED.values())
++    return "{} {} {}".format(", ".join(labels[:-1]), conjunction, labels[-1])
+ 
+ 
+ @dataclass
+@@ -342,12 +393,12 @@ def security_status(
+     installed: Dict[str, List[str]], check: Optional[UpstreamCheck], now: Optional[datetime.datetime] = None
+ ) -> SecurityStatus:
+     if not any(is_lab_build(evr) for evrs in installed.values() for evr in evrs):
+-        return SecurityStatus("ok", "No lab build of Xen, the kernel, libvirt or qubes-core-dom0 is installed.")
++        return SecurityStatus("ok", "No lab build of {} is installed.".format(families("or")))
+     if check is None:
+         return SecurityStatus(
+             "unknown",
+-            "The check for official Qubes OS security updates has not run. Lab builds of Xen, the "
+-            "kernel, libvirt and qubes-core-dom0 hold such updates back. Run: sudo qubes-virtgpu-ctl check-upstream",
++            "The check for official Qubes OS security updates has not run. Lab builds of {} hold such "
++            "updates back. Run: sudo qubes-virtgpu-ctl check-upstream".format(families("and")),
+             command="sudo qubes-virtgpu-ctl check-upstream",
+         )
+     try:
+@@ -364,8 +415,8 @@ def security_status(
+         return SecurityStatus(
+             "held-back",
+             "SECURITY: Qubes OS has newer official updates than the lab builds installed here: {} (checked {}). "
+-            "Installing them replaces the lab builds, and virtio-GPU stops working until the lab "
+-            "publishes rebuilds. To install them now: {}{}".format(items, check.checked, command, failed),
++            "Installing them replaces the lab builds, and the GPU features of those builds stop working "
++            "until the lab publishes rebuilds. To install them now: {}{}".format(items, check.checked, command, failed),
+             command=command,
+             checked=check.checked,
+             held=held,
+-- 
+2.43.0
+

@@ -1,0 +1,89 @@
+From 483ddaff453cc272f009dc1f88f7d55f8b3d78b7 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:18:19 +0000
+Subject: [PATCH 1/5] check-upstream: list every build, compare the full EVR
+
+dnf 4 in the UpdateVM of a Debian or Whonix template exits 1 on a list
+of available packages when it has a newer build installed, so the
+check of qubes-gui-daemon failed there. List duplicate builds too and
+keep the highest EVR when two repositories offer one. Compare an
+override with the whole baseline EVR, so that 4.3.21-2 counts as newer
+than 4.3.21-1.
+---
+ qubes_virtgpu_manager/upstream.py | 28 +++++++++++++++++++++-------
+ 1 file changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/qubes_virtgpu_manager/upstream.py b/qubes_virtgpu_manager/upstream.py
+index 3c16130..1423ebb 100644
+--- a/qubes_virtgpu_manager/upstream.py
++++ b/qubes_virtgpu_manager/upstream.py
+@@ -46,10 +46,10 @@ FAMILIES = {
+     ),
+ }
+ #: Lab builds made from Qubes' main branch, whose version outranks every R4.3
+-#: build, and the newest R4.3 release whose fixes each one includes: dnf
+-#: offers no R4.3 update over them, so the check lists the newest official
+-#: build itself
+-OVERRIDES = {"qubes-gui-daemon": "4.3.21"}
++#: build, and the EVR of the newest R4.3 build whose fixes each one includes:
++#: dnf offers no R4.3 update over them, so the check lists the newest official
++#: build itself, and a later release of the same version counts as newer
++OVERRIDES = {"qubes-gui-daemon": "0:4.3.21-1"}
+ LAB_REPO = "virtgpu-lab"
+ SECURITY_TESTING_REPO = "qubes-dom0-security-testing"
+ CHECK_COMMAND = (
+@@ -59,11 +59,14 @@ CHECK_COMMAND = (
+     "--enablerepo=" + SECURITY_TESTING_REPO,
+ )
+ #: With every lab repository off, the newest available build of a package is
+-#: the official one
++#: the official one. --showduplicates keeps dnf 4 (the UpdateVM of a Debian or
++#: Whonix template) from exiting 1 when a newer build than the available ones
++#: is installed; each repository then lists its own build
+ LIST_COMMAND = (
+     "qubes-dom0-update",
+     "--action=list",
+     "--available",
++    "--showduplicates",
+     "--disablerepo=" + LAB_REPO + "*",
+     "--enablerepo=" + SECURITY_TESTING_REPO,
+ )
+@@ -223,6 +226,17 @@ def parse_check_output(text: str) -> List[Update]:
+     return updates
+ 
+ 
++def newest_per_package(updates: List[Update]) -> List[Update]:
++    """The highest EVR of each package name, in order of first appearance:
++    several enabled repositories list a build each"""
++    newest: Dict[str, Update] = {}
++    for update in updates:
++        best = newest.get(update.name)
++        if best is None or evr_compare(update.evr, best.evr) > 0:
++            newest[update.name] = update
++    return list(newest.values())
++
++
+ def now_utc() -> datetime.datetime:
+     return datetime.datetime.now(datetime.timezone.utc)
+ 
+@@ -260,7 +274,7 @@ def run_check(runner=subprocess.run) -> UpstreamCheck:
+     proc, error = dom0_update(LIST_COMMAND + tuple(OVERRIDES), (0,), runner)
+     if proc is None:
+         return UpstreamCheck(checked=checked, ok=False, error=error)
+-    updates += [u for u in parse_check_output(proc.stdout) if u.name in OVERRIDES]
++    updates += newest_per_package([u for u in parse_check_output(proc.stdout) if u.name in OVERRIDES])
+     return UpstreamCheck(checked=checked, ok=True, updates=updates)
+ 
+ 
+@@ -342,7 +356,7 @@ def held_back(installed: Dict[str, List[str]], updates: List[Update]) -> List[He
+         if update.name not in TRACKED or not lab:
+             continue
+         if update.name in OVERRIDES:
+-            newer = rpmvercmp(split_evr(update.evr)[1], OVERRIDES[update.name]) > 0
++            newer = evr_compare(DIST_TAG.sub("", update.evr), OVERRIDES[update.name]) > 0
+         else:
+             newer = evr_compare(DIST_TAG.sub("", update.evr), max((base_evr(evr) for evr in evrs), key=order)) > 0
+         if newer:
+-- 
+2.43.0
+

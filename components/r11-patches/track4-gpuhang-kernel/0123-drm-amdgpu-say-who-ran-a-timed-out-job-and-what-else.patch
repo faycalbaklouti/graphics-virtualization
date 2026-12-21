@@ -1,0 +1,408 @@
+From e1376aaa4137e0eb61877a43c919fe91b5766688 Mon Sep 17 00:00:00 2001
+From: faycalbaklouti <133955468+faycalbaklouti@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:33:23 +0000
+Subject: [PATCH 123/128] drm/amdgpu: say who ran a timed-out job and what else
+ ran
+
+The coredump names the process of a hung job by the command name and PID
+of the task that last submitted to the job's VM. That task may not be
+the one that submitted this job. The coredump also does not say whether
+the hardware finished the job, or what else ran on the GPU meanwhile.
+Work on another ring or in a KFD queue can stall the job until its timer
+runs out.
+
+Record the struct drm_task_id of the submitting task in each job, and
+when the job last started to run. Note when the fence code last found
+signalled fences on each ring, and count the compute VMs that KFD
+queues run in. Before the command names, the coredump then prints
+whether user queues exist, the compute VMs and when the last one ended,
+and the number of XGMI nodes. Next come the job's ring, fence and start
+time, and whether the hardware signalled the fence. Last come the other
+rings that processed or still owe a fence since the job started, and
+the job's owner. The KIQ and MES rings, which only the kernel uses, are
+left out.
+
+On a ring that syncs on a context switch, jobs of other contexts on the
+job's own ring wait for the job to finish, so they need no entry. The
+video rings don't sync. There the job's own ring is active too if a
+later fence is queued, an earlier one is still owed, or the fence code
+processed one since the job started. A GPU of an XGMI hive that dumps
+the job of another GPU prints no job.
+---
+ drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c        |  2 +
+ .../gpu/drm/amd/amdgpu/amdgpu_dev_coredump.c  | 76 +++++++++++++++++++
+ .../gpu/drm/amd/amdgpu/amdgpu_dev_coredump.h  | 15 ++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_fence.c     | 63 +++++++++++++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_job.c       |  2 +
+ drivers/gpu/drm/amd/amdgpu/amdgpu_job.h       |  8 ++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h      | 20 +++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c        | 10 +++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_vm.h        |  4 +
+ 9 files changed, 200 insertions(+)
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c
+index a03a15cfc..9e20f8cb8 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_cs.c
+@@ -31,6 +31,7 @@
+ #include <linux/dma-buf.h>
+ 
+ #include <drm/amdgpu_drm.h>
++#include <drm/drm_drv.h>
+ #include <drm/drm_syncobj.h>
+ #include <drm/ttm/ttm_tt.h>
+ 
+@@ -310,6 +311,7 @@ static int amdgpu_cs_pass1(struct amdgpu_cs_parser *p,
+ 				       GFP_KERNEL, &p->jobs[i]);
+ 		if (ret)
+ 			goto free_all_kdata;
++		drm_task_id_init(&p->jobs[i]->submitter, current);
+ 		switch (p->adev->enforce_isolation[fpriv->xcp_id]) {
+ 		case AMDGPU_ENFORCE_ISOLATION_DISABLE:
+ 		default:
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.c
+index 7fd2a8bc7..7deee2bbe 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.c
+@@ -342,7 +342,9 @@ amdgpu_devcoredump_format(char *buffer, size_t count, struct amdgpu_coredump_inf
+ 	struct amdgpu_vm_fault_info *fault_info;
+ 	struct amdgpu_ip_block *ip_block;
+ 	struct amdgpu_ring *ring;
++	struct timespec64 ts;
+ 	int ver, i, j;
++	unsigned int active;
+ 	u32 ring_idx;
+ 	bool sizing_pass;
+ 
+@@ -362,6 +364,28 @@ amdgpu_devcoredump_format(char *buffer, size_t count, struct amdgpu_coredump_inf
+ 	drm_printf(&p, "pasid: %u\n", coredump->pasid);
+ 	drm_printf(&p, "vmid: %u\n", coredump->vmid);
+ 
++	/* Before the names, which may hold any bytes */
++	drm_printf(&p, "user queues: %d\n", coredump->user_queues);
++	ts = ktime_to_timespec64(coredump->compute_vm_ended);
++	drm_printf(&p, "compute VMs: %u, last ended %ptSp\n",
++		   coredump->compute_vms, &ts);
++	drm_printf(&p, "xgmi nodes: %u\n", coredump->xgmi_nodes);
++	if (coredump->job_here) {
++		ts = ktime_to_timespec64(coredump->job_start);
++		drm_printf(&p, "timed out job: ring %u %s, fence %u, started %ptSp, signaled %d\n",
++			   coredump->ring->idx, coredump->ring->name,
++			   coredump->job_seq, &ts, coredump->job_signaled);
++	} else {
++		drm_puts(&p, "timed out job: none\n");
++	}
++	drm_puts(&p, "active rings:");
++	for_each_set_bit(active, coredump->active_rings, coredump->adev->num_rings)
++		drm_printf(&p, " %u:%s", active, coredump->adev->rings[active]->name);
++	drm_puts(&p, "\n");
++	if (coredump->job_here && coredump->submitter.tgid)
++		drm_printf(&p, "owner: " DRM_TASK_ID_FMT "\n",
++			   DRM_TASK_ID_ARGS(&coredump->submitter));
++
+ 	if (coredump->reset_task_info.task.pid)
+ 		drm_printf(&p, "process_name: %s TGID: %d thread: %s PID: %d\n",
+ 			   coredump->reset_task_info.process_name,
+@@ -543,6 +567,56 @@ static void amdgpu_devcoredump_deferred_work(struct work_struct *work)
+ 	adev->coredump = NULL;
+ }
+ 
++/*
++ * Note who submitted the timed-out job, whether the hardware finished it,
++ * and what else may have run on the device since it started: rings other
++ * than its own that processed or still owe a fence since then, KFD queues,
++ * user queues and the GPUs of an XGMI hive. On a ring with a pipeline sync,
++ * jobs of other contexts wait for the job to finish (amdgpu_ib_schedule());
++ * a ring without one, such as a video ring, counts as active itself unless
++ * the job ran alone on it since it started. Sampled first thing, but a
++ * sample of any later time shows the same work and more.
++ */
++static void amdgpu_coredump_job(struct amdgpu_coredump_info *coredump,
++				struct amdgpu_device *adev,
++				struct amdgpu_job *job)
++{
++	struct amdgpu_ring *ring = job ? to_amdgpu_ring(job->base.sched) : NULL;
++	int i;
++
++	coredump->compute_vms = atomic_read(&adev->vm_manager.compute_vms);
++	/* Pairs with the barrier in amdgpu_vm_fini() */
++	smp_rmb();
++	coredump->compute_vm_ended =
++		atomic64_read(&adev->vm_manager.compute_vm_ended);
++	coredump->user_queues = amdgpu_userq_enabled(adev_to_drm(adev));
++	coredump->xgmi_nodes = adev->gmc.xgmi.num_physical_nodes;
++
++	/* A GPU of the hive gets the job of another one */
++	if (!ring || ring->adev != adev ||
++	    !dma_fence_was_initialized(&job->hw_fence->base))
++		return;
++
++	coredump->job_seq = lower_32_bits(job->hw_fence->base.seqno);
++	coredump->job_signaled = amdgpu_fence_seq_signaled(ring, coredump->job_seq);
++	coredump->job_start = job->start;
++	if (!ring->funcs->emit_pipeline_sync &&
++	    !amdgpu_fence_ring_alone_since(ring, coredump->job_seq, job->start))
++		__set_bit(ring->idx, coredump->active_rings);
++	for (i = 0; i < adev->num_rings; i++) {
++		struct amdgpu_ring *other = adev->rings[i];
++
++		/* The kernel's register and queue management rings */
++		if (other == ring || other->funcs->type == AMDGPU_RING_TYPE_KIQ ||
++		    other->funcs->type == AMDGPU_RING_TYPE_MES)
++			continue;
++		if (amdgpu_fence_ring_active_since(other, job->start))
++			__set_bit(i, coredump->active_rings);
++	}
++	drm_task_id_copy(&coredump->submitter, &job->submitter);
++	coredump->job_here = true;
++}
++
+ void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
+ 		     bool vram_lost, struct amdgpu_job *job)
+ {
+@@ -565,6 +639,8 @@ void amdgpu_coredump(struct amdgpu_device *adev, bool skip_vram_check,
+ 	if (!coredump)
+ 		return;
+ 
++	amdgpu_coredump_job(coredump, adev, job);
++
+ 	coredump->skip_vram_check = skip_vram_check;
+ 	coredump->reset_vram_lost = vram_lost;
+ 
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.h
+index cb874d8c3..b58eba800 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_dev_coredump.h
+@@ -52,6 +52,21 @@ struct amdgpu_coredump_info {
+ 	bool                            reset_vram_lost;
+ 	struct amdgpu_ring              *ring;
+ 
++	/*
++	 * Who submitted the timed-out job of this device, whether it is still
++	 * running, and what else may have run on the device since it started
++	 */
++	bool				job_here;
++	struct drm_task_id		submitter;
++	u32				job_seq;
++	bool				job_signaled;
++	ktime_t				job_start;
++	DECLARE_BITMAP(active_rings, AMDGPU_MAX_RINGS);
++	bool				user_queues;
++	u32				compute_vms;
++	ktime_t				compute_vm_ended;
++	u32				xgmi_nodes;
++
+ 	struct amdgpu_coredump_ring	*rings;
+ 	u32				num_rings;
+ 
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_fence.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_fence.c
+index 3017ddcef..0dececa37 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_fence.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_fence.c
+@@ -214,6 +214,12 @@ bool amdgpu_fence_process(struct amdgpu_ring *ring)
+ 		last_seq = atomic_read(&ring->fence_drv.last_seq);
+ 		seq = amdgpu_fence_read(ring);
+ 
++		/*
++		 * Before last_seq moves, see amdgpu_fence_ring_active_since();
++		 * the interrupt and the fallback timer may both get here
++		 */
++		if (seq != last_seq)
++			amdgpu_ktime_advance(&drv->last_signaled);
+ 	} while (atomic_cmpxchg(&drv->last_seq, last_seq, seq) != last_seq);
+ 
+ 	if (timer_delete(&ring->fence_drv.fallback_timer) &&
+@@ -368,6 +374,63 @@ u64 amdgpu_fence_last_unsignaled_time_us(struct amdgpu_ring *ring)
+ 		to_amdgpu_fence(fence)->start_timestamp);
+ }
+ 
++/**
++ * amdgpu_fence_seq_signaled - whether the hardware signaled a fence
++ * @ring: ring the fence is associated with
++ * @seq: the fence seq number
++ *
++ * Reads the value that the hardware wrote, which may be ahead of what
++ * amdgpu_fence_process() processed.
++ */
++bool amdgpu_fence_seq_signaled(struct amdgpu_ring *ring, u32 seq)
++{
++	return (s32)(amdgpu_fence_read(ring) - seq) >= 0;
++}
++
++/**
++ * amdgpu_fence_ring_active_since - whether a ring may have run work since a time
++ * @ring: the ring
++ * @start: the time, on CLOCK_MONOTONIC
++ *
++ * True if a fence of @ring is not processed yet, or if amdgpu_fence_process()
++ * found signaled fences at or after @start. The hardware signals a fence after
++ * the work before it, so a ring that is not active since @start ran no work
++ * after @start. Rings with polling fences, which nothing processes, stay
++ * active once used.
++ */
++bool amdgpu_fence_ring_active_since(struct amdgpu_ring *ring, ktime_t start)
++{
++	struct amdgpu_fence_driver *drv = &ring->fence_drv;
++	u32 last_seq = atomic_read(&drv->last_seq);
++
++	/* Pairs with the atomic_cmpxchg() in amdgpu_fence_process() */
++	smp_rmb();
++	return last_seq != READ_ONCE(drv->sync_seq) ||
++	       !ktime_before(atomic64_read(&drv->last_signaled), start);
++}
++
++/**
++ * amdgpu_fence_ring_alone_since - whether only one fence's work ran on a ring since a time
++ * @ring: the ring, one that may run the work of several fences at once
++ * @seq: the fence seq number
++ * @start: the time, on CLOCK_MONOTONIC
++ *
++ * True if no fence after @seq is queued, every fence before it is processed,
++ * and amdgpu_fence_process() found no signaled fence at or after @start: no
++ * work before @seq ran beside its work since @start, and none after it.
++ */
++bool amdgpu_fence_ring_alone_since(struct amdgpu_ring *ring, u32 seq, ktime_t start)
++{
++	struct amdgpu_fence_driver *drv = &ring->fence_drv;
++	u32 last_seq = atomic_read(&drv->last_seq);
++
++	/* Pairs with the atomic_cmpxchg() in amdgpu_fence_process() */
++	smp_rmb();
++	return READ_ONCE(drv->sync_seq) == seq &&
++	       (s32)(last_seq - (seq - 1)) >= 0 &&
++	       ktime_before(atomic64_read(&drv->last_signaled), start);
++}
++
+ /**
+  * amdgpu_fence_update_start_timestamp - update the timestamp of the fence
+  * @ring: ring the fence is associated with
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_job.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_job.c
+index 92323d0bd..e11f25d36 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_job.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_job.c
+@@ -443,6 +443,8 @@ static struct dma_fence *amdgpu_job_run(struct drm_sched_job *sched_job)
+ 		dev_dbg(adev->dev, "Skip scheduling IBs in ring(%s)",
+ 			ring->name);
+ 	} else {
++		/* Before the ring commit, which lets the hardware start it */
++		job->start = ktime_get();
+ 		r = amdgpu_ib_schedule(ring, job->num_ibs, job->ibs, job,
+ 				       &fence);
+ 		if (r)
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_job.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_job.h
+index 44fe40f9e..65ca2a877 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_job.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_job.h
+@@ -23,6 +23,7 @@
+ #ifndef __AMDGPU_JOB_H__
+ #define __AMDGPU_JOB_H__
+ 
++#include <drm/drm_device.h>
+ #include <drm/gpu_scheduler.h>
+ #include "amdgpu_sync.h"
+ #include "amdgpu_ring.h"
+@@ -101,6 +102,13 @@ struct amdgpu_job {
+ 	bool			enforce_isolation;
+ 	bool			run_cleaner_shader;
+ 
++	/*
++	 * For the coredump: the task that submitted the job from userspace,
++	 * and when the job last started to run
++	 */
++	struct drm_task_id	submitter;
++	ktime_t			start;
++
+ 	uint32_t		num_ibs;
+ 	struct amdgpu_ib	ibs[];
+ };
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h
+index 015623b8f..062c1f227 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h
+@@ -110,6 +110,21 @@ struct amdgpu_sched {
+ 	struct drm_gpu_scheduler	*sched[AMDGPU_MAX_HWIP_RINGS];
+ };
+ 
++/*
++ * Move the CLOCK_MONOTONIC time in @time to now, never back: two CPUs may
++ * move it at once
++ */
++static inline void amdgpu_ktime_advance(atomic64_t *time)
++{
++	s64 now = ktime_get();
++	s64 old = atomic64_read(time);
++
++	do {
++		if (old >= now)
++			return;
++	} while (!atomic64_try_cmpxchg(time, &old, now));
++}
++
+ /*
+  * Fences.
+  */
+@@ -119,6 +134,8 @@ struct amdgpu_fence_driver {
+ 	/* sync_seq is protected by ring emission lock */
+ 	uint32_t			sync_seq;
+ 	atomic_t			last_seq;
++	/* when amdgpu_fence_process() last found signaled fences */
++	atomic64_t			last_signaled;
+ 	bool				initialized;
+ 	struct amdgpu_irq_src		*irq_src;
+ 	unsigned			irq_type;
+@@ -184,6 +201,9 @@ unsigned amdgpu_fence_count_emitted(struct amdgpu_ring *ring);
+ void amdgpu_fence_driver_isr_toggle(struct amdgpu_device *adev, bool stop);
+ 
+ u64 amdgpu_fence_last_unsignaled_time_us(struct amdgpu_ring *ring);
++bool amdgpu_fence_seq_signaled(struct amdgpu_ring *ring, u32 seq);
++bool amdgpu_fence_ring_active_since(struct amdgpu_ring *ring, ktime_t start);
++bool amdgpu_fence_ring_alone_since(struct amdgpu_ring *ring, u32 seq, ktime_t start);
+ void amdgpu_fence_update_start_timestamp(struct amdgpu_ring *ring, uint32_t seq,
+ 					 ktime_t timestamp);
+ 
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+index e9170cd47..5dc36487f 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.c
+@@ -2750,6 +2750,8 @@ int amdgpu_vm_make_compute(struct amdgpu_device *adev, struct amdgpu_vm *vm)
+ 
+ 	dma_fence_put(vm->last_update);
+ 	vm->last_update = dma_fence_get_stub();
++	if (!vm->is_compute_context)
++		atomic_inc(&adev->vm_manager.compute_vms);
+ 	vm->is_compute_context = true;
+ 	vm->need_tlb_fence = true;
+ 
+@@ -2843,6 +2845,14 @@ void amdgpu_vm_fini(struct amdgpu_device *adev, struct amdgpu_vm *vm)
+ 	}
+ 
+ 	amdgpu_vm_put_task_info(vm->task_info);
++
++	if (vm->is_compute_context) {
++		/* Never back: another compute VM may end at the same time */
++		amdgpu_ktime_advance(&adev->vm_manager.compute_vm_ended);
++		/* The time first, see amdgpu_coredump_job() */
++		smp_mb__before_atomic();
++		atomic_dec(&adev->vm_manager.compute_vms);
++	}
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.h
+index d32183cd9..92e681a93 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.h
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_vm.h
+@@ -483,6 +483,10 @@ struct amdgpu_vm_manager {
+ 
+ 	/* Global registration of recent page fault information */
+ 	struct amdgpu_vm_fault_info	fault_info;
++
++	/* compute VMs, which KFD queues run in, and when the last one ended */
++	atomic_t				compute_vms;
++	atomic64_t				compute_vm_ended;
+ };
+ 
+ struct amdgpu_bo_va_mapping;
+-- 
+2.43.0
+

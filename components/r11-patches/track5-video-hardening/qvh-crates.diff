@@ -1,0 +1,1226 @@
+diff --git a/crates/qubes-video-host/Cargo.toml b/crates/qubes-video-host/Cargo.toml
+index 9340372..28ec8d7 100644
+--- a/crates/qubes-video-host/Cargo.toml
++++ b/crates/qubes-video-host/Cargo.toml
+@@ -16,6 +16,9 @@ ci-sw = ["lab", "qvh-backend/ci-sw"]
+ # gate 2 is skipped, gate 4 takes a kernel without vcn_reset_mask, and the table entry is the
+ # product's on the reference host's kernel series. Never the product.
+ reference = ["qvh-va/lab"]
++# The Intel product: the platform table of i915 and xe with Intel's VA drivers, and the stage 2
++# list of those drivers' calls.
++intel = ["qvh-va/intel"]
+ 
+ [dependencies]
+ env_logger = "0.11"
+diff --git a/crates/qubes-video-host/src/contract.rs b/crates/qubes-video-host/src/contract.rs
+index b502a21..64c21d4 100644
+--- a/crates/qubes-video-host/src/contract.rs
++++ b/crates/qubes-video-host/src/contract.rs
+@@ -23,6 +23,18 @@ const LISTEN_FDS_START: RawFd = 3;
+ /// The descriptors that the service takes, in every build.
+ pub const NAMES: &[&str] = &["gntdev", "render", "listen"];
+ 
++/// What `--help` prints.
++pub const USAGE: &str = "\
++Usage: qubes-video-host --domid <xid>
++
++The video decode service of one qube: a vhost-user virtio-media decoder that systemd starts as
++qubes-video-host@<xid>.service. It takes the descriptors gntdev, render and listen from
++LISTEN_FDS and LISTEN_FDNAMES, and the qube's record from /run/qubes-video-decode/<xid>.
++
++Exit status: 0 clean, 1 an error, 3 the kernel blamed the qube's job, 71 a job had no verdict
++within the drain bound, 78 a start-up gate failed.
++";
++
+ /// What a passed descriptor is.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Kind {
+diff --git a/crates/qubes-video-host/src/main.rs b/crates/qubes-video-host/src/main.rs
+index ca7c939..5eed81f 100644
+--- a/crates/qubes-video-host/src/main.rs
++++ b/crates/qubes-video-host/src/main.rs
+@@ -50,6 +50,10 @@ fn main() {
+         .init();
+ 
+     let args: Vec<_> = std::env::args_os().skip(1).collect();
++    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
++        print!("{}", contract::USAGE);
++        exit(0)
++    }
+     let contract = contract::take(&args).unwrap_or_else(|e| fail(1, e));
+     #[cfg(feature = "xen")]
+     {
+@@ -61,6 +65,7 @@ fn main() {
+         profiles: vec![Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
+         pixel_budget: contract.record.max_pixels,
+         kernel_timeout: Duration::from_millis(2000),
++        film_grain: true,
+     };
+     #[cfg(not(feature = "lab"))]
+     exit(product::run(contract, config, sigterm));
+@@ -139,6 +144,8 @@ mod product {
+         va_version: qvh_va::PLATFORM_TABLE[0].va_version,
+         va_directory: qvh_va::PLATFORM_TABLE[0].va_directory,
+         profiles: qvh_va::PLATFORM_TABLE[0].profiles,
++        job_timeout: qvh_va::PLATFORM_TABLE[0].job_timeout,
++        film_grain: qvh_va::PLATFORM_TABLE[0].film_grain,
+     }];
+ 
+     /// The gates of the reference host, which runs without Xen: gate 2 is skipped, as there is no
+@@ -165,11 +172,12 @@ mod product {
+         };
+         drop(probe);
+         info!(
+-            "Gates passed: video job timeout {:?}, profiles {:?}, known-answer decodes repeated {repeats} times",
+-            gated.kernel_timeout, gated.profiles
++            "Gates passed on {} with VA driver {}: video job timeout {:?}, profiles {:?}, known-answer decodes repeated {repeats} times",
++            gated.entry.kernel_driver, gated.entry.va_version.trim_start_matches(" - "), gated.kernel_timeout, gated.profiles
+         );
+         config.profiles = gated.profiles;
+         config.kernel_timeout = gated.kernel_timeout;
++        config.film_grain = gated.entry.film_grain;
+         serve(contract, config, sigterm, VaDecoder::new(display, fences, gated.kernel_timeout))
+     }
+ }
+diff --git a/crates/qubes-video-host/src/seccomp.rs b/crates/qubes-video-host/src/seccomp.rs
+index 28b44f6..cbf4c98 100644
+--- a/crates/qubes-video-host/src/seccomp.rs
++++ b/crates/qubes-video-host/src/seccomp.rs
+@@ -17,7 +17,10 @@
+ use libseccomp::{ScmpAction, ScmpArgCompare, ScmpCompareOp, ScmpFilterContext, ScmpSyscall};
+ 
+ /// The stage 2 list of this build.
++#[cfg(not(feature = "intel"))]
+ pub const STAGE2: &str = include_str!("../../../seccomp/stage2.list");
++#[cfg(feature = "intel")]
++pub const STAGE2: &str = include_str!("../../../seccomp/stage2-intel.list");
+ 
+ /// The calls that no stage may allow, one name per line.
+ pub const NEVER: &str = include_str!("../../../seccomp/never.list");
+diff --git a/crates/qubes-video-host/tests/common/mod.rs b/crates/qubes-video-host/tests/common/mod.rs
+index d8c6cc4..4405aed 100644
+--- a/crates/qubes-video-host/tests/common/mod.rs
++++ b/crates/qubes-video-host/tests/common/mod.rs
+@@ -45,6 +45,7 @@ pub fn config() -> Config {
+         profiles: vec![Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
+         pixel_budget: 4096 * 2304,
+         kernel_timeout: Duration::from_millis(2000),
++        film_grain: true,
+     }
+ }
+ 
+diff --git a/crates/qvh-backend/src/lib.rs b/crates/qvh-backend/src/lib.rs
+index 3379a0b..cfd5426 100644
+--- a/crates/qvh-backend/src/lib.rs
++++ b/crates/qvh-backend/src/lib.rs
+@@ -67,6 +67,8 @@ pub struct Config {
+     pub pixel_budget: u64,
+     /// The kernel's video job timeout, from gate 4.
+     pub kernel_timeout: Duration,
++    /// The VA driver applies AV1 film grain, from the platform entry of the gates.
++    pub film_grain: bool,
+ }
+ 
+ impl Config {
+diff --git a/crates/qvh-backend/src/tests.rs b/crates/qvh-backend/src/tests.rs
+index 163f6e6..62c5e60 100644
+--- a/crates/qvh-backend/src/tests.rs
++++ b/crates/qvh-backend/src/tests.rs
+@@ -22,6 +22,7 @@ fn config() -> Config {
+         profiles: vec![Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
+         pixel_budget: MAX_AREA,
+         kernel_timeout: Duration::from_millis(2000),
++        film_grain: true,
+     }
+ }
+ 
+diff --git a/crates/qvh-backend/src/va.rs b/crates/qvh-backend/src/va.rs
+index aeb16b7..84313cd 100644
+--- a/crates/qvh-backend/src/va.rs
++++ b/crates/qvh-backend/src/va.rs
+@@ -140,6 +140,7 @@ struct VaSession {
+ /// budget of the qube.
+ fn new_validator(coded: &Coded, config: &Config) -> Session {
+     let mut limits = Limits::radeonsi(coded.codec());
++    limits.film_grain = config.film_grain;
+     limits.profiles.retain(|p| config.profiles.contains(p));
+     limits.pixel_budget = limits.pixel_budget.min(config.pixel_budget);
+     limits.output_buffer_size = coded.sizeimage();
+diff --git a/crates/qvh-sys/src/drm.rs b/crates/qvh-sys/src/drm.rs
+new file mode 100644
+index 0000000..52b84d9
+--- /dev/null
++++ b/crates/qvh-sys/src/drm.rs
+@@ -0,0 +1,69 @@
++//! The name of the kernel driver behind a DRM descriptor, from `DRM_IOCTL_VERSION`
++//! (`include/uapi/drm/drm.h`).
++
++use std::io;
++use std::os::fd::{AsRawFd, BorrowedFd};
++
++use crate::{check, ioc, IOC_READ, IOC_WRITE};
++
++#[repr(C)]
++struct DrmVersion {
++    version_major: libc::c_int,
++    version_minor: libc::c_int,
++    version_patchlevel: libc::c_int,
++    name_len: libc::size_t,
++    name: *mut libc::c_char,
++    date_len: libc::size_t,
++    date: *mut libc::c_char,
++    desc_len: libc::size_t,
++    desc: *mut libc::c_char,
++}
++
++pub const DRM_IOCTL_VERSION: u64 = ioc(IOC_READ | IOC_WRITE, b'd', 0x00, std::mem::size_of::<DrmVersion>());
++
++/// The longest driver name that is taken; the kernel's names are short, such as `amdgpu`,
++/// `i915` and `xe`.
++const MAX_NAME: usize = 64;
++
++/// The name of the kernel driver of the DRM device that `fd` is open on.
++pub fn driver_name(fd: BorrowedFd) -> io::Result<String> {
++    let mut name = [0 as libc::c_char; MAX_NAME];
++    let mut version = DrmVersion {
++        version_major: 0,
++        version_minor: 0,
++        version_patchlevel: 0,
++        name_len: MAX_NAME,
++        name: name.as_mut_ptr(),
++        date_len: 0,
++        date: std::ptr::null_mut(),
++        desc_len: 0,
++        desc: std::ptr::null_mut(),
++    };
++    // SAFETY: `version` is a valid `struct drm_version` whose name buffer holds `name_len`
++    // bytes, and whose other buffers have length 0, which the kernel does not write.
++    check(unsafe { libc::ioctl(fd.as_raw_fd(), DRM_IOCTL_VERSION as _, &raw mut version) })?;
++    if version.name_len > MAX_NAME {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "the DRM driver's name is too long"));
++    }
++    let bytes: Vec<u8> = name[..version.name_len].iter().map(|&c| c as u8).collect();
++    String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the DRM driver's name is not UTF-8"))
++}
++
++#[cfg(test)]
++mod tests {
++    use std::os::fd::AsFd;
++
++    use super::*;
++
++    #[test]
++    fn the_version_request_is_the_kernels() {
++        assert_eq!(DRM_IOCTL_VERSION, 0xc040_6400);
++    }
++
++    #[test]
++    fn a_descriptor_that_is_not_a_drm_device_has_no_driver_name() {
++        let null = std::fs::File::open("/dev/null").unwrap();
++        let error = driver_name(null.as_fd()).unwrap_err();
++        assert_eq!(error.raw_os_error(), Some(libc::ENOTTY));
++    }
++}
+diff --git a/crates/qvh-sys/src/lib.rs b/crates/qvh-sys/src/lib.rs
+index bda243f..16cf806 100644
+--- a/crates/qvh-sys/src/lib.rs
++++ b/crates/qvh-sys/src/lib.rs
+@@ -1,12 +1,13 @@
+ //! The system calls of the video service that need unsafe code: the fences of a
+ //! dma-buf as a sync file, what a sync file holds, the clock of their
+-//! timestamps, the gntdev restriction check and grant copy, and the build ID of
+-//! a loaded library. Every other crate of the service is safe code on top of
+-//! these.
++//! timestamps, the gntdev restriction check and grant copy, the kernel driver
++//! of a DRM descriptor, and the build ID of a loaded library. Every other crate
++//! of the service is safe code on top of these.
+ 
+ pub mod buildid;
+ pub mod clock;
+ pub mod dmabuf;
++pub mod drm;
+ pub mod gntdev;
+ #[cfg(feature = "ci-sw")]
+ pub mod software;
+diff --git a/crates/qvh-va/Cargo.toml b/crates/qvh-va/Cargo.toml
+index b628232..9087ee2 100644
+--- a/crates/qvh-va/Cargo.toml
++++ b/crates/qvh-va/Cargo.toml
+@@ -8,6 +8,8 @@ license.workspace = true
+ [features]
+ lab = ["dep:md5"]
+ ci-sw = ["qvh-sys/ci-sw", "dep:md5"]
++# The platform table of Intel's i915 and xe with the iHD and i965 VA drivers, in place of amdgpu's.
++intel = []
+ 
+ [dependencies]
+ libva.workspace = true
+diff --git a/crates/qvh-va/examples/hardware.rs b/crates/qvh-va/examples/hardware.rs
+index 44c96ec..cc32e8b 100644
+--- a/crates/qvh-va/examples/hardware.rs
++++ b/crates/qvh-va/examples/hardware.rs
+@@ -41,6 +41,8 @@ static REFERENCE: [PlatformEntry; 1] = [PlatformEntry {
+     va_version: PLATFORM_TABLE[0].va_version,
+     va_directory: PLATFORM_TABLE[0].va_directory,
+     profiles: PLATFORM_TABLE[0].profiles,
++    job_timeout: PLATFORM_TABLE[0].job_timeout,
++    film_grain: PLATFORM_TABLE[0].film_grain,
+ }];
+ 
+ /// Counts how each picture was proven to have run: by its own fence with
+diff --git a/crates/qvh-va/src/exec.rs b/crates/qvh-va/src/exec.rs
+index 5848175..5ba8b47 100644
+--- a/crates/qvh-va/src/exec.rs
++++ b/crates/qvh-va/src/exec.rs
+@@ -4,7 +4,7 @@ use std::time::Duration;
+ use libva::BufferType;
+ use qvh_validate::{capture_layout, CaptureLayout, Plan, PlanStep, SurfaceId};
+ 
+-use crate::fence::{classify, FenceObservation, Verdict};
++use crate::fence::{classify, classify_with, FenceErrors, FenceObservation, Verdict, AMDGPU_FENCE_ERRORS};
+ use crate::readback::{copy_rows, Image, ReadbackError};
+ 
+ /// The drain bound and stuck timeout of section 6.2.
+@@ -46,6 +46,10 @@ pub trait FenceSource {
+         engine_before_ns: u64,
+         stuck: Duration,
+     ) -> FenceObservation;
++    /// The errors with which the kernel driver ends the fences of jobs that a reset ended.
++    fn fence_errors(&self) -> FenceErrors {
++        AMDGPU_FENCE_ERRORS
++    }
+ }
+ 
+ /// One picture read back, in the CAPTURE layout.
+@@ -139,7 +143,8 @@ impl Submit for Executor<'_> {
+                     self.pictures_submitted += 1;
+                     let buffer = self.va.buffer(fence_surface);
+                     let observation = self.fences.observe(fence_surface, buffer, began, engine_before, STUCK_TIMEOUT);
+-                    if let Some(end) = job_end(classify(&observation, self.kernel_timeout), self.context, self.session) {
++                    let verdict = classify_with(&observation, self.kernel_timeout, &self.fences.fence_errors());
++                    if let Some(end) = job_end(verdict, self.context, self.session) {
+                         return Err(end);
+                     }
+                     if let Some(surface) = output {
+diff --git a/crates/qvh-va/src/fence.rs b/crates/qvh-va/src/fence.rs
+index 6827e9a..5bd592b 100644
+--- a/crates/qvh-va/src/fence.rs
++++ b/crates/qvh-va/src/fence.rs
+@@ -5,8 +5,38 @@ pub use qvh_sys::sync_file::FenceInfo;
+ const ETIME: i32 = 62;
+ const ENODATA: i32 = 61;
+ const ECANCELED: i32 = 125;
++const EIO: i32 = 5;
++const EAGAIN: i32 = 11;
+ const MAX_FENCE_WINDOW: Duration = Duration::from_millis(500);
+ 
++/// The errors with which a kernel driver ends the fences of jobs that a reset ended.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct FenceErrors {
++    /// The job hung, and the kernel blames the service's job.
++    pub guilty: &'static [i32],
++    /// A reset that another job caused ended this one.
++    pub cancelled: &'static [i32],
++}
++
++/// amdgpu: a job that timed out ends with `-ETIME` or `-ENODATA`, one that another job's reset
++/// ended with `-ECANCELED`.
++pub const AMDGPU_FENCE_ERRORS: FenceErrors = FenceErrors { guilty: &[-ETIME, -ENODATA], cancelled: &[-ECANCELED] };
++/// i915: `__i915_request_reset()` ends the guilty request with `-EIO` and an innocent one with
++/// `-EAGAIN`.
++pub const I915_FENCE_ERRORS: FenceErrors = FenceErrors { guilty: &[-EIO], cancelled: &[-EAGAIN] };
++/// xe: `guc_exec_queue_timedout_job()` ends the job that timed out with `-ETIME` and the other
++/// jobs of its queue with `-ECANCELED`.
++pub const XE_FENCE_ERRORS: FenceErrors = FenceErrors { guilty: &[-ETIME], cancelled: &[-ECANCELED] };
++
++/// The fence errors of kernel driver `driver`.
++pub fn fence_errors(driver: &str) -> FenceErrors {
++    match driver {
++        "i915" => I915_FENCE_ERRORS,
++        "xe" => XE_FENCE_ERRORS,
++        _ => AMDGPU_FENCE_ERRORS,
++    }
++}
++
+ /// What the service saw of one picture's job (section 9.2).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct FenceObservation {
+@@ -50,16 +80,22 @@ pub fn fence_window(kernel_timeout: Duration) -> Duration {
+     (kernel_timeout / 4).min(MAX_FENCE_WINDOW)
+ }
+ 
++/// How a job ended on amdgpu.
+ pub fn classify(observation: &FenceObservation, kernel_timeout: Duration) -> Verdict {
++    classify_with(observation, kernel_timeout, &AMDGPU_FENCE_ERRORS)
++}
++
++/// How a job ended, with the fence errors of the kernel driver that ran it.
++pub fn classify_with(observation: &FenceObservation, kernel_timeout: Duration, driver: &FenceErrors) -> Verdict {
+     if !observation.signalled {
+         return Verdict::Stuck;
+     }
+     let errors: Vec<i32> = observation.fences.iter().map(|f| f.status).filter(|&s| s < 0).collect();
+-    if errors.iter().any(|&e| e == -ETIME || e == -ENODATA) {
++    if errors.iter().any(|e| driver.guilty.contains(e)) {
+         return Verdict::Guilty;
+     }
+     if let Some(&error) = errors.first() {
+-        return if errors.iter().all(|&e| e == -ECANCELED) { Verdict::Cancelled } else { Verdict::Failed(error) };
++        return if errors.iter().all(|e| driver.cancelled.contains(e)) { Verdict::Cancelled } else { Verdict::Failed(error) };
+     }
+     if observation.fences.iter().any(|f| f.status == 1 && f.timestamp_ns >= observation.began_ns) {
+         return Verdict::ReadBack;
+@@ -73,18 +109,69 @@ pub fn classify(observation: &FenceObservation, kernel_timeout: Duration) -> Ver
+     }
+ }
+ 
+-/// The video engine time in a process's DRM `fdinfo`: the sum of the
+-/// `drm-engine-dec` and `drm-engine-enc` lines. A missing line means 0 ns, as
+-/// the kernel prints an engine's line only once its time is above 0.
++/// The video engine time in a process's DRM `fdinfo`: the sum of amdgpu's
++/// `drm-engine-dec` and `drm-engine-enc` lines and i915's `drm-engine-video` and
++/// `drm-engine-video-enhance` lines, in nanoseconds, or of xe's `drm-cycles-vcs`
++/// and `drm-cycles-vecs` lines, in GPU cycles, of which only the growth counts. A
++/// missing line means 0, as the kernel prints an engine's line only once its time
++/// is above 0.
+ pub fn engine_time_ns(fdinfo: &str) -> u64 {
+     fdinfo
+         .lines()
+         .filter_map(|line| {
+             let (key, value) = line.split_once(':')?;
+-            if !matches!(key.trim(), "drm-engine-dec" | "drm-engine-enc") {
+-                return None;
++            match key.trim() {
++                "drm-engine-dec" | "drm-engine-enc" | "drm-engine-video" | "drm-engine-video-enhance" => {
++                    value.trim().strip_suffix("ns")?.trim().parse::<u64>().ok()
++                }
++                "drm-cycles-vcs" | "drm-cycles-vecs" => value.trim().parse::<u64>().ok(),
++                _ => None,
+             }
+-            value.trim().strip_suffix("ns")?.trim().parse::<u64>().ok()
+         })
+         .sum()
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn ended_with(status: i32) -> FenceObservation {
++        FenceObservation {
++            fences: vec![FenceInfo { status, timestamp_ns: 10 }],
++            signalled: true,
++            began_ns: 0,
++            export_delay: Duration::ZERO,
++            engine_before_ns: 0,
++            engine_after_ns: 0,
++        }
++    }
++
++    #[test]
++    fn each_driver_blames_with_its_own_error() {
++        let timeout = Duration::from_secs(2);
++        let cases = [
++            (AMDGPU_FENCE_ERRORS, -ETIME, Verdict::Guilty),
++            (AMDGPU_FENCE_ERRORS, -ECANCELED, Verdict::Cancelled),
++            (AMDGPU_FENCE_ERRORS, -EIO, Verdict::Failed(-EIO)),
++            (I915_FENCE_ERRORS, -EIO, Verdict::Guilty),
++            (I915_FENCE_ERRORS, -EAGAIN, Verdict::Cancelled),
++            (I915_FENCE_ERRORS, -ETIME, Verdict::Failed(-ETIME)),
++            (XE_FENCE_ERRORS, -ETIME, Verdict::Guilty),
++            (XE_FENCE_ERRORS, -ECANCELED, Verdict::Cancelled),
++            (XE_FENCE_ERRORS, -EIO, Verdict::Failed(-EIO)),
++        ];
++        for (errors, status, verdict) in cases {
++            assert_eq!(classify_with(&ended_with(status), timeout, &errors), verdict, "{errors:?} {status}");
++        }
++        assert_eq!(fence_errors("i915"), I915_FENCE_ERRORS);
++        assert_eq!(fence_errors("xe"), XE_FENCE_ERRORS);
++        assert_eq!(fence_errors("amdgpu"), AMDGPU_FENCE_ERRORS);
++    }
++
++    #[test]
++    fn the_engine_time_of_each_driver_counts() {
++        assert_eq!(engine_time_ns("drm-engine-dec:\t5 ns\ndrm-engine-gfx:\t9 ns\n"), 5);
++        assert_eq!(engine_time_ns("drm-engine-render:\t9 ns\ndrm-engine-video:\t7 ns\ndrm-engine-video-enhance:\t1 ns\n"), 8);
++        assert_eq!(engine_time_ns("drm-cycles-rcs:\t9\ndrm-cycles-vcs:\t30\ndrm-total-cycles-vcs:\t500\n"), 30);
++    }
++}
+diff --git a/crates/qvh-va/src/gates.rs b/crates/qvh-va/src/gates.rs
+index 92a12f6..4ac36d9 100644
+--- a/crates/qvh-va/src/gates.rs
++++ b/crates/qvh-va/src/gates.rs
+@@ -4,6 +4,17 @@ use qvh_validate::Profile;
+ 
+ use crate::fence::Verdict;
+ 
++/// Where gate 4 reads how long the kernel lets one video job run before it resets the engine.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum JobTimeout {
++    /// amdgpu's `lockup_timeout` parameter, on a video engine that can be reset alone.
++    AmdgpuLockup,
++    /// i915's heartbeat of each video engine, which resets an engine whose job hangs.
++    I915Heartbeat,
++    /// xe's job timeout of the video engine class.
++    XeJobTimeout,
++}
++
+ /// One combination of kernel driver, kernel series and VA driver build that the
+ /// service runs on (section 6.5).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -16,6 +27,21 @@ pub struct PlatformEntry {
+     pub va_version: &'static str,
+     pub va_directory: &'static str,
+     pub profiles: &'static [Profile],
++    pub job_timeout: JobTimeout,
++    /// The VA driver applies AV1 film grain, which gate 7 then decodes once.
++    pub film_grain: bool,
++}
++
++/// The hang settings of one video engine as sysfs gives them, in milliseconds.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct EngineTimeouts {
++    pub engine: String,
++    /// i915: how often the engine's heartbeat checks it; 0 turns the heartbeat off.
++    pub heartbeat_interval_ms: Option<u64>,
++    /// i915: how long a preemption may wait before the engine is reset.
++    pub preempt_timeout_ms: Option<u64>,
++    /// xe: the job timeout of the engine class.
++    pub job_timeout_ms: Option<u64>,
+ }
+ 
+ /// The GNU build ID of `radeonsi_drv_video.so` in `qubes-video-va-radeonsi`
+@@ -24,8 +50,8 @@ pub const QUBES_VIDEO_VA_RADEONSI_25_0_7_1: [u8; 20] = [
+     0xfc, 0x48, 0x75, 0x1b, 0x4b, 0xf6, 0x17, 0x21, 0xc3, 0xdd, 0x04, 0xc2, 0xef, 0x2c, 0x34, 0x53, 0x74, 0x8e, 0xd0, 0x3b,
+ ];
+ 
+-/// The platform table.
+-pub const PLATFORM_TABLE: &[PlatformEntry] = &[PlatformEntry {
++/// The platform table of the AMD build.
++pub const AMD_TABLE: &[PlatformEntry] = &[PlatformEntry {
+     kernel_driver: "amdgpu",
+     kernel_series: "7.3",
+     default_timeout: Duration::from_millis(2000),
+@@ -33,8 +59,67 @@ pub const PLATFORM_TABLE: &[PlatformEntry] = &[PlatformEntry {
+     va_version: "25.0.7",
+     va_directory: "/usr/lib64/qubes-video-host/dri/",
+     profiles: &[Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
++    job_timeout: JobTimeout::AmdgpuLockup,
++    film_grain: true,
+ }];
+ 
++/// The GNU build ID of `iHD_drv_video.so` in `qubes-video-va-intel` 1.0-1.fc41, Fedora's
++/// `libva-intel-media-driver` 24.4.4-1.fc41 unchanged.
++pub const QUBES_VIDEO_VA_INTEL_IHD_24_4_4: [u8; 20] = [
++    0xb5, 0x03, 0x5e, 0x48, 0x3f, 0x18, 0xa1, 0xb0, 0x53, 0x97, 0x51, 0x3e, 0x96, 0x29, 0xfa, 0x55, 0xb2, 0xb5, 0x31, 0x3d,
++];
++
++/// The GNU build ID of `i965_drv_video.so` in `qubes-video-va-intel` 1.0-1.fc41, RPM Fusion's
++/// `libva-intel-driver` 2.4.1^20221130gitab755cb-1.fc41 unchanged, which calls itself 2.4.0.pre1.
++pub const QUBES_VIDEO_VA_INTEL_I965_2_4_0_PRE1: [u8; 20] = [
++    0x3d, 0x8c, 0xc0, 0x9a, 0x8c, 0x29, 0xd5, 0xfa, 0x11, 0x41, 0x79, 0xad, 0x61, 0xe1, 0x7d, 0xc4, 0x4c, 0x0a, 0xc0, 0x8f,
++];
++
++/// The platform table of the Intel build: iHD on i915, where libva falls back to i965 on an
++/// engine that iHD does not take, and iHD on xe. Neither applies AV1 film grain: Fedora builds
++/// iHD without the media kernels that it needs, and i965 has no AV1.
++pub const INTEL_TABLE: &[PlatformEntry] = &[
++    PlatformEntry {
++        kernel_driver: "i915",
++        kernel_series: "7.3",
++        default_timeout: Duration::from_millis(2500),
++        va_build_ids: &[&QUBES_VIDEO_VA_INTEL_IHD_24_4_4],
++        va_version: "24.4.4",
++        va_directory: "/usr/lib64/qubes-video-host/dri/",
++        profiles: &[Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
++        job_timeout: JobTimeout::I915Heartbeat,
++        film_grain: false,
++    },
++    PlatformEntry {
++        kernel_driver: "i915",
++        kernel_series: "7.3",
++        default_timeout: Duration::from_millis(2500),
++        va_build_ids: &[&QUBES_VIDEO_VA_INTEL_I965_2_4_0_PRE1],
++        va_version: " - 2.4.0.pre1",
++        va_directory: "/usr/lib64/qubes-video-host/dri/",
++        profiles: &[Profile::Vp9Profile0, Profile::Vp9Profile2],
++        job_timeout: JobTimeout::I915Heartbeat,
++        film_grain: false,
++    },
++    PlatformEntry {
++        kernel_driver: "xe",
++        kernel_series: "7.3",
++        default_timeout: Duration::from_millis(5000),
++        va_build_ids: &[&QUBES_VIDEO_VA_INTEL_IHD_24_4_4],
++        va_version: "24.4.4",
++        va_directory: "/usr/lib64/qubes-video-host/dri/",
++        profiles: &[Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
++        job_timeout: JobTimeout::XeJobTimeout,
++        film_grain: false,
++    },
++];
++
++/// The platform table of this build.
++#[cfg(not(feature = "intel"))]
++pub const PLATFORM_TABLE: &[PlatformEntry] = AMD_TABLE;
++#[cfg(feature = "intel")]
++pub const PLATFORM_TABLE: &[PlatformEntry] = INTEL_TABLE;
++
+ pub const MAX_KERNEL_TIMEOUT: Duration = Duration::from_secs(10);
+ 
+ /// The VA driver as the process loaded it.
+@@ -63,6 +148,16 @@ pub trait GateEnv {
+     fn kernel_release(&mut self) -> String;
+     fn vcn_reset_mask(&mut self) -> Option<String>;
+     fn lockup_timeout(&mut self) -> Option<String>;
++    /// The hang settings of each video engine of the render node, for i915 and xe.
++    fn intel_video_engines(&mut self) -> Result<Vec<EngineTimeouts>, String> {
++        Err("the video engines' settings are not read".into())
++    }
++    /// i915's `reset` module parameter, if the service can read it.
++    fn i915_reset(&mut self) -> Option<String> {
++        None
++    }
++    /// Gate 4's video job timeout, for the known-answer decodes of gate 7.
++    fn set_kernel_timeout(&mut self, _timeout: Duration) {}
+     fn va_driver(&mut self) -> Option<LoadedDriver>;
+     fn decode_profiles(&mut self) -> Vec<Profile>;
+     fn known_answer(&mut self, profile: Profile, film_grain: bool) -> KnownAnswer;
+@@ -151,6 +246,53 @@ pub fn video_timeout(parameter: Option<&str>, default: Duration) -> Result<Durat
+     video.ok_or_else(|| "the video queue has no job timeout".into())
+ }
+ 
++/// The longest time that a hung job of an i915 video engine runs before the kernel resets the
++/// engine (`drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c`): a heartbeat finds the engine busy,
++/// the next one raises its priority so that it preempts the job, which may take the preemption
++/// timeout, and the one after resets the engine. A heartbeat of 0 never resets one, and an
++/// i915 that may not reset one engine alone (`reset` below 2) resets the whole GPU instead.
++/// The service cannot read `reset` when the kernel keeps it to root; the default is then the
++/// kernel's own, an engine reset.
++pub fn i915_job_timeout(engines: &[EngineTimeouts], reset: Option<&str>) -> Result<Duration, String> {
++    if let Some(reset) = reset {
++        match reset.trim().parse::<i32>() {
++            Ok(mode) if mode >= 2 => {}
++            _ => return Err(format!("i915 does not reset one engine alone: reset {reset:?}")),
++        }
++    }
++    if engines.is_empty() {
++        return Err("the render node has no video engine".into());
++    }
++    let mut longest = Duration::ZERO;
++    for engine in engines {
++        let name = &engine.engine;
++        let heartbeat = engine.heartbeat_interval_ms.ok_or_else(|| format!("{name}: heartbeat_interval_ms cannot be read"))?;
++        if heartbeat == 0 {
++            return Err(format!("{name}: the heartbeat is off, so a hung job is never reset"));
++        }
++        let preempt = engine.preempt_timeout_ms.ok_or_else(|| format!("{name}: preempt_timeout_ms cannot be read"))?;
++        longest = longest.max(Duration::from_millis(heartbeat.saturating_mul(3).saturating_add(preempt)));
++    }
++    Ok(longest)
++}
++
++/// The job timeout of xe's video engine classes: the longest, as each class has its own.
++pub fn xe_job_timeout(engines: &[EngineTimeouts]) -> Result<Duration, String> {
++    if engines.is_empty() {
++        return Err("the render node has no video engine".into());
++    }
++    let mut longest = Duration::ZERO;
++    for engine in engines {
++        let name = &engine.engine;
++        let timeout = engine.job_timeout_ms.ok_or_else(|| format!("{name}: job_timeout_ms cannot be read"))?;
++        if timeout == 0 {
++            return Err(format!("{name}: a job timeout of 0"));
++        }
++        longest = longest.max(Duration::from_millis(timeout));
++    }
++    Ok(longest)
++}
++
+ /// Runs the seven gates in order and returns the platform entry, or the first
+ /// gate that fails.
+ pub fn run_gates(env: &mut dyn GateEnv, table: &'static [PlatformEntry]) -> Result<Gated, GateFailure> {
+@@ -178,33 +320,50 @@ fn gates(env: &mut dyn GateEnv, table: &'static [PlatformEntry], kvm_reference:
+     }
+     let driver = env.render_node_driver().or_else(|e| fail(3, e))?;
+     let release = env.kernel_release();
+-    let Some(entry) = table.iter().find(|e| e.kernel_driver == driver && release.starts_with(&format!("{}.", e.kernel_series))) else {
++    let entries: Vec<&'static PlatformEntry> =
++        table.iter().filter(|e| e.kernel_driver == driver && release.starts_with(&format!("{}.", e.kernel_series))).collect();
++    let Some(first) = entries.first() else {
+         return fail(3, format!("no table entry for {driver} on Linux {release}"));
+     };
+-    match env.vcn_reset_mask() {
+-        Some(mask) if mask.split_whitespace().any(|w| w == "queue") => {}
+-        None if kvm_reference => {}
+-        other => return fail(4, format!("the video engine cannot be reset alone: vcn_reset_mask {other:?}")),
+-    }
+-    let Some(lockup_timeout) = env.lockup_timeout() else {
+-        return fail(4, "amdgpu's lockup_timeout parameter cannot be read");
++    let kernel_timeout = match first.job_timeout {
++        JobTimeout::AmdgpuLockup => {
++            match env.vcn_reset_mask() {
++                Some(mask) if mask.split_whitespace().any(|w| w == "queue") => {}
++                None if kvm_reference => {}
++                other => return fail(4, format!("the video engine cannot be reset alone: vcn_reset_mask {other:?}")),
++            }
++            let Some(lockup_timeout) = env.lockup_timeout() else {
++                return fail(4, "amdgpu's lockup_timeout parameter cannot be read");
++            };
++            video_timeout(Some(lockup_timeout.as_str()), first.default_timeout).or_else(|e| fail(4, e))?
++        }
++        JobTimeout::I915Heartbeat => {
++            let engines = env.intel_video_engines().or_else(|e| fail(4, e))?;
++            let reset = env.i915_reset();
++            i915_job_timeout(&engines, reset.as_deref()).or_else(|e| fail(4, e))?
++        }
++        JobTimeout::XeJobTimeout => {
++            let engines = env.intel_video_engines().or_else(|e| fail(4, e))?;
++            xe_job_timeout(&engines).or_else(|e| fail(4, e))?
++        }
+     };
+-    let kernel_timeout = video_timeout(Some(lockup_timeout.as_str()), entry.default_timeout).or_else(|e| fail(4, e))?;
+     if kernel_timeout > MAX_KERNEL_TIMEOUT {
+         return fail(4, format!("the video job timeout of {kernel_timeout:?} is above {MAX_KERNEL_TIMEOUT:?}"));
+     }
+     if kernel_timeout.is_zero() {
+         return fail(4, "a video job timeout of 0 times out every job");
+     }
++    env.set_kernel_timeout(kernel_timeout);
+     let Some(va) = env.va_driver() else {
+         return fail(5, "no VA driver is loaded");
+     };
+-    if !va.path.starts_with(entry.va_directory)
+-        || !entry.va_build_ids.contains(&va.build_id.as_slice())
+-        || !va.vendor.contains(entry.va_version)
+-    {
++    let Some(entry) = entries.into_iter().find(|entry| {
++        va.path.starts_with(entry.va_directory)
++            && entry.va_build_ids.contains(&va.build_id.as_slice())
++            && va.vendor.contains(entry.va_version)
++    }) else {
+         return fail(5, format!("VA driver {} is not the build of the table entry", va.path));
+-    }
++    };
+     let offered = env.decode_profiles();
+     let profiles: Vec<Profile> = entry.profiles.iter().copied().filter(|p| offered.contains(p)).collect();
+     if profiles.is_empty() {
+@@ -212,7 +371,7 @@ fn gates(env: &mut dyn GateEnv, table: &'static [PlatformEntry], kvm_reference:
+     }
+     for &profile in &profiles {
+         let mut cases = vec![false];
+-        if profile == Profile::Av1Main {
++        if profile == Profile::Av1Main && entry.film_grain {
+             cases.push(true);
+         }
+         for film_grain in cases {
+diff --git a/crates/qvh-va/src/kernel.rs b/crates/qvh-va/src/kernel.rs
+index 896bbc1..b7127b3 100644
+--- a/crates/qvh-va/src/kernel.rs
++++ b/crates/qvh-va/src/kernel.rs
+@@ -12,21 +12,25 @@ use qvh_sys::{clock, dmabuf, sync_file};
+ use qvh_validate::SurfaceId;
+ 
+ use crate::exec::FenceSource;
+-use crate::fence::{engine_time_ns, FenceObservation};
++use crate::fence::{engine_time_ns, fence_errors, FenceErrors, FenceObservation};
+ 
+ /// The fence reader of the process, shared by its sessions. It holds only its
+-/// `fdinfo` descriptor: each session's pool keeps its surfaces' buffers and
+-/// lends one for each observation, so that dropping a pool releases them.
++/// `fdinfo` descriptor and the fence errors of the render node's driver: each
++/// session's pool keeps its surfaces' buffers and lends one for each
++/// observation, so that dropping a pool releases them.
+ pub struct KernelFences {
+     fdinfo: File,
++    errors: FenceErrors,
+ }
+ 
+ impl KernelFences {
+     /// Opens this process's `fdinfo` of the render node's descriptor, which is
+-    /// read again with `pread()` after seccomp stage 2 forbids opening files.
++    /// read again with `pread()` after seccomp stage 2 forbids opening files,
++    /// and takes the fence errors of the node's driver.
+     pub fn open(render: BorrowedFd) -> io::Result<KernelFences> {
+         let fdinfo = File::open(format!("/proc/self/fdinfo/{}", render.as_raw_fd()))?;
+-        Ok(KernelFences { fdinfo })
++        let errors = fence_errors(&qvh_sys::drm::driver_name(render)?);
++        Ok(KernelFences { fdinfo, errors })
+     }
+ 
+     fn fdinfo_text(&self) -> String {
+@@ -44,6 +48,10 @@ impl FenceSource for KernelFences {
+         engine_time_ns(&self.fdinfo_text())
+     }
+ 
++    fn fence_errors(&self) -> FenceErrors {
++        self.errors
++    }
++
+     fn now_ns(&mut self) -> u64 {
+         clock::monotonic_ns()
+     }
+diff --git a/crates/qvh-va/src/lib.rs b/crates/qvh-va/src/lib.rs
+index 171f41f..d7ba134 100644
+--- a/crates/qvh-va/src/lib.rs
++++ b/crates/qvh-va/src/lib.rs
+@@ -22,8 +22,10 @@ mod tests;
+ pub mod va;
+ 
+ pub use exec::{drain, ContextLoss, Drain, Executor, FenceSource, JobEnd, Picture, Submit, Va};
+-pub use fence::{classify, engine_time_ns, FenceObservation, Verdict};
+-pub use gates::{run_gates, GateEnv, GateFailure, Gated, PlatformEntry, PLATFORM_TABLE};
++pub use fence::{classify, classify_with, engine_time_ns, fence_errors, FenceErrors, FenceObservation, Verdict};
++pub use gates::{
++    run_gates, EngineTimeouts, GateEnv, GateFailure, Gated, JobTimeout, PlatformEntry, AMD_TABLE, INTEL_TABLE, PLATFORM_TABLE,
++};
+ pub use kernel::KernelFences;
+ pub use system::SystemGates;
+ pub use va::{VaDisplay, VaPool};
+diff --git a/crates/qvh-va/src/system.rs b/crates/qvh-va/src/system.rs
+index 8309b2a..ea7409e 100644
+--- a/crates/qvh-va/src/system.rs
++++ b/crates/qvh-va/src/system.rs
+@@ -11,8 +11,8 @@ use qvh_sys::buildid::loaded_objects;
+ use qvh_validate::{surfaces_per_session, Intake, Limits, Outcome, PlanStep, Profile, Session, SurfaceId};
+ 
+ use crate::exec::{ContextLoss, Executor, FenceSource, Submit};
+-use crate::fence::{classify, FenceObservation, Verdict};
+-use crate::gates::{video_timeout, GateEnv, KnownAnswer, LoadedDriver, PLATFORM_TABLE};
++use crate::fence::{classify_with, FenceErrors, FenceObservation, Verdict};
++use crate::gates::{video_timeout, EngineTimeouts, GateEnv, KnownAnswer, LoadedDriver, PLATFORM_TABLE};
+ use crate::kernel::KernelFences;
+ use crate::known;
+ use crate::va::VaDisplay;
+@@ -48,6 +48,59 @@ pub fn kernel_release(proc: &Path) -> String {
+     fs::read_to_string(proc.join("sys/kernel/osrelease")).unwrap_or_default().trim_end().to_string()
+ }
+ 
++fn read_ms(path: &Path) -> Option<u64> {
++    fs::read_to_string(path).ok()?.trim().parse().ok()
++}
++
++fn subdirectories(dir: &Path, prefix: &str) -> Vec<PathBuf> {
++    let Ok(entries) = fs::read_dir(dir) else {
++        return vec![];
++    };
++    let mut found: Vec<PathBuf> = entries
++        .filter_map(|e| e.ok())
++        .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
++        .map(|e| e.path())
++        .collect();
++    found.sort();
++    found
++}
++
++/// The hang settings of the video engines of a GPU's device directory: i915's
++/// `drm/card*/engine/vcs*` and xe's `tile*/gt*/engines/vcs`, whichever the
++/// kernel has.
++pub fn intel_video_engines(device: &Path) -> Vec<EngineTimeouts> {
++    let mut engines = vec![];
++    for card in subdirectories(&device.join("drm"), "card") {
++        for engine in subdirectories(&card.join("engine"), "vcs") {
++            engines.push(EngineTimeouts {
++                engine: engine.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
++                heartbeat_interval_ms: read_ms(&engine.join("heartbeat_interval_ms")),
++                preempt_timeout_ms: read_ms(&engine.join("preempt_timeout_ms")),
++                job_timeout_ms: None,
++            });
++        }
++    }
++    for tile in subdirectories(device, "tile") {
++        for gt in subdirectories(&tile, "gt") {
++            let class = gt.join("engines/vcs");
++            if class.is_dir() {
++                engines.push(EngineTimeouts {
++                    engine: format!("{}/{}/vcs", tile.display(), gt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
++                    heartbeat_interval_ms: None,
++                    preempt_timeout_ms: None,
++                    job_timeout_ms: read_ms(&class.join("job_timeout_ms")),
++                });
++            }
++        }
++    }
++    engines
++}
++
++/// i915's `reset` module parameter, which the kernel may keep to root.
++pub fn i915_reset(sys: &Path) -> Option<String> {
++    fs::read_to_string(sys.join("module/i915/parameters/reset")).ok()
++}
++
+ /// How often gate 7 decodes a known-answer picture whose job was seen only as
+ /// a stub fence. A job of 64 by 64 pixels can end before the service takes
+ /// its sync file (section 9.2), so one such observation does not show that
+@@ -105,6 +158,10 @@ impl FenceSource for Recorder<'_> {
+         self.seen = Some((surface, observation.clone()));
+         observation
+     }
++
++    fn fence_errors(&self) -> FenceErrors {
++        self.fences.fence_errors()
++    }
+ }
+ 
+ /// The product's gate environment. Gate 1, the start contract, is the
+@@ -112,6 +169,7 @@ impl FenceSource for Recorder<'_> {
+ pub struct SystemGates<'a> {
+     pub start_contract: Result<(), String>,
+     pub gntdev: Option<BorrowedFd<'a>>,
++    pub render: BorrowedFd<'a>,
+     pub device: PathBuf,
+     pub sys: PathBuf,
+     pub proc: PathBuf,
+@@ -122,6 +180,8 @@ pub struct SystemGates<'a> {
+     /// Known-answer decodes repeated because their job ended before its sync
+     /// file was taken.
+     pub known_answer_repeats: u32,
++    /// Gate 4's video job timeout.
++    pub kernel_timeout: Option<Duration>,
+ }
+ 
+ impl<'a> SystemGates<'a> {
+@@ -130,7 +190,7 @@ impl<'a> SystemGates<'a> {
+     pub fn new(
+         start_contract: Result<(), String>,
+         gntdev: Option<BorrowedFd<'a>>,
+-        render: BorrowedFd,
++        render: BorrowedFd<'a>,
+         display: &'a VaDisplay,
+         fences: &'a mut KernelFences,
+     ) -> Result<SystemGates<'a>, String> {
+@@ -141,6 +201,7 @@ impl<'a> SystemGates<'a> {
+         Ok(SystemGates {
+             start_contract,
+             gntdev,
++            render,
+             device: char_device_dir(&sys, rdev).join("device"),
+             sys,
+             proc: PathBuf::from("/proc"),
+@@ -148,6 +209,7 @@ impl<'a> SystemGates<'a> {
+             fences,
+             known_answer_error: None,
+             known_answer_repeats: 0,
++            kernel_timeout: None,
+         })
+     }
+ 
+@@ -175,7 +237,10 @@ impl<'a> SystemGates<'a> {
+         }
+         let fence_surface = decode.fence_surface();
+         let default = PLATFORM_TABLE[0].default_timeout;
+-        let kernel_timeout = video_timeout(lockup_timeout(&self.sys).as_deref(), default).unwrap_or(default);
++        let kernel_timeout = self
++            .kernel_timeout
++            .unwrap_or_else(|| video_timeout(lockup_timeout(&self.sys).as_deref(), default).unwrap_or(default));
++        let errors = self.fences.fence_errors();
+         let mut recorder = Recorder { fences: &mut *self.fences, seen: None };
+         let mut context = ContextLoss::default();
+         let mut executor =
+@@ -183,7 +248,7 @@ impl<'a> SystemGates<'a> {
+         let pictures = executor.submit(plan).unwrap_or_default();
+         let (surface, observation) = recorder.seen.ok_or("no fence was read")?;
+         Ok(KnownAnswer {
+-            verdict: classify(&observation, kernel_timeout),
++            verdict: classify_with(&observation, kernel_timeout, &errors),
+             real_fence_on_step_surface: surface == fence_surface
+                 && observation.fences.iter().any(|f| f.status == 1 && f.timestamp_ns >= observation.began_ns),
+             checksum_matches: matches!(pictures.as_slice(), [picture] if fnv1a64(&picture.data) == stream.checksum),
+@@ -203,8 +268,15 @@ impl GateEnv for SystemGates<'_> {
+         }
+     }
+ 
++    /// The driver that `DRM_IOCTL_VERSION` names for the render node's descriptor, which must be
++    /// the driver of its sysfs device as well.
+     fn render_node_driver(&mut self) -> Result<String, String> {
+-        device_driver(&self.device)
++        let name = qvh_sys::drm::driver_name(self.render).map_err(|e| format!("DRM_IOCTL_VERSION on the render node: {e}"))?;
++        let linked = device_driver(&self.device)?;
++        if linked != name {
++            return Err(format!("the render node's descriptor is {name}, its device's driver {linked}"));
++        }
++        Ok(name)
+     }
+ 
+     fn kernel_release(&mut self) -> String {
+@@ -219,6 +291,18 @@ impl GateEnv for SystemGates<'_> {
+         lockup_timeout(&self.sys)
+     }
+ 
++    fn intel_video_engines(&mut self) -> Result<Vec<EngineTimeouts>, String> {
++        Ok(intel_video_engines(&self.device))
++    }
++
++    fn i915_reset(&mut self) -> Option<String> {
++        i915_reset(&self.sys)
++    }
++
++    fn set_kernel_timeout(&mut self, timeout: Duration) {
++        self.kernel_timeout = Some(timeout);
++    }
++
+     /// The one VA driver loaded into this process, with the vendor string the
+     /// display reports. More than one is no driver.
+     fn va_driver(&mut self) -> Option<LoadedDriver> {
+diff --git a/crates/qvh-va/src/tests.rs b/crates/qvh-va/src/tests.rs
+index aecbf04..7122114 100644
+--- a/crates/qvh-va/src/tests.rs
++++ b/crates/qvh-va/src/tests.rs
+@@ -333,6 +333,8 @@ static TABLE: &[PlatformEntry] = &[PlatformEntry {
+     va_version: "25.0.7",
+     va_directory: "/usr/lib64/qubes-video-host/dri/",
+     profiles: &[Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
++    job_timeout: crate::gates::JobTimeout::AmdgpuLockup,
++    film_grain: true,
+ }];
+ 
+ struct Env {
+@@ -346,6 +348,9 @@ struct Env {
+     profiles: Vec<Profile>,
+     answer: KnownAnswer,
+     grain_answer: KnownAnswer,
++    engines: Result<Vec<crate::gates::EngineTimeouts>, String>,
++    i915_reset: Option<&'static str>,
++    grain_decodes: u32,
+ }
+ 
+ impl Default for Env {
+@@ -366,6 +371,9 @@ impl Default for Env {
+             profiles: vec![Profile::Av1Main, Profile::Vp9Profile0, Profile::Vp9Profile2],
+             answer: good,
+             grain_answer: good,
++            engines: Err("no engines".into()),
++            i915_reset: None,
++            grain_decodes: 0,
+         }
+     }
+ }
+@@ -395,8 +403,19 @@ impl GateEnv for Env {
+     fn decode_profiles(&mut self) -> Vec<Profile> {
+         self.profiles.clone()
+     }
++    fn intel_video_engines(&mut self) -> Result<Vec<crate::gates::EngineTimeouts>, String> {
++        self.engines.clone()
++    }
++    fn i915_reset(&mut self) -> Option<String> {
++        self.i915_reset.map(String::from)
++    }
+     fn known_answer(&mut self, _profile: Profile, film_grain: bool) -> KnownAnswer {
+-        if film_grain { self.grain_answer } else { self.answer }
++        if film_grain {
++            self.grain_decodes += 1;
++            self.grain_answer
++        } else {
++            self.answer
++        }
+     }
+ }
+ 
+@@ -469,10 +488,20 @@ const FEDORA_MESA_25_0_7_3: [u8; 20] =
+ fn k1_the_product_table_takes_the_package_build_and_refuses_fedoras() {
+     let package = LoadedDriver { build_id: QUBES_VIDEO_VA_RADEONSI_25_0_7_1.to_vec(), ..Env::default().va.unwrap() };
+     let mut env = Env { va: Some(package.clone()), ..Env::default() };
+-    assert!(run_gates(&mut env, PLATFORM_TABLE).is_ok());
++    assert!(run_gates(&mut env, crate::gates::AMD_TABLE).is_ok());
+     let fedora = LoadedDriver { build_id: FEDORA_MESA_25_0_7_3.to_vec(), ..package };
+     let mut env = Env { va: Some(fedora), ..Env::default() };
+-    assert_eq!(run_gates(&mut env, PLATFORM_TABLE).unwrap_err().gate, 5);
++    assert_eq!(run_gates(&mut env, crate::gates::AMD_TABLE).unwrap_err().gate, 5);
++}
++
++#[test]
++fn the_build_takes_the_platform_table_of_its_vendor() {
++    let drivers: Vec<&str> = PLATFORM_TABLE.iter().map(|entry| entry.kernel_driver).collect();
++    if cfg!(feature = "intel") {
++        assert_eq!(drivers, ["i915", "i915", "xe"]);
++    } else {
++        assert_eq!(drivers, ["amdgpu"]);
++    }
+ }
+ 
+ #[cfg(feature = "lab")]
+@@ -656,3 +685,118 @@ fn fake_va_counts_buffers_and_images() {
+     crate::exec::Va::decode(&mut va, 3, vec![BufferType::SliceData(vec![0; 128])]).unwrap();
+     assert_eq!(va.calls(), 1);
+ }
++
++fn intel_env(driver: &'static str) -> Env {
++    use crate::gates::EngineTimeouts;
++    let engines = match driver {
++        "xe" => vec![EngineTimeouts { engine: "tile0/gt0/vcs".into(), job_timeout_ms: Some(5000), ..Default::default() }],
++        _ => ["vcs0", "vcs1"]
++            .map(|engine| EngineTimeouts {
++                engine: engine.into(),
++                heartbeat_interval_ms: Some(2500),
++                preempt_timeout_ms: Some(640),
++                ..Default::default()
++            })
++            .to_vec(),
++    };
++    Env {
++        driver,
++        reset_mask: None,
++        lockup: None,
++        engines: Ok(engines),
++        va: Some(LoadedDriver {
++            path: "/usr/lib64/qubes-video-host/dri/iHD_drv_video.so".into(),
++            build_id: crate::gates::QUBES_VIDEO_VA_INTEL_IHD_24_4_4.to_vec(),
++            vendor: "Intel iHD driver for Intel(R) Gen Graphics - 24.4.4 ()".into(),
++        }),
++        ..Env::default()
++    }
++}
++
++fn intel_gate(env: &mut Env) -> Result<crate::gates::Gated, GateFailure> {
++    run_gates(env, crate::gates::INTEL_TABLE)
++}
++
++fn heartbeat(interval_ms: Option<u64>) -> Result<Vec<crate::gates::EngineTimeouts>, String> {
++    Ok(vec![crate::gates::EngineTimeouts {
++        engine: "vcs0".into(),
++        heartbeat_interval_ms: interval_ms,
++        preempt_timeout_ms: Some(640),
++        ..Default::default()
++    }])
++}
++
++fn xe_timeout(timeout_ms: Option<u64>) -> Result<Vec<crate::gates::EngineTimeouts>, String> {
++    Ok(vec![crate::gates::EngineTimeouts { engine: "vcs".into(), job_timeout_ms: timeout_ms, ..Default::default() }])
++}
++
++#[test]
++fn intel_gates_pass_on_i915_and_xe_without_a_film_grain_decode() {
++    let mut env = intel_env("i915");
++    let gated = intel_gate(&mut env).unwrap();
++    assert_eq!(gated.entry.kernel_driver, "i915");
++    assert_eq!(gated.kernel_timeout, Duration::from_millis(3 * 2500 + 640));
++    assert_eq!(gated.profiles.len(), 3);
++    assert!(!gated.entry.film_grain);
++    assert_eq!(env.grain_decodes, 0);
++    let mut env = intel_env("xe");
++    let gated = intel_gate(&mut env).unwrap();
++    assert_eq!(gated.entry.kernel_driver, "xe");
++    assert_eq!(gated.kernel_timeout, Duration::from_millis(5000));
++    assert_eq!(env.grain_decodes, 0);
++    let mut amd = Env::default();
++    run_gates(&mut amd, TABLE).unwrap();
++    assert_eq!(amd.grain_decodes, 1, "the AMD table still decodes film grain once");
++}
++
++#[test]
++fn intel_gate_3_refuses_every_driver_but_i915_and_xe() {
++    for driver in ["amdgpu", "nouveau", "radeon", "vgem", "virtio_gpu", ""] {
++        let failure = intel_gate(&mut intel_env(driver)).unwrap_err();
++        assert_eq!(failure.gate, 3, "{driver}");
++        assert!(failure.message.contains("no table entry"), "{failure:?}");
++    }
++    let old_kernel = intel_gate(&mut Env { release: "6.12.121-amd64", ..intel_env("i915") }).unwrap_err();
++    assert_eq!(old_kernel.gate, 3);
++}
++
++#[test]
++fn intel_gate_4_needs_a_heartbeat_or_job_timeout_and_engine_resets() {
++    assert_eq!(intel_gate(&mut Env { engines: heartbeat(Some(0)), ..intel_env("i915") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { engines: heartbeat(None), ..intel_env("i915") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { engines: Ok(vec![]), ..intel_env("i915") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { engines: Err("unreadable".into()), ..intel_env("i915") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { engines: heartbeat(Some(4000)), ..intel_env("i915") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { i915_reset: Some("1\n"), ..intel_env("i915") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { i915_reset: Some("0\n"), ..intel_env("i915") }).unwrap_err().gate, 4);
++    let engine_reset = intel_gate(&mut Env { i915_reset: Some("2\n"), ..intel_env("i915") }).unwrap();
++    assert_eq!(engine_reset.kernel_timeout, Duration::from_millis(8140));
++    assert_eq!(intel_gate(&mut Env { engines: xe_timeout(Some(0)), ..intel_env("xe") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { engines: xe_timeout(None), ..intel_env("xe") }).unwrap_err().gate, 4);
++    assert_eq!(intel_gate(&mut Env { engines: xe_timeout(Some(20_000)), ..intel_env("xe") }).unwrap_err().gate, 4);
++}
++
++#[test]
++fn intel_gate_5_takes_i965_on_i915_only_and_never_radeonsi() {
++    let i965 = LoadedDriver {
++        path: "/usr/lib64/qubes-video-host/dri/i965_drv_video.so".into(),
++        build_id: crate::gates::QUBES_VIDEO_VA_INTEL_I965_2_4_0_PRE1.to_vec(),
++        vendor: "Intel i965 driver for Intel(R) Coffee Lake - 2.4.0.pre1".into(),
++    };
++    let gated = intel_gate(&mut Env { va: Some(i965.clone()), ..intel_env("i915") }).unwrap();
++    assert_eq!(gated.entry.va_version, " - 2.4.0.pre1");
++    assert!(!gated.profiles.contains(&Profile::Av1Main));
++    assert_eq!(intel_gate(&mut Env { va: Some(i965), ..intel_env("xe") }).unwrap_err().gate, 5);
++    assert_eq!(intel_gate(&mut Env { va: Env::default().va, ..intel_env("i915") }).unwrap_err().gate, 5);
++    let fedora = LoadedDriver { path: "/usr/lib64/dri/iHD_drv_video.so".into(), ..intel_env("i915").va.unwrap() };
++    assert_eq!(intel_gate(&mut Env { va: Some(fedora), ..intel_env("i915") }).unwrap_err().gate, 5);
++}
++
++#[test]
++fn intel_gate_7_needs_each_known_answer() {
++    let wrong = KnownAnswer { verdict: Verdict::ReadBack, real_fence_on_step_surface: true, checksum_matches: false };
++    assert_eq!(intel_gate(&mut Env { answer: wrong, ..intel_env("i915") }).unwrap_err().gate, 7);
++    let guilty = KnownAnswer { verdict: Verdict::Guilty, real_fence_on_step_surface: true, checksum_matches: true };
++    assert_eq!(intel_gate(&mut Env { answer: guilty, ..intel_env("xe") }).unwrap_err().gate, 7);
++}
++
+diff --git a/crates/qvh-validate/src/av1.rs b/crates/qvh-validate/src/av1.rs
+index 621c53f..e1b5147 100644
+--- a/crates/qvh-validate/src/av1.rs
++++ b/crates/qvh-validate/src/av1.rs
+@@ -405,6 +405,9 @@ fn check_frame(state: &mut State, limits: &Limits, format: &Format, frame: &Fram
+         }
+     }
+     check_segmentation(state, hdr)?;
++    ensure(limits.film_grain || !(seq.film_grain_params_present && hdr.film_grain_params.apply_grain), RejectRule::A5, || {
++        "film grain, which the platform's VA driver does not apply".into()
++    })?;
+     check_film_grain(hdr, seq)?;
+     check_tile_info(hdr, seq)?;
+     check_tile_groups(hdr, &frame.tile_groups)
+@@ -830,6 +833,19 @@ mod tests {
+         assert_eq!(rule(check_film_grain(&hdr, &seq)), RejectRule::A5);
+     }
+ 
++    #[test]
++    fn a5_film_grain_on_a_platform_whose_driver_does_not_apply_it() {
++        let (state, mut frame) = key_frame();
++        let format = frame_format(&frame).unwrap();
++        with_seq(&mut frame, |seq| seq.film_grain_params_present = true);
++        frame.header.film_grain_params.apply_grain = true;
++        frame.header.film_grain_params.update_grain = true;
++        assert_eq!(check_frame(&mut state.clone(), &Limits::radeonsi(Codec::Av1), &format, &frame), Ok(()));
++        let refused = check_frame(&mut state.clone(), &Limits::intel(Codec::Av1), &format, &frame).unwrap_err();
++        assert_eq!(refused.rule, RejectRule::A5);
++        assert!(refused.message.contains("does not apply"), "{refused}");
++    }
++
+     #[test]
+     fn a5_showing_a_film_grain_frame_twice() {
+         let (mut state, frame) = key_frame();
+diff --git a/crates/qvh-validate/src/format.rs b/crates/qvh-validate/src/format.rs
+index b412c8b..279bd34 100644
+--- a/crates/qvh-validate/src/format.rs
++++ b/crates/qvh-validate/src/format.rs
+@@ -60,6 +60,8 @@ pub struct Limits {
+     pub vp9_build: Vp9Build,
+     pub av1_build: Av1Build,
+     pub reject_vp9_intra_only_profile0: bool,
++    /// The driver applies AV1 film grain. Without it, a frame with film grain is refused.
++    pub film_grain: bool,
+ }
+ 
+ impl Limits {
+@@ -87,9 +89,18 @@ impl Limits {
+             vp9_build: Vp9Build::MESA_25_0_7_FIXED,
+             av1_build: Av1Build::MESA_25_0_7_FIXED,
+             reject_vp9_intra_only_profile0: true,
++            film_grain: true,
+         }
+     }
+ 
++    /// The limits on Intel's iHD and i965 VA drivers. The size bounds and the rules that keep
++    /// frames from the defects of radeonsi's frontend stay, as no audit of these drivers' own
++    /// handling of VA buffers says they may go. Fedora builds iHD without its media kernels,
++    /// which AV1 film grain needs, so film grain is refused.
++    pub fn intel(codec: Codec) -> Limits {
++        Limits { film_grain: false, ..Limits::radeonsi(codec) }
++    }
++
+     pub(crate) fn max_width(&self) -> u32 {
+         self.max_width.min(MAX_DIMENSION)
+     }
